@@ -17,7 +17,7 @@
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
 
-  let { protection, signatureStatus, signerFingerprint, decrypted } = $props<{
+  let { protection, signatureStatus, signerFingerprint, decrypted }: {
     protection?: string | null
     signatureStatus?: string | null
     signerFingerprint?: string | null
@@ -30,7 +30,7 @@
      *  "Decrypted" pill (unlocked locally).  See MailView, which
      *  passes `!!(email.body_text || email.body_html)`. */
     decrypted?: boolean
-  }>()
+  } = $props()
 
   // Group the 4-char hex into pairs for readability ("9F2A AAAA")
   // and clip to the last 16 nibbles — long fingerprints clutter

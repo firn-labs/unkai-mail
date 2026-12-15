@@ -84,3 +84,29 @@ reason = "quick-xml 0.37/0.38 transitive via tauri-winrt-notification and plist 
 [[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
 reason = "rsa Marvin attack (CVE-2023-49092) — no patched release exists upstream; pulled in via pgp → unkai-crypto. The attack needs an adaptive decryption-timing oracle, which our offline local PGP decryption does not expose to a remote attacker."
+
+# ── 2026-12 security sweep: accepted residuals ───────────────────
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "curve25519-dalek 4.1.3 AVX-512 scalar-mult bug (via pgp) — only reachable on nightly builds with runtime AVX-512 backend selection; release builds use stable, which never selects that backend."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+reason = "crypto-bigint 0.5 constant-time issues — transitive via pgp 0.19 (ecdsa/cx448); cleared by the pgp 0.22 upgrade, tracked separately. Local offline crypto, no remote timing oracle."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono unmaintained — no vulnerability; migration to jiff/time is a separate, broad refactor."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+reason = "chrono-tz unmaintained — follows the chrono migration; no safe upgrade exists."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+reason = "pin-utils unmaintained — transitive via futures-util; no vulnerability."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant unmaintained (merged into zbus 6) — transitive via Tauri's Linux D-Bus stack; waits on upstream."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names unmaintained (merged into zbus 6) — transitive via Tauri's Linux D-Bus stack; waits on upstream."
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive unmaintained (merged into zbus 6) — transitive via Tauri's Linux D-Bus stack; waits on upstream."

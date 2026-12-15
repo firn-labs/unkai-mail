@@ -53,6 +53,15 @@ ignore = [
   # rsa Marvin timing attack (CVE-2023-49092) via pgp — no upstream
   # fix; not exploitable without a remote decryption-timing oracle.
   "RUSTSEC-2023-0071", # rsa (Marvin)
+  # ── 2026-12 security sweep: accepted residuals ─────────────────
+  "RUSTSEC-2026-0620", # curve25519-dalek
+  "RUSTSEC-2026-0387", # crypto-bigint
+  "RUSTSEC-2026-0543", # chrono
+  "RUSTSEC-2026-0555", # chrono-tz
+  "RUSTSEC-2026-0441", # pin-utils
+  "RUSTSEC-2026-0370", # zvariant
+  "RUSTSEC-2026-0371", # zbus_names
+  "RUSTSEC-2026-0372", # zvariant_derive
 ]
 
 # ── Licences ────────────────────────────────────────────────────
