@@ -49,8 +49,8 @@ ignore = [
   "RUSTSEC-2026-0195", # quick-xml (unbounded ns alloc)
 
   # ── rsa Marvin timing side-channel (transitive via pgp) ─────────
-  # `rsa` (CVE-2023-49092 / RUSTSEC-2023-0071) has no patched release
-  # upstream.  Pulled in transitively by `pgp` → `unkai-crypto`.  The
+  # `rsa` (CVE-2023-49092 / RUSTSEC-2023-0071) is fixed in rsa 0.10,
+  # but every pgp release (up to 0.22.1) still requires rsa 0.9.  Pulled in transitively by `pgp` → `unkai-crypto`.  The
   # Marvin attack requires an adaptive decryption-timing oracle; our
   # local offline PGP decryption never exposes one to a remote party.
   "RUSTSEC-2023-0071", # rsa (Marvin)

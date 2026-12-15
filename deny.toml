@@ -50,8 +50,8 @@ ignore = [
   # locally generated XML only. Our own workspace dep is on 0.41.
   "RUSTSEC-2026-0194", # quick-xml (quadratic dup-attr check)
   "RUSTSEC-2026-0195", # quick-xml (unbounded ns alloc)
-  # rsa Marvin timing attack (CVE-2023-49092) via pgp — no upstream
-  # fix; not exploitable without a remote decryption-timing oracle.
+  # rsa Marvin timing attack (CVE-2023-49092) via pgp — fixed in rsa
+  # 0.10, but every pgp release (up to 0.22.1) still requires rsa 0.9; not exploitable without a remote decryption-timing oracle.
   "RUSTSEC-2023-0071", # rsa (Marvin)
   # ── 2026-12 security sweep: accepted residuals ─────────────────
   "RUSTSEC-2026-0620", # curve25519-dalek
