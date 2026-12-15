@@ -38,8 +38,9 @@ pub trait UiNotifier: Send + Sync + 'static {
     /// New messages arrived in a folder during a background poll.
     fn new_mail(&self, payload: &NewMailPayload);
 
-    /// Flags changed on messages in `folder` — the list should re-read
-    /// the cache.
+    /// Flags changed on messages in `folder`, or a poll dropped
+    /// messages the server no longer has (#639) — either way the list
+    /// should re-read the cache.
     fn mail_flags_updated(&self, payload: &MailFlagsUpdatedPayload);
 
     /// The outbox queue changed shape (enqueue / drain / delete).

@@ -422,6 +422,12 @@ pub struct FolderPollOutcome {
     /// `mail-flags-updated` Tauri event so the frontend can re-read
     /// the cache without a manual refresh (#255 follow-up).
     pub flag_changes: u32,
+    /// Count of cached envelope rows dropped because the server no
+    /// longer has them (deleted / moved by another client, or by a
+    /// server rule).  Like `flag_changes`, a non-zero count means the
+    /// mail list is showing rows the cache no longer holds and must
+    /// re-read it (#639).
+    pub removed: u32,
 }
 
 /// #416: parse raw message bytes as an incoming read receipt and, on
@@ -549,6 +555,8 @@ pub async fn poll_folder(
         return Ok(FolderPollOutcome {
             new_envelopes,
             flag_changes: 0,
+            // JMAP has no expunge reconcile here yet (see above).
+            removed: 0,
         });
     }
 
@@ -694,11 +702,11 @@ pub async fn poll_folder(
 
     let _ = client.logout().await;
 
+    let mut removed = 0u32;
     if !server_uids.is_empty() || uidvalidity_rotated {
         let server_set: std::collections::HashSet<u32> = server_uids.into_iter().collect();
         match cache.list_envelope_uids(account_id, folder) {
             Ok(cached_uids) => {
-                let mut removed = 0u32;
                 for uid in cached_uids {
                     if !server_set.contains(&uid) {
                         match cache.remove_envelope(account_id, folder, uid) {
@@ -810,6 +818,7 @@ pub async fn poll_folder(
     Ok(FolderPollOutcome {
         new_envelopes,
         flag_changes,
+        removed,
     })
 }
 
@@ -2668,9 +2677,13 @@ pub async fn check_mail_now_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
                 // cross-client `\Seen` / `\Flagged` / `\Answered`
                 // change, signal the frontend to re-read the cache
                 // so the mail list picks it up without a manual
-                // refresh.  Skip when nothing changed — silence is
+                // refresh.  #639: same for messages the reconcile
+                // dropped (deleted / moved elsewhere) — `new-mail`
+                // never fires for a removal, so without this the
+                // list keeps showing them until the next view
+                // switch.  Skip when nothing changed — silence is
                 // the point.
-                if outcome.flag_changes > 0 {
+                if outcome.flag_changes > 0 || outcome.removed > 0 {
                     ctx.ui.mail_flags_updated(&MailFlagsUpdatedPayload {
                         account_id: account.id.clone(),
                         folder: "INBOX".to_string(),

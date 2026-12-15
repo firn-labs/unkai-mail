@@ -14,6 +14,7 @@
   import * as api from './api'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { formatError } from './errors'
+  import { mergeEnvelopes, reconcileEnvelopes } from './envelopeMerge'
   import { openMailInStandaloneWindow } from './standaloneMailWindow'
   import Avatar from './Avatar.svelte'
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
@@ -1246,40 +1247,14 @@
     void load(accountId, folder, unified)
   })
 
-  /** Merge a fresh batch of envelopes (newest N from the cache or
-   *  the server) into the current rendered list.  Crucial for
-   *  preserving infinite-scroll state (#194 follow-up): the old
-   *  "envelopes = fresh" pattern wiped out any older pages the
-   *  user had scrolled to whenever `refreshToken` bumped (clicking
-   *  the IconRail avatar, marking read, etc.), which collapsed the
-   *  list back to 50 rows and reset scroll position to wherever
-   *  it could no longer reach.
-   *
-   *  Strategy: dedupe by `(account_id, uid)`. Fresh entries win on
-   *  collision so flag changes (read/starred/etc.) from the
-   *  refresh propagate. Older paginated entries the fresh batch
-   *  doesn't touch stay in place. Result is sorted newest-first by
-   *  date so a freshly-arrived envelope appears at the top.
-   *
-   *  Trade-off: if a message was expunged server-side between
-   *  paginated load and refresh, it stays stale in the UI until
-   *  the user switches folders. Acceptable — far better than the
-   *  alternative of losing pagination on every keystroke. When the
-   *  *app itself* rewrote the folder (clear spam / mark all as
-   *  read), the parent bumps `resetToken` instead, which skips the
-   *  merge entirely and repaints from scratch. */
-  function mergeEnvelopes(
-    existing: EmailEnvelope[],
-    fresh: EmailEnvelope[],
-  ): EmailEnvelope[] {
-    if (existing.length === 0) return fresh
-    const byKey = new Map<string, EmailEnvelope>()
-    for (const e of existing) byKey.set(`${e.account_id}:${e.uid}`, e)
-    for (const e of fresh) byKey.set(`${e.account_id}:${e.uid}`, e) // fresh wins
-    const merged = Array.from(byKey.values())
-    merged.sort((a, b) => b.date.localeCompare(a.date))
-    return merged
-  }
+  // Merging rules for refreshes vs. conversation backfill live in
+  // `envelopeMerge.ts` (unit-tested). Refreshes go through
+  // `reconcileEnvelopes`, which keeps paginated older pages (#194) but
+  // drops rows the refreshed window proves expunged (#639); the
+  // on-expand backfill uses the additive `mergeEnvelopes`. When the
+  // *app itself* rewrote the folder (clear spam / mark all as read),
+  // the parent bumps `resetToken` instead, which clears the list and
+  // repaints from scratch.
 
   async function load(id: string, f: string, isUnified: boolean) {
     loading = true
@@ -1311,7 +1286,7 @@
           ? api.mail.getUnifiedCachedEnvelopes({ folder: f, limit: PAGE_SIZE })
           : api.mail.getCachedEnvelopes({ accountId: id, folder: f, limit: PAGE_SIZE }))
       if (stillCurrent()) {
-        envelopes = mergeEnvelopes(envelopes, cached)
+        envelopes = reconcileEnvelopes(envelopes, cached, PAGE_SIZE)
         if (envelopes.length > 0) loading = false
       }
     } catch (e: any) {
@@ -1329,7 +1304,7 @@
           ? api.mail.fetchUnifiedEnvelopes({ folder: f, limit: PAGE_SIZE })
           : api.mail.fetchEnvelopes({ accountId: id, folder: f, limit: PAGE_SIZE }))
       if (stillCurrent()) {
-        envelopes = mergeEnvelopes(envelopes, fresh)
+        envelopes = reconcileEnvelopes(envelopes, fresh, PAGE_SIZE)
       }
     } catch (e: any) {
       if (envelopes.length === 0) {
