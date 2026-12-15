@@ -65,10 +65,10 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 # need a system SQLite or OpenSSL installed. Every connection has to
 # run `PRAGMA key = '...'` before issuing queries — see pool.rs.
 # `chrono` enables conversion between SQL timestamps and DateTime<Utc>.
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl", "chrono"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "chrono"] }
 # Connection pool — readers don't block each other, writers serialize cleanly.
 r2d2 = "0.8"
-r2d2_sqlite = "0.25"
+r2d2_sqlite = "0.38"
 # Cryptographically secure random bytes for generating the DB master key.
 getrandom = "0.4"
 # Cross-platform "open this URL in the user's default browser" — used
