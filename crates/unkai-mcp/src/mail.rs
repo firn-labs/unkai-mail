@@ -902,6 +902,7 @@ mod tests {
             thread_id: None,
             thread_total_count: None,
             protection: None,
+            signature_status: None,
             is_pinned: false,
             priority: None,
             priority_override: None,

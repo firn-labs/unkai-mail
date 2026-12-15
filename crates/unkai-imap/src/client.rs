@@ -685,6 +685,53 @@ fn extract_signed_part_and_signature(
     }))
 }
 
+/// Verify the detached signature of a clear-signed message (#644).
+///
+/// Handles both RFC 1847 `multipart/signed` stacks — OpenPGP
+/// (`application/pgp-signature`) and S/MIME
+/// (`application/pkcs7-signature`, plus the legacy `x-` spelling) —
+/// and returns the bridge's trust-graded outcome, which the caller
+/// stamps onto `Email::signature_status` / `signer_fingerprint`.
+///
+/// Unlike [`parse_eml_bytes_with_crypto`] this only *verifies*: it
+/// never re-parses the body, so the caller keeps the `Email` it
+/// already built.  That is what the plain open-message path wants:
+/// a signed mail is readable without any key, and checking it needs
+/// only the sender's public key or certificate, never the user's
+/// passphrase.
+///
+/// `sender_from` is the message's `From` value; the S/MIME verifier
+/// uses it to pick the sender's cached certificates.
+///
+/// Returns `None` when there is nothing to verify (not a
+/// `multipart/signed` message, or a malformed one without the two
+/// expected parts), and also when the bridge could not even attempt
+/// the check (unparseable signature).  That failure is logged, not
+/// returned, so a broken signature never stops the message from
+/// opening; it just keeps the neutral "signed" chip.
+pub fn verify_signed_message(
+    raw: &[u8],
+    bridge: &dyn CryptoBridge,
+    sender_from: &str,
+) -> Option<unkai_core::crypto::VerifyOutcome> {
+    let result = if let Ok(Some(PgpMimeEnvelope::Signed)) = detect_pgp_mime_envelope(raw) {
+        let parts = extract_signed_part_and_signature(raw, is_pgp_signature_ct).ok()??;
+        bridge.verify(&parts.signed_bytes, &parts.signature)
+    } else if let Ok(Some(SmimeEnvelope::Signed)) = detect_smime_envelope(raw) {
+        let parts = extract_signed_part_and_signature(raw, is_smime_signature_ct).ok()??;
+        bridge.verify_smime(&parts.signed_bytes, &parts.signature, sender_from)
+    } else {
+        return None;
+    };
+    match result {
+        Ok(outcome) => Some(outcome),
+        Err(e) => {
+            warn!("detached-signature verification failed: {e}");
+            None
+        }
+    }
+}
+
 /// Unwrap an encrypted envelope — either stack — and hand back the
 /// decrypted inner MIME bytes.
 ///
@@ -1337,6 +1384,7 @@ impl ImapClient {
                     thread_id: None,
                     thread_total_count: None,
                     protection,
+                    signature_status: None,
                     // #414: pin + priority override are local-only
                     // user state the wire knows nothing about; the
                     // cache read paths fill them back in.  The
@@ -1420,6 +1468,25 @@ impl ImapClient {
         uid: u32,
         account_id: &str,
     ) -> Result<Email, UnkaiError> {
+        self.fetch_message_with_raw(folder, uid, account_id)
+            .await
+            .map(|(email, _raw)| email)
+    }
+
+    /// [`Self::fetch_message`], plus the raw RFC 5322 bytes it parsed.
+    ///
+    /// The open-message path needs both: the parsed `Email` for the
+    /// reading pane, and the on-the-wire bytes to verify a
+    /// `multipart/signed` signature (#644) — which has to hash the
+    /// signed part exactly as it arrived.  Handing back the bytes we
+    /// already downloaded saves a second `UID FETCH BODY.PEEK[]` round
+    /// trip for every signed message.
+    pub async fn fetch_message_with_raw(
+        &mut self,
+        folder: &str,
+        uid: u32,
+        account_id: &str,
+    ) -> Result<(Email, Vec<u8>), UnkaiError> {
         let _ = self.select_folder(folder).await?;
 
         let session = self
@@ -1627,10 +1694,17 @@ impl ImapClient {
         let protection = match detect_pgp_mime_envelope(raw)? {
             Some(PgpMimeEnvelope::Encrypted { .. }) => Some("encrypted".to_string()),
             Some(PgpMimeEnvelope::Signed) => Some("signed".to_string()),
-            None => None,
+            // #644: S/MIME clear-signed mail gets the same "signed" tag
+            // the envelope-fetch path already stamps from the headers,
+            // so opening the message doesn't drop it.  (Encrypted
+            // S/MIME stays with the envelope tag until a decrypt runs.)
+            None => match detect_smime_envelope(raw)? {
+                Some(SmimeEnvelope::Signed) => Some("signed".to_string()),
+                _ => None,
+            },
         };
 
-        Ok(Email {
+        let email = Email {
             id: format!("{folder}:{uid}"),
             account_id: account_id.to_string(),
             folder: folder.to_string(),
@@ -1667,7 +1741,8 @@ impl ImapClient {
             // #416: handled-state is local-only; the Tauri layer
             // overlays the stored value.
             mdn_handled: None,
-        })
+        };
+        Ok((email, raw.to_vec()))
     }
 
     /// Fetch the raw decoded bytes of a single attachment.
@@ -2637,6 +2712,7 @@ impl ImapClient {
                     thread_id: None,
                     thread_total_count: None,
                     protection,
+                    signature_status: None,
                     // #414: pin + priority override are local-only
                     // user state the wire knows nothing about; the
                     // cache read paths fill them back in.  The
@@ -2780,6 +2856,7 @@ impl ImapClient {
                     thread_id: None,
                     thread_total_count: None,
                     protection,
+                    signature_status: None,
                     // #414: pin + priority override are local-only
                     // user state the wire knows nothing about; the
                     // cache read paths fill them back in.  The
@@ -2943,6 +3020,7 @@ impl ImapClient {
                     thread_id: None,
                     thread_total_count: None,
                     protection,
+                    signature_status: None,
                     // #414: pin + priority override are local-only
                     // user state the wire knows nothing about; the
                     // cache read paths fill them back in.  The
@@ -3443,7 +3521,7 @@ mod tests {
 
     use super::{
         extract_signed_part_and_signature, is_pgp_signature_ct, parse_eml_bytes,
-        parse_eml_bytes_with_crypto,
+        parse_eml_bytes_with_crypto, verify_signed_message,
     };
     use unkai_core::UnkaiError;
     use unkai_core::crypto::{CryptoBridge, DecryptedPayload, EncryptedOutput, VerifyOutcome};
@@ -3954,6 +4032,68 @@ mod tests {
         assert_eq!(email.protection.as_deref(), Some("signed"));
         assert_eq!(email.signature_status.as_deref(), Some("invalid"));
         assert_eq!(email.signer_fingerprint, None);
+    }
+
+    // ── verify_signed_message (#644): the open-message verify path ──
+
+    #[test]
+    fn verify_signed_message_checks_pgp_signature() {
+        let raw = pgp_mime_signed();
+        let bridge = RecordingVerifyBridge::new("valid", Some("9F2AAAAA"));
+
+        let outcome = verify_signed_message(&raw, &bridge, "alice@example.com")
+            .expect("a PGP multipart/signed message is verified");
+
+        assert_eq!(outcome.status, "valid");
+        assert_eq!(outcome.signer_fingerprint.as_deref(), Some("9F2AAAAA"));
+        // Routed to the OpenPGP verifier with the exact signed-part bytes,
+        // never to the S/MIME one.
+        let (seen_payload, _sig) = bridge
+            .pgp_seen
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("verify called");
+        assert_eq!(
+            seen_payload,
+            b"Content-Type: text/plain; charset=\"utf-8\"\r\n\r\nthe eagle has landed".to_vec(),
+        );
+        assert!(bridge.smime_seen.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn verify_signed_message_checks_smime_signature_with_sender() {
+        let raw = smime_mime_signed();
+        let bridge = RecordingVerifyBridge::new("valid-untrusted-issuer", None);
+
+        let outcome = verify_signed_message(&raw, &bridge, "Alice <alice@example.com>")
+            .expect("an S/MIME multipart/signed message is verified");
+
+        assert_eq!(outcome.status, "valid-untrusted-issuer");
+        let (_payload, seen_sig, sender_from) = bridge
+            .smime_seen
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("verify_smime called");
+        assert_eq!(seen_sig, b"FAKECMS".to_vec());
+        assert_eq!(sender_from, "Alice <alice@example.com>");
+        assert!(bridge.pgp_seen.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn verify_signed_message_ignores_unsigned_mail() {
+        let raw = b"From: alice@example.com\r\n\
+                    To: bob@example.com\r\n\
+                    Subject: plain\r\n\
+                    Content-Type: text/plain\r\n\
+                    \r\n\
+                    nothing to see\r\n";
+        let bridge = RecordingVerifyBridge::new("valid", None);
+
+        assert!(verify_signed_message(raw, &bridge, "alice@example.com").is_none());
+        assert!(bridge.pgp_seen.lock().unwrap().is_none());
+        assert!(bridge.smime_seen.lock().unwrap().is_none());
     }
 
     #[test]

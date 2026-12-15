@@ -389,6 +389,7 @@ impl JmapClient {
                     // encryption either; the cache LEFT-JOIN fills it
                     // in once a body fetch has stamped the value.
                     protection: None,
+                    signature_status: None,
                     // #414: pin + override are local-only cache
                     // state; priority maps from the raw headers.
                     is_pinned: false,

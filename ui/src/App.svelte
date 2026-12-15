@@ -434,6 +434,10 @@
     priority_override?: string | null
     /** #415 — pending reminder time (unix seconds). */
     reminder_at?: number | null
+    /** #644 — encryption / signature state, mirrored so opening a
+     *  signed mail can recolour its list badge in place. */
+    protection?: string | null
+    signature_status?: string | null
   }
   let mailListEnvelopes = $state<MailListEnvelope[]>([])
   /** Mirror of MailList's post-merge thread membership map (#289
@@ -1963,6 +1967,19 @@
   function onMessagePriorityChanged(uid: number, priority: string | null) {
     const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
     if (idx >= 0) mailListEnvelopes[idx].priority_override = priority
+  }
+  /** #644: opening a signed mail verifies it; mirror the verdict onto
+   *  the list row so its "Signed" badge turns green (or red) without
+   *  waiting for the next list refresh. */
+  function onMessageCryptoStatus(
+    uid: number,
+    protection: string | null,
+    signatureStatus: string | null,
+  ) {
+    const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
+    if (idx < 0) return
+    mailListEnvelopes[idx].protection = protection
+    mailListEnvelopes[idx].signature_status = signatureStatus
   }
 
   /** The currently shown message has been archived or deleted on the
@@ -4082,6 +4099,7 @@
           onflagchanged={onMessageFlagChanged}
           onpinchanged={onMessagePinChanged}
           onprioritychanged={onMessagePriorityChanged}
+          oncryptostatus={onMessageCryptoStatus}
           onreply={onReply}
           onreplyall={onReplyAll}
           onforward={onForward}

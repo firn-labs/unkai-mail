@@ -951,11 +951,31 @@ pub async fn fetch_message_inner(
 
     let mut email = if uses_jmap(&account) {
         let client = connect_jmap(&account).await?;
-        client.fetch_message(folder, uid, account_id).await?
+        let mut email = client.fetch_message(folder, uid, account_id).await?;
+        // #644: JMAP's Email/get hands back parsed parts, not the wire
+        // bytes a signature is computed over, so signed mail costs one
+        // extra blob download.  Only signed messages pay it.  A failed
+        // download leaves the message unverified (neutral chip) rather
+        // than failing the open.
+        if email.protection.as_deref() == Some("signed") {
+            match client.fetch_raw_message(folder, uid).await {
+                Ok(raw) => verify_signature(&mut email, &raw, cache),
+                Err(e) => tracing::warn!(
+                    "fetch_message: raw fetch for signature check of \
+                     {account_id}/{folder}/{uid} failed: {e}"
+                ),
+            }
+        }
+        email
     } else {
         let mut client = connect_imap(&account).await?;
-        let email = client.fetch_message(folder, uid, account_id).await?;
+        let (mut email, raw) = client
+            .fetch_message_with_raw(folder, uid, account_id)
+            .await?;
         let _ = client.logout().await;
+        if email.protection.as_deref() == Some("signed") {
+            verify_signature(&mut email, &raw, cache);
+        }
         email
     };
 
@@ -992,6 +1012,27 @@ pub async fn fetch_message_inner(
     }
 
     Ok(email)
+}
+
+/// Check a clear-signed message's signature and stamp the result onto
+/// `email` (#644), so the reading pane and the mail-list badge can tell
+/// "signed" apart from "signed, and the signature checks out".
+///
+/// Runs on every open of a signed message.  It needs no passphrase:
+/// [`AppCryptoBridge::verify_only`] uses the sender's cached public key
+/// or certificate, never the user's own private key.  The status is
+/// written to the cache with the rest of the message, so later opens
+/// and the mail list read it back without verifying again.
+///
+/// When verification can't run (a malformed signature),
+/// `signature_status` stays `None` and the UI keeps its neutral
+/// "signed" chip.
+fn verify_signature(email: &mut Email, raw: &[u8], cache: &Cache) {
+    let bridge = AppCryptoBridge::verify_only(cache.clone());
+    if let Some(outcome) = unkai_imap::verify_signed_message(raw, &bridge, &email.from) {
+        email.signature_status = Some(outcome.status);
+        email.signer_fingerprint = outcome.signer_fingerprint;
+    }
 }
 
 /// #341 background-decrypt: walk the just-detected new
@@ -2702,7 +2743,117 @@ pub async fn check_mail_now_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
     // the badge stays stale until the next tick.
     refresh_unread_badge(cache, ctx.ui.as_ref());
 
+    // #644: check signatures of signed mail that just arrived (or is
+    // still waiting from an earlier backlog).  Spawned rather than
+    // awaited: each check downloads a whole message, and neither the
+    // "Check Mail Now" action nor the new-mail notifications should
+    // wait on that.  A sweep that overlaps the next one only repeats
+    // work; both write the same result.
+    let sweep_ctx = ctx.clone();
+    tokio::spawn(async move { verify_pending_signatures(&sweep_ctx).await });
+
     Ok(())
+}
+
+/// Most signed messages checked per account per sweep (#644).  Each
+/// check downloads the whole message, so a mailbox with a large
+/// backlog of signed mail is worked through a batch per sync tick
+/// instead of in one long burst at startup.
+const SIGNATURE_SWEEP_BATCH: u32 = 25;
+
+/// Background signature check (#644): verify signed messages the user
+/// hasn't opened yet, so the mail-list badge can turn green (or red)
+/// as soon as the mail arrives instead of only after opening it.
+///
+/// Runs once at startup and after every background sync tick.  Each
+/// round takes the newest [`SIGNATURE_SWEEP_BATCH`] unchecked signed
+/// messages per account from the cache, downloads them, checks the
+/// signature and caches the parsed message (body included) with its
+/// verdict.  It's the same write the open-message path does, so
+/// opening the mail later shows the cached result straight away.  New
+/// mail reaches the cache through the poll, so it's picked up in the
+/// next round; an older backlog drains one batch per round.
+///
+/// Needs no passphrase: [`AppCryptoBridge::verify_only`] uses only
+/// the sender's cached public key / certificate.
+///
+/// IMAP only.  JMAP envelopes don't carry the signed flag (it's only
+/// known once the body is fetched), so there's nothing to select from
+/// the cache; JMAP signed mail is still checked when opened.
+///
+/// A message whose signature can't be checked at all (malformed) is
+/// left uncached and comes up again next round.  The batch cap bounds
+/// that cost.
+pub async fn verify_pending_signatures(ctx: &AppContext) {
+    let cache = &ctx.cache;
+    let accounts = account_store::load_accounts(cache).unwrap_or_default();
+    for account in accounts.iter().filter(|a| !uses_jmap(a)) {
+        let pending = match cache.list_unverified_signed(&account.id, SIGNATURE_SWEEP_BATCH) {
+            Ok(p) if !p.is_empty() => p,
+            Ok(_) => continue,
+            Err(e) => {
+                tracing::warn!("signature sweep: list for '{}' failed: {e}", account.id);
+                continue;
+            }
+        };
+        let mut client = match connect_imap(account).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("signature sweep: connect for '{}' failed: {e}", account.id);
+                continue;
+            }
+        };
+        let bridge = AppCryptoBridge::verify_only(cache.clone());
+        let mut touched_folders = std::collections::BTreeSet::new();
+        for (folder, uid, is_read, is_starred) in pending {
+            let raw = match client.fetch_raw_message(&folder, uid).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::debug!(
+                        "signature sweep: fetch UID {uid} in '{}'/'{folder}' failed: {e}",
+                        account.id
+                    );
+                    continue;
+                }
+            };
+            let id = format!("{folder}:{uid}");
+            let mut email = match unkai_imap::parse_eml_bytes_with_crypto(
+                &raw,
+                &id,
+                &account.id,
+                &folder,
+                Some(&bridge),
+            ) {
+                Ok(e) => e,
+                Err(e) => {
+                    tracing::debug!("signature sweep: parse UID {uid} failed: {e}");
+                    continue;
+                }
+            };
+            if email.signature_status.is_none() {
+                continue;
+            }
+            // Keep the flags the cache already has; the parsed message
+            // only knows the wire defaults.  Same overlay as the
+            // background decrypt.
+            email.is_read = is_read;
+            email.is_starred = is_starred;
+            match cache.upsert_message(&email) {
+                Ok(()) => {
+                    touched_folders.insert(folder);
+                }
+                Err(e) => tracing::warn!("signature sweep: cache write {id} failed: {e}"),
+            }
+        }
+        let _ = client.logout().await;
+        // Tell the list to re-read the cache so the badges recolour.
+        for folder in touched_folders {
+            ctx.ui.mail_flags_updated(&MailFlagsUpdatedPayload {
+                account_id: account.id.clone(),
+                folder,
+            });
+        }
+    }
 }
 
 /// Recompute the unread total and hand it to the shell, which applies

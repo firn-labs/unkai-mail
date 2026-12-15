@@ -867,7 +867,7 @@ impl Cache {
                        AND m2.pending_action IS NULL) AS thread_total_count,
                     COALESCE(b.protection, m.protection),
                     m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs
+                    m.reminder_at, m.to_addrs, b.signature_status
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
              WHERE m.account_id = ?1 AND m.folder = ?2 AND m.pending_action IS NULL
@@ -905,6 +905,7 @@ impl Cache {
                 thread_id,
                 thread_total_count: thread_total_count.map(|n| n as u32),
                 protection,
+                signature_status: r.get("signature_status")?,
                 is_pinned: r.get::<_, i64>(15)? != 0,
                 priority: r.get(16)?,
                 priority_override: r.get(17)?,
@@ -959,7 +960,7 @@ impl Cache {
                        AND m2.pending_action IS NULL) AS thread_total_count,
                     COALESCE(b.protection, m.protection),
                     m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs
+                    m.reminder_at, m.to_addrs, b.signature_status
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
              WHERE m.account_id = ?1
@@ -996,6 +997,7 @@ impl Cache {
                 thread_id,
                 thread_total_count: thread_total_count.map(|n| n as u32),
                 protection,
+                signature_status: r.get("signature_status")?,
                 is_pinned: r.get::<_, i64>(15)? != 0,
                 priority: r.get(16)?,
                 priority_override: r.get(17)?,
@@ -1124,7 +1126,7 @@ impl Cache {
                        AND m2.pending_action IS NULL) AS thread_total_count,
                     COALESCE(b.protection, m.protection),
                     m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs
+                    m.reminder_at, m.to_addrs, b.signature_status
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
              WHERE m.folder = ?1 AND m.pending_action IS NULL
@@ -1159,6 +1161,7 @@ impl Cache {
                 thread_id,
                 thread_total_count: thread_total_count.map(|n| n as u32),
                 protection,
+                signature_status: r.get("signature_status")?,
                 is_pinned: r.get::<_, i64>(16)? != 0,
                 priority: r.get(17)?,
                 priority_override: r.get(18)?,
@@ -1228,7 +1231,7 @@ impl Cache {
                        AND m2.pending_action IS NULL) AS thread_total_count,
                     COALESCE(b.protection, m.protection),
                     m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs
+                    m.reminder_at, m.to_addrs, b.signature_status
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
              WHERE ({where_clause}) AND m.pending_action IS NULL
@@ -1272,6 +1275,7 @@ impl Cache {
                 thread_id,
                 thread_total_count: thread_total_count.map(|n| n as u32),
                 protection,
+                signature_status: r.get("signature_status")?,
                 is_pinned: r.get::<_, i64>(16)? != 0,
                 priority: r.get(17)?,
                 priority_override: r.get(18)?,
@@ -1399,6 +1403,50 @@ impl Cache {
             uids.push(row? as u32);
         }
         Ok(uids)
+    }
+
+    /// Signed messages whose signature hasn't been checked yet (#644),
+    /// newest first, capped at `limit`, as `(folder, uid, is_read,
+    /// is_starred)`.  Feeds the background verify sweep so the
+    /// mail-list badge can show the verdict before the user opens the
+    /// message.
+    ///
+    /// "Signed" uses the same `COALESCE(b.protection, m.protection)` as
+    /// the envelope reads; "unchecked" means no `signature_status` on
+    /// the body row (no body cached yet, or one cached before the
+    /// check existed).  Rows with an in-flight optimistic action are
+    /// skipped, like everywhere else.  The flags come along so the
+    /// caller's body write can't reset them.
+    pub fn list_unverified_signed(
+        &self,
+        account_id: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, u32, bool, bool)>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.folder, m.uid, m.is_read, m.is_starred
+             FROM messages m
+             LEFT JOIN message_bodies b USING (account_id, folder, uid)
+             WHERE m.account_id = ?1
+               AND m.pending_action IS NULL
+               AND COALESCE(b.protection, m.protection) = 'signed'
+               AND b.signature_status IS NULL
+             ORDER BY m.internal_date DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![account_id, limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as u32,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, i64>(3)? != 0,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Mark a cached envelope as having an in-flight optimistic
@@ -2889,6 +2937,7 @@ mod tests {
             thread_id: None,
             thread_total_count: None,
             protection: None,
+            signature_status: None,
             is_pinned: false,
             reminder_at: None,
             priority: None,
@@ -3228,6 +3277,44 @@ mod tests {
         let envs = cache.get_envelopes("acc", "INBOX", 5).unwrap();
         assert_eq!(envs.len(), 1);
         assert_eq!(envs[0].uid, 7);
+    }
+
+    #[test]
+    fn envelope_carries_signature_status_from_body_row() {
+        // #644: the mail-list badge reads the verdict off the envelope,
+        // so the body row's `signature_status` has to ride along on the
+        // envelope read — and stay `None` for unsigned mail.
+        let cache = open_test_cache();
+        let mut signed = make_email(1, "INBOX");
+        signed.protection = Some("signed".into());
+        signed.signature_status = Some("valid".into());
+        cache.upsert_message(&signed).unwrap();
+        cache.upsert_message(&make_email(2, "INBOX")).unwrap();
+
+        let envs = cache.get_envelopes("acc", "INBOX", 5).unwrap();
+        let by_uid = |uid: u32| envs.iter().find(|e| e.uid == uid).unwrap();
+        assert_eq!(by_uid(1).protection.as_deref(), Some("signed"));
+        assert_eq!(by_uid(1).signature_status.as_deref(), Some("valid"));
+        assert_eq!(by_uid(2).signature_status, None);
+    }
+
+    #[test]
+    fn list_unverified_signed_picks_only_unchecked_signed_mail() {
+        // #644: the background sweep must select signed mail without a
+        // verdict, and skip both checked and unsigned mail.
+        let cache = open_test_cache();
+        let mut unchecked = make_email(1, "INBOX");
+        unchecked.protection = Some("signed".into());
+        unchecked.is_read = true;
+        let mut checked = make_email(2, "INBOX");
+        checked.protection = Some("signed".into());
+        checked.signature_status = Some("valid".into());
+        for e in [&unchecked, &checked, &make_email(3, "INBOX")] {
+            cache.upsert_message(e).unwrap();
+        }
+
+        let pending = cache.list_unverified_signed("acc", 10).unwrap();
+        assert_eq!(pending, vec![("INBOX".to_string(), 1, true, false)]);
     }
 
     #[test]

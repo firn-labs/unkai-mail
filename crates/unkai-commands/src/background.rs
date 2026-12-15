@@ -19,7 +19,9 @@ use unkai_store::settings_bundle;
 use unkai_store::settings_sync;
 
 use crate::compose::try_drain_outbox_entry;
-use crate::mail::{check_mail_now_inner, fetch_message_inner, refresh_urlhaus_inner};
+use crate::mail::{
+    check_mail_now_inner, fetch_message_inner, refresh_urlhaus_inner, verify_pending_signatures,
+};
 use crate::notify::{EventReminderPayload, MessageReminderPayload};
 use crate::settings::{UNKAI_SETTINGS_DIR, UNKAI_SETTINGS_FILE};
 use crate::state::AppContext;
@@ -504,6 +506,15 @@ pub async fn prerender_inboxes_on_launch(ctx: &AppContext) {
 /// effect on the next cycle without restarting the loop.
 pub async fn background_sync_loop(ctx: AppContext) {
     tracing::info!("background sync loop started");
+
+    // #644: the first poll only happens after a full interval, so run
+    // the signature check once now.  Mail that arrived while the app
+    // was closed gets its badge without waiting.  Skipped when
+    // background sync is off, since it downloads mail too.
+    if ctx.settings.read().await.background_sync_enabled {
+        verify_pending_signatures(&ctx).await;
+    }
+
     loop {
         let (enabled, interval) = {
             let s = ctx.settings.read().await;
