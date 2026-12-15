@@ -43,7 +43,7 @@ uuid.workspace = true
 # Scrubs cleartext passphrase / private-key buffers from memory on
 # drop at the IPC boundary (#370).
 zeroize.workspace = true
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 # Desktop notifications (Issue #16). The plugin is registered on the
 # Rust side so JS can `sendNotification` through the capability-gated
 # IPC; Rust itself only emits events — the frontend owns formatting.
@@ -51,7 +51,7 @@ tauri-plugin-notification = "2"
 # Native "Save As" / "Open" file dialogs. Used by the attachment
 # Download action so the user can pick where to save the file instead
 # of it landing in the default Downloads folder silently.
-tauri-plugin-dialog = "2"
+tauri-plugin-dialog = "2.9"
 # "Launch on system startup" toggle (#131 follow-up).  Cross-
 # platform: registers an XDG autostart entry on Linux, a
 # LaunchAgent plist on macOS, and an HKCU\\…\\Run registry value
@@ -101,9 +101,10 @@ open = { workspace = true }
 notify-rust = "4"
 # #470: reach the real GtkApplicationWindow behind the Tauri window to
 # repair the client-side decoration's input region. Pinned to the same
-# 0.18 series Tauri/wry already link against — a second gtk version in
-# the tree would hand us a widget the toolkit doesn't recognise.
-gtk = "0.18"
+# series Tauri/wry already link against (0.19 since Tauri 2.13) — a
+# second gtk version in the tree would hand us a widget the toolkit
+# doesn't recognise. Bump it together with `tauri`.
+gtk = "0.19"
 
 # Windows-only: needed to register an explicit AppUserModelID so toast
 # notifications attribute to "Unkai Mail" instead of falling back to
@@ -129,4 +130,4 @@ windows = { version = "0.62", features = [
 tauri-winrt-notification = "0.8"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
