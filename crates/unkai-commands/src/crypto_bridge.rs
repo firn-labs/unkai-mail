@@ -205,6 +205,26 @@ impl AppCryptoBridge {
         }
     }
 
+    /// Build a bridge that can only **verify** signatures (#644).
+    ///
+    /// Checking a signature needs the *sender's* public key (OpenPGP)
+    /// or certificate (S/MIME), both of which come from the cache, plus
+    /// the bundled CA roots.  It never needs the user's own private key,
+    /// so this constructor skips the keychain entirely: no passphrase
+    /// lookup, no key parse, and it works for accounts that have no
+    /// encryption set up at all.  That keeps verification cheap enough
+    /// to run on every open of a signed message.
+    ///
+    /// The decrypt / sign methods on a bridge built this way return the
+    /// usual clean "no key configured" `Auth` error.
+    pub fn verify_only(cache: Cache) -> Self {
+        Self {
+            private_key: None,
+            smime_identity: None,
+            cache,
+        }
+    }
+
     /// `true` when at least one encryption stack loaded — used by the
     /// background-decrypt path to skip the per-message fetch loop
     /// entirely when neither a PGP key nor an S/MIME identity is

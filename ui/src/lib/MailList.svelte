@@ -81,6 +81,12 @@
      *  date on each row.  `null` for plain mail and for
      *  envelopes whose body hasn't been fetched yet. */
     protection?: string | null
+    /** Signature verdict for signed mail (#644): `"valid"`,
+     *  `"invalid"`, `"unknown-signer"`, `"valid-untrusted-issuer"`,
+     *  `"valid-expired-cert"`.  Filled in once the message has been
+     *  opened (that is when the signature gets checked); `null`
+     *  before that and for unsigned mail.  Colours the Signed pill. */
+    signature_status?: string | null
     /** Local-only pin state (#414).  Pinned rows (and the threads
      *  they belong to) sort above everything else. */
     is_pinned?: boolean
@@ -2019,7 +2025,18 @@
                     {#if env.protection === 'encrypted' || env.protection === 'signed-and-encrypted'}
                       <Badge label="PGP" tone="primary" icon="encrypted" title={m.maillist_badge_pgp_title()} />
                     {:else if env.protection === 'signed'}
-                      <Badge label="Signed" tone="neutral" icon="signed" title={m.maillist_badge_signed_title()} />
+                      <!-- #644: same tri-tone as MailView's signature
+                           chip.  Unchecked (never opened) and
+                           unknown-signer stay neutral. -->
+                      {#if env.signature_status === 'valid'}
+                        <Badge label={m.maillist_badge_verified()} tone="success" icon="verified" title={m.maillist_badge_verified_title()} />
+                      {:else if env.signature_status === 'invalid'}
+                        <Badge label={m.maillist_badge_signed()} tone="error" icon="warning" title={m.mail_view_chip_signed_invalid()} />
+                      {:else if env.signature_status === 'valid-untrusted-issuer' || env.signature_status === 'valid-expired-cert'}
+                        <Badge label={m.maillist_badge_signed()} tone="warning" icon="signed" title={env.signature_status === 'valid-expired-cert' ? m.mail_view_chip_signed_expired() : m.mail_view_chip_signed_untrusted()} />
+                      {:else}
+                        <Badge label={m.maillist_badge_signed()} tone="neutral" icon="signed" title={m.maillist_badge_signed_title()} />
+                      {/if}
                     {/if}
                     <!-- Priority badge (#414): sender-declared from
                          the headers, or the user's override when

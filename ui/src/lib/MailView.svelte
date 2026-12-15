@@ -141,6 +141,17 @@
     onflagchanged?: (uid: number, flagged: boolean) => void
     onpinchanged?: (uid: number, pinned: boolean) => void
     onprioritychanged?: (uid: number, priority: string | null) => void
+    /** Fire once the open message's encryption / signature state is
+        known from the network fetch or an auto-decrypt (#644), so the
+        parent can update the matching MailList row's badge in place.
+        Opening a signed mail is what checks its signature, so without
+        this the row would keep its unverified "Signed" badge until
+        the next list refresh. */
+    oncryptostatus?: (
+      uid: number,
+      protection: string | null,
+      signatureStatus: string | null,
+    ) => void
     /** Live mirror of the open message's mail-list row (#414
         follow-up).  When present, the flag / pin / priority toggles
         render from THIS instead of the locally-fetched `email` copy,
@@ -249,6 +260,7 @@
     onflagchanged,
     onpinchanged,
     onprioritychanged,
+    oncryptostatus,
     listState = null,
     onreply,
     onreplyall,
@@ -770,6 +782,9 @@
         // (no prior `cached`) skipped the seeding above.
         await seedAttachmentPreviews(id, f, u)
         email = fresh
+        if (fresh.protection) {
+          oncryptostatus?.(u, fresh.protection, fresh.signature_status ?? null)
+        }
       }
     } catch (e: any) {
       // `MessageGone` (#288 sibling): the cached envelope is a
@@ -820,6 +835,9 @@
         })
         if (auto && id === accountId && f === folder && u === uid) {
           email = auto
+          // Decrypting can reveal an inner signature ("signed-and-
+          // encrypted" + its verdict) the envelope couldn't know.
+          oncryptostatus?.(u, auto.protection ?? null, auto.signature_status ?? null)
           // No `sessionPassphrase` write here on purpose — the
           // backend resolved the passphrase via the keychain and
           // never handed it back to us.  Attachment fetches for
@@ -2469,16 +2487,30 @@
            pane's right edge (the cluster is shrink-0 by design so
            the date never squashes). -->
       <div class="flex flex-wrap items-start justify-between mb-2 gap-x-4 gap-y-1">
-        <h2 class="text-xl font-semibold flex items-center gap-2 min-w-0">
-          {#if shownPinned}
-            <span
-              class="shrink-0 inline-flex items-center text-primary-500"
-              title={m.mail_pinned_title()}
-              aria-label={m.mail_pinned_title()}
-            ><Icon name="pin" size={18} /></span>
-          {/if}
-          <span class="min-w-0">{email.subject || '(no subject)'}</span>
-        </h2>
+        <!-- #644: the encryption / signature chips sit right after the
+             subject, so a message's trust state reads together with
+             what it is about.  Siblings of the <h2>, not inside it, so
+             screen readers don't announce them as part of the subject.
+             `flex-wrap` drops them under a long subject. -->
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+          <h2 class="text-xl font-semibold flex items-center gap-2 min-w-0">
+            {#if shownPinned}
+              <span
+                class="shrink-0 inline-flex items-center text-primary-500"
+                title={m.mail_pinned_title()}
+                aria-label={m.mail_pinned_title()}
+              ><Icon name="pin" size={18} /></span>
+            {/if}
+            <span class="min-w-0">{email.subject || '(no subject)'}</span>
+          </h2>
+          <CryptoChips
+            part="chips"
+            protection={email.protection}
+            signatureStatus={email.signature_status}
+            signerFingerprint={email.signer_fingerprint}
+            decrypted={!!(email.body_text || email.body_html)}
+          />
+        </div>
         <div class="flex items-center gap-3 shrink-0">
           <!-- Priority badge (#414): the user's override wins over
                the sender-declared header value; normal shows
@@ -2549,16 +2581,10 @@
       <div class="flex items-center gap-2 text-sm text-surface-600 dark:text-surface-400">
         <span class="font-medium">{email.from || '(unknown sender)'}</span>
       </div>
-      <!-- #57 — encryption + signature status chips and the
-           "can't decrypt here" banner.  Component renders nothing
-           when both fields are null, which is the common-case
-           plaintext path. -->
-      <CryptoChips
-        protection={email.protection}
-        signatureStatus={email.signature_status}
-        signerFingerprint={email.signer_fingerprint}
-        decrypted={!!(email.body_text || email.body_html)}
-      />
+      <!-- #57 — the "can't decrypt here" banner.  The status chips
+           render next to the subject above (#644).  Renders nothing
+           for plaintext mail. -->
+      <CryptoChips part="banner" protection={email.protection} />
       {#if (email.protection === 'encrypted' || email.protection === 'signed-and-encrypted')
         && !email.body_text && !email.body_html}
         <!-- #57 — Decrypt prompt.  Appears when the receive path

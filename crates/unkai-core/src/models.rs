@@ -746,6 +746,15 @@ pub struct EmailEnvelope {
     /// column on first full open) and for plain-text mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection: Option<String>,
+    /// Kebab-case signature verdict (`"valid"`, `"invalid"`,
+    /// `"unknown-signer"`, …) for signed mail (#644), read from the
+    /// `message_bodies` row like the body-level `protection`.  Lets the
+    /// mail-list "Signed" badge turn green once the signature has been
+    /// checked.  `None` until the message has been opened (verification
+    /// runs on the full body) and for unsigned mail; protocol clients
+    /// always produce `None`, only the cache read paths fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_status: Option<String>,
     /// Local-only "keep this at the top of the list" state (#414).
     /// No IMAP/JMAP equivalent exists, so the flag never leaves the
     /// cache: protocol clients always produce `false`, the cache

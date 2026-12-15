@@ -17,7 +17,7 @@
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
 
-  let { protection, signatureStatus, signerFingerprint, decrypted }: {
+  let { protection, signatureStatus, signerFingerprint, decrypted, part = 'all' }: {
     protection?: string | null
     signatureStatus?: string | null
     signerFingerprint?: string | null
@@ -30,6 +30,12 @@
      *  "Decrypted" pill (unlocked locally).  See MailView, which
      *  passes `!!(email.body_text || email.body_html)`. */
     decrypted?: boolean
+    /** Which surface to render (#644).  MailView places the chips next
+     *  to the subject (`'chips'`) and the full-width "can't decrypt"
+     *  banner below the sender (`'banner'`), so it mounts the
+     *  component twice.  `'all'` renders whichever applies, the
+     *  original single-slot behaviour. */
+    part?: 'all' | 'chips' | 'banner'
   } = $props()
 
   // Group the 4-char hex into pairs for readability ("9F2A AAAA")
@@ -42,6 +48,7 @@
 </script>
 
 {#if protection === 'encrypted-cannot-decrypt'}
+  {#if part !== 'chips'}
   <!-- Banner: JMAP fetched an encrypted message we can't unwrap.  The
        receive path swapped the body for a marker string; we replace
        the marker with a more actionable banner here. -->
@@ -52,11 +59,12 @@
     <Icon name="encrypted" size={20} />
     <span class="flex-1">{m.mail_view_cannot_decrypt_banner()}</span>
   </div>
-{:else if protection}
+  {/if}
+{:else if protection && part !== 'banner'}
   <!-- Inline chip strip.  Render one chip per dimension (protection
        + signature) so the user can tell at a glance whether the
        message was encrypted, signed, or both. -->
-  <div class="flex flex-wrap gap-2 mt-1" data-test="crypto-chips">
+  <div class="flex flex-wrap gap-2 {part === 'chips' ? '' : 'mt-1'}" data-test="crypto-chips">
     {#if protection === 'encrypted' || protection === 'signed-and-encrypted'}
       {#if decrypted}
         <!-- We have the plaintext — show the open-padlock variant
