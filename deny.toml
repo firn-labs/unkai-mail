@@ -96,6 +96,7 @@ allow = [
   # gained a pure-Rust bzip2 compression backend. No copyleft pressure;
   # see SBOM.md / License.md for the attribution obligation.
   "bzip2-1.0.6",
+  "blessing", # SQLite public-domain blessing (sqlcipher-src); no obligations
   "BSL-1.0",
   "Unlicense",
   "WTFPL",

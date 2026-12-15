@@ -28,6 +28,7 @@ applies to every package listed underneath it.
 | [ISC](#isc-license) | rustls, ring (parts) |
 | [MPL-2.0](#mozilla-public-license-20) | webpki-roots, webpki-root-certs, dompurify |
 | [GPL-3.0](#gnu-general-public-license-v3) | rrule (and Unkai itself) |
+| [SQLite blessing](#sqlite-blessing-public-domain) | SQLite (inside the vendored SQLCipher, via `sqlcipher-src`) |
 | [CC0-1.0](#cc0-10-runtime-data-feeds) (data only) | URLhaus malicious-URL feed (#165) |
 | Multi-licence components | [ring](#ring-tls-crypto-provider) (ISC + MIT + OpenSSL) |
 
@@ -324,6 +325,21 @@ links to GPL-3.0 code requires:
 
 The full GPL-3.0 text is in the repository root [LICENSE](LICENSE)
 file and at <https://www.gnu.org/licenses/gpl-3.0.txt>.
+
+---
+
+## SQLite blessing (public domain)
+
+SQLite, compiled into our binary as part of the vendored SQLCipher
+(`sqlcipher-src`, via `rusqlite`'s `bundled-sqlcipher-vendored-openssl`
+feature), is dedicated to the public domain. Since SQLCipher 4.20 the
+`sqlcipher-src` crate declares this with the SPDX id `blessing`. It
+imposes no reproduction or notice obligation and no copyleft. The
+blessing that replaces a licence notice in SQLite's source:
+
+> May you do good and not evil.
+> May you find forgiveness for yourself and forgive others.
+> May you share freely, never taking more than you give.
 
 ---
 
