@@ -166,7 +166,7 @@ jobs:
           # which only ever points at a *published, non-prerelease*
           # release — drafts are invisible to the updater until the
           # "Publish release" click.
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           # `generateReleaseNotes: true` tells the underlying
           # `softprops/action-gh-release` (which tauri-action wraps)
           # to call GitHub's auto-notes generator, which honours

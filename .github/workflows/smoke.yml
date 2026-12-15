@@ -71,5 +71,8 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
+      # `tauri build` (tag-only) rejects npm/Rust Tauri version drift;
+      # catch it here instead of on the release tag.
+      - run: node scripts/check-tauri-versions.mjs
       - run: npm run check
       - run: npm run build
