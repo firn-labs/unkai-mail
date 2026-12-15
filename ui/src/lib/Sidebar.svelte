@@ -985,7 +985,7 @@
              affordances.  Surfaces on hover or whenever this
              folder's menu is the open one. -->
         <button
-          class="w-5 h-5 rounded-lg text-surface-500 hover:bg-primary-500/10 transition-colors duration-150 ease-out leading-none shrink-0
+          class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10 transition-colors duration-150 ease-out leading-none shrink-0
                  {contextMenu?.folder.name === folder.name
                    ? 'opacity-100'
                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}"
