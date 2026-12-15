@@ -62,5 +62,10 @@
     "emoji-picker-element": "^1.29.1",
     "marked": "^18.0.10",
     "svelte-tiptap": "^3.0.1"
+  },
+  "overrides": {
+    "@tailwindcss/typography": {
+      "postcss-selector-parser": "^6.1.6"
+    }
   }
 }

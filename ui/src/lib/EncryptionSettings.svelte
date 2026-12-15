@@ -44,13 +44,13 @@
   }
 
   // ── Props ─────────────────────────────────────────────────────
-  let { account, oncrypto_changed } = $props<{
+  let { account, oncrypto_changed }: {
     account: AccountLite
     /** Fires after a successful import or remove so the parent can
      *  refresh its `accounts` list and pick up the new
      *  `pgp_key_fingerprint` field. */
     oncrypto_changed?: () => void
-  }>()
+  } = $props()
 
   // ── Local state ───────────────────────────────────────────────
   /** Cached status; loaded on mount and refreshed after any IPC. */

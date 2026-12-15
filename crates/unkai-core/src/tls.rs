@@ -34,6 +34,32 @@ use tracing::{debug, warn};
 
 use crate::models::TrustedCert;
 
+/// The crypto provider every config in this module is built with.
+///
+/// The workspace compiles rustls with only the `ring` backend, so we
+/// name it explicitly instead of relying on a process-wide default
+/// (rustls deprecated the implicit `builder()` constructors for exactly
+/// that reason: with two backends linked, the implicit choice panics).
+///
+/// rustls 0.23.48 also deprecated the `ring` provider because it has no
+/// post-quantum key exchange. That is a real but separate decision:
+/// switching to `aws-lc-rs` adds CMake/NASM to every platform's build,
+/// so it is tracked on its own rather than slipped into a lockfile
+/// sweep. The `allow` is scoped to this one call.
+#[allow(deprecated)]
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// `ClientConfig` builder on [`provider`] with rustls's safe default
+/// protocol versions (TLS 1.2 + 1.3) — what `config_builder()`
+/// used to give us implicitly.
+fn config_builder() -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier> {
+    ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports the default TLS versions")
+}
+
 /// Build a `rustls::ClientConfig` for an account that may have its
 /// own list of pre-trusted certs.
 ///
@@ -55,7 +81,7 @@ pub fn build_client_config(extra_roots: &[TrustedCert]) -> Arc<ClientConfig> {
     if extra_roots.is_empty() {
         debug!("TLS client config: webpki-roots only (no per-account trusted certs)");
         return Arc::new(
-            ClientConfig::builder()
+            config_builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );
@@ -76,7 +102,7 @@ pub fn build_client_config(extra_roots: &[TrustedCert]) -> Arc<ClientConfig> {
         fingerprints.len(),
         fingerprints
     );
-    let inner = WebPkiServerVerifier::builder(Arc::new(roots))
+    let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
         .build()
         .expect("webpki-roots verifier build");
     let verifier = Arc::new(FingerprintVerifier {
@@ -84,7 +110,7 @@ pub fn build_client_config(extra_roots: &[TrustedCert]) -> Arc<ClientConfig> {
         trusted_fingerprints: fingerprints,
     });
     Arc::new(
-        ClientConfig::builder()
+        config_builder()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth(),
@@ -268,7 +294,7 @@ impl ServerCertVerifier for NoVerifier {
 /// — only the cert-probe path should ever get one.
 pub fn no_verify_config() -> Arc<ClientConfig> {
     Arc::new(
-        ClientConfig::builder()
+        config_builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
             .with_no_client_auth(),
