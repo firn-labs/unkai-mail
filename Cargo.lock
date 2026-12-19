@@ -7168,6 +7168,7 @@ version = "0.6.0"
 dependencies = [
  "async-trait",
  "serde_json",
+ "tokio",
  "tracing",
  "unkai-core",
  "unkai-imap",

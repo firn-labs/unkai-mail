@@ -4,7 +4,7 @@
 //! protocol is behind it.  Adding a mail source means implementing the
 //! trait and adding a [`BackendKind`]; the commands stay untouched.
 //!
-//! Three pieces:
+//! Four pieces:
 //!
 //! - [`BackendKind`] answers "what can this account do?" without a
 //!   connection.  Commands check [`BackendKind::require`] *before* they
@@ -14,6 +14,9 @@
 //!   hides rows optimistically.
 //! - [`MailBackend`] is the open connection.  Every operation defaults to
 //!   "not supported", so a backend only implements what it really has.
+//! - The connection pool behind [`connect`].  `logout` hands a healthy
+//!   connection back for the next command instead of closing it, because
+//!   TCP + TLS + LOGIN costs far more than most commands themselves.
 //!
 //! ```ignore
 //! BackendKind::of(&account).require(Operation::Delete)?;
@@ -26,6 +29,7 @@ mod connect;
 mod imap;
 mod jmap;
 mod kind;
+mod pool;
 
 use async_trait::async_trait;
 use unkai_core::UnkaiError;
@@ -225,7 +229,14 @@ pub trait MailBackend: Send {
         Err(self.kind().unsupported(Operation::Append))
     }
 
-    /// Close the connection.  Stateless backends have nothing to do.
+    /// Whether the connection still works.  Stateless backends always do.
+    async fn check_alive(&mut self) -> Result<(), UnkaiError> {
+        Ok(())
+    }
+
+    /// Finish with the connection.  Call it even after a failed command;
+    /// a connection from [`connect`] then decides itself whether it is
+    /// safe to keep for reuse.  Stateless backends have nothing to do.
     async fn logout(self: Box<Self>) -> Result<(), UnkaiError> {
         Ok(())
     }

@@ -1167,6 +1167,7 @@ impl ImapClient {
     /// is not empty"). Callers that want "delete even if full"
     /// semantics should first move the messages to Trash.
     pub async fn delete_folder(&mut self, name: &str) -> Result<(), UnkaiError> {
+        self.leave_folder().await;
         let session = self
             .session
             .as_mut()
@@ -1188,6 +1189,7 @@ impl ImapClient {
     /// via `Cache::rename_folder` — this method only drives the
     /// IMAP side.
     pub async fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), UnkaiError> {
+        self.leave_folder().await;
         let session = self
             .session
             .as_mut()
@@ -1198,6 +1200,17 @@ impl ImapClient {
             .map_err(|e| UnkaiError::Protocol(format!("RENAME '{from}' -> '{to}' failed: {e}")))?;
         info!("Renamed mailbox '{from}' -> '{to}'");
         Ok(())
+    }
+
+    /// Open the inbox instead of whatever folder this session has open.
+    ///
+    /// A reused session may still sit in the folder it is about to delete
+    /// or rename, which some servers refuse.  `CLOSE` would do too, but it
+    /// also expunges messages another client marked as deleted.
+    async fn leave_folder(&mut self) {
+        if let Err(e) = self.select_folder("INBOX").await {
+            debug!("could not switch to INBOX, continuing: {e}");
+        }
     }
 
     /// Select a folder for reading (uses EXAMINE — read-only, no state changes).
@@ -3065,6 +3078,20 @@ impl ImapClient {
             envelopes,
             next_before_uid,
         })
+    }
+
+    /// Ask the server whether this session is still usable.
+    ///
+    /// Also empties the queue of unsolicited server messages, so a
+    /// session that lives for a while doesn't carry stale ones around.
+    pub async fn noop(&mut self) -> Result<(), UnkaiError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let result = session.noop().await;
+        while session.unsolicited_responses.try_recv().is_ok() {}
+        result.map_err(|e| UnkaiError::Network(format!("NOOP failed: {e}")))
     }
 
     /// Log out from the IMAP server and close the connection cleanly.

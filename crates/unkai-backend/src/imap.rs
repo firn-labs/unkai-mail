@@ -187,6 +187,10 @@ impl MailBackend for ImapClient {
         ImapClient::find_uid_by_message_id(self, folder, message_id).await
     }
 
+    async fn check_alive(&mut self) -> Result<(), UnkaiError> {
+        ImapClient::noop(self).await
+    }
+
     async fn logout(self: Box<Self>) -> Result<(), UnkaiError> {
         ImapClient::logout(*self).await
     }
