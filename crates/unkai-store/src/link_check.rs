@@ -24,6 +24,8 @@
 //! tier of paranoia for a "warn the user before they click"
 //! affordance.
 
+use std::collections::HashSet;
+
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,52 @@ use tracing::debug;
 
 use crate::SharedCache;
 use crate::cache::CacheError;
+
+/// Hosts where anyone can publish files under the same host name.
+/// They always have listed URLs, which says nothing about the rest of
+/// the host, so only an exact URL match counts here.  Without this,
+/// every ordinary repository or file-sharing link would be "unsafe".
+///
+/// Only hosts shared by *all* users belong here (`www.` is implied).
+/// Where each user gets their own subdomain (`name.github.io`), the
+/// host rule works as intended.
+const SHARED_HOSTS: &[&str] = &[
+    "1drv.ms",
+    "archive.org",
+    "bitbucket.org",
+    "cdn.discordapp.com",
+    "cdn.jsdelivr.net",
+    "codeberg.org",
+    "discord.com",
+    "docs.github.com",
+    "docs.google.com",
+    "drive.google.com",
+    "drive.usercontent.google.com",
+    "dropbox.com",
+    "firebasestorage.googleapis.com",
+    "gist.github.com",
+    "gist.githubusercontent.com",
+    "github.com",
+    "gitlab.com",
+    "huggingface.co",
+    "media.discordapp.net",
+    "mediafire.com",
+    "mega.nz",
+    "objects.githubusercontent.com",
+    "onedrive.live.com",
+    "pastebin.com",
+    "raw.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "s3.amazonaws.com",
+    "sites.google.com",
+    "sourceforge.net",
+    "storage.googleapis.com",
+];
+
+fn is_shared_host(host: &str) -> bool {
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    SHARED_HOSTS.contains(&host)
+}
 
 /// One URLhaus row matched against a candidate URL.  Returned
 /// from `lookup` so callers know *which* dimension matched and
@@ -96,7 +144,8 @@ impl UrlhausStatus {
 ///
 /// Two lookups in sequence:
 ///   1. Exact-URL match against the primary key.
-///   2. Host-only match against the `host` index.
+///   2. Host-only match against the `host` index, except on
+///      [`SHARED_HOSTS`].
 ///
 /// Both are O(1) / O(log n) and the index is small enough
 /// (typically a few thousand URLs) that the full-table size
@@ -132,6 +181,10 @@ pub fn lookup(shared: &SharedCache, url: &str) -> Result<Option<UrlhausMatch>, C
         }));
     }
 
+    if is_shared_host(&host) {
+        return Ok(None);
+    }
+
     // Fall back to host-only match.  We pick the most recent
     // entry by `date_added` so the surfaced threat label
     // reflects current activity rather than ancient history.
@@ -154,7 +207,11 @@ pub fn lookup(shared: &SharedCache, url: &str) -> Result<Option<UrlhausMatch>, C
     }))
 }
 
-/// Replace the entire URLhaus snapshot in one transaction.
+/// Make the snapshot equal to `entries` in one transaction, writing
+/// only the rows that differ: the list has well over 100,000 entries
+/// and hardly changes between two hourly refreshes, so rewriting it
+/// would mean tens of megabytes of disk writes every hour.
+///
 /// Called by the background refresh worker after a successful
 /// CSV download — the safest atomic-update story for "wholesale
 /// list replacement" data.
@@ -167,14 +224,22 @@ pub fn replace_all(shared: &SharedCache, entries: &[UrlhausCsvRow]) -> Result<u3
     let mut conn = shared.conn()?;
     let tx = conn.transaction()?;
 
-    tx.execute("DELETE FROM urlhaus_urls", [])?;
-
-    let mut inserted: u32 = 0;
+    let mut listed: HashSet<String> = HashSet::with_capacity(entries.len());
     {
         let mut stmt = tx.prepare(
-            "INSERT OR IGNORE INTO urlhaus_urls
+            "INSERT INTO urlhaus_urls
                     (url, host, threat, tags, date_added, last_refreshed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(url) DO UPDATE SET
+                    host = excluded.host,
+                    threat = excluded.threat,
+                    tags = excluded.tags,
+                    date_added = excluded.date_added,
+                    last_refreshed = excluded.last_refreshed
+                 WHERE host <> excluded.host
+                    OR threat <> excluded.threat
+                    OR tags <> excluded.tags
+                    OR date_added <> excluded.date_added",
         )?;
 
         for entry in entries {
@@ -182,6 +247,10 @@ pub fn replace_all(shared: &SharedCache, entries: &[UrlhausCsvRow]) -> Result<u3
             let Some(host) = extract_host(&trimmed) else {
                 continue;
             };
+            // The feed is newest first; keep that entry.
+            if listed.contains(&trimmed) {
+                continue;
+            }
             stmt.execute(params![
                 &trimmed,
                 &host,
@@ -190,7 +259,21 @@ pub fn replace_all(shared: &SharedCache, entries: &[UrlhausCsvRow]) -> Result<u3
                 entry.date_added,
                 now,
             ])?;
-            inserted += 1;
+            listed.insert(trimmed);
+        }
+
+        let mut dropped: Vec<String> = Vec::new();
+        let mut existing = tx.prepare("SELECT url FROM urlhaus_urls")?;
+        let mut rows = existing.query([])?;
+        while let Some(row) = rows.next()? {
+            let url: String = row.get(0)?;
+            if !listed.contains(&url) {
+                dropped.push(url);
+            }
+        }
+        let mut delete = tx.prepare("DELETE FROM urlhaus_urls WHERE url = ?1")?;
+        for url in &dropped {
+            delete.execute(params![url])?;
         }
     }
 
@@ -203,8 +286,8 @@ pub fn replace_all(shared: &SharedCache, entries: &[UrlhausCsvRow]) -> Result<u3
 
     tx.commit()?;
 
-    debug!("URLhaus snapshot replaced: {} URL(s)", inserted);
-    Ok(inserted)
+    debug!("URLhaus snapshot updated: {} URL(s)", listed.len());
+    Ok(listed.len() as u32)
 }
 
 /// Record (or, with `None`, clear) the code of the last refresh
@@ -290,7 +373,9 @@ pub struct UrlhausCsvRow {
 }
 
 fn trim_url(url: &str) -> String {
-    let trimmed = url.trim();
+    // The fragment never reaches the server, so it can't make a
+    // listed URL a different one.
+    let trimmed = url.trim().split('#').next().unwrap_or_default();
     // Drop a single trailing `/` so two URLs that differ only in
     // that position land on the same row.  Not aggressive about
     // case-folding the path — URLhaus entries are typically
@@ -305,7 +390,7 @@ fn trim_url(url: &str) -> String {
 
 fn extract_host(url: &str) -> Option<String> {
     // We don't need a full URL parser here — a hand-rolled
-    // scheme-strip + host-up-to-(`:` or `/` or `?` or `#`) is
+    // scheme-strip + authority minus user info and port is
     // enough for the URLhaus format and saves us a `url` crate
     // dependency for one function.
     let after_scheme = if let Some(idx) = url.find("://") {
@@ -317,9 +402,12 @@ fn extract_host(url: &str) -> Option<String> {
         return None;
     }
     let end = after_scheme
-        .find(['/', '?', '#', ':'])
+        .find(['/', '\\', '?', '#'])
         .unwrap_or(after_scheme.len());
-    let host = &after_scheme[..end];
+    let authority = &after_scheme[..end];
+    // `https://github.com@evil.example/` goes to evil.example.
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or(host_port);
     if host.is_empty() {
         None
     } else {
@@ -339,6 +427,10 @@ mod tests {
         );
         assert_eq!(
             extract_host("http://Evil.Example.COM:8080/x"),
+            Some("evil.example.com".into())
+        );
+        assert_eq!(
+            extract_host("https://github.com:x@evil.example.com:8080/x"),
             Some("evil.example.com".into())
         );
         assert_eq!(extract_host("//no-scheme.example.com/x"), None);
@@ -402,6 +494,58 @@ mod tests {
             .expect("host hit");
         assert!(!m.exact);
         assert_eq!(m.threat, "malware_download");
+    }
+
+    fn row(url: &str, tags: &str) -> UrlhausCsvRow {
+        UrlhausCsvRow {
+            url: url.into(),
+            threat: "malware_download".into(),
+            tags: tags.into(),
+            date_added: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn shared_hosts_match_only_the_exact_url() {
+        let cache = open_test_cache();
+        replace_all(
+            &cache,
+            &[
+                row("https://github.com/bad/repo/raw/x.js", ""),
+                row("https://www.dropbox.com/s/bad/x.zip?dl=1", ""),
+                row("https://bad.github.io/x", ""),
+            ],
+        )
+        .expect("replace");
+        let hit = |url| lookup(&cache, url).expect("lookup").map(|m| m.exact);
+
+        assert_eq!(hit("https://github.com/bad/repo/raw/x.js"), Some(true));
+        assert_eq!(hit("https://github.com/bad/repo/raw/x.js#L1"), Some(true));
+        assert_eq!(hit("https://github.com/good/repo"), None);
+        assert_eq!(hit("https://www.dropbox.com/s/good"), None);
+        // One user per host: the host rule still applies.
+        assert_eq!(hit("https://bad.github.io/other"), Some(false));
+    }
+
+    #[test]
+    fn replace_all_adds_updates_and_drops_rows() {
+        let cache = open_test_cache();
+        let a = "https://a.example.com/x";
+        let b = "https://b.example.com/x";
+        let c = "https://c.example.com/x";
+        assert_eq!(
+            replace_all(&cache, &[row(a, "old"), row(b, "same")]).expect("replace"),
+            2
+        );
+        // A repeated URL keeps its first (newest) entry.
+        let next = [row(a, "new"), row(c, ""), row(a, "older")];
+        assert_eq!(replace_all(&cache, &next).expect("replace"), 2);
+
+        let tags = |url| lookup(&cache, url).expect("lookup").map(|m| m.tags);
+        assert_eq!(tags(a).as_deref(), Some("new"));
+        assert_eq!(tags(b), None);
+        assert_eq!(tags(c).as_deref(), Some(""));
+        assert_eq!(status(&cache).expect("status").total_urls, 2);
     }
 
     #[test]
