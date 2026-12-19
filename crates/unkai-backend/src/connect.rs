@@ -6,6 +6,7 @@ use unkai_imap::ImapClient;
 use unkai_jmap::JmapClient;
 use unkai_store::credentials;
 
+use crate::pool::{self, PoolKey};
 use crate::{BackendKind, MailBackend};
 
 /// An account whose credentials are resolved but not used yet.
@@ -26,13 +27,19 @@ impl<'a> Connector<'a> {
         })
     }
 
-    /// Connect and log in.  Uses the account's trusted certificates, so a
-    /// self-signed server the user accepted keeps working.
+    /// Reuse an idle connection, or connect and log in.  Uses the
+    /// account's trusted certificates, so a self-signed server the user
+    /// accepted keeps working.
     pub async fn connect(&self) -> Result<Box<dyn MailBackend>, UnkaiError> {
-        match BackendKind::of(self.account) {
-            BackendKind::Imap => Ok(Box::new(self.imap().await?)),
-            BackendKind::Jmap => Ok(Box::new(self.jmap().await?)),
+        let key = PoolKey::new(self.account, &self.password);
+        if let Some(idle) = pool::global().take(&key).await {
+            return Ok(pool::lend(idle, key));
         }
+        let fresh: Box<dyn MailBackend> = match BackendKind::of(self.account) {
+            BackendKind::Imap => Box::new(self.imap().await?),
+            BackendKind::Jmap => Box::new(self.jmap().await?),
+        };
+        Ok(pool::lend(fresh, key))
     }
 
     async fn imap(&self) -> Result<ImapClient, UnkaiError> {
