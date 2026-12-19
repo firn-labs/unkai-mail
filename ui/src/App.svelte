@@ -1682,10 +1682,11 @@
    *  running import. */
   let mailImportOpen = $state(false)
 
-  async function onMailImported(archiveId: string) {
+  async function onMailImported(target: { archiveId?: string; accountId?: string }) {
     mailImportOpen = false
     await archivesStore.load()
-    await selectArchive(archiveId)
+    if (target.archiveId) await selectArchive(target.archiveId)
+    else if (target.accountId) selectAccount(target.accountId)
   }
 
   function openArchiveSettings() {
@@ -3968,7 +3969,7 @@
   />
 {:else if mailImportOpen}
   <MailImport
-    ondone={(id) => void onMailImported(id)}
+    ondone={(target) => void onMailImported(target)}
     oncancel={() => (mailImportOpen = false)}
   />
 {:else}

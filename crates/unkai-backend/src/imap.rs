@@ -1,6 +1,9 @@
 //! IMAP: supports every operation.  Pure delegation to [`ImapClient`].
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Email, EmailEnvelope, Folder};
 use unkai_imap::{EnvelopeBatch, FlagSnapshot, ImapClient, OlderEnvelopeBatch};
@@ -174,8 +177,13 @@ impl MailBackend for ImapClient {
         folder: &str,
         raw: &[u8],
         flags: &[&str],
+        received: Option<DateTime<Utc>>,
     ) -> Result<(), UnkaiError> {
-        ImapClient::append_message(self, folder, raw, flags).await
+        ImapClient::append_message(self, folder, raw, flags, received).await
+    }
+
+    async fn list_message_ids(&mut self, folder: &str) -> Result<HashSet<String>, UnkaiError> {
+        ImapClient::list_message_ids(self, folder).await
     }
 
     async fn find_uid_by_message_id(

@@ -70,18 +70,39 @@ export interface MailImportRequest {
   path: string
   /** Subfolders are only copied if they are listed too. */
   folders: number[]
-  archiveName: string
+  /** Keep an archive with this name. */
+  archiveName: string | null
+  /** Copy the mail into an account. */
+  account: {
+    accountId: string
+    /** Folder for all the mail; `null` sorts it into the account's own. */
+    folder: string | null
+  } | null
 }
 export interface MailImportReport {
   archive: Account | null
+  upload: MailUploadReport | null
+  /** Messages read from the file. */
   imported: number
   /** Contacts, appointments and other items that aren't mail. */
   skipped: number
   failed: number
   missingAttachments: number
 }
+export interface MailUploadReport {
+  uploaded: number
+  /** Skipped, because the folder already had them. */
+  alreadyThere: number
+  refused: number
+  /** Why it ended early, or the reason for the last refusal. */
+  error: string | null
+  /** `false` if it ended early.  What was uploaded stays. */
+  complete: boolean
+}
+/** `done` and `total` start over with each stage. */
 export interface MailImportProgress {
   importId: string
+  stage: 'read' | 'upload'
   /** Name of the folder being copied. */
   folder: string
   done: number

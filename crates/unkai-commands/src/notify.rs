@@ -101,12 +101,22 @@ pub trait UiNotifier: Send + Sync + 'static {
     fn apply_logo_style(&self, style: &str) -> Result<(), UnkaiError>;
 }
 
+/// `done` and `total` start over with each stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailImportStage {
+    #[default]
+    Read,
+    Upload,
+}
+
 /// `mail-import-progress` event payload (#658).
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailImportProgress {
     pub import_id: String,
-    /// Name of the folder being read.
+    pub stage: MailImportStage,
+    /// Name of the folder being copied.
     pub folder: String,
     pub done: u32,
     pub total: u32,

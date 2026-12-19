@@ -562,7 +562,7 @@ pub(crate) async fn append_draft(
     // unread badge honest — same flags as the in-app save-draft
     // flow.
     let append_result = client
-        .append_message(&drafts_folder, &raw, &["\\Draft", "\\Seen"])
+        .append_message(&drafts_folder, &raw, &["\\Draft", "\\Seen"], None)
         .await;
 
     // Best-effort UID discovery (same technique as the in-app

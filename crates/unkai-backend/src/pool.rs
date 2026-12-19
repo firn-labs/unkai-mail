@@ -10,12 +10,13 @@
 //! 3. The key covers everything that went into the login.  After a changed
 //!    password or server, old connections simply never match again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use tokio::time::{Instant, timeout};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Account, Email, EmailEnvelope, Folder};
@@ -355,8 +356,17 @@ impl MailBackend for Lent {
         folder: &str,
         raw: &[u8],
         flags: &[&str],
+        received: Option<DateTime<Utc>>,
     ) -> Result<(), UnkaiError> {
-        let result = self.begin().append_message(folder, raw, flags).await;
+        let result = self
+            .begin()
+            .append_message(folder, raw, flags, received)
+            .await;
+        self.finish(result)
+    }
+
+    async fn list_message_ids(&mut self, folder: &str) -> Result<HashSet<String>, UnkaiError> {
+        let result = self.begin().list_message_ids(folder).await;
         self.finish(result)
     }
 

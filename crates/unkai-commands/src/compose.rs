@@ -739,7 +739,7 @@ pub async fn append_to_sent(
     };
 
     let mut client = connect(account, cache).await?;
-    let result = client.append_message(&sent, raw, &["\\Seen"]).await;
+    let result = client.append_message(&sent, raw, &["\\Seen"], None).await;
     let _ = client.logout().await;
     result
 }
@@ -874,7 +874,7 @@ pub async fn save_draft(
     // keeps it out of the unread badge — there's no point notifying
     // the user about a mail they themselves just composed.
     let append_result = client
-        .append_message(&target_folder, &raw, &["\\Draft", "\\Seen"])
+        .append_message(&target_folder, &raw, &["\\Draft", "\\Seen"], None)
         .await;
 
     // APPEND failure: the new copy never landed, so the old draft
