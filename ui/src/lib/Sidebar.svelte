@@ -33,6 +33,7 @@
     UNIFIED_ARCHIVE_FOLDER,
     UNIFIED_TRASH_FOLDER,
   } from './unifiedFolders'
+  import { isArchive } from './archives'
 
   interface Folder {
     name: string
@@ -137,8 +138,15 @@
    *  files so the constant is the single source of truth. */
   const OUTBOX_FOLDER = 'Outbox'
 
+  /** An archive's folders are fixed (#658): nothing to create, rename
+   *  or delete, and nowhere to drop mail. */
+  const archived = $derived(isArchive(accountId) && !unified)
+
   let folders = $state<Folder[]>([])
   let loading = $state(true)
+  const archiveName = $derived(
+    archived ? accounts.find((a) => a.id === accountId)?.display_name : undefined,
+  )
   let error = $state('')
 
   // ── Drag-and-drop drop targets (#89) ───────────────────────────
@@ -167,7 +175,7 @@
     // onto it has no sensible meaning — `move_messages` would
     // fail with "no such folder".  Reject the drop and skip the
     // hover highlight.
-    if (target.name === OUTBOX_FOLDER) {
+    if (archived || target.name === OUTBOX_FOLDER) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
       return
     }
@@ -202,7 +210,7 @@
     e.preventDefault()
     // Outbox is local-only (#276) — bail before parsing any
     // payload so the drop is a hard no-op.
-    if (target.name === OUTBOX_FOLDER) return
+    if (archived || target.name === OUTBOX_FOLDER) return
     const raw = e.dataTransfer?.getData('application/x-unkai-mail')
     // No payload → not our drag (or the engine forgot to
     // hand it over); silently bail.
@@ -1069,9 +1077,13 @@
        all of them at once. -->
   {#if !unified}
     <div class="flex items-center justify-between px-3 pt-2 pb-1">
-      <span class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider">
-        Folders
+      <span
+        class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider truncate"
+        title={archiveName}
+      >
+        {archiveName ?? 'Folders'}
       </span>
+      {#if !archived}
       <button
         class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50"
         title="New folder"
@@ -1084,6 +1096,7 @@
           newFolderInput = { parent: null, value: '' }
         }}
       >+</button>
+      {/if}
     </div>
     <!-- Non-blocking feedback for the last folder-management
          operation's error. Sits outside the scroll container so it
@@ -1275,7 +1288,7 @@
      resolution in save_draft / archive / trash flows. -->
 {#if contextMenu}
   {@const stdFolder = standardRank(contextMenu.folder) !== -1}
-  {@const outboxRow = contextMenu.folder.name === OUTBOX_FOLDER}
+  {@const outboxRow = !archived && contextMenu.folder.name === OUTBOX_FOLDER}
   <div
     class="fixed z-60 min-w-44 rounded-xl glass-float py-1 text-sm"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
@@ -1283,6 +1296,7 @@
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
   >
+    {#if !archived}
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy}
@@ -1295,6 +1309,7 @@
       <Icon name="add-folder" size={16} />
       <span>New subfolder</span>
     </button>
+    {/if}
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy}
@@ -1323,6 +1338,7 @@
         <span>{m.sidebar_menu_mark_all_read()}</span>
       </button>
     {/if}
+    {#if !archived}
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy || stdFolder}
@@ -1367,6 +1383,7 @@
       <Icon name="delete-folder" size={16} />
       <span>Delete</span>
     </button>
+    {/if}
   </div>
 {/if}
 

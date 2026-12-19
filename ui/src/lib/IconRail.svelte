@@ -77,6 +77,13 @@
     /** The currently-active mail account's id. Drives the avatar
      *  ring unless `unified` is on. */
     accountId: string | null
+    /** Local mail archives (#658), listed below the accounts. */
+    archives?: Account[]
+    /** The archive on screen, `null` while an account is. */
+    archiveId?: string | null
+    onselectarchive?: (id: string) => void
+    onaddarchive?: () => void
+    onmanagearchives?: () => void
     /** Unified-inbox mode. When true the "All" bubble wears the
      *  active ring instead of any individual avatar. */
     unified: boolean
@@ -123,6 +130,11 @@
   let {
     accounts,
     accountId,
+    archives = [],
+    archiveId = null,
+    onselectarchive,
+    onaddarchive,
+    onmanagearchives,
     unified,
     currentView,
     onselectaccount,
@@ -202,6 +214,26 @@
     e.preventDefault()
     profileMenu = clampToViewport(cursorAnchor(e), PROFILE_MENU_WIDTH, profileMenuHeight)
   }
+  // ── Archive menu (#658) ─────────────────────────────────────
+  let archiveMenu = $state<{ x: number; y: number } | null>(null)
+  $effect(() => {
+    if (!archiveMenu) return
+    const close = () => (archiveMenu = null)
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onDocKey)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onDocKey)
+    }
+  })
+  function openArchiveMenu(e: MouseEvent) {
+    e.preventDefault()
+    archiveMenu = clampToViewport(cursorAnchor(e), 220, 80)
+  }
+
   function switchHere(p: Profile) {
     profileMenu = null
     onswitchprofile(p.id)
@@ -434,7 +466,7 @@
          calendar / contacts / settings, the avatars stay quiet
          so the rail clearly says "click an account to see its
          mail" rather than "this account is selected." -->
-    {@const active = !unified && accountId === a.id && currentView === 'inbox'}
+    {@const active = !unified && !archiveId && accountId === a.id && currentView === 'inbox'}
     {@const unread = unreadFor(a.id)}
     <button
       class="relative w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold
@@ -477,6 +509,28 @@
       {/if}
     </button>
   {/each}
+
+  <!-- Local mail archives (#658).  Square tiles with the archive
+       glyph, so they can't be taken for an account. -->
+  {#if archives.length > 0}
+    <div class="w-6 h-px my-1 shrink-0 bg-surface-300 dark:bg-surface-600" aria-hidden="true"></div>
+    {#each archives as archive (archive.id)}
+      {@const active = archiveId === archive.id && currentView === 'inbox'}
+      <button
+        class="w-9 h-9 shrink-0 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors
+               {active
+                 ? 'bg-primary-500 text-white ring-2 ring-offset-2 ring-offset-surface-100 dark:ring-offset-surface-800 ring-primary-500'
+                 : 'bg-surface-300 dark:bg-surface-700 text-surface-700 dark:text-surface-300 hover:bg-surface-400 dark:hover:bg-surface-600'}"
+        title={archive.display_name}
+        aria-label={m.archives_open({ name: archive.display_name })}
+        onclick={() => onselectarchive?.(archive.id)}
+        oncontextmenu={openArchiveMenu}
+      >
+        <Icon name="archive" size={14} />
+        <span class="text-[10px] leading-none font-semibold">{initials(archive)}</span>
+      </button>
+    {/each}
+  {/if}
 
   <!-- Divider between account bubbles and the view nav.  Only
        renders when there's at least one account AND at least
@@ -593,6 +647,37 @@
     {/if}
   </div>
 </aside>
+
+{#if archiveMenu}
+  <div
+    class="fixed z-60 min-w-52 rounded-xl glass-float py-1 text-sm"
+    style="left: {archiveMenu.x}px; top: {archiveMenu.y}px;"
+    role="menu"
+    tabindex="-1"
+    onmousedown={(e) => e.stopPropagation()}
+  >
+    <button
+      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out"
+      onclick={() => {
+        archiveMenu = null
+        onmanagearchives?.()
+      }}
+    >
+      <Icon name="archive" size={16} />
+      <span>{m.archives_manage()}</span>
+    </button>
+    <button
+      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out"
+      onclick={() => {
+        archiveMenu = null
+        onaddarchive?.()
+      }}
+    >
+      <Icon name="add-folder" size={16} />
+      <span>{m.archives_add()}</span>
+    </button>
+  </div>
+{/if}
 
 <!-- Profile switcher popover (#535).  Same glass-float menu shell
      as ProfilesSettings' context menu; `mousedown` is stopped so

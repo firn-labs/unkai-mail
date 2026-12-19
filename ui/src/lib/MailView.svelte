@@ -13,6 +13,7 @@
   import type { LinkVerdict } from './api'
   import DOMPurify from 'dompurify'
   import { formatError } from './errors'
+  import { isArchive } from './archives'
   import { summarizeLinkVerdicts } from './linkSafety'
   import { m } from '../paraglide/messages'
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
@@ -827,7 +828,8 @@
       id === accountId &&
       f === folder &&
       u === uid &&
-      emailBodyLooksEncrypted(email)
+      emailBodyLooksEncrypted(email) &&
+      !archived
     ) {
       try {
         const auto = await api.crypto.tryAutoDecryptMessage({
@@ -879,7 +881,7 @@
       // Incoming request: resolve the user's never/ask/always policy.
       // `never` leaves mdnMode as-is (banner condition never true);
       // `ask` arms the banner; `always` fires the receipt silently.
-      if (email.mdn_requested_to && !email.mdn_handled) {
+      if (email.mdn_requested_to && !email.mdn_handled && !archived) {
         try {
           const settings = await api.settings.getAppSettings()
           if (id === accountId && f === folder && u === uid) {
@@ -896,7 +898,7 @@
       // Outgoing status: does this mail have a tracked receipt
       // request?  Only ever non-null for mail we sent with the
       // Compose toggle on, so the chip stays absent everywhere else.
-      if (email.message_id) {
+      if (email.message_id && !archived) {
         try {
           const status = await api.mail.getReceiptStatus({
             accountId: id,
@@ -909,6 +911,10 @@
       }
     }
   }
+
+  /** Mail in an archive (#658) can be read and answered, but not moved,
+   *  and nothing about it may reach the original sender. */
+  const archived = $derived(isArchive(accountId))
 
   // ── Read receipts (#416) ──────────────────────────────────────
   /** Response policy for the open message: `'ask'` arms the banner,
@@ -2449,6 +2455,7 @@
     // No confirm dialog yet — matches the "click = commit" shape of
     // the rest of the toolbar. A Trash-folder intermediate (and
     // undo) can come later; for now Delete is outright expunge.
+    if (archived && !confirm(m.archives_delete_one())) return
     const removedUid = uid
     const acc = email.account_id
     const fld = email.folder
@@ -2580,7 +2587,11 @@
            render next to the subject above (#644).  Renders nothing
            for plaintext mail. -->
       <CryptoChips part="banner" protection={email.protection} />
-      {#if (email.protection === 'encrypted' || email.protection === 'signed-and-encrypted')
+      {#if archived && emailBodyLooksEncrypted(email)}
+        <p class="mt-2 text-sm text-surface-600 dark:text-surface-400">
+          {m.archives_encrypted_hint()}
+        </p>
+      {:else if (email.protection === 'encrypted' || email.protection === 'signed-and-encrypted')
         && !email.body_text && !email.body_html}
         <!-- #57 — Decrypt prompt.  Appears when the receive path
              marked the message encrypted but body is empty (no
@@ -2667,7 +2678,7 @@
            affordance in the Drafts variant — losing the word
            there would leave the toolbar with a single mystery
            pencil. -->
-      {#if isDraftsFolder}
+      {#if isDraftsFolder && !archived}
         <button
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
           onclick={() => email && oneditdraft?.(email)}
@@ -2803,6 +2814,7 @@
           aria-label={effectiveWhiteBackground ? 'Use mail theme' : 'White background'}
         ><Icon name={effectiveWhiteBackground ? 'design-palette' : 'sun'} size={16} /></button>
       {/if}
+      {#if !archived}
       <!-- Move to folder (#89) — single button that opens the
            `MoveFolderPicker` modal.  Picker presents folders with
            the same icons + ordering the sidebar uses, plus an
@@ -2819,10 +2831,13 @@
         title="Move this message to the Archive folder"
         aria-label="Archive"
       ><Icon name="archive" size={16} /></button>
+      {/if}
       <button
         class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
         onclick={deleteMessage}
-        title="Move this message to Trash (permanently deletes if already in Trash or if the account has no Trash folder)"
+        title={archived
+          ? m.archives_delete_tooltip()
+          : 'Move this message to Trash (permanently deletes if already in Trash or if the account has no Trash folder)'}
         aria-label="Delete"
       ><Icon name="trash" size={16} /></button>
     </div>

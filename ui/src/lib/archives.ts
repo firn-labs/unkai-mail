@@ -1,0 +1,75 @@
+/**
+ * Helpers for local mail archives (#658).
+ *
+ * An archive is opened with the same commands as a mail account, but
+ * nothing in it can be moved, sent or synced.  Components ask
+ * `isArchive` before offering such an action.
+ */
+
+import type { MailFileFolder } from './api'
+
+/** Same prefix as `unkai_core::archive_id`. */
+export function isArchive(accountId: string | null | undefined): boolean {
+  return !!accountId?.startsWith('archive-')
+}
+
+/** The folder to show when an archive is opened. */
+export function firstArchiveFolder(
+  folders: { name: string; attributes: string[] }[],
+): string | null {
+  const inbox = folders.find((f) => f.attributes.includes('\\Inbox'))
+  return (inbox ?? folders[0])?.name ?? null
+}
+
+/** Default name for an archive: the file name.  The title stored in a
+ *  file is often just "Outlook Data File". */
+export function archiveNameFromPath(path: string): string {
+  const file = path.split(/[\\/]/).pop() ?? ''
+  return file.replace(/\.[^.]+$/, '').trim() || file
+}
+
+/** Mail folders of a file with their indentation, parents first.
+ *  A folder of another kind is only there if it has mail folders
+ *  below it, because the tree would have a gap without it. */
+export function mailFolderRows(
+  folders: MailFileFolder[],
+): { folder: MailFileFolder; depth: number }[] {
+  const byId = new Map(folders.map((f) => [f.id, f]))
+  const needed = new Set<number>()
+  for (const mail of folders.filter((f) => f.kind === 'mail')) {
+    for (
+      let f: MailFileFolder | undefined = mail;
+      f && !needed.has(f.id);
+      f = f.parent == null ? undefined : byId.get(f.parent)
+    ) {
+      needed.add(f.id)
+    }
+  }
+  const depths = new Map<number, number>()
+  return folders
+    .filter((f) => needed.has(f.id))
+    .map((folder) => {
+      const depth = folder.parent == null ? 0 : (depths.get(folder.parent) ?? -1) + 1
+      depths.set(folder.id, depth)
+      return { folder, depth }
+    })
+}
+
+/** Tick or untick a folder together with the mail folders below it. */
+export function toggleFolder(
+  folders: MailFileFolder[],
+  chosen: ReadonlySet<number>,
+  id: number,
+  on: boolean,
+): Set<number> {
+  const branch = new Set([id])
+  const next = new Set(chosen)
+  // Parents come first in the list.
+  for (const f of folders) {
+    if (f.parent != null && branch.has(f.parent)) branch.add(f.id)
+    if (!branch.has(f.id) || f.kind !== 'mail') continue
+    if (on) next.add(f.id)
+    else next.delete(f.id)
+  }
+  return next
+}

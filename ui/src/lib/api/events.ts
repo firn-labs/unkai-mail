@@ -15,6 +15,7 @@
 import { emit, emitTo, type Event, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { parentWindowLabel } from '../windowContext'
+import type { MailImportProgress } from './types'
 
 /* Popout event names that predate this module keep their historical
  * string values — the Rust side and any already-open popout window
@@ -44,6 +45,8 @@ export interface AppEventPayloads {
    * that invoked `download_app_update`.  `total` is null when the
    * server sent no Content-Length. */
   'update-download-progress': { downloaded: number; total: number | null }
+  /* #658 — a mail file import moved on. */
+  'mail-import-progress': MailImportProgress
   /* ── popout window → main window handoffs ───────────────────── */
   'compose-from-mail': any
   'respond-with-meeting-from-mail': any

@@ -1387,7 +1387,7 @@ pub async fn set_message_read(
 
     // The user's mental model is "I clicked it, the counter moved"
     // — a 5-minute sync wait would feel broken.
-    refresh_badge_after(&account_id, cache, ui);
+    refresh_badge_after(&account_id, &folder, cache, ui);
 
     let account = load_account(cache, &account_id)?;
     let mut client = connect(&account, cache).await?;
@@ -2063,7 +2063,7 @@ pub async fn clear_folder(
     if let Err(e) = cache.empty_folder(&account_id, &folder) {
         tracing::warn!("cache.empty_folder after clear_folder failed: {e}");
     }
-    refresh_badge_after(&account_id, cache, ui);
+    refresh_badge_after(&account_id, &folder, cache, ui);
     emit_mail_flags_updated(ui, &account_id, &folder);
 
     Ok(deleted)
@@ -2095,7 +2095,7 @@ pub async fn mark_folder_read(
     if let Err(e) = cache.mark_folder_read(&account_id, &folder) {
         tracing::warn!("cache.mark_folder_read failed: {e}");
     }
-    refresh_badge_after(&account_id, cache, ui);
+    refresh_badge_after(&account_id, &folder, cache, ui);
 
     let mut client = connect(&account, cache).await?;
     let result = client.mark_all_as_read(&folder).await;
@@ -2659,8 +2659,11 @@ pub async fn verify_pending_signatures(ctx: &AppContext) {
 
 /// The badge counts new mail, so changes inside an archive don't touch
 /// it.  (`cache` would also be the archive's own, see `ArchiveStore`.)
-fn refresh_badge_after(account_id: &str, cache: &Cache, ui: &dyn UiNotifier) {
-    if !unkai_core::archive_id::is_archive(account_id) {
+/// Its folder list still has to pick up the new unread count.
+fn refresh_badge_after(account_id: &str, folder: &str, cache: &Cache, ui: &dyn UiNotifier) {
+    if unkai_core::archive_id::is_archive(account_id) {
+        emit_mail_flags_updated(ui, account_id, folder);
+    } else {
         refresh_unread_badge(cache, ui);
     }
 }
