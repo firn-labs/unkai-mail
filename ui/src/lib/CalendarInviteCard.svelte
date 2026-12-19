@@ -17,6 +17,7 @@
   import * as api from './api'
   import { formatError } from './errors'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
 
   /** Mirrors the Rust `EventAttendee` struct.  Optional fields
    *  are `null` over IPC; we treat them as missing. */
@@ -914,16 +915,14 @@
   {#if !isCancel && !respondedAs && calendars.length > 1}
     <div class="flex items-center gap-2 mt-3 text-xs">
       <label class="text-surface-500" for="rsvp-calendar">Add to</label>
-      <select
+      <Select
         id="rsvp-calendar"
-        class="select px-2 py-1 text-xs rounded-lg flex-1 max-w-[260px]"
+        size="xs"
+        class="flex-1 max-w-[260px]"
         bind:value={selectedCalendarId}
+        options={calendars.map((c) => ({ value: c.id, label: c.display_name }))}
         disabled={calendarsLoading}
-      >
-        {#each calendars as c (c.id)}
-          <option value={c.id}>{c.display_name}</option>
-        {/each}
-      </select>
+      />
     </div>
   {/if}
 

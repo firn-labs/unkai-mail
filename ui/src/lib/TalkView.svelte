@@ -22,6 +22,7 @@
   import CreateTalkRoomModal, { type TalkRoom } from './CreateTalkRoomModal.svelte'
   import type { ComposeInitial } from './Compose.svelte'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
@@ -263,17 +264,18 @@
     {#if accounts.length > 1}
       <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
         <label for="talk-account" class="text-xs text-surface-500">Account</label>
-        <select
+        <Select
           id="talk-account"
-          class="select text-sm"
+          size="sm"
+          class="w-72 max-w-full"
           value={accountId}
-          onchange={(e) => selectAccount((e.target as HTMLSelectElement).value)}
-        >
-          <option value="" disabled>Choose an account</option>
-          {#each accounts as acc (acc.id)}
-            <option value={acc.id}>{acc.display_name ?? acc.username} ({acc.server_url})</option>
-          {/each}
-        </select>
+          placeholder="Choose an account"
+          options={accounts.map((a) => ({
+            value: a.id,
+            label: `${a.display_name ?? a.username} (${a.server_url})`,
+          }))}
+          onchange={(v) => void selectAccount(v)}
+        />
       </div>
     {/if}
 

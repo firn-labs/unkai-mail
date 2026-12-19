@@ -28,6 +28,7 @@
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
   import RichTextEditor from './RichTextEditor.svelte'
   import { m } from '../paraglide/messages'
 
@@ -815,16 +816,15 @@
                override always works. -->
           <label class="block mb-4">
             <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_provider_label()}</span>
-            <select
-              class="select w-full mt-1 px-3 py-2 text-sm rounded-lg"
+            <Select
+              class="w-full mt-1"
               bind:value={selectedPresetId}
-              onchange={() => applyPreset(selectedPresetId)}
-            >
-              <option value="auto">{m.account_setup_provider_auto()}</option>
-              {#each presets as p (p.id)}
-                <option value={p.id}>{p.display_name}</option>
-              {/each}
-            </select>
+              options={[
+                { value: 'auto', label: m.account_setup_provider_auto() },
+                ...presets.map((p) => ({ value: p.id, label: p.display_name })),
+              ]}
+              onchange={(v) => applyPreset(v)}
+            />
             <span class="block text-xs text-surface-500 mt-1">
               {m.account_setup_provider_hint()}
             </span>

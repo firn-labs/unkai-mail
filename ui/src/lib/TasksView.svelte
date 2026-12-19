@@ -42,6 +42,7 @@
   import { m } from '../paraglide/messages'
   import DateField from './DateField.svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import TimeField from './TimeField.svelte'
   import { resizableSidebar } from './resizableSidebar'
@@ -684,6 +685,12 @@
   /** Same numeric scale `Task.priority` uses: 0 = none,
    *  1 = high, 5 = medium, 9 = low.  Round-trips through
    *  `create_nextcloud_task` unchanged. */
+  const priorityOptions = $derived([
+    { value: 0, label: m.tasks_view_priority_none() },
+    { value: 1, label: m.tasks_view_priority_high() },
+    { value: 5, label: m.tasks_view_priority_medium() },
+    { value: 9, label: m.tasks_view_priority_low() },
+  ])
   let newPriority = $state(0)
   let newSummaryInput: HTMLInputElement | undefined = $state()
 
@@ -995,15 +1002,13 @@
 
       {#if accounts.length > 1}
         <div class="px-3 py-1.5 border-b border-surface-200 dark:border-surface-700">
-          <select
-            class="select text-xs py-1 px-2 rounded-lg w-full"
+          <Select
+            size="xs"
+            class="w-full"
             value={accountId}
-            onchange={(e) => selectAccount((e.currentTarget as HTMLSelectElement).value)}
-          >
-            {#each accounts as a (a.id)}
-              <option value={a.id}>{a.display_name || a.username}</option>
-            {/each}
-          </select>
+            options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
+            onchange={(v) => void selectAccount(v)}
+          />
         </div>
       {/if}
 
@@ -1264,17 +1269,14 @@
 
             <div>
               <label class="block text-xs text-surface-500 mb-1" for="tasks-editor-priority">{m.tasks_view_priority()}</label>
-              <select
+              <Select
                 id="tasks-editor-priority"
-                class="select text-sm px-2 py-1 rounded-lg"
+                size="sm"
+                class="w-36"
                 bind:value={draftPriority}
-                onchange={scheduleSave}
-              >
-                <option value={0}>{m.tasks_view_priority_none()}</option>
-                <option value={1}>{m.tasks_view_priority_high()}</option>
-                <option value={5}>{m.tasks_view_priority_medium()}</option>
-                <option value={9}>{m.tasks_view_priority_low()}</option>
-              </select>
+                options={priorityOptions}
+                onchange={() => scheduleSave()}
+              />
             </div>
 
             <div>
@@ -1385,19 +1387,17 @@
         {#if sidebarLists.length > 0}
           <div>
             <label class="block text-xs text-surface-500 mb-1" for="new-task-list">{m.tasks_view_field_list()}</label>
-            <select
+            <!-- Only non-hidden lists are offered as create
+                 targets — matches the sidebar filter.  Muted
+                 lists DO show: muting is "stop counting these
+                 in the virtuals", not "stop using". -->
+            <Select
               id="new-task-list"
-              class="select w-full text-sm px-2 py-1.5 rounded-lg"
+              size="sm"
+              class="w-full"
               bind:value={newTaskListId}
-            >
-              <!-- Only non-hidden lists are offered as create
-                   targets — matches the sidebar filter.  Muted
-                   lists DO show: muting is "stop counting these
-                   in the virtuals", not "stop using". -->
-              {#each sidebarLists as l (l.id)}
-                <option value={l.id}>{l.display_name || l.name}</option>
-              {/each}
-            </select>
+              options={sidebarLists.map((l) => ({ value: l.id, label: l.display_name || l.name }))}
+            />
           </div>
         {/if}
 
@@ -1432,16 +1432,13 @@
 
         <div>
           <label class="block text-xs text-surface-500 mb-1" for="new-task-priority">{m.tasks_view_priority()}</label>
-          <select
+          <Select
             id="new-task-priority"
-            class="select w-full text-sm px-2 py-1.5 rounded-lg"
+            size="sm"
+            class="w-full"
             bind:value={newPriority}
-          >
-            <option value={0}>{m.tasks_view_priority_none()}</option>
-            <option value={1}>{m.tasks_view_priority_high()}</option>
-            <option value={5}>{m.tasks_view_priority_medium()}</option>
-            <option value={9}>{m.tasks_view_priority_low()}</option>
-          </select>
+            options={priorityOptions}
+          />
         </div>
 
         <div>

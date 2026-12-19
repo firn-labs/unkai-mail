@@ -32,6 +32,7 @@
   import { formatError } from './errors'
   import { notifySettingsChanged } from './settingsBundle'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import Toggle from './Toggle.svelte'
   import { m } from '../paraglide/messages'
 
@@ -285,19 +286,18 @@
         <label class="text-sm text-surface-700 dark:text-surface-300" for="update-channel">
           {m.settings_updates_channel_label()}
         </label>
-        <select
+        <Select
           id="update-channel"
-          class="select px-2 py-1 text-sm rounded-lg max-w-65"
+          size="sm"
+          class="w-65 max-w-full"
           value={updater.channel}
+          options={[
+            { value: 'stable', label: m.settings_updates_channel_stable() },
+            { value: 'beta', label: m.settings_updates_channel_beta() },
+          ]}
           disabled={saving}
-          onchange={(e) => {
-            const v = (e.currentTarget as HTMLSelectElement).value
-            void save((s) => (s.update_channel = v))
-          }}
-        >
-          <option value="stable">{m.settings_updates_channel_stable()}</option>
-          <option value="beta">{m.settings_updates_channel_beta()}</option>
-        </select>
+          onchange={(v) => void save((s) => (s.update_channel = v))}
+        />
       </div>
       <p class="text-xs text-surface-500 mt-1 max-w-xl">
         {updater.channel === 'beta'

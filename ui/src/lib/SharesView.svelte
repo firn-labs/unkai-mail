@@ -42,6 +42,7 @@
   import { formatError } from './errors'
   import FileTypeIcon from './FileTypeIcon.svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
@@ -351,7 +352,22 @@
   // pre-filled so the user can tweak the bits they care about and
   // PUT the lot back in one go.
   let editing = $state<ShareRow | null>(null)
-  let editPermissions = $state(1)
+  let editPermissions = $state<number>(1)
+  const editPermissionOptions = $derived.by(() => {
+    const options: { value: number; label: string }[] = PERMISSION_OPTIONS.filter(
+      (o) => o.value <= 3 || editing?.item_type === 'folder',
+    ).map((o) => ({ value: o.value, label: o.label() }))
+    // Surface a "Custom" option that mirrors the bitmask we got back
+    // from Nextcloud so a server-side advanced setting doesn't read
+    // as "View only" inside Unkai.
+    if (!PERMISSION_OPTIONS.some((o) => o.value === editPermissions)) {
+      options.push({
+        value: editPermissions,
+        label: m.shares_view_perm_custom({ value: String(editPermissions) }),
+      })
+    }
+    return options
+  })
   // Three password modes: keep the existing one (default), clear it,
   // or replace it with a new value.  Submitting "replace" with an
   // empty string is silently treated as "clear" by Nextcloud which
@@ -516,17 +532,18 @@
     {#if accounts.length > 1}
       <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
         <label for="shares-account" class="text-xs text-surface-500">{m.shares_view_account_label()}</label>
-        <select
+        <Select
           id="shares-account"
-          class="select text-sm"
+          size="sm"
+          class="w-72 max-w-full"
           value={accountId}
-          onchange={(e) => selectAccount((e.target as HTMLSelectElement).value)}
-        >
-          <option value="" disabled>{m.shares_view_account_placeholder()}</option>
-          {#each accounts as acc (acc.id)}
-            <option value={acc.id}>{acc.display_name ?? acc.username} ({acc.server_url})</option>
-          {/each}
-        </select>
+          placeholder={m.shares_view_account_placeholder()}
+          options={accounts.map((a) => ({
+            value: a.id,
+            label: `${a.display_name ?? a.username} (${a.server_url})`,
+          }))}
+          onchange={(v) => void selectAccount(v)}
+        />
       </div>
     {/if}
 
@@ -677,24 +694,14 @@
       <label class="block text-xs text-surface-500 mb-1" for="shares-edit-perms">
         {m.shares_edit_perm_label()}
       </label>
-      <select
+      <Select
         id="shares-edit-perms"
-        class="select w-full text-sm px-2 py-1.5 rounded-lg mb-3"
+        size="sm"
+        class="w-full mb-3"
         bind:value={editPermissions}
+        options={editPermissionOptions}
         disabled={editing_busy}
-      >
-        {#each PERMISSION_OPTIONS as opt (opt.value)}
-          {#if opt.value <= 3 || editing.item_type === 'folder'}
-            <option value={opt.value}>{opt.label()}</option>
-          {/if}
-        {/each}
-        {#if !PERMISSION_OPTIONS.some((o) => o.value === editPermissions)}
-          <!-- Surface a "Custom" option that mirrors the bitmask
-               we got back from Nextcloud so a server-side advanced
-               setting doesn't read as "View only" inside Unkai. -->
-          <option value={editPermissions}>{m.shares_view_perm_custom({ value: String(editPermissions) })}</option>
-        {/if}
-      </select>
+      />
 
       <!-- Password --------------------------------------------------- -->
       <fieldset class="mb-3">

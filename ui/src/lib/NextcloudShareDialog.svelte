@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import Select from './Select.svelte'
   /**
    * NextcloudShareDialog — the password / permissions / expiry
    * sub-modal used to mint public share links.
@@ -253,16 +254,14 @@
       <label class="block text-xs text-surface-500 mb-1" for="nc-share-dialog-perms">
         Permissions
       </label>
-      <select
+      <Select
         id="nc-share-dialog-perms"
-        class="select w-full text-sm px-2 py-1.5 rounded-lg mb-1"
+        size="sm"
+        class="w-full mb-1"
         bind:value={permissions}
+        options={visiblePerms.map((p) => ({ value: p.value, label: p.label }))}
         disabled={sharing}
-      >
-        {#each visiblePerms as opt (opt.value)}
-          <option value={opt.value}>{opt.label}</option>
-        {/each}
-      </select>
+      />
       <p class="text-[11px] text-surface-500 mb-3">
         {permHint(permissions)}
       </p>

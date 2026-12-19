@@ -39,6 +39,7 @@
   import { formatError } from './errors'
   import Badge from './Badge.svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
@@ -333,17 +334,18 @@
     {#if accounts.length > 1}
       <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
         <label for="forms-account" class="text-xs text-surface-500">{m.forms_view_account_label()}</label>
-        <select
+        <Select
           id="forms-account"
-          class="select text-sm"
+          size="sm"
+          class="w-72 max-w-full"
           value={accountId}
-          onchange={(e) => selectAccount((e.target as HTMLSelectElement).value)}
-        >
-          <option value="" disabled>{m.forms_view_account_placeholder()}</option>
-          {#each accounts as acc (acc.id)}
-            <option value={acc.id}>{acc.display_name ?? acc.username} ({acc.server_url})</option>
-          {/each}
-        </select>
+          placeholder={m.forms_view_account_placeholder()}
+          options={accounts.map((a) => ({
+            value: a.id,
+            label: `${a.display_name ?? a.username} (${a.server_url})`,
+          }))}
+          onchange={(v) => void selectAccount(v)}
+        />
       </div>
     {/if}
 

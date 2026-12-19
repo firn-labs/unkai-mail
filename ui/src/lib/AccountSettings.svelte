@@ -18,6 +18,7 @@
   import UpdatesSettings from './UpdatesSettings.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
   import RichTextEditor from './RichTextEditor.svelte'
   import EncryptionSettings from './EncryptionSettings.svelte'
   import SmimeSettings from './SmimeSettings.svelte'
@@ -1345,14 +1346,16 @@
              local editor. -->
         <label class="flex items-center gap-2">
           <span class="shrink-0">{m.settings_shares_open_mode_label()}</span>
-          <select
-            class="select px-2 py-1 text-sm rounded-lg max-w-65"
+          <Select
+            size="sm"
+            class="w-65 max-w-full"
             bind:value={appSettings.share_open_mode}
+            options={[
+              { value: 'popout', label: m.settings_shares_open_mode_popout() },
+              { value: 'desktop', label: m.settings_shares_open_mode_desktop() },
+            ]}
             onchange={() => scheduleSave()}
-          >
-            <option value="popout">{m.settings_shares_open_mode_popout()}</option>
-            <option value="desktop">{m.settings_shares_open_mode_desktop()}</option>
-          </select>
+          />
         </label>
         <p class="text-xs text-surface-400 -mt-1">
           {m.settings_shares_open_mode_hint()}
@@ -1482,11 +1485,12 @@
         {#if !(appSettings.ui_locale_auto ?? true)}
           <label class="flex items-center gap-2 pt-1 pl-9 text-sm">
             <span class="shrink-0">{m.settings_general_language_label()}</span>
-            <select
-              class="select px-2 py-1 text-sm rounded-lg flex-1 max-w-65"
+            <Select
+              size="sm"
+              class="flex-1 max-w-65"
               value={appSettings.ui_locale || (locales as readonly string[])[0]}
-              onchange={(e) => {
-                const v = (e.currentTarget as HTMLSelectElement).value
+              options={locales.map((code) => ({ value: code as string, label: LOCALE_LABELS[code] ?? code }))}
+              onchange={(v) => {
                 appSettings.ui_locale = v
                 if ((locales as readonly string[]).includes(v)) {
                   // Pin the localStorage value paraglide reads
@@ -1502,11 +1506,7 @@
                 scheduleSave()
                 if (v !== initialLocale) restartPromptOpen = true
               }}
-            >
-              {#each locales as code}
-                <option value={code}>{LOCALE_LABELS[code] ?? code}</option>
-              {/each}
-            </select>
+            />
           </label>
           <p class="pl-9 text-xs text-surface-500">
             {m.settings_general_language_hint()}
@@ -1699,15 +1699,17 @@
              the whole flow. -->
         <label class="flex items-center gap-2">
           <span class="shrink-0">{m.settings_mail_mdn_label()}</span>
-          <select
-            class="select px-2 py-1 text-sm rounded-lg max-w-65"
+          <Select
+            size="sm"
+            class="w-65 max-w-full"
             bind:value={appSettings.mdn_response_mode}
+            options={[
+              { value: 'ask', label: m.settings_mail_mdn_ask() },
+              { value: 'always', label: m.settings_mail_mdn_always() },
+              { value: 'never', label: m.settings_mail_mdn_never() },
+            ]}
             onchange={() => scheduleSave()}
-          >
-            <option value="ask">{m.settings_mail_mdn_ask()}</option>
-            <option value="always">{m.settings_mail_mdn_always()}</option>
-            <option value="never">{m.settings_mail_mdn_never()}</option>
-          </select>
+          />
         </label>
         <p class="text-xs text-surface-400 -mt-1">
           {m.settings_mail_mdn_hint()}
@@ -1861,16 +1863,16 @@
         {#if calendarsForPicker.length > 0}
           <label class="flex items-center gap-2 pt-2">
             <span class="shrink-0">Default calendar</span>
-            <select
-              class="select px-2 py-1 text-sm rounded-lg flex-1 max-w-[320px]"
+            <Select
+              size="sm"
+              class="flex-1 max-w-[320px]"
               bind:value={appSettings.default_calendar_id}
-              onchange={scheduleSave}
-            >
-              <option value={null}>(use first available)</option>
-              {#each calendarsForPicker as c (c.id)}
-                <option value={c.id}>{c.display_name}</option>
-              {/each}
-            </select>
+              options={[
+                { value: null, label: '(use first available)' },
+                ...calendarsForPicker.map((c) => ({ value: c.id, label: c.display_name })),
+              ]}
+              onchange={() => scheduleSave()}
+            />
           </label>
         {/if}
       </div>
@@ -2523,20 +2525,17 @@
               <label class="text-sm text-surface-700 dark:text-surface-300" for="sync-target">
                 Sync target
               </label>
-              <select
+              <Select
                 id="sync-target"
-                class="select w-72 max-w-full text-sm px-3 py-1.5 rounded-lg"
+                size="sm"
+                class="w-72 max-w-full"
                 value={syncState.targetNcId ?? ''}
-                onchange={(e) => {
-                  const v = (e.currentTarget as HTMLSelectElement).value
-                  void onSyncTargetChange(v ? v : null)
-                }}
-              >
-                <option value="">— Off —</option>
-                {#each ncOptions as opt (opt.id)}
-                  <option value={opt.id}>{opt.label}</option>
-                {/each}
-              </select>
+                options={[
+                  { value: '', label: '— Off —' },
+                  ...ncOptions.map((o) => ({ value: o.id, label: o.label })),
+                ]}
+                onchange={(v) => void onSyncTargetChange(v || null)}
+              />
               {#if syncState.targetNcId}
                 <button
                   class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center gap-1.5"
