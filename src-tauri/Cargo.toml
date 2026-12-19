@@ -99,6 +99,9 @@ open = { workspace = true }
 # integrations are better than notify-rust's non-Linux backends).
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
+# #604: the Background portal call behind "launch on login" in a
+# Flatpak.  Same major version notify-rust already links.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 # #470: reach the real GtkApplicationWindow behind the Tauri window to
 # repair the client-side decoration's input region. Pinned to the same
 # series Tauri/wry already link against (0.19 since Tauri 2.13) — a

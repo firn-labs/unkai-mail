@@ -179,14 +179,42 @@ or `Gear Lever`.
 
 ## Flatpak
 
-Planned — tracked in [#604](https://github.com/firn-labs/unkai-mail/issues/604).
-Until it lands on Flathub, use one of the repositories above.
+Any distro with Flatpak, x86_64. Available from the first release after
+v0.6.0.
+
+### Repository (recommended)
+
+```sh
+flatpak install https://firn-labs.github.io/packages/unkai/flatpak/unkai-mail.flatpakref
+```
+
+This adds the Firn Labs repository with its signing key and fetches the
+GNOME runtime from Flathub. `flatpak update` or your software center
+then keeps Unkai Mail current. It is not listed on Flathub itself.
+
+### Single file
+
+```sh
+flatpak install ./Unkai-Mail_X.Y.Z_x86_64.flatpak
+```
+
+No automatic updates — repeat with the next release's file.
+
+### What the sandbox changes
+
+- Unkai Mail can't read your home folder. Attachments are opened and
+  saved through the system file dialog.
+- A password store that speaks the Secret Service API (GNOME Keyring,
+  KWallet, KeePassXC) has to be running, as with every Linux build.
+- Data lives in `~/.var/app/io.github.firn_labs.unkai_mail`, separate from
+  a distro-package install, so accounts have to be added again. If both
+  are installed, starting one while the other runs just raises that one.
 
 ---
 
 ## Verifying the signing key
 
-All three Linux repositories are signed with one OpenPGP key held by
+All Linux repositories are signed with one OpenPGP key held by
 Firn Labs. Its fingerprint is published at
 https://firn-labs.github.io/packages/unkai/#key and in
 `https://firn-labs.github.io/packages/keys/FINGERPRINT`.
@@ -212,7 +240,8 @@ in-app updater verifies.
 | pacman repository | `sudo pacman -Syu` |
 | apt repository | `sudo apt update && sudo apt upgrade` |
 | dnf / zypper repository | `sudo dnf upgrade` / `sudo zypper update` |
-| Single `.deb` / `.rpm`, AUR build | Manual — the app shows a "new version available" badge and points you here |
+| Flatpak repository | `flatpak update` |
+| Single `.deb` / `.rpm` / `.flatpak`, AUR build | Manual — the app shows a "new version available" badge and points you here |
 
 On package-manager installs the Download / Install buttons are hidden
 in Settings → Updates; the app never replaces a file the package
@@ -230,9 +259,11 @@ manager owns.
 | Debian / Ubuntu | `sudo apt remove unkai-mail` |
 | Fedora / RHEL | `sudo dnf remove unkai-mail` |
 | openSUSE | `sudo zypper remove unkai-mail` |
+| Flatpak | `flatpak uninstall io.github.firn_labs.unkai_mail` (add `--delete-data` to remove its data too) |
 
 Your mail cache, settings and profiles live in the OS config directory
 (`%APPDATA%\unkai-mail`, `~/Library/Application Support/unkai-mail`,
-`~/.config/unkai-mail`) and are **not** removed by the uninstaller —
+`~/.config/unkai-mail`, for Flatpak
+`~/.var/app/io.github.firn_labs.unkai_mail/config/unkai-mail`) and are **not** removed by the uninstaller —
 delete that folder by hand if you want a clean slate. Account passwords
 are in the OS keychain.

@@ -1,0 +1,111 @@
+name: Flatpak
+
+# Builds the Flatpak bundle from a release's .deb (#604).
+#
+#   fetch   — downloads the .deb of the given tag, or of the latest
+#             published release on a PR.
+#   build   — packaging/flatpak/build.sh in Flathub's builder image,
+#             then installs the bundle and checks that every library
+#             the binary needs exists in the sandbox.
+#   attach  — uploads the bundle to the release (release.yml only).
+#
+# release.yml calls this after the installers are on the *draft*
+# release, so the bundle is there before anyone clicks "Publish".
+# firn-labs/packages then imports and signs it.  Building once here,
+# not on every repository rebuild, keeps the commit id stable — a
+# rebuilt one would look like an update to every user, every day.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packaging/flatpak/**"
+      - ".github/workflows/flatpak.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v0.6.0); empty = latest release"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      attach:
+        description: "Upload the bundle to the release"
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    name: Fetch .deb
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # draft releases are invisible to a read token
+    steps:
+      - name: Download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [ -n "$TAG" ] || TAG=$(gh release view --json tagName --jq .tagName)
+          gh release download "$TAG" --pattern 'Unkai-Mail_*_amd64.deb'
+          ls -l
+      - uses: actions/upload-artifact@v6
+        with:
+          name: flatpak-deb
+          path: "*.deb"
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build bundle
+    needs: fetch
+    runs-on: ubuntu-latest
+    container:
+      # Keep in step with runtime-version in the manifest.
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: flatpak-deb
+          path: deb
+      - name: Build
+        run: |
+          mkdir -p out
+          for deb in deb/*.deb; do
+            version=$(basename "$deb" | sed -E 's/^Unkai-Mail_(.+)_amd64\.deb$/\1/')
+            bash packaging/flatpak/build.sh "$deb" "out/Unkai-Mail_${version}_x86_64.flatpak"
+          done
+      - name: Check the installed bundle
+        run: bash packaging/flatpak/check.sh out/*.flatpak
+      - uses: actions/upload-artifact@v6
+        with:
+          name: flatpak-bundle
+          path: out/*.flatpak
+          if-no-files-found: error
+
+  attach:
+    name: Attach to release
+    if: inputs.attach
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: flatpak-bundle
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" out/*.flatpak --clobber

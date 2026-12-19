@@ -7158,6 +7158,7 @@ dependencies = [
  "unkai-store",
  "uuid",
  "windows",
+ "zbus 6.6.0",
  "zeroize",
 ]
 

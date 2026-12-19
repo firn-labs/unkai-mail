@@ -178,3 +178,16 @@ jobs:
             auto-generated changelog from PRs follows below.
 
             📦 **Install / upgrade instructions for every platform and package manager:** https://github.com/firn-labs/unkai-mail/blob/main/docs/INSTALL.md
+
+  # ── Phase 3: Flatpak bundle ─────────────────────────────────
+  # Repacks the .deb that the build phase just attached to the draft
+  # release and attaches the result next to it (#604).
+  flatpak:
+    name: Flatpak
+    needs: build
+    uses: ./.github/workflows/flatpak.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ github.ref_name }}
+      attach: true

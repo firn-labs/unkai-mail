@@ -327,8 +327,9 @@ Rust core.
   | Arch, CachyOS, Manjaro, EndeavourOS | `pacman -Syu unkai-mail-bin` after adding the `[unkai-mail]` repo |
   | Debian, Ubuntu, Mint, Pop!_OS | `apt install unkai-mail` after adding the apt source |
   | Fedora, RHEL, Alma, Rocky, openSUSE | `dnf install unkai-mail` / `zypper install unkai-mail` after adding the `.repo` |
+  | Any distro, Flatpak | `flatpak install` from the Firn Labs repository (from the first release after v0.6.0) |
 
-- **Linux, single file** — `.deb`, `.rpm` or `.AppImage` from the release page.
+- **Linux, single file** — `.deb`, `.rpm`, `.flatpak` or `.AppImage` from the release page.
 
 Once installed, the app keeps itself current on Windows, macOS and the
 AppImage: the built-in updater checks the Releases feed, verifies each

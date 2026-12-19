@@ -3,3 +3,4 @@
 # checked out on Windows.
 *.sh text eol=lf
 PKGBUILD text eol=lf
+packaging/flatpak/* text eol=lf
