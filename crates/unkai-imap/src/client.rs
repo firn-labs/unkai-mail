@@ -1007,6 +1007,17 @@ pub struct EnvelopeBatch {
     pub envelopes: Vec<EmailEnvelope>,
 }
 
+/// One page of an "older than UID x" walk through a folder.
+#[derive(Debug, Clone)]
+pub struct OlderEnvelopeBatch {
+    pub envelopes: Vec<EmailEnvelope>,
+    /// `before_uid` for the next page. Taken from the UIDs the server
+    /// listed, not from `envelopes`, so a message whose envelope can't
+    /// be parsed is stepped over instead of ending the walk early.
+    /// `1` means nothing older is left (no UID is below 1).
+    pub next_before_uid: u32,
+}
+
 /// IMAP system-flag snapshot for a single message UID.
 ///
 /// Returned by `fetch_flags`, which exists to refresh the
@@ -2885,10 +2896,11 @@ impl ImapClient {
     /// 1:<before_uid-1>` to get every older UID, sorts descending,
     /// truncates to `limit`, and fetches just those envelopes.
     ///
-    /// Returns the freshly-fetched envelopes; the caller is
-    /// responsible for writing them through to the cache. An empty
-    /// return means there's nothing older — frontend can stop
-    /// asking.
+    /// `before_uid = u32::MAX` starts from the top of the folder.
+    ///
+    /// Returns the freshly-fetched envelopes plus the cursor for the
+    /// next page; the caller is responsible for writing the envelopes
+    /// through to the cache.
     ///
     /// Two round trips (SEARCH then FETCH) on purpose: a single
     /// `UID FETCH 1:<before_uid-1>` would parse envelope metadata
@@ -2900,24 +2912,29 @@ impl ImapClient {
         folder: &str,
         before_uid: u32,
         limit: u32,
-    ) -> Result<EnvelopeBatch, UnkaiError> {
-        let (_total, uidvalidity) = self.select_folder(folder).await?;
-        if before_uid == 0 || before_uid == 1 {
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
+        let nothing_older = OlderEnvelopeBatch {
+            envelopes: Vec::new(),
+            next_before_uid: 1,
+        };
+        if before_uid <= 1 {
             // Nothing can be older than UID 1.  (Some servers don't
             // assign UID 0 at all, others reserve it; either way an
             // empty response here is correct.)
-            return Ok(EnvelopeBatch {
-                uidvalidity,
-                envelopes: Vec::new(),
-            });
+            return Ok(nothing_older);
         }
+        let _ = self.select_folder(folder).await?;
 
         let session = self
             .session
             .as_mut()
             .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
 
-        let criterion = format!("UID 1:{}", before_uid - 1);
+        let criterion = if before_uid == u32::MAX {
+            "ALL".to_string()
+        } else {
+            format!("UID 1:{}", before_uid - 1)
+        };
         debug!("UID SEARCH for older in '{folder}': {criterion}");
         let mut uids: Vec<u32> = session
             .uid_search(&criterion)
@@ -2927,16 +2944,18 @@ impl ImapClient {
             .collect();
 
         if uids.is_empty() {
-            return Ok(EnvelopeBatch {
-                uidvalidity,
-                envelopes: Vec::new(),
-            });
+            return Ok(nothing_older);
         }
 
         // Top `limit` by descending UID — those are the newest
         // among "older than before_uid".
         uids.sort_unstable_by(|a, b| b.cmp(a));
+        let more_below = uids.len() > limit as usize;
         uids.truncate(limit as usize);
+        let next_before_uid = match uids.last() {
+            Some(&lowest) if more_below => lowest,
+            _ => 1,
+        };
 
         let set = uids
             .iter()
@@ -3042,9 +3061,9 @@ impl ImapClient {
             "Fetched {} older envelopes in '{folder}' before UID {before_uid}",
             envelopes.len()
         );
-        Ok(EnvelopeBatch {
-            uidvalidity,
+        Ok(OlderEnvelopeBatch {
             envelopes,
+            next_before_uid,
         })
     }
 

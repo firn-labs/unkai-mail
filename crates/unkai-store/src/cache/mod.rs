@@ -172,6 +172,53 @@ pub struct Cache {
     master_key_hex: Arc<RwLock<Option<String>>>,
 }
 
+/// Map one row of the single-account envelope SELECTs (`get_envelopes`,
+/// `get_envelopes_by_thread`, `get_envelopes_by_uids`), which all list
+/// the same columns in the same order.
+fn envelope_from_row(account_id: &str, r: &rusqlite::Row<'_>) -> rusqlite::Result<EmailEnvelope> {
+    let ts: i64 = r.get(4)?;
+    let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
+    let refs_json: Option<String> = r.get(11)?;
+    let references_ids: Vec<String> = refs_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let thread_id: Option<String> = r.get(12)?;
+    let thread_total_count: Option<i64> = r.get(13)?;
+    let protection: Option<String> = r.get(14)?;
+    Ok(EmailEnvelope {
+        uid: r.get::<_, i64>(0)? as u32,
+        folder: r.get(1)?,
+        from: r.get(2)?,
+        subject: r.get(3)?,
+        date,
+        is_read: r.get::<_, i64>(5)? != 0,
+        is_starred: r.get::<_, i64>(6)? != 0,
+        is_answered: r.get::<_, i64>(7)? != 0,
+        replied_kind: r.get(8)?,
+        account_id: account_id.to_string(),
+        message_id: r.get(9)?,
+        in_reply_to: r.get(10)?,
+        references_ids,
+        thread_id,
+        thread_total_count: thread_total_count.map(|n| n as u32),
+        protection,
+        signature_status: r.get("signature_status")?,
+        is_pinned: r.get::<_, i64>(15)? != 0,
+        priority: r.get(16)?,
+        priority_override: r.get(17)?,
+        reminder_at: r.get(18)?,
+        // #417: recipients, JSON-decoded like references_ids.
+        to_addrs: r
+            .get::<_, Option<String>>(19)?
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default(),
+        // #416: wire-only marker, never persisted.
+        is_mdn_report: false,
+    })
+}
+
 impl Cache {
     /// Open one profile's cache at its path (`ProfilePaths::cache_db`)
     /// and run any pending migrations.  The parent directory is
@@ -916,47 +963,7 @@ impl Cache {
              LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![account_id, folder, limit as i64], |r| {
-            let ts: i64 = r.get(4)?;
-            let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
-            let refs_json: Option<String> = r.get(11)?;
-            let references_ids: Vec<String> = refs_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            let thread_id: Option<String> = r.get(12)?;
-            let thread_total_count: Option<i64> = r.get(13)?;
-            let protection: Option<String> = r.get(14)?;
-            Ok(EmailEnvelope {
-                uid: r.get::<_, i64>(0)? as u32,
-                folder: r.get(1)?,
-                from: r.get(2)?,
-                subject: r.get(3)?,
-                date,
-                is_read: r.get::<_, i64>(5)? != 0,
-                is_starred: r.get::<_, i64>(6)? != 0,
-                is_answered: r.get::<_, i64>(7)? != 0,
-                replied_kind: r.get(8)?,
-                account_id: account_id.to_string(),
-                message_id: r.get(9)?,
-                in_reply_to: r.get(10)?,
-                references_ids,
-                thread_id,
-                thread_total_count: thread_total_count.map(|n| n as u32),
-                protection,
-                signature_status: r.get("signature_status")?,
-                is_pinned: r.get::<_, i64>(15)? != 0,
-                priority: r.get(16)?,
-                priority_override: r.get(17)?,
-                reminder_at: r.get(18)?,
-                // #417: recipients, JSON-decoded like references_ids.
-                to_addrs: r
-                    .get::<_, Option<String>>(19)?
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_default(),
-                // #416: wire-only marker, never persisted.
-                is_mdn_report: false,
-            })
+            envelope_from_row(account_id, r)
         })?;
 
         let mut out = Vec::new();
@@ -1008,53 +1015,54 @@ impl Cache {
              ORDER BY m.internal_date DESC",
         )?;
         let rows = stmt.query_map(params![account_id, folder, thread_id], |r| {
-            let ts: i64 = r.get(4)?;
-            let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
-            let refs_json: Option<String> = r.get(11)?;
-            let references_ids: Vec<String> = refs_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            let thread_id: Option<String> = r.get(12)?;
-            let thread_total_count: Option<i64> = r.get(13)?;
-            let protection: Option<String> = r.get(14)?;
-            Ok(EmailEnvelope {
-                uid: r.get::<_, i64>(0)? as u32,
-                folder: r.get(1)?,
-                from: r.get(2)?,
-                subject: r.get(3)?,
-                date,
-                is_read: r.get::<_, i64>(5)? != 0,
-                is_starred: r.get::<_, i64>(6)? != 0,
-                is_answered: r.get::<_, i64>(7)? != 0,
-                replied_kind: r.get(8)?,
-                account_id: account_id.to_string(),
-                message_id: r.get(9)?,
-                in_reply_to: r.get(10)?,
-                references_ids,
-                thread_id,
-                thread_total_count: thread_total_count.map(|n| n as u32),
-                protection,
-                signature_status: r.get("signature_status")?,
-                is_pinned: r.get::<_, i64>(15)? != 0,
-                priority: r.get(16)?,
-                priority_override: r.get(17)?,
-                reminder_at: r.get(18)?,
-                // #417: recipients, JSON-decoded like references_ids.
-                to_addrs: r
-                    .get::<_, Option<String>>(19)?
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_default(),
-                // #416: wire-only marker, never persisted.
-                is_mdn_report: false,
-            })
+            envelope_from_row(account_id, r)
         })?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Return the cached envelopes for specific UIDs, newest-first
+    /// (#650).  Lets a page just fetched from the server be handed to
+    /// the UI in the same shape as every other cache read: with local
+    /// state (pin, reminder, thread id and count) filled in, and
+    /// without messages the user already moved or deleted.  UIDs that
+    /// aren't cached are skipped.
+    pub fn get_envelopes_by_uids(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uids: &[u32],
+    ) -> Result<Vec<EmailEnvelope>, CacheError> {
+        let conn = self.conn()?;
+        let uids_json = serde_json::to_string(uids).unwrap_or_else(|_| "[]".into());
+        let mut stmt = conn.prepare(
+            "SELECT m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
+                    m.is_read, m.is_starred, m.is_answered, m.replied_kind,
+                    m.message_id, m.in_reply_to, m.references_ids,
+                    m.thread_id,
+                    (SELECT COUNT(*) FROM messages m2
+                     WHERE m2.account_id = ?1
+                       AND m2.folder = ?2
+                       AND m2.thread_id = m.thread_id
+                       AND m2.pending_action IS NULL) AS thread_total_count,
+                    COALESCE(b.protection, m.protection),
+                    m.is_pinned, m.priority, m.priority_override,
+                    m.reminder_at, m.to_addrs, b.signature_status
+             FROM messages m
+             LEFT JOIN message_bodies b USING (account_id, folder, uid)
+             WHERE m.account_id = ?1
+               AND m.folder = ?2
+               AND m.uid IN (SELECT value FROM json_each(?3))
+               AND m.pending_action IS NULL
+             ORDER BY m.internal_date DESC",
+        )?;
+        let rows = stmt.query_map(params![account_id, folder, uids_json], |r| {
+            envelope_from_row(account_id, r)
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     /// Look up the stable thread id of a single cached message
@@ -3014,6 +3022,31 @@ mod tests {
         assert_eq!(got[0].uid, 2);
         assert_eq!(got[1].uid, 3);
         assert_eq!(got[2].uid, 1);
+    }
+
+    /// #650: reading a fetched page back by UID keeps local state and
+    /// leaves out messages the user already moved away.
+    #[test]
+    fn get_envelopes_by_uids_applies_local_state() {
+        let cache = open_test_cache();
+        let envs: Vec<_> = (1..=4).map(|u| make_envelope(u, "INBOX", 10)).collect();
+        cache.upsert_envelopes_for_account("acc", &envs).unwrap();
+        cache
+            .conn()
+            .unwrap()
+            .execute_batch(
+                "UPDATE messages SET is_pinned = 1 WHERE uid = 2;
+                 UPDATE messages SET pending_action = 'move' WHERE uid = 3;",
+            )
+            .unwrap();
+
+        let mut got = cache
+            .get_envelopes_by_uids("acc", "INBOX", &[2, 3, 4, 99])
+            .unwrap();
+        got.sort_by_key(|e| e.uid);
+        assert_eq!(got.iter().map(|e| e.uid).collect::<Vec<_>>(), [2, 4]);
+        assert!(got[0].is_pinned);
+        assert!(got[0].thread_id.is_some());
     }
 
     /// #417: the `To:` recipient list round-trips through the
