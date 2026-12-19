@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: pkgbuild
           path: aur
@@ -147,7 +147,7 @@ jobs:
     if: github.event_name != 'pull_request' && needs.render.outputs.aur_configured == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: pkgbuild
           path: aur
