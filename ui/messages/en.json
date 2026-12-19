@@ -1084,6 +1084,7 @@
   "archives_open": "Open archive {name}",
   "archives_delete_one": "Delete this message from the archive? This can't be undone.",
   "archives_delete_many": "Delete {count} messages from the archive? This can't be undone.",
+  "archives_delete_folder": "Delete {folder} from the archive, with all its messages and subfolders? This can't be undone.",
   "archives_delete_tooltip": "Delete this message from the archive",
   "archives_encrypted_hint": "This message is encrypted. Unkai can't decrypt mail in an archive yet.",
   "mail_import_title": "Add a mail archive",

@@ -108,6 +108,10 @@ impl UiNotifier for TauriNotifier {
         self.push("mail-flags-updated", payload);
     }
 
+    fn folder_counts_changed(&self, account_id: &str) {
+        self.push("folder-counts-changed", &account_id);
+    }
+
     fn outbox_updated(&self, payload: &OutboxUpdatedPayload) {
         self.push("outbox-updated", payload);
     }

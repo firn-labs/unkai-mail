@@ -1084,6 +1084,7 @@
   "archives_open": "Archiv {name} öffnen",
   "archives_delete_one": "Diese Nachricht aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
   "archives_delete_many": "{count} Nachrichten aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
+  "archives_delete_folder": "{folder} mit allen Nachrichten und Unterordnern aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
   "archives_delete_tooltip": "Diese Nachricht aus dem Archiv löschen",
   "archives_encrypted_hint": "Diese Nachricht ist verschlüsselt. Unkai kann Mails in einem Archiv noch nicht entschlüsseln.",
   "mail_import_title": "Mailarchiv hinzufügen",

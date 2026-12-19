@@ -657,6 +657,7 @@ mod tests {
             }
             *self.last.lock().unwrap() = payload.clone();
         }
+        fn folder_counts_changed(&self, _: &str) {}
         fn new_mail(&self, _: &crate::notify::NewMailPayload) {}
         fn mail_flags_updated(&self, _: &crate::notify::MailFlagsUpdatedPayload) {}
         fn outbox_updated(&self, _: &crate::notify::OutboxUpdatedPayload) {}
@@ -774,13 +775,88 @@ mod tests {
             .unwrap();
         assert_eq!(cache.get_folders(&id).unwrap()[0].unread_count, Some(298));
 
-        let moved = mail::move_message(id.clone(), folder(), uid, "Folder 1".into(), &cache).await;
-        assert!(moved.is_err());
-        mail::delete_message(id.clone(), folder(), uid, &cache)
+        mail::delete_message(id.clone(), folder(), uid, &cache, &setup.ui)
             .await
             .unwrap();
         let gone = mail::fetch_message(&setup.ui, id, folder(), uid, &cache).await;
         assert!(matches!(gone, Err(UnkaiError::MessageGone)));
+    }
+
+    #[tokio::test]
+    async fn mail_and_folders_can_be_reorganised() {
+        use crate::mail;
+        let setup = Setup::new(u32::MAX);
+        let report = setup.import(&FakeReader::new(&[10, 10], 100)).unwrap();
+        let id = report.archive.unwrap().id;
+        let cache = setup.archives.open(&id).unwrap();
+        let uids = |folder: &str| {
+            let mut uids = cache.list_envelope_uids(&id, folder).unwrap();
+            uids.sort_unstable();
+            uids
+        };
+        let unread = |folder: &str| {
+            let folders = cache.get_folders(&id).unwrap();
+            folders.iter().find(|f| f.name == folder)?.unread_count
+        };
+        let total = unread("Folder 0").unwrap();
+
+        // Into a new subfolder, then into a folder where all of these
+        // UIDs are taken.
+        let sub = || "Folder 0/Sub".to_string();
+        mail::create_folder(id.clone(), sub(), &cache)
+            .await
+            .unwrap();
+        let all = uids("Folder 0");
+        for (from, to) in [("Folder 0".to_string(), sub()), (sub(), "Folder 1".into())] {
+            let moved = mail::move_messages(
+                id.clone(),
+                from.clone(),
+                all.clone(),
+                to.clone(),
+                &cache,
+                &setup.ui,
+            )
+            .await
+            .unwrap();
+            assert_eq!(moved, all);
+            assert_eq!((uids(&from).len(), unread(&from)), (0, Some(0)));
+        }
+        assert_eq!(uids("Folder 1").len(), 2 * all.len());
+        assert_eq!(unread("Folder 1"), Some(2 * total));
+
+        // A failed move must bring the hidden rows back.
+        let uid = uids("Folder 1")[0];
+        let nowhere = mail::move_message(
+            id.clone(),
+            "Folder 1".into(),
+            uid,
+            "Nowhere".into(),
+            &cache,
+            &setup.ui,
+        );
+        assert!(nowhere.await.is_err());
+        let listed = cache.get_envelopes(&id, "Folder 1", 100).unwrap();
+        assert_eq!(listed.len(), 2 * all.len());
+
+        mail::rename_folder(id.clone(), "Folder 1".into(), "Kept".into(), &cache)
+            .await
+            .unwrap();
+        for uid in uids("Kept") {
+            let email = mail::fetch_message(&setup.ui, id.clone(), "Kept".into(), uid, &cache)
+                .await
+                .unwrap();
+            assert!(email.body_text.unwrap().contains("invoice"));
+        }
+        let cleared = mail::clear_folder(id.clone(), "Kept".into(), &cache, &setup.ui)
+            .await
+            .unwrap();
+        assert_eq!(cleared as usize, 2 * all.len());
+        mail::delete_folder(id.clone(), "Folder 0".into(), &cache)
+            .await
+            .unwrap();
+        let left = cache.get_folders(&id).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, "Kept");
     }
 
     #[test]

@@ -223,8 +223,7 @@
     !archived && (unifiedSpecialKind(folder) === 'trash' || isTrashFolderName(folder)),
   )
 
-  /** Mail in an archive (#658) can't be moved to a trash folder, so
-   *  deleting it is final and asks first. */
+  /** Deleting mail from an archive (#658) is final, so it asks first. */
   function confirmDelete(count: number): boolean {
     if (!archived) return true
     return confirm(
@@ -1935,7 +1934,7 @@
                     : !env.is_read
                       ? 'bg-primary-500/4 dark:bg-primary-500/7 hover:bg-primary-500/10'
                       : 'hover:bg-primary-500/10'}"
-            draggable={!archived}
+            draggable="true"
             ondragstart={(e) => onMailDragStart(e, env)}
             onclick={(e) => onRowClick(e, env)}
             ondblclick={() =>
@@ -2182,7 +2181,6 @@
                 void toggleEnvelopeRead(env)
               }}
             ><Icon name={env.is_read ? 'unread' : 'read'} size={16} /></button>
-            {#if !archived}
             <button
               type="button"
               class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm"
@@ -2193,7 +2191,6 @@
                 quickMove(env)
               }}
             ><Icon name="move-to-folder" size={16} /></button>
-            {/if}
             {#if isTrashFolder}
               <!-- Restore from trash (#504) — only rendered inside the
                    Trash folder (per-account or unified), where "get
@@ -2342,7 +2339,6 @@
       <Icon name="pin" size={16} />
       <span>{contextMenu.env.is_pinned ? m.mail_action_unpin() : m.mail_action_pin()}</span>
     </button>
-    {#if !archived}
     <button
       type="button"
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
@@ -2361,7 +2357,6 @@
         {/if}
       </span>
     </button>
-    {/if}
     {#if isTrashFolder}
       <!-- Restore from trash (#504).  Move-shaped, so it scopes to
            `ctxGroupForMove` — right-clicking a thread head restores

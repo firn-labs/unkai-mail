@@ -1506,6 +1506,7 @@ pub async fn delete_message(
     folder: String,
     uid: u32,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
@@ -1517,11 +1518,13 @@ pub async fn delete_message(
     // us is the server-reported name but mail servers don't
     // guarantee case stability across listings.
     //
-    // Where nothing can be moved, deleting is always permanent.
-    let trash = kind
-        .supports(Operation::Move)
-        .then(|| pick_trash_folder(&account.id, cache))
-        .flatten();
+    // In an archive deleting is always permanent, and the UI says so.
+    // Its trash folder is part of the archived mail, not a bin.
+    let trash = if kind.is_local() {
+        None
+    } else {
+        pick_trash_folder(&account.id, cache)
+    };
     let destination = match trash.as_deref() {
         Some(trash) if !folder.eq_ignore_ascii_case(trash) => Some(trash.to_string()),
         _ => None,
@@ -1616,6 +1619,9 @@ pub async fn delete_message(
     {
         tracing::warn!("remove_envelope after delete_message failed: {e}");
     }
+    if result.is_ok() {
+        refresh_counts_after_removal(&account_id, cache, ui);
+    }
 
     result
 }
@@ -1667,6 +1673,7 @@ pub async fn archive_message(
     folder: String,
     uid: u32,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
@@ -1677,7 +1684,7 @@ pub async fn archive_message(
             "no Archive folder found for this account — create one on the server or tell us which folder to use".into(),
         ));
     };
-    move_one(&account, &folder, uid, &archive, cache).await
+    move_one(&account, &folder, uid, &archive, cache, ui).await
 }
 
 /// Move one message and keep the cache in step — the shared half of
@@ -1691,6 +1698,7 @@ async fn move_one(
     uid: u32,
     dest: &str,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     if dest.eq_ignore_ascii_case(folder) {
         return Ok(());
@@ -1709,6 +1717,9 @@ async fn move_one(
         Err(e) => Err(e),
     };
     settle_move(cache, &account.id, folder, &[uid], result.is_ok());
+    if result.is_ok() {
+        refresh_counts_after_removal(&account.id, cache, ui);
+    }
     result
 }
 
@@ -1720,6 +1731,7 @@ async fn move_batch(
     uids: Vec<u32>,
     dest: &str,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<u32>, UnkaiError> {
     if dest.eq_ignore_ascii_case(folder) {
         return Ok(vec![]);
@@ -1739,6 +1751,9 @@ async fn move_batch(
         Err(e) => Err(e),
     };
     settle_move(cache, &account.id, folder, &uids, result.is_ok());
+    if result.is_ok() {
+        refresh_counts_after_removal(&account.id, cache, ui);
+    }
     result.map(|()| uids)
 }
 
@@ -1755,7 +1770,8 @@ fn hide_for_move(cache: &Cache, account_id: &str, folder: &str, uids: &[u32], de
 
 /// Finish what [`hide_for_move`] started: drop the source rows after a
 /// successful move (the next incremental fetch wouldn't notice it), or
-/// bring them back when it failed.
+/// bring them back when it failed.  In an archive a successful move has
+/// already taken the rows along, so there is nothing left to drop.
 fn settle_move(cache: &Cache, account_id: &str, folder: &str, uids: &[u32], moved: bool) {
     for &uid in uids {
         if moved {
@@ -1782,11 +1798,12 @@ pub async fn move_message(
     uid: u32,
     dest_folder: String,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
     BackendKind::of(&account).require(Operation::Move)?;
-    move_one(&account, &folder, uid, &dest_folder, cache).await
+    move_one(&account, &folder, uid, &dest_folder, cache, ui).await
 }
 
 /// Batch variant of `move_message` (#89): every message in `uids`
@@ -1808,6 +1825,7 @@ pub async fn move_messages(
     uids: Vec<u32>,
     dest_folder: String,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<u32>, UnkaiError> {
     if uids.is_empty() {
         return Ok(vec![]);
@@ -1815,7 +1833,7 @@ pub async fn move_messages(
     let account = load_account(cache, &account_id)?;
 
     BackendKind::of(&account).require(Operation::Move)?;
-    move_batch(&account, &folder, uids, &dest_folder, cache).await
+    move_batch(&account, &folder, uids, &dest_folder, cache, ui).await
 }
 
 /// Batch variant of `archive_message` (#289 follow-up): every message
@@ -1833,6 +1851,7 @@ pub async fn archive_messages(
     folder: String,
     uids: Vec<u32>,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<u32>, UnkaiError> {
     if uids.is_empty() {
         return Ok(vec![]);
@@ -1846,7 +1865,7 @@ pub async fn archive_messages(
             "No archive folder found on this account — cannot archive.".into(),
         ));
     };
-    move_batch(&account, &folder, uids, &archive, cache).await
+    move_batch(&account, &folder, uids, &archive, cache, ui).await
 }
 
 /// Locate the account's Junk / Spam folder via the IMAP `\Junk`
@@ -2663,6 +2682,19 @@ pub async fn verify_pending_signatures(ctx: &AppContext) {
 fn refresh_badge_after(account_id: &str, folder: &str, cache: &Cache, ui: &dyn UiNotifier) {
     if unkai_core::archive_id::is_archive(account_id) {
         emit_mail_flags_updated(ui, account_id, folder);
+    } else {
+        refresh_unread_badge(cache, ui);
+    }
+}
+
+/// Mail left a folder, so the unread counts may have changed.
+///
+/// Doesn't ask the mail list to reload like [`refresh_badge_after`]: the
+/// list has already dropped the rows, and reloading while more of them
+/// are on their way out would bring those back.
+fn refresh_counts_after_removal(account_id: &str, cache: &Cache, ui: &dyn UiNotifier) {
+    if unkai_core::archive_id::is_archive(account_id) {
+        ui.folder_counts_changed(account_id);
     } else {
         refresh_unread_badge(cache, ui);
     }

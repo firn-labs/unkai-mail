@@ -1070,7 +1070,7 @@ async fn archive_message(
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::archive_message(account_id, folder, uid, &cache).await
+    cmds::mail::archive_message(account_id, folder, uid, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -1083,7 +1083,7 @@ async fn archive_messages(
 ) -> Result<Vec<u32>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::archive_messages(account_id, folder, uids, &cache).await
+    cmds::mail::archive_messages(account_id, folder, uids, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -1459,7 +1459,7 @@ async fn delete_message(
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::delete_message(account_id, folder, uid, &cache).await
+    cmds::mail::delete_message(account_id, folder, uid, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -2715,7 +2715,15 @@ async fn move_message(
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::move_message(account_id, folder, uid, dest_folder, &cache).await
+    cmds::mail::move_message(
+        account_id,
+        folder,
+        uid,
+        dest_folder,
+        &cache,
+        h.ctx.ui.as_ref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2729,7 +2737,15 @@ async fn move_messages(
 ) -> Result<Vec<u32>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::move_messages(account_id, folder, uids, dest_folder, &cache).await
+    cmds::mail::move_messages(
+        account_id,
+        folder,
+        uids,
+        dest_folder,
+        &cache,
+        h.ctx.ui.as_ref(),
+    )
+    .await
 }
 
 #[tauri::command]
