@@ -1005,7 +1005,7 @@
   "link_check_error_no_key": "No Auth-Key yet. Enter one to download the list.",
   "link_check_error_invalid_key": "That doesn't look like an Auth-Key. Paste only the key, without spaces or a web address.",
   "link_check_error_key_rejected": "abuse.ch rejected the Auth-Key. Check it, or create a new one.",
-  "link_check_error_offline": "Couldn't reach abuse.ch. Check your internet connection and try again.",
+  "link_check_error_offline": "Couldn't download the list from abuse.ch. Check your internet connection and try again.",
   "link_check_error_server": "abuse.ch returned an error. Try again later.",
   "link_check_error_bad_data": "The download from abuse.ch wasn't a readable list. The previous list was kept.",
   "link_check_error_keychain": "Couldn't access this computer's keychain.",

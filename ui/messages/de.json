@@ -1005,7 +1005,7 @@
   "link_check_error_no_key": "Noch kein Auth-Key. Gib einen ein, um die Liste herunterzuladen.",
   "link_check_error_invalid_key": "Das sieht nicht nach einem Auth-Key aus. Füge nur den Key ein, ohne Leerzeichen oder Webadresse.",
   "link_check_error_key_rejected": "abuse.ch hat den Auth-Key abgelehnt. Prüfe ihn oder erstelle einen neuen.",
-  "link_check_error_offline": "abuse.ch ist nicht erreichbar. Prüfe deine Internetverbindung und versuche es erneut.",
+  "link_check_error_offline": "Die Liste konnte nicht von abuse.ch heruntergeladen werden. Prüfe deine Internetverbindung und versuche es erneut.",
   "link_check_error_server": "abuse.ch hat einen Fehler gemeldet. Versuche es später erneut.",
   "link_check_error_bad_data": "Der Download von abuse.ch war keine lesbare Liste. Die bisherige Liste wurde behalten.",
   "link_check_error_keychain": "Auf den Schlüsselbund dieses Computers konnte nicht zugegriffen werden.",
