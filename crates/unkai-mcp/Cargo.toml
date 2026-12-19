@@ -6,11 +6,11 @@ publish.workspace = true
 
 [dependencies]
 unkai-core.workspace = true
+unkai-backend.workspace = true
 unkai-store.workspace = true
 # The mail tools (#440): create_draft builds MIME via unkai-smtp's
-# message builder and APPENDs it over unkai-imap.  Both are
+# message builder and APPENDs it through unkai-backend.  Both are
 # internal workspace crates — no new external dependencies.
-unkai-imap.workspace = true
 unkai-smtp.workspace = true
 # The groupware tools (#441): calendar reads/writes + free-busy,
 # contact search/create, Talk rooms, and the meeting-invite

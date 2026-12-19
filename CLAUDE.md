@@ -29,6 +29,7 @@ unkai-mail/
 │   ├── unkai-imap/        # IMAP mail retrieval
 │   ├── unkai-smtp/        # SMTP mail sending
 │   ├── unkai-jmap/        # JMAP modern mail access
+│   ├── unkai-backend/     # `MailBackend` trait: one interface over IMAP / JMAP (#658)
 │   ├── unkai-caldav/      # CalDAV calendar sync
 │   ├── unkai-carddav/     # CardDAV contact sync
 │   ├── unkai-nextcloud/   # Nextcloud API (Talk, Files, Forms, OCS)
@@ -61,6 +62,7 @@ unkai-mail/
 ## Architecture Principles
 
 - **Separation of concerns** — Rust core library handles all protocol/business logic; UI layer is a thin presentation layer
+- **One mail backend interface (#658)** — commands never ask which protocol an account speaks. They call `BackendKind::of(&account).require(Operation::…)` before touching the cache, then `unkai_backend::connect(&account)` for a `Box<dyn MailBackend>`. `BackendKind::supports` is the single capability table. A new mail source implements `MailBackend` and adds a `BackendKind`; never add a protocol `if` to a command. Sending is the one exception (SMTP vs. JMAP submission, in `compose.rs`). Optimistic actions build the `Connector` *before* hiding rows, so a missing password leaves the cache untouched.
 - **Offline-first** — local caching and sync so the client works without constant connectivity
 - **Security-first** — TLS everywhere, credential storage via OS keychain, no plaintext secrets
 - **Modular design** — each protocol as its own crate for testability and reuse

@@ -4,12 +4,12 @@
 
 use serde::Deserialize;
 use serde::Serialize;
+use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_core::models::Email;
 use unkai_core::models::EmailEnvelope;
 use unkai_core::models::Folder;
-use unkai_imap::ImapClient;
 use unkai_smtp::SmtpClient;
 use unkai_store::Cache;
 use unkai_store::SharedCache;
@@ -30,8 +30,7 @@ use crate::notify::{MailFlagsUpdatedPayload, NewMailPayload};
 use crate::state::AppContext;
 use crate::state::{SettingsSyncNotify, SharedSettings};
 use crate::support::{
-    connect_imap, connect_jmap, load_account, load_nextcloud_account, pick_drafts_folder,
-    should_clean_cache_for_delete, uses_jmap,
+    load_account, load_nextcloud_account, pick_drafts_folder, should_clean_cache_for_delete,
 };
 
 /// Pin (or clear) a per-folder icon override for an account.
@@ -210,9 +209,13 @@ async fn fetch_older_for_account(
     cache: &Cache,
 ) -> Result<AccountOlderPage, UnkaiError> {
     let account_id = &account.id;
-    if before_uid <= 1 || uses_jmap(account) {
+    let kind = BackendKind::of(account);
+    if before_uid <= 1 || !kind.supports(Operation::LoadOlder) {
         if before_uid > 1 {
-            tracing::warn!("older-mail pagination not implemented for JMAP account '{account_id}'");
+            tracing::warn!(
+                "older-mail pagination not implemented for {} account '{account_id}'",
+                kind.name()
+            );
         }
         return Ok(AccountOlderPage {
             account_id: account_id.clone(),
@@ -221,7 +224,7 @@ async fn fetch_older_for_account(
         });
     }
 
-    let mut client = connect_imap(account).await?;
+    let mut client = connect(account).await?;
     let result = client
         .fetch_older_envelopes(folder, before_uid, limit)
         .await;
@@ -502,8 +505,8 @@ pub struct FolderPollOutcome {
 
 /// #416: parse raw message bytes as an incoming read receipt and, on
 /// a match, patch the tracked sent-mail request it answers.  Shared
-/// by the IMAP and JMAP poll branches — both hand us the same
-/// wire-format RFC 5322 bytes.  An untracked `Original-Message-ID`
+/// for every backend — they all hand us the same wire-format
+/// RFC 5322 bytes.  An untracked `Original-Message-ID`
 /// (a receipt for mail sent from another client, or from before the
 /// feature) is logged at debug and dropped: there is nothing local
 /// it could update.
@@ -535,9 +538,10 @@ pub fn apply_mdn_report(cache: &Cache, account_id: &str, raw: &[u8]) {
 /// Shared code path for interactive refreshes and background polling.
 /// Steps:
 /// 1. Consult the cache for prior `SyncState` (UIDVALIDITY + highest UID).
-/// 2. JMAP: one-shot fetch; there's no UIDVALIDITY, so "new" is decided
-///    purely by comparing UIDs to `prior_highest`.
-/// 3. IMAP: incremental fetch via `since_uid`; if UIDVALIDITY rotated,
+/// 2. Fetch envelopes — incrementally via `since_uid` where the backend
+///    can, otherwise the newest `limit`.  "New" is always decided by
+///    comparing UIDs to `prior_highest`.
+/// 3. If UIDVALIDITY rotated (backends without one never do),
 ///    wipe the folder cache and redo in full mode (no notifications on
 ///    rotation — `new_envelopes` stays empty in that branch).
 /// 4. Write envelopes through to the cache.
@@ -553,85 +557,8 @@ pub async fn poll_folder(
     let prior = cache.get_sync_state(account_id, folder).ok().flatten();
     let prior_highest = prior.as_ref().and_then(|s| s.highest_uid_seen);
 
-    // ── JMAP path ──────────────────────────────────────────────
-    if uses_jmap(account) {
-        let client = connect_jmap(account).await?;
-        let envelopes = client.fetch_envelopes(folder, limit, None).await?;
-
-        if let Err(e) = cache.upsert_envelopes_for_account(account_id, &envelopes) {
-            tracing::warn!("cache.upsert_envelopes (JMAP) failed: {e}");
-        }
-
-        // #416: incoming read receipts.  Same shape as the IMAP
-        // branch below — gated on a pending request existing, scoped
-        // to newly-arrived envelopes only.
-        if cache
-            .has_pending_receipt_requests(account_id)
-            .unwrap_or(false)
-        {
-            let report_uids: Vec<u32> = envelopes
-                .iter()
-                .filter(|e| e.is_mdn_report)
-                .filter(|e| prior_highest.is_some_and(|p| e.uid > p))
-                .map(|e| e.uid)
-                .collect();
-            for uid in report_uids {
-                match client.fetch_raw_message(folder, uid).await {
-                    Ok(raw) => apply_mdn_report(cache, account_id, &raw),
-                    Err(e) => {
-                        tracing::warn!("MDN report fetch (JMAP) UID {uid} failed: {e}");
-                    }
-                }
-            }
-        }
-
-        let new_envelopes: Vec<EmailEnvelope> = envelopes
-            .iter()
-            .filter(|e| prior_highest.is_some_and(|p| e.uid > p))
-            .cloned()
-            .collect();
-
-        // Credit any newly-arrived unread envelopes against the
-        // folder's badge so the sidebar count moves immediately on
-        // the next read — without waiting for a fresh `STATUS` round
-        // trip from `fetch_folders`.
-        let new_unread = new_envelopes.iter().filter(|e| !e.is_read).count() as i64;
-        if let Err(e) = cache.bump_folder_unread(account_id, folder, new_unread) {
-            tracing::warn!("cache.bump_folder_unread (JMAP) failed: {e}");
-        }
-
-        // Bookmark UPDATE: JMAP has no UIDVALIDITY; we only track the
-        // highest UID so background polls can diff.
-        let new_highest = envelopes
-            .iter()
-            .map(|e| e.uid)
-            .max()
-            .into_iter()
-            .chain(prior_highest)
-            .max();
-        let state = SyncState {
-            uidvalidity: None,
-            highest_uid_seen: new_highest,
-            last_synced_at: Some(chrono::Utc::now()),
-        };
-        if let Err(e) = cache.set_sync_state(account_id, folder, &state) {
-            tracing::warn!("cache.set_sync_state (JMAP) failed: {e}");
-        }
-
-        // JMAP cross-client flag refresh isn't wired here yet —
-        // `Email/changes` would be the proper way, but the user's
-        // primary path is IMAP and JMAP cross-client `$answered` is
-        // a follow-up.  Report zero flag changes for now.
-        return Ok(FolderPollOutcome {
-            new_envelopes,
-            flag_changes: 0,
-            // JMAP has no expunge reconcile here yet (see above).
-            removed: 0,
-        });
-    }
-
-    // ── IMAP path ──────────────────────────────────────────────
-    let mut client = connect_imap(account).await?;
+    let kind = BackendKind::of(account);
+    let mut client = connect(account).await?;
     let mut batch = client.fetch_envelopes(folder, limit, prior_highest).await?;
 
     // UIDVALIDITY check. If the server has rotated it, every cached UID
@@ -664,14 +591,19 @@ pub async fn poll_folder(
     // ever pulls UIDs *greater* than the bookmark, it never revisits
     // older ones. Ghosts used to surface as "UID isn't in folder"
     // errors when the user clicked on them from the mail list.
-    let server_uids = match client.list_all_uids(folder).await {
-        Ok(uids) => uids,
-        Err(e) => {
+    //
+    // Backends without `Reconcile` (JMAP so far) skip both this and the
+    // flag refresh below; `Email/changes` would be the way to add them.
+    let can_reconcile = kind.supports(Operation::Reconcile);
+    let server_uids = if can_reconcile {
+        client.list_all_uids(folder).await.unwrap_or_else(|e| {
             tracing::warn!(
                 "list_all_uids for '{account_id}'/'{folder}' failed (skipping reconcile): {e}"
             );
             Vec::new()
-        }
+        })
+    } else {
+        Vec::new()
     };
 
     // Flag refresh on the visible window (#255 follow-up).
@@ -684,12 +616,16 @@ pub async fn poll_folder(
     // *before* the upsert below — the freshly-fetched batch will
     // get its flags through the upsert path, this snapshot covers
     // everything older than the bookmark.
-    let recent_cached_uids = cache
-        .list_recent_envelope_uids(account_id, folder, limit)
-        .unwrap_or_else(|e| {
-            tracing::warn!("list_recent_envelope_uids failed (skipping flag refresh): {e}");
-            Vec::new()
-        });
+    let recent_cached_uids = if can_reconcile {
+        cache
+            .list_recent_envelope_uids(account_id, folder, limit)
+            .unwrap_or_else(|e| {
+                tracing::warn!("list_recent_envelope_uids failed (skipping flag refresh): {e}");
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
     let flag_snapshots = if recent_cached_uids.is_empty() || uidvalidity_rotated {
         Vec::new()
     } else {
@@ -724,22 +660,24 @@ pub async fn poll_folder(
     // of existing encrypted messages on first opt-in is a
     // follow-up — the existing on-open auto-decrypt path
     // covers it per message.
-    let background_decrypted: Vec<Email> =
-        if uidvalidity_rotated || !credentials::has_pgp_passphrase(account_id).unwrap_or(false) {
+    let background_decrypted: Vec<Email> = if uidvalidity_rotated
+        || !kind.supports(Operation::BackgroundBodies)
+        || !credentials::has_pgp_passphrase(account_id).unwrap_or(false)
+    {
+        Vec::new()
+    } else {
+        let new_encrypted: Vec<&EmailEnvelope> = batch
+            .envelopes
+            .iter()
+            .filter(|e| prior_highest.is_some_and(|p| e.uid > p))
+            .filter(|e| e.protection.as_deref() == Some("encrypted"))
+            .collect();
+        if new_encrypted.is_empty() {
             Vec::new()
         } else {
-            let new_encrypted: Vec<&EmailEnvelope> = batch
-                .envelopes
-                .iter()
-                .filter(|e| prior_highest.is_some_and(|p| e.uid > p))
-                .filter(|e| e.protection.as_deref() == Some("encrypted"))
-                .collect();
-            if new_encrypted.is_empty() {
-                Vec::new()
-            } else {
-                background_decrypt_new(&mut client, account_id, folder, &new_encrypted, cache).await
-            }
-        };
+            background_decrypt_new(client.as_mut(), account_id, folder, &new_encrypted, cache).await
+        }
+    };
 
     // #416: incoming read receipts.  A newly-arrived
     // `multipart/report; report-type=disposition-notification`
@@ -834,9 +772,9 @@ pub async fn poll_folder(
             .collect()
     };
 
-    // Same idea as the JMAP path — bump the folder badge by the count
-    // of newly-arrived unread envelopes so the sidebar reflects new
-    // mail without a `STATUS` round trip. After a UIDVALIDITY rotation
+    // Bump the folder badge by the count of newly-arrived unread
+    // envelopes so the sidebar reflects new mail without a `STATUS`
+    // round trip. After a UIDVALIDITY rotation
     // `new_envelopes` is empty so `delta` is 0 and this is a no-op.
     let new_unread = new_envelopes.iter().filter(|e| !e.is_read).count() as i64;
     if let Err(e) = cache.bump_folder_unread(account_id, folder, new_unread) {
@@ -1019,35 +957,16 @@ pub async fn fetch_message_inner(
 ) -> Result<Email, UnkaiError> {
     let account = load_account(cache, account_id)?;
 
-    let mut email = if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        let mut email = client.fetch_message(folder, uid, account_id).await?;
-        // #644: JMAP's Email/get hands back parsed parts, not the wire
-        // bytes a signature is computed over, so signed mail costs one
-        // extra blob download.  Only signed messages pay it.  A failed
-        // download leaves the message unverified (neutral chip) rather
-        // than failing the open.
-        if email.protection.as_deref() == Some("signed") {
-            match client.fetch_raw_message(folder, uid).await {
-                Ok(raw) => verify_signature(&mut email, &raw, cache),
-                Err(e) => tracing::warn!(
-                    "fetch_message: raw fetch for signature check of \
-                     {account_id}/{folder}/{uid} failed: {e}"
-                ),
-            }
-        }
-        email
-    } else {
-        let mut client = connect_imap(&account).await?;
-        let (mut email, raw) = client
-            .fetch_message_with_raw(folder, uid, account_id)
-            .await?;
-        let _ = client.logout().await;
-        if email.protection.as_deref() == Some("signed") {
-            verify_signature(&mut email, &raw, cache);
-        }
-        email
-    };
+    let mut client = connect(&account).await?;
+    let (mut email, raw) = client
+        .fetch_message_with_raw(folder, uid, account_id)
+        .await?;
+    let _ = client.logout().await;
+    if email.protection.as_deref() == Some("signed")
+        && let Some(raw) = raw
+    {
+        verify_signature(&mut email, &raw, cache);
+    }
 
     // #414/#415/#416: pin + priority-override + reminder +
     // receipt-handled are local-only cache state the wire fetch can't
@@ -1109,7 +1028,7 @@ fn verify_signature(email: &mut Email, raw: &[u8], cache: &Cache) {
 /// PGP/MIME-encrypted envelopes and produce one decrypted [`Email`]
 /// per UID we could successfully unlock.
 ///
-/// Shares the live IMAP `client` with the surrounding `poll_folder`
+/// Shares the live `client` with the surrounding `poll_folder`
 /// (folder already SELECTed, body fetches go down the same TCP
 /// session) so the only extra IMAP cost is `n` × `UID FETCH
 /// BODY.PEEK[]` for the encrypted UIDs.  Build the
@@ -1131,7 +1050,7 @@ fn verify_signature(email: &mut Email, raw: &[u8], cache: &Cache) {
 /// `cache.upsert_message` write doesn't reset them — same overlay
 /// `decrypt_message` does on its on-demand path.
 pub async fn background_decrypt_new(
-    client: &mut ImapClient,
+    client: &mut dyn MailBackend,
     account_id: &str,
     folder: &str,
     new_encrypted: &[&EmailEnvelope],
@@ -1216,10 +1135,9 @@ pub async fn background_decrypt_new(
 /// command only when the user actually clicks "Download" or
 /// "Save to Nextcloud".
 ///
-/// IMAP path: re-FETCHes the raw message body (PEEK, so unread stays
-/// unread) and extracts the attachment at `part_id`. JMAP isn't
-/// plumbed through yet — callers on JMAP accounts get an explicit
-/// `Protocol` error instead of silently returning empty bytes.
+/// Re-FETCHes the raw message body (PEEK, so unread stays unread) and
+/// extracts the attachment at `part_id`.  Backends that can't do this
+/// yet (JMAP) return an explicit error instead of empty bytes.
 pub async fn download_email_attachment(
     account_id: String,
     folder: String,
@@ -1228,13 +1146,9 @@ pub async fn download_email_attachment(
     cache: &Cache,
 ) -> Result<Vec<u8>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Protocol(
-            "JMAP attachment download is not implemented yet".into(),
-        ));
-    }
-    let mut client = connect_imap(&account).await?;
-    let (_meta, data) = client.fetch_attachment(&folder, uid, part_id).await?;
+    BackendKind::of(&account).require(Operation::FetchAttachment)?;
+    let mut client = connect(&account).await?;
+    let data = client.fetch_attachment(&folder, uid, part_id).await?;
     let _ = client.logout().await;
     Ok(data)
 }
@@ -1337,15 +1251,9 @@ pub async fn fetch_inline_images(
     // One raw fetch covers every inline part.  Both stacks can hand
     // back the full `.eml`, so unlike `download_email_attachment`
     // this path works on JMAP accounts too.
-    let raw = if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        client.fetch_raw_message(&folder, uid).await?
-    } else {
-        let mut client = connect_imap(&account).await?;
-        let raw = client.fetch_raw_message(&folder, uid).await?;
-        let _ = client.logout().await;
-        raw
-    };
+    let mut client = connect(&account).await?;
+    let raw = client.fetch_raw_message(&folder, uid).await?;
+    let _ = client.logout().await;
 
     // An `Ok(None)` here means the message isn't an encrypted
     // envelope after all (e.g. a clear-signed one the UI flags as
@@ -1480,21 +1388,8 @@ pub async fn set_message_read(
     refresh_unread_badge(cache, ui);
 
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        return if read {
-            client.mark_as_read(&folder, uid).await
-        } else {
-            client.mark_as_unread(&folder, uid).await
-        };
-    }
-
-    let mut client = connect_imap(&account).await?;
-    let result = if read {
-        client.mark_as_read(&folder, uid).await
-    } else {
-        client.mark_as_unread(&folder, uid).await
-    };
+    let mut client = connect(&account).await?;
+    let result = client.set_read(&folder, uid, read).await;
     let _ = client.logout().await;
     result
 }
@@ -1520,12 +1415,7 @@ pub async fn set_message_flagged(
     }
 
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        return client.set_flagged(&folder, uid, flagged).await;
-    }
-
-    let mut client = connect_imap(&account).await?;
+    let mut client = connect(&account).await?;
     let result = client.set_flagged(&folder, uid, flagged).await;
     let _ = client.logout().await;
     result
@@ -1610,11 +1500,7 @@ pub async fn delete_message(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Deleting messages via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
+    BackendKind::of(&account).require(Operation::Delete)?;
 
     // Decide move-to-Trash vs permanent. Already-in-Trash comparison
     // is case-insensitive because the folder name the frontend hands
@@ -1626,7 +1512,7 @@ pub async fn delete_message(
         _ => None,
     };
 
-    let password = credentials::get_imap_password(&account.id)?;
+    let connector = Connector::new(&account)?;
 
     // Drafts-folder cleanup (#193): if this is a draft and its
     // cached body carries Compose-stamped Nextcloud share
@@ -1677,15 +1563,7 @@ pub async fn delete_message(
         tracing::warn!("mark_message_pending(delete) failed: {e}");
     }
 
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
+    let mut client = match connector.connect().await {
         Ok(c) => c,
         Err(e) => {
             // IMAP wasn't reachable at all — un-tombstone the row
@@ -1777,65 +1655,102 @@ pub async fn archive_message(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Archiving via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
+    BackendKind::of(&account).require(Operation::Archive)?;
 
     let Some(archive) = pick_archive_folder(&account.id, cache) else {
         return Err(UnkaiError::Other(
             "no Archive folder found for this account — create one on the server or tell us which folder to use".into(),
         ));
     };
+    move_one(&account, &folder, uid, &archive, cache).await
+}
 
-    if archive.eq_ignore_ascii_case(&folder) {
-        // Already sitting in Archive. Silently succeed rather than
-        // move-to-self, which some servers reject and others treat
-        // as a noop with a surprising UID change.
+/// Move one message and keep the cache in step — the shared half of
+/// [`archive_message`] and [`move_message`].
+///
+/// Moving a message onto its own folder is a no-op: some servers reject
+/// it and others answer with a surprising UID change.
+async fn move_one(
+    account: &Account,
+    folder: &str,
+    uid: u32,
+    dest: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    if dest.eq_ignore_ascii_case(folder) {
         return Ok(());
     }
-
-    let password = credentials::get_imap_password(&account.id)?;
+    let connector = Connector::new(account)?;
 
     // Optimistic-UI tombstone (#174) — see `delete_message`.
-    let pending = format!("move:{archive}");
-    if let Err(e) = cache.mark_message_pending(&account_id, &folder, uid, &pending) {
-        tracing::warn!("mark_message_pending(archive) failed: {e}");
-    }
+    hide_for_move(cache, &account.id, folder, &[uid], dest);
 
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
-        Ok(c) => c,
-        Err(e) => {
-            if let Err(c) = cache.clear_message_pending(&account_id, &folder, uid) {
-                tracing::warn!("clear_message_pending after archive connect failure: {c}");
-            }
-            return Err(e);
+    let result = match connector.connect().await {
+        Ok(mut client) => {
+            let result = client.move_message(folder, uid, dest).await;
+            let _ = client.logout().await;
+            result
         }
+        Err(e) => Err(e),
     };
-    let result = client.move_message(&folder, uid, &archive).await;
-    let _ = client.logout().await;
-
-    if result.is_ok() {
-        // The envelope row for the source folder needs to go — the
-        // next `fetch_envelopes` is an incremental one and won't
-        // notice the move by itself.
-        if let Err(e) = cache.remove_envelope(&account_id, &folder, uid) {
-            tracing::warn!("remove_envelope after archive_message failed: {e}");
-        }
-    } else if let Err(c) = cache.clear_message_pending(&account_id, &folder, uid) {
-        tracing::warn!("clear_message_pending after archive failure: {c}");
-    }
-
+    settle_move(cache, &account.id, folder, &[uid], result.is_ok());
     result
+}
+
+/// Batch twin of [`move_one`]: one session, one round-trip.  Returns the
+/// UIDs that moved, which is all of them or none.
+async fn move_batch(
+    account: &Account,
+    folder: &str,
+    uids: Vec<u32>,
+    dest: &str,
+    cache: &Cache,
+) -> Result<Vec<u32>, UnkaiError> {
+    if dest.eq_ignore_ascii_case(folder) {
+        return Ok(vec![]);
+    }
+    let connector = Connector::new(account)?;
+
+    // Hiding every row up front means a folder switch mid-batch won't
+    // briefly show the moved rows in their old folder.
+    hide_for_move(cache, &account.id, folder, &uids, dest);
+
+    let result = match connector.connect().await {
+        Ok(mut client) => {
+            let result = client.move_messages(folder, &uids, dest).await;
+            let _ = client.logout().await;
+            result
+        }
+        Err(e) => Err(e),
+    };
+    settle_move(cache, &account.id, folder, &uids, result.is_ok());
+    result.map(|()| uids)
+}
+
+/// Tombstone rows that are about to move, so nothing re-lists them while
+/// the server round-trip is in flight.
+fn hide_for_move(cache: &Cache, account_id: &str, folder: &str, uids: &[u32], dest: &str) {
+    let pending = format!("move:{dest}");
+    for &uid in uids {
+        if let Err(e) = cache.mark_message_pending(account_id, folder, uid, &pending) {
+            tracing::warn!("mark_message_pending(move) for UID {uid} failed: {e}");
+        }
+    }
+}
+
+/// Finish what [`hide_for_move`] started: drop the source rows after a
+/// successful move (the next incremental fetch wouldn't notice it), or
+/// bring them back when it failed.
+fn settle_move(cache: &Cache, account_id: &str, folder: &str, uids: &[u32], moved: bool) {
+    for &uid in uids {
+        if moved {
+            if let Err(e) = cache.remove_envelope(account_id, folder, uid) {
+                tracing::warn!("remove_envelope after move of UID {uid} failed: {e}");
+            }
+        } else if let Err(e) = cache.clear_message_pending(account_id, folder, uid) {
+            tracing::warn!("clear_message_pending after failed move of UID {uid}: {e}");
+        }
+    }
 }
 
 /// Move a message to an arbitrary user-picked folder (#89).
@@ -1855,58 +1770,8 @@ pub async fn move_message(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Move via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
-
-    if dest_folder.eq_ignore_ascii_case(&folder) {
-        // Move-to-self is a noop.  Don't trip the IMAP server with a
-        // request it might reject, and don't bump the UID.
-        return Ok(());
-    }
-
-    let password = credentials::get_imap_password(&account.id)?;
-
-    // Optimistic-UI tombstone (#174) — see `delete_message`.
-    let pending = format!("move:{dest_folder}");
-    if let Err(e) = cache.mark_message_pending(&account_id, &folder, uid, &pending) {
-        tracing::warn!("mark_message_pending(move) failed: {e}");
-    }
-
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
-        Ok(c) => c,
-        Err(e) => {
-            if let Err(c) = cache.clear_message_pending(&account_id, &folder, uid) {
-                tracing::warn!("clear_message_pending after connect failure: {c}");
-            }
-            return Err(e);
-        }
-    };
-    let result = client.move_message(&folder, uid, &dest_folder).await;
-    let _ = client.logout().await;
-
-    if result.is_ok() {
-        // Drop the source-folder envelope row so the next incremental
-        // `fetch_envelopes` doesn't have to.  The destination folder
-        // will pick up the new envelope on its next sync tick.
-        if let Err(e) = cache.remove_envelope(&account_id, &folder, uid) {
-            tracing::warn!("remove_envelope after move_message failed: {e}");
-        }
-    } else if let Err(c) = cache.clear_message_pending(&account_id, &folder, uid) {
-        tracing::warn!("clear_message_pending after move failure: {c}");
-    }
-
-    result
+    BackendKind::of(&account).require(Operation::Move)?;
+    move_one(&account, &folder, uid, &dest_folder, cache).await
 }
 
 /// Batch variant of `move_message` (#89): every message in `uids`
@@ -1934,76 +1799,8 @@ pub async fn move_messages(
     }
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Move via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
-
-    if dest_folder.eq_ignore_ascii_case(&folder) {
-        return Ok(vec![]); // move-to-self noop
-    }
-
-    let password = credentials::get_imap_password(&account.id)?;
-
-    // Optimistic-UI tombstones (#174) — see `delete_message` for
-    // the lifecycle.  Marking each UID before the IMAP roundtrip
-    // means a folder switch mid-batch won't briefly show the
-    // moved rows in their old folder.
-    let pending = format!("move:{dest_folder}");
-    for uid in &uids {
-        if let Err(e) = cache.mark_message_pending(&account_id, &folder, *uid, &pending) {
-            tracing::warn!("mark_message_pending(move-batch) failed: {e}");
-        }
-    }
-
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
-        Ok(c) => c,
-        Err(e) => {
-            for uid in &uids {
-                if let Err(c) = cache.clear_message_pending(&account_id, &folder, *uid) {
-                    tracing::warn!("clear_message_pending after batch connect failure: {c}");
-                }
-            }
-            return Err(e);
-        }
-    };
-    let result = client
-        .move_messages_batch(&folder, &uids, &dest_folder)
-        .await;
-    let _ = client.logout().await;
-
-    if let Err(e) = result {
-        // IMAP failed — un-tombstone every UID so the next list
-        // pull restores them.
-        for uid in &uids {
-            if let Err(c) = cache.clear_message_pending(&account_id, &folder, *uid) {
-                tracing::warn!("clear_message_pending after batch failure: {c}");
-            }
-        }
-        return Err(e);
-    }
-
-    // Drop the source-folder envelope rows for each successful UID so
-    // the next incremental `fetch_envelopes` doesn't have to.  The
-    // batch IMAP command is all-or-nothing — either every UID moved
-    // or the whole call returned an error — so once we get here the
-    // entire input set is on the destination side.
-    for uid in &uids {
-        if let Err(e) = cache.remove_envelope(&account_id, &folder, *uid) {
-            tracing::warn!("remove_envelope after move_messages failed: {e}");
-        }
-    }
-
-    Ok(uids)
+    BackendKind::of(&account).require(Operation::Move)?;
+    move_batch(&account, &folder, uids, &dest_folder, cache).await
 }
 
 /// Batch variant of `archive_message` (#289 follow-up): every message
@@ -2027,81 +1824,14 @@ pub async fn archive_messages(
     }
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
+    BackendKind::of(&account).require(Operation::Archive)?;
+
+    let Some(archive) = pick_archive_folder(&account_id, cache) else {
         return Err(UnkaiError::Other(
-            "Archive via JMAP is not yet implemented — this account uses JMAP".into(),
+            "No archive folder found on this account — cannot archive.".into(),
         ));
-    }
-
-    let archive = match pick_archive_folder(&account_id, cache) {
-        Some(name) => name,
-        None => {
-            return Err(UnkaiError::Other(
-                "No archive folder found on this account — cannot archive.".into(),
-            ));
-        }
     };
-
-    if archive.eq_ignore_ascii_case(&folder) {
-        // Archive-to-self: already there.  No-op rather than tripping
-        // the IMAP server with a move that would either bump UIDs
-        // pointlessly or be rejected outright.
-        return Ok(vec![]);
-    }
-
-    let password = credentials::get_imap_password(&account.id)?;
-
-    // Optimistic-UI tombstones — same shape as the move-batch path,
-    // marking each row pending before the IMAP round-trip means a
-    // folder switch mid-batch won't briefly resurrect the archived
-    // rows in their old folder.
-    let pending = format!("move:{archive}");
-    for uid in &uids {
-        if let Err(e) = cache.mark_message_pending(&account_id, &folder, *uid, &pending) {
-            tracing::warn!("mark_message_pending(archive-batch) failed: {e}");
-        }
-    }
-
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
-        Ok(c) => c,
-        Err(e) => {
-            for uid in &uids {
-                if let Err(c) = cache.clear_message_pending(&account_id, &folder, *uid) {
-                    tracing::warn!(
-                        "clear_message_pending after archive-batch connect failure: {c}"
-                    );
-                }
-            }
-            return Err(e);
-        }
-    };
-    let result = client.move_messages_batch(&folder, &uids, &archive).await;
-    let _ = client.logout().await;
-
-    if let Err(e) = result {
-        for uid in &uids {
-            if let Err(c) = cache.clear_message_pending(&account_id, &folder, *uid) {
-                tracing::warn!("clear_message_pending after archive-batch failure: {c}");
-            }
-        }
-        return Err(e);
-    }
-
-    for uid in &uids {
-        if let Err(e) = cache.remove_envelope(&account_id, &folder, *uid) {
-            tracing::warn!("remove_envelope after archive_messages failed: {e}");
-        }
-    }
-
-    Ok(uids)
+    move_batch(&account, &folder, uids, &archive, cache).await
 }
 
 /// Locate the account's Junk / Spam folder via the IMAP `\Junk`
@@ -2189,15 +1919,9 @@ pub fn emit_mail_flags_updated(ui: &dyn UiNotifier, account_id: &str, folder: &s
 pub async fn fetch_folders(account_id: String, cache: &Cache) -> Result<Vec<Folder>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    let folders = if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        client.list_folders().await?
-    } else {
-        let mut client = connect_imap(&account).await?;
-        let folders = client.list_folders().await?;
-        let _ = client.logout().await;
-        folders
-    };
+    let mut client = connect(&account).await?;
+    let folders = client.list_folders().await?;
+    let _ = client.logout().await;
 
     // Write-through — cache failures are non-fatal; the live list is
     // still returned so the UI can render something useful.
@@ -2214,9 +1938,8 @@ pub fn get_cached_folders(account_id: String, cache: &Cache) -> Result<Vec<Folde
 // ── Folder-management commands ──────────────────────────────────
 //
 // Thin wrappers around the IMAP CREATE / DELETE / RENAME primitives.
-// JMAP-only accounts get a not-yet-implemented error so we're never
-// surprised by a silent no-op on those; the JMAP side would use
-// `Mailbox/set` and is deferred.
+// Backends that can't manage folders yet (JMAP, where it would be
+// `Mailbox/set`) get a not-yet-implemented error, never a silent no-op.
 
 /// Create a new mailbox. Hierarchy is expressed in the `name`
 /// argument itself (e.g. `"Projects/2026"` with the server's
@@ -2230,12 +1953,8 @@ pub async fn create_folder(
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Creating folders via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
-    let mut client = connect_imap(&account).await?;
+    BackendKind::of(&account).require(Operation::CreateFolder)?;
+    let mut client = connect(&account).await?;
     let result = client.create_folder(&name).await;
     let _ = client.logout().await;
 
@@ -2258,12 +1977,8 @@ pub async fn delete_folder(
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Deleting folders via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
-    let mut client = connect_imap(&account).await?;
+    BackendKind::of(&account).require(Operation::DeleteFolder)?;
+    let mut client = connect(&account).await?;
     let result = client.delete_folder(&name).await;
     let _ = client.logout().await;
 
@@ -2286,12 +2001,8 @@ pub async fn rename_folder(
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Renaming folders via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
-    let mut client = connect_imap(&account).await?;
+    BackendKind::of(&account).require(Operation::RenameFolder)?;
+    let mut client = connect(&account).await?;
     let result = client.rename_folder(&old_name, &new_name).await;
     let _ = client.logout().await;
 
@@ -2323,13 +2034,9 @@ pub async fn clear_folder(
     ui: &dyn UiNotifier,
 ) -> Result<u32, UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Clearing folders via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
+    BackendKind::of(&account).require(Operation::ClearFolder)?;
 
-    let mut client = connect_imap(&account).await?;
+    let mut client = connect(&account).await?;
     let result = client.delete_all_messages(&folder).await;
     let _ = client.logout().await;
     let deleted = result?;
@@ -2368,18 +2075,14 @@ pub async fn mark_folder_read(
     ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Marking folders read via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
+    BackendKind::of(&account).require(Operation::MarkFolderRead)?;
 
     if let Err(e) = cache.mark_folder_read(&account_id, &folder) {
         tracing::warn!("cache.mark_folder_read failed: {e}");
     }
     refresh_unread_badge(cache, ui);
 
-    let mut client = connect_imap(&account).await?;
+    let mut client = connect(&account).await?;
     let result = client.mark_all_as_read(&folder).await;
     let _ = client.logout().await;
 
@@ -2523,7 +2226,7 @@ pub async fn search_imap_server(
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
+    if !BackendKind::of(&account).supports(Operation::ServerSearch) {
         // JMAP cache-first coverage is comprehensive; no separate
         // server-side search path yet. Return empty so the UI
         // silently no-ops the fallback button for JMAP accounts.
@@ -2535,8 +2238,10 @@ pub async fn search_imap_server(
         return Ok(Vec::new());
     }
 
-    let mut client = connect_imap(&account).await?;
-    let hits = client.search_envelopes(&folder, &criterion, limit).await?;
+    let mut client = connect(&account).await?;
+    let hits = client
+        .search_envelopes(&folder, &criterion, None, limit)
+        .await?;
     let _ = client.logout().await;
 
     // Warm the cache so the next query is served locally.
@@ -2566,7 +2271,7 @@ pub async fn search_imap_server_older(
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
+    if !BackendKind::of(&account).supports(Operation::ServerSearch) {
         return Ok(Vec::new());
     }
     let criterion = imap_search_criterion(&query);
@@ -2574,9 +2279,9 @@ pub async fn search_imap_server_older(
         return Ok(Vec::new());
     }
 
-    let mut client = connect_imap(&account).await?;
+    let mut client = connect(&account).await?;
     let hits = client
-        .search_envelopes_older(&folder, &criterion, before_uid, limit)
+        .search_envelopes(&folder, &criterion, Some(before_uid), limit)
         .await?;
     let _ = client.logout().await;
 
@@ -2865,7 +2570,10 @@ const SIGNATURE_SWEEP_BATCH: u32 = 25;
 pub async fn verify_pending_signatures(ctx: &AppContext) {
     let cache = &ctx.cache;
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
-    for account in accounts.iter().filter(|a| !uses_jmap(a)) {
+    for account in accounts
+        .iter()
+        .filter(|a| BackendKind::of(a).supports(Operation::BackgroundBodies))
+    {
         let pending = match cache.list_unverified_signed(&account.id, SIGNATURE_SWEEP_BATCH) {
             Ok(p) if !p.is_empty() => p,
             Ok(_) => continue,
@@ -2874,7 +2582,7 @@ pub async fn verify_pending_signatures(ctx: &AppContext) {
                 continue;
             }
         };
-        let mut client = match connect_imap(account).await {
+        let mut client = match connect(account).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("signature sweep: connect for '{}' failed: {e}", account.id);
@@ -3357,5 +3065,56 @@ mod older_pages_tests {
     fn empty_page_with_cursor_left_has_more() {
         assert!(merge_older_pages(vec![page("a", &[], 40)], 50).has_more);
         assert!(!merge_older_pages(vec![page("a", &[], 1)], 50).has_more);
+    }
+}
+
+#[cfg(test)]
+mod move_cache_tests {
+    use super::*;
+
+    fn cache_with(uids: &[u32]) -> Cache {
+        let cache = Cache::open_in_memory().expect("in-memory cache");
+        let rows: Vec<EmailEnvelope> = uids
+            .iter()
+            .map(|uid| {
+                serde_json::from_value(serde_json::json!({
+                    "uid": uid, "folder": "INBOX", "from": "a@example.com",
+                    "subject": "s", "date": "2026-01-01T00:00:00Z",
+                    "is_read": true, "is_starred": false,
+                }))
+                .expect("minimal envelope")
+            })
+            .collect();
+        cache.upsert_envelopes_for_account("acc", &rows).unwrap();
+        cache
+    }
+
+    fn visible(cache: &Cache) -> Vec<u32> {
+        let mut uids: Vec<u32> = cache
+            .get_envelopes("acc", "INBOX", 50)
+            .unwrap()
+            .iter()
+            .map(|e| e.uid)
+            .collect();
+        uids.sort_unstable();
+        uids
+    }
+
+    #[test]
+    fn moving_hides_rows_and_success_removes_them() {
+        let cache = cache_with(&[1, 2, 3]);
+        hide_for_move(&cache, "acc", "INBOX", &[1, 3], "Archive");
+        assert_eq!(visible(&cache), [2]);
+
+        settle_move(&cache, "acc", "INBOX", &[1, 3], true);
+        assert_eq!(cache.list_envelope_uids("acc", "INBOX").unwrap(), [2]);
+    }
+
+    #[test]
+    fn failed_move_brings_every_row_back() {
+        let cache = cache_with(&[1, 2, 3]);
+        hide_for_move(&cache, "acc", "INBOX", &[1, 3], "Archive");
+        settle_move(&cache, "acc", "INBOX", &[1, 3], false);
+        assert_eq!(visible(&cache), [1, 2, 3]);
     }
 }
