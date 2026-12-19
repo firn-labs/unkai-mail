@@ -14,6 +14,7 @@
   import * as api from './api'
   import type { SearchScope, SearchFilters } from './SearchBar.svelte'
   import { formatError } from './errors'
+  import { isArchive } from './archives'
   import Icon from './Icon.svelte'
 
   interface SearchHit {
@@ -48,6 +49,9 @@
     selectedUid,
     onselect,
   }: Props = $props()
+
+  /** An archive has no server to ask (#658). */
+  const archived = $derived(isArchive(accountId))
 
   let hits = $state<SearchHit[]>([])
   let loading = $state(false)
@@ -299,7 +303,7 @@
         {hits.length} result{hits.length === 1 ? '' : 's'}
       {/if}
     </span>
-    {#if query.trim() && !serverSearched}
+    {#if query.trim() && !serverSearched && !archived}
       <button
         type="button"
         class="text-primary-600 dark:text-primary-300 hover:underline disabled:opacity-50"
@@ -323,7 +327,7 @@
            a "no results" outcome can be misleading: the server
            may have matches the cache hasn't seen yet (#194). -->
       <div class="p-8 text-center max-w-md mx-auto">
-        {#if !query.trim()}
+        {#if !query.trim() || archived}
           <p class="text-sm text-surface-500">No messages match.</p>
         {:else if serverSearched}
           <p class="text-sm text-surface-500">No messages match on this device or on the server.</p>

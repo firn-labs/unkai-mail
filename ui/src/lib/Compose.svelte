@@ -47,6 +47,7 @@
   import CreateTalkRoomModal, { type TalkRoom } from './CreateTalkRoomModal.svelte'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import { openComposeInStandaloneWindow } from './standaloneComposeWindow'
+  import { isArchive } from './archives'
 
   /** Slim Nextcloud account row — same shape `TalkView` / `Sidebar` use.
       We only need the id to pass to the Talk + Calendar commands. */
@@ -2394,7 +2395,10 @@
         // original + persist `replied_kind` for the mail-list
         // reply icon.  Only present when this Compose was opened
         // by a reply / reply-all / "respond with meeting" flow.
-        repliedTo: snap.initialAtSend?.repliedTo ?? null,
+        // An archive's mail isn't in the sending account, so there is
+        // nothing to mark there (#658).
+        repliedTo:
+          repliedToInfo && !isArchive(repliedToInfo.accountId) ? repliedToInfo : null,
         // #276 follow-up: when this Compose was opened by
         // editing a queued Outbox row, the source row id rides
         // through to the backend so it can drop the original

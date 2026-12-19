@@ -46,6 +46,47 @@ export interface Account {
   /** Display-only hint that an S/MIME identity is imported (#338). */
   smime_cert_fingerprint?: string | null
 }
+/** What a mail file holds (#658). */
+export interface MailFileContents {
+  format: 'pst'
+  /** Name stored inside the file, if any. */
+  title: string | null
+  size: number
+  folders: MailFileFolder[]
+  /** Folders that are there but can't be read. */
+  unreadableFolders: number
+}
+/** Parents always come before their subfolders. */
+export interface MailFileFolder {
+  id: number
+  parent: number | null
+  name: string
+  kind: 'mail' | 'contact' | 'event' | 'task' | 'note' | 'other'
+  itemCount: number
+}
+export interface MailImportRequest {
+  /** Chosen by the caller, for progress events and cancelling. */
+  importId: string
+  path: string
+  /** Subfolders are only copied if they are listed too. */
+  folders: number[]
+  archiveName: string
+}
+export interface MailImportReport {
+  archive: Account | null
+  imported: number
+  /** Contacts, appointments and other items that aren't mail. */
+  skipped: number
+  failed: number
+  missingAttachments: number
+}
+export interface MailImportProgress {
+  importId: string
+  /** Name of the folder being copied. */
+  folder: string
+  done: number
+  total: number
+}
 /** One entry of `Account.folder_icons`. */
 export interface FolderIconRule {
   keyword: string

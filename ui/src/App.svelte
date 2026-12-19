@@ -40,6 +40,9 @@
   import ContactsView from './lib/ContactsView.svelte'
   import { contactsStore } from './lib/contactsStore.svelte'
   import { accountsStore } from './lib/accountsStore.svelte'
+  import { archivesStore } from './lib/archivesStore.svelte'
+  import { firstArchiveFolder, isArchive } from './lib/archives'
+  import MailImport from './lib/MailImport.svelte'
   import { profileStore } from './lib/profileStore.svelte'
   import CalendarView from './lib/CalendarView.svelte'
   import { openReminderInStandaloneWindow } from './lib/reminderPopupWindow'
@@ -133,6 +136,12 @@
   // settings.
   const accounts = $derived(accountsStore.list)
   let activeAccountId = $state<string | null>(null)
+  /** The mail archive on screen (#658), `null` while an account is.
+   *  `activeAccountId` keeps pointing at a real account meanwhile:
+   *  that one sends mail and feeds everything outside the mail view. */
+  let activeArchiveId = $state<string | null>(null)
+  /** Whose folders and messages the mail view shows. */
+  const mailAccountId = $derived(activeArchiveId ?? activeAccountId)
 
   // ── Nextcloud capability snapshot (#189) ────────────────────
   // Drives which integration icons (Contacts / Calendar / Files /
@@ -361,7 +370,7 @@
    *  filter by folder before returning. */
   let currentThreadMemberUids = $derived.by((): number[] | null => {
     if (selectedUid == null) return null
-    const accId = selectedMessageAccountId ?? activeAccountId
+    const accId = selectedMessageAccountId ?? mailAccountId
     const fld = messageFolder
     const key = `${accId}::${fld}::${selectedUid}`
     const members = mailListThreadMembers.get(key)
@@ -378,6 +387,8 @@
    *  `selectedFolder` channel and the template here can branch
    *  on a string compare. */
   const OUTBOX_FOLDER = 'Outbox'
+  /** Outlook archives have a normal folder with that name. */
+  const onOutbox = $derived(!activeArchiveId && selectedFolder === OUTBOX_FOLDER)
 
   /** Queued-row counts per account (#290).  Drives the Sidebar's
    *  "render the synthetic Outbox folder?" decision *per active
@@ -1190,7 +1201,7 @@
         // an empty Outbox would just be a blank surface they
         // have to manually navigate away from.  Other accounts
         // draining is irrelevant to the current view.
-        if (outboxCount === 0 && selectedFolder === OUTBOX_FOLDER) {
+        if (outboxCount === 0 && onOutbox) {
           selectedFolder = 'INBOX'
           selectedUid = null
           selectedOutboxRow = null
@@ -1332,7 +1343,7 @@
                     includeAttachments ?? null,
                   )
           void openComposeInStandaloneWindow({
-            accountId: composeReady.account_id,
+            accountId: sendingAccountId(composeReady.account_id),
             initial,
           }).catch((err) =>
             console.warn('openComposeInStandaloneWindow from #304 failed', err),
@@ -1401,7 +1412,7 @@
           },
         }
         void openComposeInStandaloneWindow({
-          accountId: replyTo.account_id,
+          accountId: sendingAccountId(replyTo.account_id),
           initial,
         }).catch((err) =>
           console.warn(
@@ -1535,6 +1546,13 @@
           searchScope = {}
           searchFilters = {}
         }
+        await archivesStore.load()
+        // A removed archive can't stay on screen.
+        if (activeArchiveId && !archivesStore.list.some((a) => a.id === activeArchiveId)) {
+          activeArchiveId = null
+          selectedFolder = 'INBOX'
+          resetMessageSelection()
+        }
         if (!opts.keepView) currentView = 'inbox'
       } else {
         activeAccountId = null
@@ -1606,6 +1624,7 @@
     if (id === '__all__') {
       if (unifiedMode && wasOnMail) return
       unifiedMode = true
+      activeArchiveId = null
       selectedFolder = 'INBOX'
       selectedUid = null
       selectedMessageAccountId = null
@@ -1616,17 +1635,68 @@
       refreshToken++
       return
     }
-    if (!unifiedMode && id === activeAccountId && wasOnMail) return
+    if (!unifiedMode && !activeArchiveId && id === activeAccountId && wasOnMail) return
     unifiedMode = false
+    activeArchiveId = null
     activeAccountId = id
     selectedFolder = 'INBOX'
+    resetMessageSelection()
+    refreshToken++
+  }
+
+  /** UIDs and searches belong to one account, so a switch drops them. */
+  function resetMessageSelection() {
     selectedUid = null
     selectedMessageAccountId = null
     selectedMessageFolder = null
     searchQuery = ''
     searchScope = {}
     searchFilters = {}
+  }
+
+  /** Show a mail archive (#658).  Its folder names are its own, so the
+   *  folder to start with has to be looked up first. */
+  async function selectArchive(id: string) {
+    const wasOnMail = currentView === 'inbox'
+    currentView = 'inbox'
+    if (activeArchiveId === id && wasOnMail) return
+    const before = activeArchiveId
+    const accountBefore = activeAccountId
+    let folder: string | null = null
+    try {
+      folder = firstArchiveFolder(await api.mail.getCachedFolders({ accountId: id }))
+    } catch (e) {
+      console.warn('get_cached_folders for an archive failed:', e)
+    }
+    // The user went elsewhere in the meantime.
+    if (activeArchiveId !== before || activeAccountId !== accountBefore) return
+    unifiedMode = false
+    activeArchiveId = id
+    selectedFolder = folder ?? 'INBOX'
+    resetMessageSelection()
     refreshToken++
+  }
+
+  /** The import wizard (#658).  Not a `currentView`: a clicked
+   *  notification or mailto link changes that, and would abort a
+   *  running import. */
+  let mailImportOpen = $state(false)
+
+  async function onMailImported(archiveId: string) {
+    mailImportOpen = false
+    await archivesStore.load()
+    await selectArchive(archiveId)
+  }
+
+  function openArchiveSettings() {
+    settingsCategory = 'mail'
+    currentView = 'settings'
+  }
+
+  /** An archive can't send, so answers to its mail leave from the
+   *  active account. */
+  function sendingAccountId(mailAccount: string): string {
+    return isArchive(mailAccount) ? (activeAccountId ?? '') : mailAccount
   }
 
   function goToSetup() {
@@ -1705,6 +1775,8 @@
       activeComposeId = null
       unifiedMode = false
       activeAccountId = null
+      activeArchiveId = null
+      archivesStore.list = []
       selectedFolder = 'INBOX'
       selectedUid = null
       selectedMessageAccountId = null
@@ -1791,7 +1863,12 @@
   function openMailInMainView(accId: string, folder: string, uid: number): void {
     currentView = 'inbox'
     unifiedMode = false
-    activeAccountId = accId
+    if (isArchive(accId)) {
+      activeArchiveId = accId
+    } else {
+      activeArchiveId = null
+      activeAccountId = accId
+    }
     selectedFolder = folder
     selectedUid = uid
     selectedMessageAccountId = accId
@@ -2086,7 +2163,7 @@
     if (
       !unifiedMode
       && selectedMessageAccountId !== src.accountId
-      && activeAccountId !== src.accountId
+      && mailAccountId !== src.accountId
     ) {
       return
     }
@@ -2338,6 +2415,7 @@
     if (!entry.openedAsEditOfOutbox) return
     // Stay on the Outbox folder (the user was here when they
     // clicked Edit; switching away would be confusing).
+    activeArchiveId = null
     selectedFolder = OUTBOX_FOLDER
     selectedUid = null
     try {
@@ -3888,6 +3966,11 @@
     canCancel={accounts.length > 0}
     oncancel={goToInbox}
   />
+{:else if mailImportOpen}
+  <MailImport
+    ondone={(id) => void onMailImported(id)}
+    oncancel={() => (mailImportOpen = false)}
+  />
 {:else}
   <!-- Post-setup shell: IconRail is mounted *once* outside the
        currentView branches, so switching between Mail, Contacts,
@@ -3909,6 +3992,11 @@
       <IconRail
         accounts={accounts}
         accountId={activeAccountId}
+        archives={archivesStore.list}
+        archiveId={activeArchiveId}
+        onselectarchive={(id) => void selectArchive(id)}
+        onaddarchive={() => (mailImportOpen = true)}
+        onmanagearchives={openArchiveSettings}
         unified={unifiedMode}
         currentView={currentView}
         mailRefreshing={mailRefreshing}
@@ -3921,7 +4009,7 @@
       />
     {/key}
 
-    {#if !activeAccountId}
+    {#if !activeAccountId || !mailAccountId}
       <div class="flex-1 flex items-center justify-center bg-surface-50 dark:bg-surface-900">
         <p class="text-surface-500">No account selected.</p>
       </div>
@@ -3930,6 +4018,8 @@
         <AccountSettings
           onclose={goToInbox}
           onaddaccount={goToSetup}
+          onaddarchive={() => (mailImportOpen = true)}
+          onarchiveschanged={() => checkAccounts({ keepView: true })}
           onaccountschanged={() => void checkAccounts({ keepView: true })}
           onappprefschanged={(p) => (appPrefs = p)}
           onnextcloudchanged={refreshNextcloudCapabilities}
@@ -3981,12 +4071,12 @@
            Sidebar is now much leaner — just Compose + folder tree —
            since the shell chrome lives on the rail. -->
       <Sidebar
-        accounts={accounts}
-        accountId={activeAccountId}
+        accounts={activeArchiveId ? archivesStore.list : accounts}
+        accountId={mailAccountId}
         selectedFolder={selectedFolder}
         refreshToken={refreshToken}
         unified={unifiedMode}
-        outboxCount={outboxCount}
+        outboxCount={activeArchiveId ? 0 : outboxCount}
         onselectfolder={selectFolder}
         oncompose={() => openCompose()}
         onaccountschanged={checkAccounts}
@@ -4016,7 +4106,7 @@
         data-tour="mail-list"
         use:resizableSidebar={{ key: 'mail.listColumn', defaultWidth: 320, min: 240, max: 600 }}
       >
-        {#if selectedFolder !== OUTBOX_FOLDER}
+        {#if !onOutbox}
           <!-- Hide the search input when the user is sitting on the
                local-only Outbox folder (#276) — there's nothing
                IMAP-side to search there, and the queue's own
@@ -4024,7 +4114,7 @@
                user needs.  Mounting the search bar would just
                imply a feature that doesn't exist yet. -->
           <SearchBar
-            accountId={activeAccountId}
+            accountId={mailAccountId}
             currentFolder={selectedFolder}
             onsearch={onSearch}
           />
@@ -4032,7 +4122,7 @@
         <div class="flex-1 min-h-0 flex">
           {#if searchActive}
             <SearchResults
-              accountId={activeAccountId}
+              accountId={mailAccountId}
               currentFolder={selectedFolder}
               query={searchQuery}
               scope={searchScope}
@@ -4040,7 +4130,7 @@
               selectedUid={selectedUid}
               onselect={onSelectSearchHit}
             />
-          {:else if selectedFolder === OUTBOX_FOLDER}
+          {:else if onOutbox}
             <!-- #276: Outbox is a local-only folder so we mount a
                  dedicated component instead of feeding synthetic
                  envelopes through MailList.  Same column width;
@@ -4059,7 +4149,7 @@
           {:else}
             <MailList
               accounts={accounts}
-              accountId={activeAccountId}
+              accountId={mailAccountId}
               folder={selectedFolder}
               unified={unifiedMode}
               selectedUid={selectedUid}
@@ -4075,7 +4165,7 @@
           {/if}
         </div>
       </div>
-      {#if selectedFolder === OUTBOX_FOLDER && selectedOutboxRow !== null}
+      {#if onOutbox && selectedOutboxRow !== null}
         <!-- #276 follow-up: clicking a queued row routes the
              right pane to OutboxView, which renders the
              message's headers + sanitised body so the user can
@@ -4087,7 +4177,7 @@
         </div>
       {:else}
         <MailView
-          accountId={selectedMessageAccountId ?? activeAccountId}
+          accountId={selectedMessageAccountId ?? mailAccountId}
           folder={messageFolder}
           uid={selectedUid}
           forceWhiteBackground={appPrefs?.mail_html_white_background ?? true}

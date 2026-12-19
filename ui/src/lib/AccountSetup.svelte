@@ -27,7 +27,8 @@
   import NextcloudConnect from './NextcloudConnect.svelte'
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
-  import Icon, { type IconName } from './Icon.svelte'
+  import Icon from './Icon.svelte'
+  import WizardShell, { type WizardStep } from './WizardShell.svelte'
   import Select from './Select.svelte'
   import RichTextEditor from './RichTextEditor.svelte'
   import { m } from '../paraglide/messages'
@@ -45,21 +46,6 @@
     oncancel?: () => void
   }
   let { oncomplete, canCancel = false, oncancel }: Props = $props()
-
-  /**
-   * Esc handler for the wizard (#192).  Wired via
-   * `<svelte:window onkeydown>` in the template — see the
-   * Compose.svelte change for the rationale.  Only fires
-   * when `canCancel` is true; first-launch (no accounts) must
-   * finish the wizard.
-   */
-  function onWizardKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return
-    if (!canCancel) return
-    if (document.querySelector('[role="listbox"]')) return
-    e.preventDefault()
-    handleCancel()
-  }
 
   // ── Wizard state ────────────────────────────────────────────
   // Which step of the wizard we're on (0-indexed)
@@ -155,7 +141,7 @@
   // Step metadata: titles are *getters* so they re-resolve when
   // the user switches locale at runtime — paraglide message
   // calls re-run on every access, no cache to invalidate.
-  const steps: ReadonlyArray<{ title: () => string; icon: IconName }> = [
+  const steps: ReadonlyArray<WizardStep> = [
     { title: () => m.account_setup_step_your_information(), icon: 'address-book' },
     { title: () => m.account_setup_step_imap(), icon: 'email-envelope' },
     { title: () => m.account_setup_step_smtp(), icon: 'sent' },
@@ -649,101 +635,13 @@
   }
 </script>
 
-<!--
-  The wizard is a centered card.  Layout from top to bottom:
-    * brand title + tagline
-    * the card, with:
-        - top-right "×" button (only when `canCancel`)
-        - numbered step indicator (1 ── 2 ── 3, completed steps
-          show a check mark, the active one is filled-primary)
-        - icon-prefixed section header for the current step
-        - the form fields for the current step
-        - error / cert-trust prompts
-        - Back / Next | Add Account buttons
--->
-<svelte:window onkeydown={onWizardKeydown} />
-<!-- #317 — outer wrapper scrolls when content exceeds the viewport
-     (e.g. the rich-text signature editor on step 3 pushes the Add
-     Account button below the fold on shorter windows).  Previously
-     `h-full flex items-center` centred the card vertically but
-     clipped overflow on both sides with no scroll.  The fix is a
-     two-layer pattern: the outer takes `h-full overflow-y-auto`,
-     the middle takes `min-h-full flex items-center` so the card
-     stays visually centred when it fits and the page just grows
-     and scrolls when it doesn't.  `py-8` gives breathing room
-     against the viewport edges during scroll. -->
-<div class="h-full overflow-y-auto bg-surface-50 dark:bg-surface-900">
-  <div class="min-h-full flex items-center justify-center py-8">
-    <div class="w-full max-w-xl mx-4">
-    <!-- Header -->
-    <div class="text-center mb-8">
-      <h1 class="text-3xl font-bold text-primary-500 mb-2">{m.account_setup_welcome_title()}</h1>
-      <p class="text-surface-600 dark:text-surface-400">{m.account_setup_welcome_subtitle()}</p>
-    </div>
-
-    <!-- Card.  When the wizard is closeable, we add extra top
-         padding so the corner-anchored "×" button doesn't crowd
-         the step indicator below it. -->
-    <div
-      class="card relative p-6 {canCancel ? 'pt-10' : ''} glass-float rounded-2xl"
-    >
-      {#if canCancel}
-        <button
-          type="button"
-          class="absolute top-1 right-1 p-1.5 rounded-lg text-surface-500 hover:text-surface-900 hover:bg-surface-200 dark:hover:text-surface-100 dark:hover:bg-surface-700 transition-colors"
-          onclick={handleCancel}
-          aria-label={m.account_setup_close_label()}
-          title={m.account_setup_close_title()}
-        >
-          <Icon name="close" size={18} />
-        </button>
-      {/if}
-
-      <!-- Numbered step indicator.  Each step is a circle (active /
-           completed / pending) connected by a thin line.  The active
-           step's circle is filled-primary, completed steps show the
-           check icon, pending steps show the step number. -->
-      <div class="flex items-center justify-center mb-6 px-2">
-        {#each steps as s, i (s.icon)}
-          {#if i > 0}
-            <div
-              class="flex-1 h-px mx-2 transition-colors {i <= step
-                ? 'bg-primary-500'
-                : 'bg-surface-300 dark:bg-surface-600'}"
-            ></div>
-          {/if}
-          <div class="flex flex-col items-center gap-1">
-            <div
-              class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold transition-colors {i ===
-              step
-                ? 'bg-primary-500 text-white'
-                : i < step
-                  ? 'bg-primary-500/20 text-primary-700 dark:text-primary-300'
-                  : 'bg-surface-200 dark:bg-surface-700 text-surface-500'}"
-            >
-              {#if i < step}
-                <Icon name="success" size={14} />
-              {:else}
-                {i + 1}
-              {/if}
-            </div>
-            <span
-              class="text-[10px] uppercase tracking-wide font-medium {i === step
-                ? 'text-primary-600 dark:text-primary-400'
-                : 'text-surface-500'}"
-            >
-              {m.account_setup_step_label({ n: i + 1 })}
-            </span>
-          </div>
-        {/each}
-      </div>
-
-      <!-- Section header for the current step (icon + title). -->
-      <div class="flex items-center gap-2 mb-4">
-        <span class="text-primary-500"><Icon name={steps[step].icon} size={20} /></span>
-        <h2 class="text-lg font-semibold">{steps[step].title()}</h2>
-      </div>
-
+<WizardShell
+  title={m.account_setup_welcome_title()}
+  subtitle={m.account_setup_welcome_subtitle()}
+  {steps}
+  {step}
+  oncancel={canCancel ? handleCancel : undefined}
+>
       <!-- Step 0: Basic info -->
       {#if step === 0}
         <div>
@@ -1296,10 +1194,7 @@
           </button>
         {/if}
       </div>
-    </div>
-    </div>
-  </div>
-</div>
+</WizardShell>
 
 <style>
   /* #248 — fixed-height shell so the embedded `RichTextEditor`

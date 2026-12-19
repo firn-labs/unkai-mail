@@ -275,11 +275,14 @@ fn copy_mail(
     let folders: Vec<Folder> = reader
         .folders()
         .iter()
-        .filter_map(|f| paths.get(&f.id))
-        .map(|path| Folder {
+        .filter_map(|f| paths.get(&f.id).map(|path| (f, path)))
+        .map(|(folder, path)| Folder {
             name: path.clone(),
             delimiter: Some(DELIMITER.into()),
-            attributes: Vec::new(),
+            attributes: special_use(folder)
+                .map(|attribute| attribute.to_string())
+                .into_iter()
+                .collect(),
             unread_count: Some(0),
         })
         .collect();
@@ -453,6 +456,36 @@ fn folder_paths(
     paths
 }
 
+/// The standard folders of a mailbox, so they get their usual icon and
+/// place in the list.  Files don't mark them, so the names decide, and
+/// only at the top level.
+fn special_use(folder: &ArchiveFolder) -> Option<&'static str> {
+    const NAMES: &[(&str, &[&str])] = &[
+        ("\\Inbox", &["inbox", "posteingang"]),
+        ("\\Drafts", &["drafts", "entwürfe"]),
+        (
+            "\\Sent",
+            &["sent items", "sent", "gesendete elemente", "gesendet"],
+        ),
+        (
+            "\\Trash",
+            &["deleted items", "trash", "gelöschte elemente", "papierkorb"],
+        ),
+        (
+            "\\Junk",
+            &["junk email", "junk e-mail", "spam", "junk-e-mail"],
+        ),
+    ];
+    if folder.parent.is_some() {
+        return None;
+    }
+    let name = folder.name.trim().to_lowercase();
+    NAMES
+        .iter()
+        .find(|(_, names)| names.contains(&name.as_str()))
+        .map(|(attribute, _)| *attribute)
+}
+
 /// Outlook allows any character in a folder name, so a slash is
 /// replaced by one that looks the same but doesn't split the path.
 fn folder_name(name: &str) -> String {
@@ -533,6 +566,17 @@ mod tests {
         assert_eq!(paths[&FolderId(1)], "Inbox/A\u{2215}B");
         assert_eq!(paths[&FolderId(2)], "Inbox/a\u{2215}b (2)");
         assert_eq!(paths[&FolderId(3)], "Inbox/A\u{2215}B/?");
+    }
+
+    #[test]
+    fn only_top_level_folders_are_standard_folders() {
+        assert_eq!(
+            special_use(&folder(0, None, "Posteingang")),
+            Some("\\Inbox")
+        );
+        assert_eq!(special_use(&folder(1, None, "Sent Items")), Some("\\Sent"));
+        assert_eq!(special_use(&folder(2, Some(0), "Inbox")), None);
+        assert_eq!(special_use(&folder(3, None, "Invoices")), None);
     }
 
     // ── Whole imports ───────────────────────────────────────────

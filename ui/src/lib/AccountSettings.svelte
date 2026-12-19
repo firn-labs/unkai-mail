@@ -11,6 +11,7 @@
   import type { Account, FolderIconRule, TrustedCert } from './api'
   import { accountsStore } from './accountsStore.svelte'
   import { isNextcloudSource } from './ncSources'
+  import ArchivesSettings from './ArchivesSettings.svelte'
   import NextcloudSettings from './NextcloudSettings.svelte'
   import ProfilesSettings from './ProfilesSettings.svelte'
   import SecuritySettings from './SecuritySettings.svelte'
@@ -112,6 +113,10 @@
   interface Props {
     onclose: () => void         // Go back to the inbox view
     onaddaccount: () => void    // Switch to the setup wizard to add another account
+    /** Open the mail import wizard (#658). */
+    onaddarchive: () => void
+    /** An archive was renamed or removed. */
+    onarchiveschanged: () => void | Promise<void>
     /** Notify the parent (App.svelte) whenever app-wide preferences
         change so it can keep its cached snapshot — and the theme
         `$effect` it drives — in sync. Optional so callers that don't
@@ -143,6 +148,8 @@
   let {
     onclose,
     onaddaccount,
+    onaddarchive,
+    onarchiveschanged,
     onaccountschanged,
     onappprefschanged,
     onnextcloudchanged,
@@ -2342,6 +2349,7 @@
         </button>
       </div>
     {/if}
+    <ArchivesSettings onadd={onaddarchive} onchanged={onarchiveschanged} />
     {/if}
 
     {#if activeCategory === 'nextcloud'}

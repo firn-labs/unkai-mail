@@ -21,7 +21,7 @@
    */
 
   import { anchorRect, layoutViewport, visualDeltaToLayout, visualToLayoutRatio } from './coords'
-  import { onDestroy } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { createEditor, EditorContent } from 'svelte-tiptap'
   import { Node as TiptapNode, mergeAttributes } from '@tiptap/core'
   import StarterKit from '@tiptap/starter-kit'
@@ -1206,7 +1206,9 @@
    *  Module-scope cached so multiple compose windows in one
    *  session don't each round-trip to the backend. */
   let systemFonts = $state<string[]>(systemFontsCache)
-  $effect(() => {
+  // `onMount`, not `$effect`: the cache is reactive, so an empty font
+  // list would load again and again.
+  onMount(() => {
     if (systemFontsCache.length > 0) {
       systemFonts = systemFontsCache
       return

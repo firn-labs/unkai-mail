@@ -16,6 +16,7 @@
  */
 
 export * as accounts from './accounts'
+export * as archives from './archives'
 export * as mail from './mail'
 export * as compose from './compose'
 export * as contacts from './contacts'

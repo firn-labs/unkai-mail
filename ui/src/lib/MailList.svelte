@@ -25,6 +25,7 @@
   import Icon from './Icon.svelte'
   import Badge from './Badge.svelte'
   import { unifiedSpecialKind, displayFolderName } from './unifiedFolders'
+  import { isArchive } from './archives'
   import { m } from '../paraglide/messages'
 
   // ── Props ───────────────────────────────────────────────────
@@ -217,9 +218,19 @@
       TRASH_SEGMENT_NAMES.includes(segment)
     )
   }
+  const archived = $derived(isArchive(accountId) && !unified)
   const isTrashFolder = $derived(
-    unifiedSpecialKind(folder) === 'trash' || isTrashFolderName(folder),
+    !archived && (unifiedSpecialKind(folder) === 'trash' || isTrashFolderName(folder)),
   )
+
+  /** Mail in an archive (#658) can't be moved to a trash folder, so
+   *  deleting it is final and asks first. */
+  function confirmDelete(count: number): boolean {
+    if (!archived) return true
+    return confirm(
+      count === 1 ? m.archives_delete_one() : m.archives_delete_many({ count }),
+    )
+  }
 
   // ── Conversation-view grouping (#277) ───────────────────────
   // Bundles every envelope that shares an RFC 5322 thread root
@@ -1924,7 +1935,7 @@
                     : !env.is_read
                       ? 'bg-primary-500/4 dark:bg-primary-500/7 hover:bg-primary-500/10'
                       : 'hover:bg-primary-500/10'}"
-            draggable="true"
+            draggable={!archived}
             ondragstart={(e) => onMailDragStart(e, env)}
             onclick={(e) => onRowClick(e, env)}
             ondblclick={() =>
@@ -2171,6 +2182,7 @@
                 void toggleEnvelopeRead(env)
               }}
             ><Icon name={env.is_read ? 'unread' : 'read'} size={16} /></button>
+            {#if !archived}
             <button
               type="button"
               class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm"
@@ -2181,6 +2193,7 @@
                 quickMove(env)
               }}
             ><Icon name="move-to-folder" size={16} /></button>
+            {/if}
             {#if isTrashFolder}
               <!-- Restore from trash (#504) — only rendered inside the
                    Trash folder (per-account or unified), where "get
@@ -2205,7 +2218,7 @@
               aria-label={m.maillist_action_delete()}
               onclick={(e) => {
                 e.stopPropagation()
-                void quickDelete(env)
+                if (confirmDelete(1)) void quickDelete(env)
               }}
             ><Icon name="trash" size={16} /></button>
           </div>
@@ -2329,6 +2342,7 @@
       <Icon name="pin" size={16} />
       <span>{contextMenu.env.is_pinned ? m.mail_action_unpin() : m.mail_action_pin()}</span>
     </button>
+    {#if !archived}
     <button
       type="button"
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
@@ -2347,6 +2361,7 @@
         {/if}
       </span>
     </button>
+    {/if}
     {#if isTrashFolder}
       <!-- Restore from trash (#504).  Move-shaped, so it scopes to
            `ctxGroupForMove` — right-clicking a thread head restores
@@ -2402,6 +2417,7 @@
         {/each}
       </div>
     </div>
+    {#if !archived}
     <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
     <!-- Reminder section (#415): label row, three quick choices,
          and a custom date-time input — flat and inline like the
@@ -2463,12 +2479,14 @@
         ><Icon name="save-draft" size={14} /></button>
       </div>
     </div>
+    {/if}
     <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
     <button
       type="button"
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-error-500/10 hover:text-error-500"
       onclick={() => {
         if (!contextMenu) return
+        if (!confirmDelete(groupSize)) return closeContextMenu()
         // Single-row delete reuses the row-level `quickDelete` (which
         // already feeds through `onmessagemoved` for auto-advance).
         // Multi-row batches iterate the group sequentially —
