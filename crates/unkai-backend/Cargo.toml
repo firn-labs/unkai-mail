@@ -1,0 +1,19 @@
+[package]
+name = "unkai-backend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# One interface over every place mail can live (#658).  Sits between
+# the protocol crates and the application layer so `unkai-commands`
+# and `unkai-mcp` never have to ask which protocol an account speaks.
+[dependencies]
+unkai-core.workspace = true
+unkai-imap.workspace = true
+unkai-jmap.workspace = true
+unkai-store.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

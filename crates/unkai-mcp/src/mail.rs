@@ -35,12 +35,11 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
+use unkai_backend::{BackendKind, Connector, Operation};
 use unkai_core::mail_util;
 use unkai_core::models::{Account, Email, OutgoingEmail};
-use unkai_imap::ImapClient;
 use unkai_smtp::build_outgoing_message;
 use unkai_store::cache::{SearchFilters, SearchScope};
-use unkai_store::credentials;
 
 use crate::registry::{ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
@@ -478,7 +477,7 @@ async fn create_draft(
                 "unknown account_id '{account_id}' — call list_accounts for valid ids"
             ))
         })?;
-    if account.use_jmap && account.jmap_url.is_some() {
+    if !BackendKind::of(&account).supports(Operation::SaveDraft) {
         return Err(ErrorData::invalid_request(
             "this account uses JMAP; creating drafts via MCP currently supports IMAP accounts only",
             None,
@@ -549,20 +548,15 @@ pub(crate) async fn append_draft(
         )
     })?;
 
-    let password = credentials::get_imap_password(&account.id).map_err(|e| {
+    let connector = Connector::new(account).map_err(|e| {
         internal(format!(
             "could not read the account's mail password from the OS keychain: {e}"
         ))
     })?;
-    let mut client = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await
-    .map_err(|e| internal(format!("IMAP connect failed: {e}")))?;
+    let mut client = connector
+        .connect()
+        .await
+        .map_err(|e| internal(format!("IMAP connect failed: {e}")))?;
 
     // `\Draft` marks it as unfinished, `\Seen` keeps the user's
     // unread badge honest — same flags as the in-app save-draft

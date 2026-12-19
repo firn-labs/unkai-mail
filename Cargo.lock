@@ -7163,6 +7163,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "unkai-backend"
+version = "0.6.0"
+dependencies = [
+ "async-trait",
+ "serde_json",
+ "tracing",
+ "unkai-core",
+ "unkai-imap",
+ "unkai-jmap",
+ "unkai-store",
+]
+
+[[package]]
 name = "unkai-caldav"
 version = "0.6.0"
 dependencies = [
@@ -7212,6 +7225,7 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
  "tracing",
+ "unkai-backend",
  "unkai-caldav",
  "unkai-carddav",
  "unkai-core",
@@ -7328,10 +7342,10 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "unkai-backend",
  "unkai-caldav",
  "unkai-carddav",
  "unkai-core",
- "unkai-imap",
  "unkai-nextcloud",
  "unkai-smtp",
  "unkai-store",

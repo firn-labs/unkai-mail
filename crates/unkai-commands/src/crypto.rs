@@ -2,6 +2,7 @@
 //!
 //! Mirrors `ui/src/lib/api/crypto.ts`.
 
+use unkai_backend::connect;
 use unkai_core::UnkaiError;
 use unkai_core::models::Email;
 use unkai_store::Cache;
@@ -15,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto_bridge::AppCryptoBridge;
 use crate::state::SettingsSyncNotify;
-use crate::support::{connect_imap, connect_jmap, load_account, uses_jmap};
+use crate::support::load_account;
 
 /// Decrypt an encrypted message on demand (#57).
 ///
@@ -123,18 +124,10 @@ pub async fn decrypt_message(
     // stateless so no logout is needed.  We need the envelope flags
     // so the post-decrypt cache write below doesn't reset
     // is_read / is_starred via the bridge-aware parser's defaults.
-    let (envelope_email, raw) = if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        let env = client.fetch_message(&folder, uid, &account_id).await?;
-        let raw = client.fetch_raw_message(&folder, uid).await?;
-        (env, raw)
-    } else {
-        let mut client = connect_imap(&account).await?;
-        let env = client.fetch_message(&folder, uid, &account_id).await?;
-        let raw = client.fetch_raw_message(&folder, uid).await?;
-        let _ = client.logout().await;
-        (env, raw)
-    };
+    let mut client = connect(&account).await?;
+    let envelope_email = client.fetch_message(&folder, uid, &account_id).await?;
+    let raw = client.fetch_raw_message(&folder, uid).await?;
+    let _ = client.logout().await;
 
     let mut decrypted =
         unkai_imap::parse_eml_bytes_with_crypto(&raw, &id, &account_id, &folder, Some(&bridge))?;
@@ -287,15 +280,9 @@ pub async fn download_decrypted_attachment(
         }
     }
 
-    let raw = if uses_jmap(&account) {
-        let client = connect_jmap(&account).await?;
-        client.fetch_raw_message(&folder, uid).await?
-    } else {
-        let mut client = connect_imap(&account).await?;
-        let raw = client.fetch_raw_message(&folder, uid).await?;
-        let _ = client.logout().await;
-        raw
-    };
+    let mut client = connect(&account).await?;
+    let raw = client.fetch_raw_message(&folder, uid).await?;
+    let _ = client.logout().await;
     match unkai_imap::extract_decrypted_attachment(&raw, &bridge, part_id)? {
         Some((_meta, data)) => {
             // Best-effort cache write — a failure here just means

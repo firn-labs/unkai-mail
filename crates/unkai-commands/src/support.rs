@@ -14,8 +14,6 @@ use unkai_carddav::update_contact as carddav_update_contact;
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_core::models::NextcloudAccount;
-use unkai_imap::ImapClient;
-use unkai_jmap::JmapClient;
 use unkai_store::Cache;
 use unkai_store::account_store;
 use unkai_store::credentials;
@@ -255,38 +253,6 @@ pub fn load_account(cache: &Cache, id: &str) -> Result<Account, UnkaiError> {
         .into_iter()
         .find(|a| a.id == id)
         .ok_or_else(|| UnkaiError::Other(format!("no account with id '{id}'")))
-}
-
-/// Connect to an account's IMAP server using the stored password.
-/// Includes any per-account TLS-trusted certs so a self-signed
-/// server the user has previously accepted continues to validate.
-pub async fn connect_imap(account: &Account) -> Result<ImapClient, UnkaiError> {
-    let password = credentials::get_imap_password(&account.id)?;
-    ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await
-}
-
-/// Connect to an account's JMAP server using the stored password.
-pub async fn connect_jmap(account: &Account) -> Result<JmapClient, UnkaiError> {
-    let jmap_url = account.jmap_url.as_deref().ok_or_else(|| {
-        UnkaiError::Other(format!(
-            "Account '{}' has use_jmap=true but no jmap_url configured",
-            account.id
-        ))
-    })?;
-    let password = credentials::get_imap_password(&account.id)?;
-    JmapClient::connect(jmap_url, &account.email, &password).await
-}
-
-/// Returns `true` if this account should use JMAP instead of IMAP.
-pub fn uses_jmap(account: &Account) -> bool {
-    account.use_jmap && account.jmap_url.is_some()
 }
 
 /// Did this delete_message result leave the cache holding a definitely-

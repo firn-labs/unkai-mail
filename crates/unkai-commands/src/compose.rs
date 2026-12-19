@@ -2,11 +2,10 @@
 //!
 //! Mirrors `ui/src/lib/api/compose.ts`.
 
+use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_core::models::OutgoingEmail;
-use unkai_imap::ImapClient;
-use unkai_jmap::JmapClient;
 use unkai_smtp::SmtpClient;
 use unkai_smtp::build_outgoing_message;
 use unkai_store::Cache;
@@ -17,9 +16,7 @@ use crate::mail::emit_mail_flags_updated;
 use crate::notify::OutboxUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::AppContext;
-use crate::support::{
-    connect_jmap, load_account, pick_drafts_folder, should_clean_cache_for_delete, uses_jmap,
-};
+use crate::support::{load_account, pick_drafts_folder, should_clean_cache_for_delete};
 
 // ── SMTP commands ───────────────────────────────────────────────
 
@@ -115,9 +112,9 @@ pub async fn send_email(
     // Validate up-front: building the lettre Message rejects bad
     // addresses, missing bodies, etc.  Doing it here means
     // user-facing input errors still surface in Compose's modal
-    // rather than landing silently in the Outbox.  The IMAP /
-    // JMAP routing decision (uses_jmap) doesn't care — both paths
-    // need a valid OutgoingEmail.
+    // rather than landing silently in the Outbox.  The
+    // backend routing decision (`BackendKind::of`) doesn't care —
+    // every path needs a valid OutgoingEmail.
     let _ = build_outgoing_message(&email)?;
 
     let (from_header, to_display, subject) = outbox_display_fields(&email);
@@ -379,7 +376,7 @@ pub async fn run_send_pipeline(
     replied_to: Option<&RepliedToRef>,
     pgp_passphrase: Option<&str>,
 ) -> Result<(), UnkaiError> {
-    if uses_jmap(account) {
+    if BackendKind::of(account) == BackendKind::Jmap {
         let mode = email.encryption_mode.as_deref();
         if mode == Some("pgp")
             || mode == Some("smime")
@@ -398,10 +395,13 @@ pub async fn run_send_pipeline(
                     .into(),
             ));
         }
-        let client = connect_jmap(account).await?;
+        let mut client = Connector::new(account)?.jmap().await?;
         client.send_email(email).await?;
         if let Some(rt) = replied_to {
-            mark_original_answered_jmap(account, cache, &client, rt).await;
+            // JMAP is HTTPS-pooled, so the client that just sent the
+            // reply can also flag the original.
+            mark_replied_in_cache(account, cache, rt);
+            store_answered_flag(&mut client, rt).await;
             emit_mail_flags_updated(ui, &account.id, &rt.folder);
         }
         return Ok(());
@@ -510,7 +510,7 @@ pub async fn run_send_pipeline(
     }
 
     if let Some(rt) = replied_to {
-        mark_original_answered_imap(account, cache, rt).await;
+        mark_original_answered(account, cache, rt).await;
         emit_mail_flags_updated(ui, &account.id, &rt.folder);
     }
     Ok(())
@@ -687,61 +687,22 @@ pub async fn edit_outbox_entry(
     Ok(dto_from_row(row))
 }
 
-/// Best-effort: stamp the local cache row + the IMAP `\Answered`
-/// flag on the original message that a Compose reply just answered
-/// (#255).  Logs on failure rather than propagating — the user's
-/// mail already left the building.
-pub async fn mark_original_answered_imap(account: &Account, cache: &Cache, rt: &RepliedToRef) {
-    if let Err(e) = cache.mark_envelope_replied(&account.id, &rt.folder, rt.uid, &rt.kind) {
-        tracing::warn!(
-            "answered-cache update failed for account '{}', folder '{}', uid {}: {e}",
-            account.id,
-            rt.folder,
-            rt.uid
-        );
-    }
-
-    let password = match credentials::get_imap_password(&account.id) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!("answered-flag IMAP STORE skipped — keychain lookup failed: {e}");
-            return;
+/// Best-effort: stamp the local cache row + the server's "answered" flag
+/// on the original message that a Compose reply just answered (#255).
+/// Logs on failure rather than propagating — the user's mail already
+/// left the building.
+async fn mark_original_answered(account: &Account, cache: &Cache, rt: &RepliedToRef) {
+    mark_replied_in_cache(account, cache, rt);
+    match connect(account).await {
+        Ok(mut client) => {
+            store_answered_flag(client.as_mut(), rt).await;
+            let _ = client.logout().await;
         }
-    };
-    let mut client = match ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("answered-flag IMAP STORE skipped — connect failed: {e}");
-            return;
-        }
-    };
-    if let Err(e) = client.mark_as_answered(&rt.folder, rt.uid).await {
-        tracing::warn!(
-            "answered-flag IMAP STORE failed for '{}' uid {}: {e}",
-            rt.folder,
-            rt.uid
-        );
+        Err(e) => tracing::warn!("answered flag skipped — connect failed: {e}"),
     }
-    let _ = client.logout().await;
 }
 
-/// JMAP analogue of `mark_original_answered_imap` — uses the
-/// already-connected JMAP client (no second connect needed since
-/// JMAP is HTTPS-pooled, not a long-lived session).
-pub async fn mark_original_answered_jmap(
-    account: &Account,
-    cache: &Cache,
-    client: &JmapClient,
-    rt: &RepliedToRef,
-) {
+fn mark_replied_in_cache(account: &Account, cache: &Cache, rt: &RepliedToRef) {
     if let Err(e) = cache.mark_envelope_replied(&account.id, &rt.folder, rt.uid, &rt.kind) {
         tracing::warn!(
             "answered-cache update failed for account '{}', folder '{}', uid {}: {e}",
@@ -750,9 +711,12 @@ pub async fn mark_original_answered_jmap(
             rt.uid
         );
     }
+}
+
+async fn store_answered_flag(client: &mut dyn MailBackend, rt: &RepliedToRef) {
     if let Err(e) = client.mark_as_answered(&rt.folder, rt.uid).await {
         tracing::warn!(
-            "answered-keyword JMAP set failed for '{}' uid {}: {e}",
+            "setting the answered flag failed for '{}' uid {}: {e}",
             rt.folder,
             rt.uid
         );
@@ -774,15 +738,7 @@ pub async fn append_to_sent(
         ));
     };
 
-    let password = credentials::get_imap_password(&account.id)?;
-    let mut client = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await?;
+    let mut client = connect(account).await?;
     let result = client.append_message(&sent, raw, &["\\Seen"]).await;
     let _ = client.logout().await;
     result
@@ -853,11 +809,7 @@ pub async fn save_draft(
 ) -> Result<SavedDraft, UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Saving drafts via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
+    BackendKind::of(&account).require(Operation::SaveDraft)?;
 
     let message = build_outgoing_message(&email)?;
     let raw = message.formatted();
@@ -902,16 +854,8 @@ pub async fn save_draft(
         tracing::warn!("save_draft upsert_message_pending(delete) failed: {e}");
     }
 
-    let password = credentials::get_imap_password(&account.id)?;
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
+    let connector = Connector::new(&account)?;
+    let mut client = match connector.connect().await {
         Ok(c) => c,
         Err(e) => {
             // IMAP unreachable: un-tombstone the row so the user
@@ -1096,11 +1040,7 @@ pub async fn expunge_draft_after_send(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Other(
-            "Expunging drafts via JMAP is not yet implemented — this account uses JMAP".into(),
-        ));
-    }
+    BackendKind::of(&account).require(Operation::ExpungeDraft)?;
 
     // Tombstone the row (creating a placeholder if absent — the
     // minimize-saved UID case where the cache row doesn't exist
@@ -1110,16 +1050,8 @@ pub async fn expunge_draft_after_send(
         tracing::warn!("expunge_draft_after_send upsert_message_pending failed: {e}");
     }
 
-    let password = credentials::get_imap_password(&account.id)?;
-    let connect_result = ImapClient::connect(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await;
-    let mut client = match connect_result {
+    let connector = Connector::new(&account)?;
+    let mut client = match connector.connect().await {
         Ok(c) => c,
         Err(e) => {
             // No tombstone clear here — see fn docs for the

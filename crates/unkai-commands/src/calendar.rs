@@ -4,6 +4,7 @@
 
 use serde::Deserialize;
 use serde::Serialize;
+use unkai_backend::{BackendKind, Operation};
 use unkai_caldav::BusyKind as CaldavBusyKind;
 use unkai_caldav::Calendar as CaldavCalendar;
 use unkai_caldav::RawEvent;
@@ -34,8 +35,8 @@ use crate::notify::CalendarsUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::{EventReminderState, SharedSettings};
 use crate::support::{
-    SyncStatus, caldav_home_of, connect_imap, dav_create_event_for, dav_update_event_for,
-    load_account, load_nextcloud_account, url_origin, uses_jmap,
+    SyncStatus, caldav_home_of, dav_create_event_for, dav_update_event_for, load_account,
+    load_nextcloud_account, url_origin,
 };
 
 /// Surgical PARTSTAT update for an event already in the user's
@@ -2295,12 +2296,8 @@ pub async fn download_calendar_from_message(
     cache: &Cache,
 ) -> Result<Option<Vec<u8>>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        return Err(UnkaiError::Protocol(
-            "JMAP calendar extraction is not implemented yet".into(),
-        ));
-    }
-    let mut client = connect_imap(&account).await?;
+    BackendKind::of(&account).require(Operation::FetchCalendar)?;
+    let mut client = unkai_backend::connect(&account).await?;
     let bytes = client.fetch_calendar_payload(&folder, uid).await?;
     let _ = client.logout().await;
     Ok(bytes)

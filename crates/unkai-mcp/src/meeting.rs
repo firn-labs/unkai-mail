@@ -31,6 +31,7 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::json;
+use unkai_backend::{BackendKind, Operation};
 use unkai_core::models::{Account, NextcloudAccount};
 use unkai_nextcloud::CreateRoomOptions;
 
@@ -408,7 +409,7 @@ async fn create_meeting_invite(
                 "unknown account_id '{account_id}' — call list_accounts for valid ids"
             ))
         })?;
-    if mail_account.use_jmap && mail_account.jmap_url.is_some() {
+    if !BackendKind::of(&mail_account).supports(Operation::SaveDraft) {
         return Err(ErrorData::invalid_request(
             "this account uses JMAP; creating drafts via MCP currently supports IMAP \
              accounts only",

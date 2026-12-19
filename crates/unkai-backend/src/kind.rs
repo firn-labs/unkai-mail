@@ -1,0 +1,174 @@
+//! What each backend can do, answerable without a connection.
+
+use unkai_core::UnkaiError;
+use unkai_core::models::Account;
+
+/// Which backend an account is served by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackendKind {
+    Imap,
+    Jmap,
+}
+
+/// Everything beyond plain reading that a backend may or may not offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operation {
+    /// Read / starred / answered state of single messages.
+    SetFlags,
+    MarkFolderRead,
+    /// Listing live UIDs and flags, so the cache can drop messages that
+    /// vanished and pick up changes made by other clients.
+    Reconcile,
+    /// Fetching bodies during sync, to decrypt new mail and check
+    /// signatures before the user opens anything.
+    BackgroundBodies,
+    LoadOlder,
+    ServerSearch,
+    FetchAttachment,
+    FetchCalendar,
+    Move,
+    Archive,
+    Delete,
+    ClearFolder,
+    CreateFolder,
+    DeleteFolder,
+    RenameFolder,
+    /// Storing a complete message, e.g. the copy in Sent.
+    Append,
+    SaveDraft,
+    ExpungeDraft,
+}
+
+impl Operation {
+    /// Every operation, for tests and capability listings.
+    pub const ALL: [Operation; 18] = [
+        Operation::SetFlags,
+        Operation::MarkFolderRead,
+        Operation::Reconcile,
+        Operation::BackgroundBodies,
+        Operation::LoadOlder,
+        Operation::ServerSearch,
+        Operation::FetchAttachment,
+        Operation::FetchCalendar,
+        Operation::Move,
+        Operation::Archive,
+        Operation::Delete,
+        Operation::ClearFolder,
+        Operation::CreateFolder,
+        Operation::DeleteFolder,
+        Operation::RenameFolder,
+        Operation::Append,
+        Operation::SaveDraft,
+        Operation::ExpungeDraft,
+    ];
+
+    /// Start of the user-facing "… is not yet implemented" message.
+    fn label(self) -> &'static str {
+        match self {
+            Operation::SetFlags => "Changing message flags",
+            Operation::MarkFolderRead => "Marking folders read",
+            Operation::Reconcile => "Reconciling folders",
+            Operation::BackgroundBodies => "Background message processing",
+            Operation::LoadOlder => "Loading older messages",
+            Operation::ServerSearch => "Server search",
+            Operation::FetchAttachment => "Downloading attachments",
+            Operation::FetchCalendar => "Reading calendar invitations",
+            Operation::Move => "Moving messages",
+            Operation::Archive => "Archiving",
+            Operation::Delete => "Deleting messages",
+            Operation::ClearFolder => "Clearing folders",
+            Operation::CreateFolder => "Creating folders",
+            Operation::DeleteFolder => "Deleting folders",
+            Operation::RenameFolder => "Renaming folders",
+            Operation::Append => "Storing messages",
+            Operation::SaveDraft => "Saving drafts",
+            Operation::ExpungeDraft => "Expunging drafts",
+        }
+    }
+}
+
+impl BackendKind {
+    /// The backend serving `account`.  JMAP needs both the opt-in and a
+    /// server URL; anything else is IMAP.
+    pub fn of(account: &Account) -> Self {
+        if account.use_jmap && account.jmap_url.is_some() {
+            BackendKind::Jmap
+        } else {
+            BackendKind::Imap
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BackendKind::Imap => "IMAP",
+            BackendKind::Jmap => "JMAP",
+        }
+    }
+
+    /// The single source of truth for what works where.
+    pub fn supports(self, op: Operation) -> bool {
+        match self {
+            BackendKind::Imap => true,
+            BackendKind::Jmap => matches!(op, Operation::SetFlags),
+        }
+    }
+
+    /// Fail early, before any cache change or network traffic.
+    pub fn require(self, op: Operation) -> Result<(), UnkaiError> {
+        if self.supports(op) {
+            Ok(())
+        } else {
+            Err(self.unsupported(op))
+        }
+    }
+
+    pub fn unsupported(self, op: Operation) -> UnkaiError {
+        let (label, name) = (op.label(), self.name());
+        UnkaiError::Other(format!(
+            "{label} via {name} is not yet implemented — this account uses {name}"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(use_jmap: bool, jmap_url: Option<&str>) -> Account {
+        serde_json::from_value(serde_json::json!({
+            "id": "a", "display_name": "A", "email": "a@example.com",
+            "imap_host": "imap.example.com", "imap_port": 993,
+            "smtp_host": "smtp.example.com", "smtp_port": 465,
+            "use_jmap": use_jmap, "jmap_url": jmap_url,
+        }))
+        .expect("minimal account")
+    }
+
+    #[test]
+    fn jmap_needs_the_flag_and_a_url() {
+        let url = Some("https://jmap.example.com");
+        assert_eq!(BackendKind::of(&account(true, url)), BackendKind::Jmap);
+        assert_eq!(BackendKind::of(&account(true, None)), BackendKind::Imap);
+        assert_eq!(BackendKind::of(&account(false, url)), BackendKind::Imap);
+    }
+
+    #[test]
+    fn imap_supports_everything_and_jmap_only_flags() {
+        for op in Operation::ALL {
+            assert!(BackendKind::Imap.require(op).is_ok(), "IMAP {op:?}");
+            assert_eq!(
+                BackendKind::Jmap.supports(op),
+                op == Operation::SetFlags,
+                "JMAP {op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_names_the_action_and_the_backend() {
+        let err = BackendKind::Jmap.require(Operation::Delete).unwrap_err();
+        assert!(err.to_string().contains(
+            "Deleting messages via JMAP is not yet implemented — this account uses JMAP"
+        ));
+    }
+}
