@@ -8,6 +8,7 @@
  * parameter names (camelCased, as Tauri expects on the wire).
  */
 
+import type { OlderPage } from '../olderPages'
 import { call } from './core'
 import type {
   AttachmentPreviewView,
@@ -46,17 +47,18 @@ export function fetchMessage(args: {
 export function fetchOlderEnvelopes(args: {
   accountId: string
   folder: string
-  beforeUid: number
+  /** `null` starts from the top of the folder. */
+  beforeUid: number | null
   limit: number
-}): Promise<EmailEnvelope[]> {
+}): Promise<OlderPage<EmailEnvelope>> {
   return call('fetch_older_envelopes', args)
 }
 
 export function fetchOlderUnifiedEnvelopes(args: {
   folder: string
-  beforeUidPerAccount: Record<string, unknown>
+  beforeUidPerAccount: Record<string, number>
   limit: number
-}): Promise<EmailEnvelope[]> {
+}): Promise<OlderPage<EmailEnvelope>> {
   return call('fetch_older_unified_envelopes', args)
 }
 

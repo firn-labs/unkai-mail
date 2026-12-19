@@ -1804,11 +1804,11 @@ async fn fetch_message(
 async fn fetch_older_envelopes(
     account_id: String,
     folder: String,
-    before_uid: u32,
+    before_uid: Option<u32>,
     limit: u32,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+) -> Result<cmds::mail::OlderEnvelopesPage, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::mail::fetch_older_envelopes(account_id, folder, before_uid, limit, &h.ctx.cache).await
 }
@@ -1820,7 +1820,7 @@ async fn fetch_older_unified_envelopes(
     limit: u32,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+) -> Result<cmds::mail::OlderEnvelopesPage, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::mail::fetch_older_unified_envelopes(folder, before_uid_per_account, limit, &h.ctx.cache)
         .await

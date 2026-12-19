@@ -177,118 +177,188 @@ pub async fn fetch_envelopes_inner(
         .map_err(Into::into)
 }
 
-/// "Load older messages" — fetch up to `limit` envelopes whose UIDs
-/// are strictly less than `before_uid`, used by MailList's
-/// infinite-scroll path (#194). The cold-cache `fetch_envelopes`
-/// path only walks the tail of a folder, so this is the surface
-/// the UI calls when the user scrolls past the loaded set and
-/// wants to keep going.
-///
-/// IMAP path runs `UID SEARCH UID 1:<before_uid-1>`, slices the
-/// top `limit` UIDs (newest among the older), then fetches just
-/// those envelopes. The result is written through to the SQLite
-/// cache so subsequent loads are instant. Empty return = nothing
-/// older exists; the frontend stops asking.
-///
-/// JMAP isn't wired here yet — we tracing-warn and return an
-/// empty batch so the frontend simply stops paginating.
-pub async fn fetch_older_envelopes(
+/// One page of the mail list's infinite scroll (#194, #650).
+#[derive(Debug, Clone, Serialize)]
+pub struct OlderEnvelopesPage {
+    /// Newest-first. Can be empty while `has_more` is true, e.g. when
+    /// every message on the page was just moved or deleted locally.
+    pub envelopes: Vec<EmailEnvelope>,
+    /// Per-account cursor to pass back for the next page. `1` means
+    /// that account has nothing older.
+    pub next_before_uid: std::collections::HashMap<String, u32>,
+    /// False once every account has been walked to the bottom.
+    pub has_more: bool,
+}
+
+/// What one account contributes to an [`OlderEnvelopesPage`].
+struct AccountOlderPage {
     account_id: String,
-    folder: String,
+    envelopes: Vec<EmailEnvelope>,
+    next_before_uid: u32,
+}
+
+/// Fetch one account's next older page and write it through to the
+/// cache.
+///
+/// The rows are read back from the cache so they carry the local-only
+/// state the wire doesn't know (pins, thread ids, pending moves).
+async fn fetch_older_for_account(
+    account: &Account,
+    folder: &str,
     before_uid: u32,
     limit: u32,
     cache: &Cache,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let account = load_account(cache, &account_id)?;
-    if uses_jmap(&account) {
-        tracing::warn!(
-            "fetch_older_envelopes: JMAP older-pagination not implemented for '{account_id}'/'{folder}'"
-        );
-        return Ok(Vec::new());
+) -> Result<AccountOlderPage, UnkaiError> {
+    let account_id = &account.id;
+    if before_uid <= 1 || uses_jmap(account) {
+        if before_uid > 1 {
+            tracing::warn!("older-mail pagination not implemented for JMAP account '{account_id}'");
+        }
+        return Ok(AccountOlderPage {
+            account_id: account_id.clone(),
+            envelopes: Vec::new(),
+            next_before_uid: 1,
+        });
     }
 
-    let mut client = connect_imap(&account).await?;
-    let batch = client
-        .fetch_older_envelopes(&folder, before_uid, limit)
-        .await?;
+    let mut client = connect_imap(account).await?;
+    let result = client
+        .fetch_older_envelopes(folder, before_uid, limit)
+        .await;
     let _ = client.logout().await;
+    let batch = result?;
 
-    if !batch.envelopes.is_empty()
-        && let Err(e) = cache.upsert_envelopes_for_account(&account_id, &batch.envelopes)
-    {
-        tracing::warn!("cache.upsert_envelopes (older) failed: {e}");
-    }
-
-    // Stamp the account_id into the returned envelopes so the
-    // frontend's grouping logic (unified inbox uses
-    // `account_id` to route per-row clicks) keeps working —
-    // the IMAP method leaves it empty since it doesn't know
-    // which account it's serving.
-    let mut envelopes = batch.envelopes;
-    for env in &mut envelopes {
-        env.account_id = account_id.clone();
-    }
-    Ok(envelopes)
+    let uids: Vec<u32> = batch.envelopes.iter().map(|e| e.uid).collect();
+    let cached = cache
+        .upsert_envelopes_for_account(account_id, &batch.envelopes)
+        .and_then(|()| cache.get_envelopes_by_uids(account_id, folder, &uids));
+    let envelopes = cached.unwrap_or_else(|e| {
+        tracing::warn!("caching older envelopes failed, showing them uncached: {e}");
+        let mut wire = batch.envelopes;
+        for env in &mut wire {
+            env.account_id = account_id.clone();
+        }
+        wire
+    });
+    Ok(AccountOlderPage {
+        account_id: account_id.clone(),
+        envelopes,
+        next_before_uid: batch.next_before_uid,
+    })
 }
 
-/// Unified-inbox version of `fetch_older_envelopes`. Each account
-/// has its own UID space, so the frontend passes a per-account
-/// `before_uid` map. We poll each account's folder with its own
-/// anchor and merge the results. Same JMAP caveat as the
-/// per-account version.
+/// Merge per-account pages into one page of at most `limit` rows.
+///
+/// Each account is consumed in descending UID order, always taking the
+/// account whose next message is newest. An account's cursor only
+/// advances past rows that made it onto the page, so whatever the
+/// limit cuts off is fetched again next time instead of being skipped.
+fn merge_older_pages(pages: Vec<AccountOlderPage>, limit: u32) -> OlderEnvelopesPage {
+    let mut sources: Vec<_> = pages
+        .into_iter()
+        .map(|mut p| {
+            p.envelopes
+                .sort_unstable_by_key(|e| std::cmp::Reverse(e.uid));
+            (
+                p.account_id,
+                p.envelopes.into_iter().peekable(),
+                p.next_before_uid,
+            )
+        })
+        .collect();
+
+    let mut envelopes = Vec::new();
+    while envelopes.len() < limit as usize {
+        let newest = sources
+            .iter_mut()
+            .filter_map(|(_, rows, _)| rows.peek().map(|e| e.date).map(|d| (d, rows)))
+            .max_by_key(|(date, _)| *date);
+        match newest.and_then(|(_, rows)| rows.next()) {
+            Some(env) => envelopes.push(env),
+            None => break,
+        }
+    }
+
+    let next_before_uid: std::collections::HashMap<String, u32> = sources
+        .into_iter()
+        .map(|(id, mut rows, next)| {
+            let cursor = rows.peek().map_or(next, |cut| cut.uid.saturating_add(1));
+            (id, cursor)
+        })
+        .collect();
+    envelopes.sort_by_key(|e| std::cmp::Reverse(e.date));
+    OlderEnvelopesPage {
+        envelopes,
+        has_more: next_before_uid.values().any(|&uid| uid > 1),
+        next_before_uid,
+    }
+}
+
+/// "Load older messages": the next page below `before_uid`, used by
+/// MailList's infinite scroll (#194). The regular `fetch_envelopes`
+/// only walks the tail of a folder, so this is what brings in the rest.
+///
+/// `before_uid = None` starts from the top of the folder. JMAP isn't
+/// wired here yet; those accounts report nothing older.
+pub async fn fetch_older_envelopes(
+    account_id: String,
+    folder: String,
+    before_uid: Option<u32>,
+    limit: u32,
+    cache: &Cache,
+) -> Result<OlderEnvelopesPage, UnkaiError> {
+    let account = load_account(cache, &account_id)?;
+    let before_uid = before_uid.unwrap_or(u32::MAX);
+    let page = fetch_older_for_account(&account, &folder, before_uid, limit, cache).await?;
+    Ok(merge_older_pages(vec![page], limit))
+}
+
+/// Unified-inbox version of `fetch_older_envelopes`. Each account has
+/// its own UID space, so the cursor is per account; accounts missing
+/// from the map start from the top of their folder.
+///
+/// An account that fails keeps its cursor and is retried on the next
+/// page. The call only errors when every remaining account failed.
 pub async fn fetch_older_unified_envelopes(
     folder: String,
     before_uid_per_account: std::collections::HashMap<String, u32>,
     limit: u32,
     cache: &Cache,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+) -> Result<OlderEnvelopesPage, UnkaiError> {
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
-    let mut merged: Vec<EmailEnvelope> = Vec::new();
+    let mut pages = Vec::new();
+    let mut any_ok = false;
+    let mut last_error = None;
     for account in &accounts {
-        let Some(&before_uid) = before_uid_per_account.get(&account.id) else {
-            continue;
-        };
-        if uses_jmap(account) {
-            tracing::warn!(
-                "fetch_older_unified_envelopes: JMAP not implemented for '{}'",
-                account.id
-            );
-            continue;
-        }
-        let mut client = match connect_imap(account).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("unified older: connect failed for '{}': {e}", account.id);
-                continue;
-            }
-        };
-        match client
-            .fetch_older_envelopes(&folder, before_uid, limit)
-            .await
-        {
-            Ok(batch) => {
-                if let Err(e) = cache.upsert_envelopes_for_account(&account.id, &batch.envelopes) {
-                    tracing::warn!("cache.upsert_envelopes (unified older) failed: {e}");
-                }
-                for mut env in batch.envelopes {
-                    env.account_id = account.id.clone();
-                    merged.push(env);
-                }
+        let before_uid = before_uid_per_account
+            .get(&account.id)
+            .copied()
+            .unwrap_or(u32::MAX);
+        match fetch_older_for_account(account, &folder, before_uid, limit, cache).await {
+            Ok(page) => {
+                // Accounts that were already finished don't count as a
+                // success, or they'd mask the ones that failed.
+                any_ok |= before_uid > 1;
+                pages.push(page);
             }
             Err(e) => {
                 tracing::warn!(
                     "unified older fetch failed for '{}'/'{folder}': {e}",
                     account.id
                 );
+                pages.push(AccountOlderPage {
+                    account_id: account.id.clone(),
+                    envelopes: Vec::new(),
+                    next_before_uid: before_uid,
+                });
+                last_error = Some(e);
             }
         }
-        let _ = client.logout().await;
     }
-    // Newest-first, capped at the unified `limit` so a single
-    // chatty account doesn't crowd the page.
-    merged.sort_unstable_by_key(|e| std::cmp::Reverse(e.date));
-    merged.truncate(limit as usize);
-    Ok(merged)
+    match last_error {
+        Some(e) if !any_ok => Err(e),
+        _ => Ok(merge_older_pages(pages, limit)),
+    }
 }
 
 /// Unified-inbox version of `fetch_envelopes`: polls every configured
@@ -3223,4 +3293,69 @@ pub fn parse_eml_file_inline_images(path: String) -> Result<Vec<InlineImageView>
     Ok(inline_image_views(unkai_imap::collect_inline_images(
         &bytes,
     )?))
+}
+
+#[cfg(test)]
+mod older_pages_tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    /// `(uid, date)` rows; a higher date is newer.
+    fn page(account_id: &str, rows: &[(u32, i64)], next_before_uid: u32) -> AccountOlderPage {
+        let envelopes = rows
+            .iter()
+            .map(|&(uid, date)| {
+                serde_json::from_value(serde_json::json!({
+                    "uid": uid,
+                    "folder": "INBOX",
+                    "from": "a@example.com",
+                    "subject": "s",
+                    "date": Utc.timestamp_opt(date, 0).unwrap(),
+                    "is_read": false,
+                    "is_starred": false,
+                    "account_id": account_id,
+                }))
+                .expect("envelope")
+            })
+            .collect();
+        AccountOlderPage {
+            account_id: account_id.into(),
+            envelopes,
+            next_before_uid,
+        }
+    }
+
+    fn uids(page: &OlderEnvelopesPage) -> Vec<(&str, u32)> {
+        page.envelopes
+            .iter()
+            .map(|e| (e.account_id.as_str(), e.uid))
+            .collect()
+    }
+
+    #[test]
+    fn single_account_passes_through() {
+        let out = merge_older_pages(vec![page("a", &[(9, 90), (8, 80)], 8)], 2);
+        assert_eq!(uids(&out), [("a", 9), ("a", 8)]);
+        assert_eq!(out.next_before_uid["a"], 8);
+        assert!(out.has_more);
+    }
+
+    /// Rows the limit cuts off must be fetched again by the next page.
+    #[test]
+    fn cursor_stops_at_rows_cut_by_the_limit() {
+        let busy = page("busy", &[(50, 500), (49, 490), (48, 480)], 48);
+        let quiet = page("quiet", &[(7, 100)], 1);
+        let out = merge_older_pages(vec![busy, quiet], 2);
+        assert_eq!(uids(&out), [("busy", 50), ("busy", 49)]);
+        assert_eq!(out.next_before_uid["busy"], 49);
+        assert_eq!(out.next_before_uid["quiet"], 8);
+        assert!(out.has_more);
+    }
+
+    /// A page emptied by pending local moves isn't the end of the folder.
+    #[test]
+    fn empty_page_with_cursor_left_has_more() {
+        assert!(merge_older_pages(vec![page("a", &[], 40)], 50).has_more);
+        assert!(!merge_older_pages(vec![page("a", &[], 1)], 50).has_more);
+    }
 }

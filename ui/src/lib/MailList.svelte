@@ -11,10 +11,12 @@
    * `onselect(uid)` so the parent can swap MailView to that message.
    */
 
+  import { untrack } from 'svelte'
   import * as api from './api'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { formatError } from './errors'
   import { mergeEnvelopes, reconcileEnvelopes } from './envelopeMerge'
+  import { fetchNextOlderRows, type OlderCursor } from './olderPages'
   import { openMailInStandaloneWindow } from './standaloneMailWindow'
   import Avatar from './Avatar.svelte'
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
@@ -445,11 +447,8 @@
       // #414: pinned rows first (stable within each partition, so
       // date order is preserved on both sides of the split).  Done
       // here — at render time — rather than by re-sorting
-      // `envelopes`, because the pagination cursor logic
-      // (`paginationWindow`) needs the array's date order intact:
-      // a pinned old message hoisted to the front of `envelopes`
-      // would otherwise become the "smallest UID in the window"
-      // anchor and make `loadOlder` skip everything between.
+      // `envelopes`, because the merge helpers (`envelopeMerge.ts`)
+      // keep that array in plain date order.
       const ordered = [
         ...envelopes.filter((e) => e.is_pinned),
         ...envelopes.filter((e) => !e.is_pinned),
@@ -1173,14 +1172,22 @@
     }
   }
 
-  // Infinite-scroll pagination state (#194). Each (account, folder)
-  // pair has its own "older fetch" lifecycle: a flag to prevent
-  // double-loads while a request is in flight, and an "exhausted"
-  // flag set once the IMAP server returns nothing older — that's
-  // the signal to stop trying.
+  // Infinite-scroll pagination state (#194). It belongs to the folder
+  // on screen: a refresh of the same folder keeps it, opening another
+  // folder resets it (see the load effect below).
   const PAGE_SIZE = 50
   let loadingOlder = $state(false)
+  /** The bottom of the folder was reached, nothing left to fetch. */
   let olderExhausted = $state(false)
+  /** The last round failed. Automatic loading pauses until the next
+   *  refresh or a click on the retry button, so an unreachable server
+   *  isn't hammered on every scroll event. */
+  let olderFailed = $state(false)
+  /** How far down the folder has been fetched (#650). */
+  let olderCursor: OlderCursor = {}
+  /** Bumped on every reset so a round still in flight for the previous
+   *  folder can't write into the new folder's pagination state. */
+  let olderEpoch = 0
   let scrollContainer = $state<HTMLDivElement | null>(null)
 
   /** Snapshot of the (account, folder, unified) tuple the last
@@ -1226,11 +1233,10 @@
   }
 
   // Re-fetch whenever the account, folder, unified flag, or
-  // refreshToken changes.  Resets the pagination flags every
-  // round and clears the rendered envelope list IF the
-  // (account, folder, unified) tuple changed — the merge path
-  // in `load()` only does the right thing within a single
-  // folder.
+  // refreshToken changes.  Clears the rendered envelope list and
+  // the pagination state IF the (account, folder, unified) tuple
+  // changed — the merge path in `load()` only does the right thing
+  // within a single folder.
   $effect(() => {
     refreshToken
     const key = `${unified ? '__all__' : accountId}::${folder}`
@@ -1247,9 +1253,13 @@
       // badge briefly shows the cache-as-of-now count, then jumps
       // as the prefetch lands more thread members.
       prefetchSettled = false
+      prefetchedFor = null
+      olderEpoch++
+      olderCursor = {}
+      loadingOlder = false
+      olderExhausted = false
     }
-    loadingOlder = false
-    olderExhausted = false
+    olderFailed = false
     void load(accountId, folder, unified)
   })
 
@@ -1263,7 +1273,11 @@
   // repaints from scratch.
 
   async function load(id: string, f: string, isUnified: boolean) {
-    loading = true
+    // The "Loading…" placeholder replaces the whole list, which also
+    // throws away the scroll position. Only show it when there is
+    // nothing to keep on screen (#650). Untracked because this part
+    // still runs inside the load effect.
+    loading = untrack(() => envelopes.length === 0)
     refreshing = false
     error = ''
 
@@ -1324,40 +1338,10 @@
     }
   }
 
-  /** The "main pagination window" — the newest PAGE_SIZE envelopes
-   *  by date, excluding any thread-member extras the cache merged
-   *  in beyond that window (#334).  We can't anchor `loadOlder` on
-   *  the absolute-smallest UID across `envelopes` because thread
-   *  extras may have older UIDs than the newest-PAGE_SIZE main
-   *  window — using them as the cursor would cause `loadOlder` to
-   *  skip the intervening UIDs.  Sort then slice gives us the
-   *  same set the UI considers "the current page". */
-  function paginationWindow(): EmailEnvelope[] {
-    if (envelopes.length <= PAGE_SIZE) return envelopes
-    const sorted = [...envelopes].sort((a, b) => b.date.localeCompare(a.date))
-    return sorted.slice(0, PAGE_SIZE)
-  }
-
-  /** Compute the smallest UID per account in the main pagination
-   *  window — the anchor for the next "load older" round.  Returned
-   *  as a Map<accountId, smallestUid> for the unified mode, or as a
-   *  single number for single-account mode. */
-  function smallestUidPerAccount(): Map<string, number> {
-    const out = new Map<string, number>()
-    for (const e of paginationWindow()) {
-      const prev = out.get(e.account_id)
-      if (prev === undefined || e.uid < prev) {
-        out.set(e.account_id, e.uid)
-      }
-    }
-    return out
-  }
-
-  /** Fetch the next page of older envelopes via the
-   *  `fetch_older_envelopes` Tauri command (#194). Appends to
-   *  `envelopes` and persists in cache server-side. Triggered by
-   *  the scroll-near-bottom handler below; also safe to call
-   *  manually from a "Load older" button if we ever add one. */
+  /** Fetch the next page of older envelopes (#194) and add it to
+   *  `envelopes`. The backend also writes it to the cache. Triggered
+   *  by the prefetch and near-bottom checks below, and by the retry
+   *  button. */
   async function loadOlder() {
     if (loadingOlder || olderExhausted || envelopes.length === 0) return
     if (loading) return  // initial paint still in flight
@@ -1372,80 +1356,45 @@
       return
     }
 
+    const epoch = olderEpoch
     const idAtCall = accountId
     const folderAtCall = folder
     const unifiedAtCall = unified
+    const isStale = () =>
+      epoch !== olderEpoch || !isStillCurrent(idAtCall, folderAtCall, unifiedAtCall)
     loadingOlder = true
+    olderFailed = false
     try {
-      let older: EmailEnvelope[]
-      if (unifiedAtCall) {
-        const map = smallestUidPerAccount()
-        if (map.size === 0) {
-          olderExhausted = true
-          return
-        }
-        // Tauri serialises Map → JSON object via Object.fromEntries.
-        const beforeUidPerAccount: Record<string, number> = {}
-        for (const [k, v] of map) beforeUidPerAccount[k] = v
-        older = await api.mail.fetchOlderUnifiedEnvelopes({
-          folder: folderAtCall,
-          beforeUidPerAccount,
-          limit: PAGE_SIZE,
-        })
-      } else {
-        // Smallest UID in the main pagination window — thread-member
-        // extras (#334) may have older UIDs but they aren't part of
-        // the visible page sequence, so anchoring on them would cause
-        // the next round to skip over real messages.
-        const smallest = paginationWindow().reduce<number | null>(
-          (acc, e) => (acc === null || e.uid < acc ? e.uid : acc),
-          null,
-        )
-        if (smallest === null) {
-          olderExhausted = true
-          return
-        }
-        older = await api.mail.fetchOlderEnvelopes({
-          accountId: idAtCall,
-          folder: folderAtCall,
-          beforeUid: smallest,
-          limit: PAGE_SIZE,
-        })
-      }
+      const next = await fetchNextOlderRows<EmailEnvelope>({
+        cursor: olderCursor,
+        fetchPage: (cursor) =>
+          unifiedAtCall
+            ? api.mail.fetchOlderUnifiedEnvelopes({
+                folder: folderAtCall,
+                beforeUidPerAccount: cursor,
+                limit: PAGE_SIZE,
+              })
+            : api.mail.fetchOlderEnvelopes({
+                accountId: idAtCall,
+                folder: folderAtCall,
+                beforeUid: cursor[idAtCall] ?? null,
+                limit: PAGE_SIZE,
+              }),
+        isNew: (row) =>
+          !envelopes.some((e) => e.uid === row.uid && e.account_id === row.account_id),
+        isStale,
+      })
+      if (isStale()) return
 
-      // Stale-response guard — shared predicate with `load()` so
-      // both load paths can't drift. Folder is checked in unified
-      // mode too (#322): once the unified Sent / Drafts / Junk /
-      // Archive / Trash sentinels arrived, a stale older-page
-      // response from one sentinel would otherwise leak rows into
-      // the next sentinel's view if the user paginated and then
-      // switched fast.
-      if (!isStillCurrent(idAtCall, folderAtCall, unifiedAtCall)) return
-
-      if (older.length === 0) {
-        olderExhausted = true
-        return
-      }
-
-      // De-dupe in case the server includes a UID we already have
-      // (UID-search overlaps are rare but possible if a poll arrives
-      // mid-pagination). Newest-first ordering preserved by sorting
-      // the merged list by date descending.
-      const seen = new Set(envelopes.map((e) => `${e.account_id}:${e.uid}`))
-      const fresh = older.filter((e) => !seen.has(`${e.account_id}:${e.uid}`))
-      const merged = [...envelopes, ...fresh]
-      merged.sort((a, b) => b.date.localeCompare(a.date))
-      envelopes = merged
-
-      // If the server returned fewer than we asked for, there's
-      // probably nothing left — stop asking. (A folder with
-      // exactly PAGE_SIZE older messages will trigger one extra
-      // empty round, which is fine.)
-      if (older.length < PAGE_SIZE) olderExhausted = true
+      olderCursor = next.cursor
+      if (next.rows.length > 0) envelopes = mergeEnvelopes(envelopes, next.rows)
+      if (!next.hasMore) olderExhausted = true
+      else if (next.rows.length === 0) olderFailed = true
     } catch (e) {
-      console.warn('fetch_older_envelopes failed:', e)
+      console.warn('loading older mail failed:', e)
+      if (!isStale()) olderFailed = true
     } finally {
-      loadingOlder = false
+      if (epoch === olderEpoch) loadingOlder = false
     }
   }
 
@@ -1456,15 +1405,30 @@
    *  spinner unless they're scrolling at hard-flick speed. */
   const PAGER_PREFETCH_PX = 1500
 
-  /** Scroll handler — fires the next "load older" round as soon
-   *  as the user is within `PAGER_PREFETCH_PX` of the bottom. */
-  function onListScroll(e: Event) {
-    const el = e.currentTarget as HTMLDivElement
+  /** Fire the next "load older" round if the user is within
+   *  `PAGER_PREFETCH_PX` of the bottom. */
+  function loadOlderIfNearBottom() {
+    const el = scrollContainer
+    // Height 0 = the list isn't laid out, so "near the bottom" would
+    // be meaningless (and always true).
+    if (!el || el.clientHeight === 0 || olderFailed) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     if (distanceFromBottom < PAGER_PREFETCH_PX) {
       void loadOlder()
     }
   }
+
+  // Scroll events alone aren't enough (#650): when a page adds little
+  // or no height (its mails fold into collapsed conversations, or the
+  // window is tall) a user sitting at the bottom can't scroll any
+  // further, so no event would ever ask for the next page. Check again
+  // whenever the rows changed or a round finished; effects run after
+  // the DOM update, so the measured height is current.
+  $effect(() => {
+    void envelopes
+    if (loading || loadingOlder || olderExhausted || olderFailed || !prefetchSettled) return
+    untrack(loadOlderIfNearBottom)
+  })
 
   /** Eager prefetch (#194 follow-up): as soon as the initial
    *  load lands, kick off the next page in the background so
@@ -1837,7 +1801,7 @@
   <div
     class="flex-1 overflow-y-auto"
     bind:this={scrollContainer}
-    onscroll={onListScroll}
+    onscroll={loadOlderIfNearBottom}
   >
     {#if loading}
       <div class="p-6 text-center text-sm text-surface-500">Loading…</div>
@@ -2257,11 +2221,18 @@
       {#if loadingOlder}
         <div class="px-4 py-3 text-center text-xs text-surface-500 inline-flex items-center justify-center gap-2 w-full">
           <Icon name="loading" size={14} />
-          Loading older messages…
+          {m.maillist_loading_older()}
+        </div>
+      {:else if olderFailed}
+        <div class="px-4 py-3 text-center text-xs text-surface-500">
+          {m.maillist_load_older_failed()}
+          <button type="button" class="underline text-primary-500" onclick={() => void loadOlder()}>
+            {m.maillist_load_older_retry()}
+          </button>
         </div>
       {:else if olderExhausted && envelopes.length > 0}
         <div class="px-4 py-3 text-center text-[11px] text-surface-400 uppercase tracking-wider">
-          End of folder
+          {m.maillist_end_of_folder()}
         </div>
       {/if}
     {/if}
