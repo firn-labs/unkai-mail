@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildFolderRows, isInFolder, type TreeFolderLike } from './folderTree'
+import { buildFolderRows, canHoldMail, isInFolder, type TreeFolderLike } from './folderTree'
 
 interface TestFolder extends TreeFolderLike {
   name: string
@@ -148,5 +148,15 @@ describe('isInFolder', () => {
     expect(isInFolder('Work/2019', 'Work', null)).toBe(true)
     expect(isInFolder('Work.2019', 'Work', '.')).toBe(true)
     expect(isInFolder('Workshop', 'Work', '/')).toBe(false)
+  })
+})
+
+describe('canHoldMail', () => {
+  it('is false for names that only hold subfolders', () => {
+    for (const attribute of ['NoSelect', '\\Noselect', 'Extension("\\\\NonExistent")']) {
+      expect(canHoldMail({ attributes: ['Marked', attribute] })).toBe(false)
+    }
+    expect(canHoldMail({ attributes: [] })).toBe(true)
+    expect(canHoldMail({ attributes: ['Sent', 'NoInferiors'] })).toBe(true)
   })
 })

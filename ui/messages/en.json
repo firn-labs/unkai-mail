@@ -1087,6 +1087,7 @@
   "archives_delete_folder": "Delete {folder} from the archive, with all its messages and subfolders? This can't be undone.",
   "archives_delete_tooltip": "Delete this message from the archive",
   "archives_encrypted_hint": "This message is encrypted. Unkai can't decrypt mail in an archive yet.",
+  "folder_only_subfolders": "This folder only holds subfolders",
   "mail_import_title": "Import mail",
   "mail_import_subtitle": "Bring old mail from a file into Unkai",
   "mail_import_step_file": "Choose the file",

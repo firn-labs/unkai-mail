@@ -103,6 +103,13 @@ export function buildFolderRows<F extends TreeFolderLike>(
   return { standard, custom }
 }
 
+/** `false` for a name that only exists as a level above other folders.
+ *  Opening one or moving mail there is always an error.  Same rule as
+ *  `Folder::can_hold_mail` in `unkai-core`. */
+export function canHoldMail(folder: { attributes: string[] }): boolean {
+  return !folder.attributes.some((a) => /noselect|nonexistent/i.test(a))
+}
+
 /** Is `path` the folder `name` or anywhere below it? */
 export function isInFolder(path: string, name: string, delimiter: string | null): boolean {
   return path === name || path.startsWith(`${name}${delimiter ?? '/'}`)

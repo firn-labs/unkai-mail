@@ -1151,7 +1151,7 @@ impl ImapClient {
         // For each folder, ask the server for the UNSEEN count via STATUS.
         // STATUS returns the *number* of unseen messages (unlike SELECT/EXAMINE
         // where `unseen` is the sequence number of the first unseen message).
-        for folder in &mut folders {
+        for folder in folders.iter_mut().filter(|f| f.can_hold_mail()) {
             let wire_name = to_wire(&folder.name);
             match session.status(&wire_name, "(UNSEEN)").await {
                 Ok(mailbox_status) => {

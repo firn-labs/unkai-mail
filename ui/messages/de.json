@@ -1087,6 +1087,7 @@
   "archives_delete_folder": "{folder} mit allen Nachrichten und Unterordnern aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
   "archives_delete_tooltip": "Diese Nachricht aus dem Archiv löschen",
   "archives_encrypted_hint": "Diese Nachricht ist verschlüsselt. Unkai kann Mails in einem Archiv noch nicht entschlüsseln.",
+  "folder_only_subfolders": "Dieser Ordner enthält nur Unterordner",
   "mail_import_title": "Mails importieren",
   "mail_import_subtitle": "Alte Mails aus einer Datei in Unkai holen",
   "mail_import_step_file": "Datei auswählen",

@@ -120,7 +120,8 @@ impl Upload<'_, '_> {
         let wanted = self.source.cache.get_folders(self.source.account_id)?;
         // A name that only holds subfolders can't be opened.  Creating it
         // makes it a real folder.
-        let (real, containers): (Vec<&Folder>, _) = existing.iter().partition(|f| is_real(f));
+        let (real, containers): (Vec<&Folder>, _) =
+            existing.iter().partition(|f| f.can_hold_mail());
         let mut known: HashSet<String> = real.iter().map(|f| f.name.clone()).collect();
 
         // All folders first, so a name the server refuses shows up
@@ -409,14 +410,6 @@ fn map_folders(
     (top, pairs)
 }
 
-/// Can the folder hold mail, or is it only a level above others?
-fn is_real(folder: &Folder) -> bool {
-    !folder.attributes.iter().any(|a| {
-        let a = a.to_lowercase();
-        a.contains("noselect") || a.contains("nonexistent")
-    })
-}
-
 /// Some servers only allow folders below the inbox.  Then every folder
 /// they have is there.
 fn root_prefix(server: &[Folder], delimiter: &str) -> String {
@@ -452,7 +445,7 @@ fn standard_folder(folder: &Folder, server: &[Folder], delimiter: &str) -> Optio
                 .map_or_else(|| "INBOX".into(), |f| f.name.clone()),
         );
     }
-    let usable = || server.iter().filter(|f| is_real(f));
+    let usable = || server.iter().filter(|f| f.can_hold_mail());
     usable()
         .find(|f| has_attribute(f, attribute))
         .or_else(|| {
