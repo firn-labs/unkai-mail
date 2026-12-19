@@ -524,6 +524,35 @@ fn is_pkcs7_mime(ctype: &str, subtype: &str) -> bool {
             || subtype.eq_ignore_ascii_case("x-pkcs7-mime"))
 }
 
+/// Is this message signed or encrypted, going by its outermost
+/// Content-Type?  Reads only the headers, so it is cheap enough for
+/// importing whole archives.
+pub(crate) fn envelope_protection(raw: &[u8]) -> Option<&'static str> {
+    let headers = MessageParser::default().parse_headers(raw)?;
+    let ct = headers.content_type()?;
+    let (ctype, subtype) = (ct.ctype(), ct.subtype().unwrap_or(""));
+    if is_pkcs7_mime(ctype, subtype) {
+        let smime_type = ct.attribute("smime-type").unwrap_or("");
+        return smime_type
+            .eq_ignore_ascii_case("enveloped-data")
+            .then_some("encrypted");
+    }
+    if !ctype.eq_ignore_ascii_case("multipart") {
+        return None;
+    }
+    let protocol = ct.attribute("protocol").unwrap_or("").to_ascii_lowercase();
+    match (subtype.to_ascii_lowercase().as_str(), protocol.as_str()) {
+        ("encrypted", "application/pgp-encrypted") => Some("encrypted"),
+        (
+            "signed",
+            "application/pgp-signature"
+            | "application/pkcs7-signature"
+            | "application/x-pkcs7-signature",
+        ) => Some("signed"),
+        _ => None,
+    }
+}
+
 /// Apply a detected S/MIME envelope.  Counterpart to
 /// [`apply_pgp_envelope`]: the encrypted form goes through the bridge's
 /// `decrypt_smime`, the inner plaintext is re-parsed as a full MIME
@@ -1811,26 +1840,7 @@ impl ImapClient {
         let raw = fetch
             .body()
             .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
-        let parsed = MessageParser::default()
-            .parse(raw)
-            .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
-        for part in parsed.parts.iter() {
-            let ct = match part.content_type() {
-                Some(ct) => ct,
-                None => continue,
-            };
-            let ctype = ct.ctype().to_ascii_lowercase();
-            let subtype = ct
-                .subtype()
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            let is_calendar = (ctype == "text" && subtype == "calendar")
-                || (ctype == "application" && (subtype == "ics" || subtype == "ical"));
-            if is_calendar {
-                return Ok(Some(part.contents().to_vec()));
-            }
-        }
-        Ok(None)
+        crate::raw_message::calendar_payload(raw)
     }
 
     pub async fn fetch_attachment(
@@ -1838,7 +1848,7 @@ impl ImapClient {
         folder: &str,
         uid: u32,
         part_id: u32,
-    ) -> Result<(EmailAttachment, Vec<u8>), UnkaiError> {
+    ) -> Result<Vec<u8>, UnkaiError> {
         let _ = self.select_folder(folder).await?;
 
         let session = self
@@ -1863,52 +1873,7 @@ impl ImapClient {
             .body()
             .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
 
-        let parsed = MessageParser::default()
-            .parse(raw)
-            .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
-
-        // Try mail-parser's `attachments()` iterator first
-        // (matches the listing path's primary indexing) and
-        // fall back to the parts-array.  The fallback rescues
-        // metadata that was cached during an earlier build
-        // where part_ids referenced the parts-array directly —
-        // without it those legacy entries fail to download
-        // and any UI keying off `download_email_attachment`
-        // (RSVP card, attachment download button) silently
-        // breaks for the affected messages.
-        let part = parsed
-            .attachment(part_id)
-            .or_else(|| parsed.parts.get(part_id as usize))
-            .ok_or_else(|| {
-                UnkaiError::Protocol(format!("Message UID {uid} has no part #{part_id}"))
-            })?;
-
-        let filename = decode_attachment_filename(&parsed, part);
-        let content_type = part
-            .content_type()
-            .map(|ct| {
-                let ctype = ct.ctype();
-                match ct.subtype() {
-                    Some(sub) => format!("{ctype}/{sub}"),
-                    None => ctype.to_string(),
-                }
-            })
-            .unwrap_or_else(|| "application/octet-stream".to_string());
-
-        let data = part.contents().to_vec();
-        let size = Some(data.len() as u64);
-        let content_id = part.content_id().map(|s| s.to_string());
-
-        Ok((
-            EmailAttachment {
-                filename,
-                content_type,
-                size,
-                part_id,
-                content_id,
-            },
-            data,
-        ))
+        crate::raw_message::attachment(raw, part_id)
     }
 
     /// Clear the `\Seen` flag on a message — i.e. mark it unread.

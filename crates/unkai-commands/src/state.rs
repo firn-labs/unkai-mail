@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::RwLock;
 use unkai_core::models::AppSettings;
-use unkai_store::{Cache, SharedCache};
+use unkai_core::{UnkaiError, archive_id};
+use unkai_store::{ArchiveStore, Cache, SharedCache};
 
+use crate::archives::ImportJobs;
 use crate::notify::UiNotifier;
 
 /// Everything a long-running background task needs.
@@ -29,6 +31,10 @@ use crate::notify::UiNotifier;
 #[derive(Clone)]
 pub struct AppContext {
     pub cache: Cache,
+    /// The profile's local mail archives (#658), each with a database
+    /// of its own.
+    pub archives: ArchiveStore,
+    pub imports: Arc<ImportJobs>,
     /// The machine-level shared cache (#532).  The one deliberately
     /// profile-crossing member: every profile context carries a
     /// clone of the same process-wide handle, because the data
@@ -42,6 +48,19 @@ pub struct AppContext {
     pub ui: Arc<dyn UiNotifier>,
     /// Which profile this context belongs to (id + storage layout).
     pub profile: Arc<ProfileInfo>,
+}
+
+impl AppContext {
+    /// The database that holds an account's mail: the main cache, or an
+    /// archive's own.  Use it for every command that works on the mail
+    /// of one account; only then does it work for archives too.
+    pub fn cache_for(&self, account_id: &str) -> Result<Cache, UnkaiError> {
+        if archive_id::is_archive(account_id) {
+            self.archives.open(account_id)
+        } else {
+            Ok(self.cache.clone())
+        }
+    }
 }
 
 /// Shared, mutable app preferences. Held as Tauri managed state so the

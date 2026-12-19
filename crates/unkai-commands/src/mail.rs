@@ -163,7 +163,9 @@ pub async fn fetch_envelopes_inner(
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let account = load_account(cache, account_id)?;
-    let _ = poll_folder(&account, folder, limit, cache).await?;
+    if !BackendKind::of(&account).is_local() {
+        poll_folder(&account, folder, limit, cache).await?;
+    }
     // The poll helper already wrote through to the cache and updated
     // the sync bookmark; we return the newest `limit` from the cache
     // rather than just the delta, because the UI expects a full list
@@ -224,7 +226,7 @@ async fn fetch_older_for_account(
         });
     }
 
-    let mut client = connect(account).await?;
+    let mut client = connect(account, cache).await?;
     let result = client
         .fetch_older_envelopes(folder, before_uid, limit)
         .await;
@@ -558,7 +560,7 @@ pub async fn poll_folder(
     let prior_highest = prior.as_ref().and_then(|s| s.highest_uid_seen);
 
     let kind = BackendKind::of(account);
-    let mut client = connect(account).await?;
+    let mut client = connect(account, cache).await?;
     let mut batch = client.fetch_envelopes(folder, limit, prior_highest).await?;
 
     // UIDVALIDITY check. If the server has rotated it, every cached UID
@@ -957,7 +959,7 @@ pub async fn fetch_message_inner(
 ) -> Result<Email, UnkaiError> {
     let account = load_account(cache, account_id)?;
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let (mut email, raw) = client
         .fetch_message_with_raw(folder, uid, account_id)
         .await?;
@@ -1147,7 +1149,7 @@ pub async fn download_email_attachment(
 ) -> Result<Vec<u8>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::FetchAttachment)?;
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let data = client.fetch_attachment(&folder, uid, part_id).await?;
     let _ = client.logout().await;
     Ok(data)
@@ -1251,7 +1253,7 @@ pub async fn fetch_inline_images(
     // One raw fetch covers every inline part.  Both stacks can hand
     // back the full `.eml`, so unlike `download_email_attachment`
     // this path works on JMAP accounts too.
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let raw = client.fetch_raw_message(&folder, uid).await?;
     let _ = client.logout().await;
 
@@ -1385,10 +1387,10 @@ pub async fn set_message_read(
 
     // The user's mental model is "I clicked it, the counter moved"
     // — a 5-minute sync wait would feel broken.
-    refresh_unread_badge(cache, ui);
+    refresh_badge_after(&account_id, cache, ui);
 
     let account = load_account(cache, &account_id)?;
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.set_read(&folder, uid, read).await;
     let _ = client.logout().await;
     result
@@ -1415,7 +1417,7 @@ pub async fn set_message_flagged(
     }
 
     let account = load_account(cache, &account_id)?;
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.set_flagged(&folder, uid, flagged).await;
     let _ = client.logout().await;
     result
@@ -1474,6 +1476,13 @@ pub async fn set_message_reminder(
     remind_at: Option<i64>,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
+    // The reminder loop only looks at the main cache, so one set on an
+    // archived mail would never fire.
+    if unkai_core::archive_id::is_archive(&account_id) {
+        return Err(UnkaiError::Other(
+            "Reminders aren't possible in an archive".into(),
+        ));
+    }
     cache
         .set_message_reminder(&account_id, &folder, uid, remind_at)
         .map_err(|e| UnkaiError::Other(format!("cache reminder update failed: {e}")))
@@ -1500,19 +1509,25 @@ pub async fn delete_message(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    BackendKind::of(&account).require(Operation::Delete)?;
+    let kind = BackendKind::of(&account);
+    kind.require(Operation::Delete)?;
 
     // Decide move-to-Trash vs permanent. Already-in-Trash comparison
     // is case-insensitive because the folder name the frontend hands
     // us is the server-reported name but mail servers don't
     // guarantee case stability across listings.
-    let trash = pick_trash_folder(&account.id, cache);
+    //
+    // Where nothing can be moved, deleting is always permanent.
+    let trash = kind
+        .supports(Operation::Move)
+        .then(|| pick_trash_folder(&account.id, cache))
+        .flatten();
     let destination = match trash.as_deref() {
         Some(trash) if !folder.eq_ignore_ascii_case(trash) => Some(trash.to_string()),
         _ => None,
     };
 
-    let connector = Connector::new(&account)?;
+    let connector = Connector::new(&account, cache)?;
 
     // Drafts-folder cleanup (#193): if this is a draft and its
     // cached body carries Compose-stamped Nextcloud share
@@ -1680,7 +1695,7 @@ async fn move_one(
     if dest.eq_ignore_ascii_case(folder) {
         return Ok(());
     }
-    let connector = Connector::new(account)?;
+    let connector = Connector::new(account, cache)?;
 
     // Optimistic-UI tombstone (#174) — see `delete_message`.
     hide_for_move(cache, &account.id, folder, &[uid], dest);
@@ -1709,7 +1724,7 @@ async fn move_batch(
     if dest.eq_ignore_ascii_case(folder) {
         return Ok(vec![]);
     }
-    let connector = Connector::new(account)?;
+    let connector = Connector::new(account, cache)?;
 
     // Hiding every row up front means a folder switch mid-batch won't
     // briefly show the moved rows in their old folder.
@@ -1919,7 +1934,7 @@ pub fn emit_mail_flags_updated(ui: &dyn UiNotifier, account_id: &str, folder: &s
 pub async fn fetch_folders(account_id: String, cache: &Cache) -> Result<Vec<Folder>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let folders = client.list_folders().await?;
     let _ = client.logout().await;
 
@@ -1954,7 +1969,7 @@ pub async fn create_folder(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::CreateFolder)?;
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.create_folder(&name).await;
     let _ = client.logout().await;
 
@@ -1978,7 +1993,7 @@ pub async fn delete_folder(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::DeleteFolder)?;
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.delete_folder(&name).await;
     let _ = client.logout().await;
 
@@ -2002,7 +2017,7 @@ pub async fn rename_folder(
 ) -> Result<(), UnkaiError> {
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::RenameFolder)?;
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.rename_folder(&old_name, &new_name).await;
     let _ = client.logout().await;
 
@@ -2036,7 +2051,7 @@ pub async fn clear_folder(
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::ClearFolder)?;
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.delete_all_messages(&folder).await;
     let _ = client.logout().await;
     let deleted = result?;
@@ -2048,7 +2063,7 @@ pub async fn clear_folder(
     if let Err(e) = cache.empty_folder(&account_id, &folder) {
         tracing::warn!("cache.empty_folder after clear_folder failed: {e}");
     }
-    refresh_unread_badge(cache, ui);
+    refresh_badge_after(&account_id, cache, ui);
     emit_mail_flags_updated(ui, &account_id, &folder);
 
     Ok(deleted)
@@ -2080,9 +2095,9 @@ pub async fn mark_folder_read(
     if let Err(e) = cache.mark_folder_read(&account_id, &folder) {
         tracing::warn!("cache.mark_folder_read failed: {e}");
     }
-    refresh_unread_badge(cache, ui);
+    refresh_badge_after(&account_id, cache, ui);
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let result = client.mark_all_as_read(&folder).await;
     let _ = client.logout().await;
 
@@ -2238,7 +2253,7 @@ pub async fn search_imap_server(
         return Ok(Vec::new());
     }
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let hits = client
         .search_envelopes(&folder, &criterion, None, limit)
         .await?;
@@ -2279,7 +2294,7 @@ pub async fn search_imap_server_older(
         return Ok(Vec::new());
     }
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let hits = client
         .search_envelopes(&folder, &criterion, Some(before_uid), limit)
         .await?;
@@ -2582,7 +2597,7 @@ pub async fn verify_pending_signatures(ctx: &AppContext) {
                 continue;
             }
         };
-        let mut client = match connect(account).await {
+        let mut client = match connect(account, cache).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("signature sweep: connect for '{}' failed: {e}", account.id);
@@ -2639,6 +2654,14 @@ pub async fn verify_pending_signatures(ctx: &AppContext) {
                 folder,
             });
         }
+    }
+}
+
+/// The badge counts new mail, so changes inside an archive don't touch
+/// it.  (`cache` would also be the archive's own, see `ArchiveStore`.)
+fn refresh_badge_after(account_id: &str, cache: &Cache, ui: &dyn UiNotifier) {
+    if !unkai_core::archive_id::is_archive(account_id) {
+        refresh_unread_badge(cache, ui);
     }
 }
 

@@ -2297,7 +2297,7 @@ pub async fn download_calendar_from_message(
 ) -> Result<Option<Vec<u8>>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::FetchCalendar)?;
-    let mut client = unkai_backend::connect(&account).await?;
+    let mut client = unkai_backend::connect(&account, cache).await?;
     let bytes = client.fetch_calendar_payload(&folder, uid).await?;
     let _ = client.logout().await;
     Ok(bytes)

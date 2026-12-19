@@ -27,8 +27,8 @@ use std::collections::HashMap;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use unkai_commands::notify::{
-    CalendarsUpdatedPayload, EventReminderPayload, MailFlagsUpdatedPayload, MessageReminderPayload,
-    NewMailPayload, OutboxUpdatedPayload, UiNotifier,
+    CalendarsUpdatedPayload, EventReminderPayload, MailFlagsUpdatedPayload, MailImportProgress,
+    MessageReminderPayload, NewMailPayload, OutboxUpdatedPayload, UiNotifier,
 };
 use unkai_core::UnkaiError;
 
@@ -169,6 +169,10 @@ impl UiNotifier for TauriNotifier {
 
     fn custom_themes_changed(&self) {
         self.push("custom-themes-changed", ());
+    }
+
+    fn mail_import_progress(&self, payload: &MailImportProgress) {
+        self.push("mail-import-progress", payload);
     }
 
     /// Deliberately a broadcast (`emit`, not `emit_to`): the

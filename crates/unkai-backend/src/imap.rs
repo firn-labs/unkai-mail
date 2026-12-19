@@ -120,8 +120,7 @@ impl MailBackend for ImapClient {
         uid: u32,
         part_id: u32,
     ) -> Result<Vec<u8>, UnkaiError> {
-        let (_meta, data) = ImapClient::fetch_attachment(self, folder, uid, part_id).await?;
-        Ok(data)
+        ImapClient::fetch_attachment(self, folder, uid, part_id).await
     }
 
     async fn fetch_calendar_payload(

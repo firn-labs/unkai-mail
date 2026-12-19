@@ -1,13 +1,15 @@
 //! What each backend can do, answerable without a connection.
 
-use unkai_core::UnkaiError;
 use unkai_core::models::Account;
+use unkai_core::{UnkaiError, archive_id};
 
 /// Which backend an account is served by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackendKind {
     Imap,
     Jmap,
+    /// A local archive: no server, all mail is already here.
+    Archive,
 }
 
 /// Everything beyond plain reading that a backend may or may not offer.
@@ -88,10 +90,12 @@ impl Operation {
 }
 
 impl BackendKind {
-    /// The backend serving `account`.  JMAP needs both the opt-in and a
-    /// server URL; anything else is IMAP.
+    /// The backend serving `account`.  Archives are known by their ID.
+    /// JMAP needs both the opt-in and a server URL; anything else is IMAP.
     pub fn of(account: &Account) -> Self {
-        if account.use_jmap && account.jmap_url.is_some() {
+        if archive_id::is_archive(&account.id) {
+            BackendKind::Archive
+        } else if account.use_jmap && account.jmap_url.is_some() {
             BackendKind::Jmap
         } else {
             BackendKind::Imap
@@ -102,6 +106,7 @@ impl BackendKind {
         match self {
             BackendKind::Imap => "IMAP",
             BackendKind::Jmap => "JMAP",
+            BackendKind::Archive => "archive",
         }
     }
 
@@ -110,7 +115,21 @@ impl BackendKind {
         match self {
             BackendKind::Imap => true,
             BackendKind::Jmap => matches!(op, Operation::SetFlags),
+            BackendKind::Archive => matches!(
+                op,
+                Operation::SetFlags
+                    | Operation::MarkFolderRead
+                    | Operation::LoadOlder
+                    | Operation::FetchAttachment
+                    | Operation::FetchCalendar
+                    | Operation::Delete
+            ),
         }
+    }
+
+    /// Is all mail in the cache already, with no server to ask for more?
+    pub fn is_local(self) -> bool {
+        matches!(self, BackendKind::Archive)
     }
 
     /// Fail early, before any cache change or network traffic.
@@ -124,6 +143,9 @@ impl BackendKind {
 
     pub fn unsupported(self, op: Operation) -> UnkaiError {
         let (label, name) = (op.label(), self.name());
+        if self.is_local() {
+            return UnkaiError::Other(format!("{label} isn't possible in an archive"));
+        }
         UnkaiError::Other(format!(
             "{label} via {name} is not yet implemented — this account uses {name}"
         ))
@@ -162,6 +184,21 @@ mod tests {
                 "JMAP {op:?}"
             );
         }
+    }
+
+    #[test]
+    fn archives_are_local_and_never_change_folders() {
+        let mut archive = account(true, Some("https://jmap.example.com"));
+        archive.id = archive_id::from_uuid("0f8fad5b-d9cb-469f-a165-70867728950e");
+        let kind = BackendKind::of(&archive);
+        assert_eq!(kind, BackendKind::Archive);
+        assert!(kind.is_local());
+        assert!(kind.supports(Operation::Delete));
+        let err = kind.require(Operation::Move).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Moving messages isn't possible in an archive"
+        );
     }
 
     #[test]

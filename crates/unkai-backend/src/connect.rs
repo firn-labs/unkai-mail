@@ -4,8 +4,9 @@ use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_imap::ImapClient;
 use unkai_jmap::JmapClient;
-use unkai_store::credentials;
+use unkai_store::{Cache, credentials};
 
+use crate::archive::ArchiveBackend;
 use crate::pool::{self, PoolKey};
 use crate::{BackendKind, MailBackend};
 
@@ -16,38 +17,55 @@ use crate::{BackendKind, MailBackend};
 /// network step is left to roll back from.
 pub struct Connector<'a> {
     account: &'a Account,
-    password: String,
+    source: Source,
+}
+
+enum Source {
+    Server { password: String },
+    Archive(Cache),
 }
 
 impl<'a> Connector<'a> {
-    pub fn new(account: &'a Account) -> Result<Self, UnkaiError> {
-        Ok(Self {
-            account,
-            password: credentials::get_imap_password(&account.id)?,
-        })
+    /// `cache` is the database `account` was loaded from.  For an
+    /// archive it is also where all its mail lives.
+    pub fn new(account: &'a Account, cache: &Cache) -> Result<Self, UnkaiError> {
+        let source = if BackendKind::of(account).is_local() {
+            Source::Archive(cache.clone())
+        } else {
+            Source::Server {
+                password: credentials::get_imap_password(&account.id)?,
+            }
+        };
+        Ok(Self { account, source })
     }
 
     /// Reuse an idle connection, or connect and log in.  Uses the
     /// account's trusted certificates, so a self-signed server the user
     /// accepted keeps working.
     pub async fn connect(&self) -> Result<Box<dyn MailBackend>, UnkaiError> {
-        let key = PoolKey::new(self.account, &self.password);
+        let password = match &self.source {
+            Source::Server { password } => password,
+            Source::Archive(cache) => {
+                return Ok(Box::new(ArchiveBackend::new(&self.account.id, cache)));
+            }
+        };
+        let key = PoolKey::new(self.account, password);
         if let Some(idle) = pool::global().take(&key).await {
             return Ok(pool::lend(idle, key));
         }
         let fresh: Box<dyn MailBackend> = match BackendKind::of(self.account) {
-            BackendKind::Imap => Box::new(self.imap().await?),
             BackendKind::Jmap => Box::new(self.jmap().await?),
+            _ => Box::new(self.imap(password).await?),
         };
         Ok(pool::lend(fresh, key))
     }
 
-    async fn imap(&self) -> Result<ImapClient, UnkaiError> {
+    async fn imap(&self, password: &str) -> Result<ImapClient, UnkaiError> {
         ImapClient::connect(
             &self.account.imap_host,
             self.account.imap_port,
             &self.account.email,
-            &self.password,
+            password,
             &self.account.trusted_certs,
         )
         .await
@@ -62,11 +80,14 @@ impl<'a> Connector<'a> {
                 self.account.id
             ))
         })?;
-        JmapClient::connect(url, &self.account.email, &self.password).await
+        let Source::Server { password } = &self.source else {
+            return Err(UnkaiError::Other("An archive can't send mail".into()));
+        };
+        JmapClient::connect(url, &self.account.email, password).await
     }
 }
 
 /// Resolve credentials and connect in one step.
-pub async fn connect(account: &Account) -> Result<Box<dyn MailBackend>, UnkaiError> {
-    Connector::new(account)?.connect().await
+pub async fn connect(account: &Account, cache: &Cache) -> Result<Box<dyn MailBackend>, UnkaiError> {
+    Connector::new(account, cache)?.connect().await
 }

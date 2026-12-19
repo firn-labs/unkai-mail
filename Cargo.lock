@@ -7270,6 +7270,7 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
  "tracing",
+ "unkai-archive",
  "unkai-backend",
  "unkai-caldav",
  "unkai-carddav",

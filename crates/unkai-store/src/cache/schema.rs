@@ -1569,6 +1569,27 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS urlhaus_urls;
     DROP TABLE IF EXISTS urlhaus_meta;
     "#,
+    // ─────────────────────────────────────────────────────────────
+    // v46 → v47: complete messages of local archives (#658).
+    //
+    // An archive has no server to fetch attachments from, so it keeps
+    // the whole message.  A table of its own rather than a column on
+    // `message_bodies`: SQLite rewrites the entire row on every
+    // update, and opening a message updates its body row.  Stays empty
+    // in the caches of online accounts.
+    // ─────────────────────────────────────────────────────────────
+    r#"
+    CREATE TABLE raw_messages (
+        account_id   TEXT NOT NULL,
+        folder       TEXT NOT NULL,
+        uid          INTEGER NOT NULL,
+        raw          BLOB NOT NULL,
+        PRIMARY KEY (account_id, folder, uid),
+        FOREIGN KEY (account_id, folder, uid)
+            REFERENCES messages (account_id, folder, uid)
+            ON DELETE CASCADE
+    );
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

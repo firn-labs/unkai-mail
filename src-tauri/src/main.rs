@@ -1069,7 +1069,8 @@ async fn archive_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::archive_message(account_id, folder, uid, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::archive_message(account_id, folder, uid, &cache).await
 }
 
 #[tauri::command]
@@ -1081,7 +1082,8 @@ async fn archive_messages(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<u32>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::archive_messages(account_id, folder, uids, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::archive_messages(account_id, folder, uids, &cache).await
 }
 
 #[tauri::command]
@@ -1111,7 +1113,8 @@ async fn clear_folder(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<u32, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::clear_folder(account_id, folder, &h.ctx.cache, h.ctx.ui.as_ref()).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::clear_folder(account_id, folder, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -1193,7 +1196,8 @@ async fn create_folder(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::create_folder(account_id, name, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::create_folder(account_id, name, &cache).await
 }
 
 #[tauri::command]
@@ -1441,7 +1445,8 @@ async fn delete_folder(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::delete_folder(account_id, name, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::delete_folder(account_id, name, &cache).await
 }
 
 #[tauri::command]
@@ -1453,7 +1458,8 @@ async fn delete_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::delete_message(account_id, folder, uid, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::delete_message(account_id, folder, uid, &cache).await
 }
 
 #[tauri::command]
@@ -1649,7 +1655,8 @@ async fn download_calendar_from_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Option<Vec<u8>>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::calendar::download_calendar_from_message(account_id, folder, uid, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::calendar::download_calendar_from_message(account_id, folder, uid, &cache).await
 }
 
 #[tauri::command]
@@ -1684,7 +1691,8 @@ async fn download_email_attachment(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<u8>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::download_email_attachment(account_id, folder, uid, part_id, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::download_email_attachment(account_id, folder, uid, part_id, &cache).await
 }
 
 #[tauri::command]
@@ -1769,7 +1777,8 @@ async fn fetch_envelopes(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_envelopes(account_id, folder, limit, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::fetch_envelopes(account_id, folder, limit, &cache).await
 }
 
 #[tauri::command]
@@ -1779,7 +1788,8 @@ async fn fetch_folders(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<Folder>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_folders(account_id, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::fetch_folders(account_id, &cache).await
 }
 
 #[tauri::command]
@@ -1792,7 +1802,8 @@ async fn fetch_inline_images(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<InlineImageView>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_inline_images(account_id, folder, uid, pgp_passphrase, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::fetch_inline_images(account_id, folder, uid, pgp_passphrase, &cache).await
 }
 
 #[tauri::command]
@@ -1804,7 +1815,8 @@ async fn fetch_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Email, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_message(h.ctx.ui.as_ref(), account_id, folder, uid, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::fetch_message(h.ctx.ui.as_ref(), account_id, folder, uid, &cache).await
 }
 
 #[tauri::command]
@@ -1817,7 +1829,8 @@ async fn fetch_older_envelopes(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<cmds::mail::OlderEnvelopesPage, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_older_envelopes(account_id, folder, before_uid, limit, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::fetch_older_envelopes(account_id, folder, before_uid, limit, &cache).await
 }
 
 #[tauri::command]
@@ -1953,6 +1966,73 @@ async fn geocode_search(
     cmds::calendar::geocode_search(query, lang, &h.ctx.cache, &h.ctx.settings).await
 }
 
+// ── Local mail archives (#658) ──────────────────────────────────
+
+#[tauri::command]
+async fn list_archives(
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<Vec<Account>, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::list_archives(&h.ctx.archives).await
+}
+
+#[tauri::command]
+async fn rename_archive(
+    account_id: String,
+    name: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<(), UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::rename_archive(account_id, name, &h.ctx.archives).await
+}
+
+#[tauri::command]
+async fn remove_archive(
+    account_id: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<(), UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::remove_archive(account_id, &h.ctx.archives).await
+}
+
+#[tauri::command]
+async fn pick_mail_file(app: AppHandle) -> Result<Option<String>, UnkaiError> {
+    let extensions = cmds::archives::mail_file_extensions();
+    let picked = pick_open_path(&app, "Open mail file", ("Mail files", &extensions)).await?;
+    Ok(picked.map(|path| path.display().to_string()))
+}
+
+#[tauri::command]
+async fn inspect_mail_file(path: String) -> Result<cmds::archives::MailFileContents, UnkaiError> {
+    cmds::archives::inspect_mail_file(path).await
+}
+
+#[tauri::command]
+async fn import_mail_file(
+    request: cmds::archives::MailImportRequest,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<cmds::archives::MailImportReport, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::import_mail_file(request, &h.ctx).await
+}
+
+#[tauri::command]
+fn cancel_mail_import(
+    import_id: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<bool, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    Ok(cmds::archives::cancel_mail_import(
+        &import_id,
+        &h.ctx.imports,
+    ))
+}
+
 #[tauri::command]
 fn get_accounts(
     window: tauri::Window,
@@ -1980,7 +2060,8 @@ fn get_attachment_previews(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<AttachmentPreviewView>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::get_attachment_previews(account_id, folder, uid, &h.ctx.cache)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::get_attachment_previews(account_id, folder, uid, &cache)
 }
 
 #[tauri::command]
@@ -2022,7 +2103,8 @@ fn get_cached_envelopes(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::get_cached_envelopes(account_id, folder, limit, &h.ctx.cache)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::get_cached_envelopes(account_id, folder, limit, &cache)
 }
 
 #[tauri::command]
@@ -2044,7 +2126,8 @@ fn get_cached_folders(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<Folder>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::get_cached_folders(account_id, &h.ctx.cache)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::get_cached_folders(account_id, &cache)
 }
 
 #[tauri::command]
@@ -2056,7 +2139,8 @@ fn get_cached_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Option<Email>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::get_cached_message(account_id, folder, uid, &h.ctx.cache)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::get_cached_message(account_id, folder, uid, &cache)
 }
 
 #[tauri::command]
@@ -2117,7 +2201,8 @@ fn get_envelopes_by_thread(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::get_envelopes_by_thread(account_id, folder, thread_id, &h.ctx.cache)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::get_envelopes_by_thread(account_id, folder, thread_id, &cache)
 }
 
 #[tauri::command]
@@ -2178,7 +2263,8 @@ async fn get_receipt_status(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Option<unkai_store::SentReceiptStatus>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::get_receipt_status(account_id, message_id, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::get_receipt_status(account_id, message_id, &cache).await
 }
 
 #[tauri::command]
@@ -2335,8 +2421,8 @@ async fn import_settings_bundle(
     let h = profile_ctx(&window, &reg)?;
     let Some(path) = pick_open_path(
         &app,
-        "Import Unkai h.ctx.settings backup",
-        ("Unkai h.ctx.settings", &["json"]),
+        "Import Unkai settings backup",
+        ("Unkai settings", &["json"]),
     )
     .await?
     else {
@@ -2557,7 +2643,8 @@ async fn mark_as_read(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::mark_as_read(account_id, folder, uid, &h.ctx.cache, h.ctx.ui.as_ref()).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::mark_as_read(account_id, folder, uid, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -2568,7 +2655,8 @@ async fn mark_folder_read(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::mark_folder_read(account_id, folder, &h.ctx.cache, h.ctx.ui.as_ref()).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::mark_folder_read(account_id, folder, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -2626,7 +2714,8 @@ async fn move_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::move_message(account_id, folder, uid, dest_folder, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::move_message(account_id, folder, uid, dest_folder, &cache).await
 }
 
 #[tauri::command]
@@ -2639,7 +2728,8 @@ async fn move_messages(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<u32>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::move_messages(account_id, folder, uids, dest_folder, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::move_messages(account_id, folder, uids, dest_folder, &cache).await
 }
 
 #[tauri::command]
@@ -2912,7 +3002,8 @@ fn put_attachment_preview(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::put_attachment_preview(account_id, folder, uid, part_id, mime, base64, &h.ctx.cache)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::put_attachment_preview(account_id, folder, uid, part_id, mime, base64, &cache)
 }
 
 #[tauri::command]
@@ -3003,7 +3094,8 @@ async fn rename_folder(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::rename_folder(account_id, old_name, new_name, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::rename_folder(account_id, old_name, new_name, &cache).await
 }
 
 #[tauri::command]
@@ -3111,6 +3203,7 @@ async fn save_attachment_as(
     let Some(path) = pick_save_path(&app, "Save attachment", &file_name, None).await? else {
         return Ok(None);
     };
+    let cache = h.ctx.cache_for(&account_id)?;
     cmds::system::save_attachment_to_path(
         &path,
         account_id,
@@ -3118,7 +3211,7 @@ async fn save_attachment_as(
         uid,
         part_id,
         pgp_passphrase,
-        &h.ctx.cache,
+        &cache,
     )
     .await?;
     Ok(Some(path.display().to_string()))
@@ -3156,7 +3249,11 @@ fn search_emails(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<SearchHit>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::search_emails(query, scope, filters, &h.ctx.cache)
+    let cache = match scope.as_ref().and_then(|s| s.account_id.as_deref()) {
+        Some(account_id) => h.ctx.cache_for(account_id)?,
+        None => h.ctx.cache.clone(),
+    };
+    cmds::mail::search_emails(query, scope, filters, &cache)
 }
 
 #[tauri::command]
@@ -3169,7 +3266,8 @@ async fn search_imap_server(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::search_imap_server(account_id, folder, query, limit, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::search_imap_server(account_id, folder, query, limit, &cache).await
 }
 
 #[tauri::command]
@@ -3183,8 +3281,8 @@ async fn search_imap_server_older(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::search_imap_server_older(account_id, folder, query, before_uid, limit, &h.ctx.cache)
-        .await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::search_imap_server_older(account_id, folder, query, before_uid, limit, &cache).await
 }
 
 #[tauri::command]
@@ -3256,7 +3354,8 @@ fn set_folder_icon(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::set_folder_icon(account_id, folder_name, icon, &h.ctx.cache, &h.sync_notify)
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::set_folder_icon(account_id, folder_name, icon, &cache, &h.sync_notify)
 }
 
 #[tauri::command]
@@ -3301,7 +3400,8 @@ async fn set_message_flagged(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::set_message_flagged(account_id, folder, uid, flagged, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::set_message_flagged(account_id, folder, uid, flagged, &cache).await
 }
 
 #[tauri::command]
@@ -3314,7 +3414,8 @@ async fn set_message_pinned(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::set_message_pinned(account_id, folder, uid, pinned, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::set_message_pinned(account_id, folder, uid, pinned, &cache).await
 }
 
 #[tauri::command]
@@ -3327,7 +3428,8 @@ async fn set_message_priority(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::set_message_priority(account_id, folder, uid, priority, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::set_message_priority(account_id, folder, uid, priority, &cache).await
 }
 
 #[tauri::command]
@@ -3340,15 +3442,8 @@ async fn set_message_read(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::set_message_read(
-        account_id,
-        folder,
-        uid,
-        read,
-        &h.ctx.cache,
-        h.ctx.ui.as_ref(),
-    )
-    .await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::set_message_read(account_id, folder, uid, read, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -3361,7 +3456,8 @@ async fn set_message_reminder(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::set_message_reminder(account_id, folder, uid, remind_at, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    cmds::mail::set_message_reminder(account_id, folder, uid, remind_at, &cache).await
 }
 
 #[tauri::command]
@@ -4486,6 +4582,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_notification_icon_path,
             send_native_notification,
+            list_archives,
+            rename_archive,
+            remove_archive,
+            pick_mail_file,
+            inspect_mail_file,
+            import_mail_file,
+            cancel_mail_import,
             get_accounts,
             add_account,
             remove_account,

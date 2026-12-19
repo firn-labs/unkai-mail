@@ -124,7 +124,7 @@ pub async fn decrypt_message(
     // stateless so no logout is needed.  We need the envelope flags
     // so the post-decrypt cache write below doesn't reset
     // is_read / is_starred via the bridge-aware parser's defaults.
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let envelope_email = client.fetch_message(&folder, uid, &account_id).await?;
     let raw = client.fetch_raw_message(&folder, uid).await?;
     let _ = client.logout().await;
@@ -280,7 +280,7 @@ pub async fn download_decrypted_attachment(
         }
     }
 
-    let mut client = connect(&account).await?;
+    let mut client = connect(&account, cache).await?;
     let raw = client.fetch_raw_message(&folder, uid).await?;
     let _ = client.logout().await;
     match unkai_imap::extract_decrypted_attachment(&raw, &bridge, part_id)? {

@@ -9,7 +9,8 @@
 //! - [`BackendKind`] answers "what can this account do?" without a
 //!   connection.  Commands check [`BackendKind::require`] *before* they
 //!   touch the cache, so an unsupported action leaves no trace.
-//! - [`Connector`] holds the resolved credentials.  Splitting it from the
+//! - [`Connector`] holds the resolved credentials, or the open database
+//!   of a local archive.  Splitting it from the
 //!   network step lets a command fail on a missing password before it
 //!   hides rows optimistically.
 //! - [`MailBackend`] is the open connection.  Every operation defaults to
@@ -20,11 +21,12 @@
 //!
 //! ```ignore
 //! BackendKind::of(&account).require(Operation::Delete)?;
-//! let mut backend = unkai_backend::connect(&account).await?;
+//! let mut backend = unkai_backend::connect(&account, &cache).await?;
 //! let result = backend.delete_message("INBOX", 42).await;
 //! let _ = backend.logout().await;
 //! ```
 
+mod archive;
 mod connect;
 mod imap;
 mod jmap;
