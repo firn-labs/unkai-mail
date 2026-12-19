@@ -2011,6 +2011,15 @@ async fn inspect_mail_file(path: String) -> Result<cmds::archives::MailFileConte
 }
 
 #[tauri::command]
+fn list_import_accounts(
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<Vec<Account>, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::list_import_accounts(&h.ctx.cache)
+}
+
+#[tauri::command]
 async fn import_mail_file(
     request: cmds::archives::MailImportRequest,
     window: tauri::Window,
@@ -4603,6 +4612,7 @@ fn main() {
             remove_archive,
             pick_mail_file,
             inspect_mail_file,
+            list_import_accounts,
             import_mail_file,
             cancel_mail_import,
             get_accounts,

@@ -2515,7 +2515,11 @@ pub async fn check_mail_now_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
     for account in &accounts {
         match poll_folder(account, "INBOX", 20, cache).await {
             Ok(outcome) => {
-                for env in &outcome.new_envelopes {
+                let new = || {
+                    let mails = outcome.new_envelopes.iter();
+                    mails.filter(|e| !ctx.imports.is_imported(e, &account.id))
+                };
+                for env in new() {
                     ctx.ui.new_mail(&NewMailPayload {
                         account_id: account.id.clone(),
                         folder: "INBOX".to_string(),

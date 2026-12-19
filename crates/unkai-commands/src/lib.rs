@@ -60,6 +60,8 @@ pub mod contacts;
 mod contacts_csv;
 pub mod crypto;
 pub mod mail;
+/// Uploading imported mail into an account (#658), for `archives`.
+mod mail_upload;
 pub mod nextcloud;
 pub mod notes;
 pub mod profiles;

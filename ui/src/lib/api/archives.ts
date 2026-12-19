@@ -30,6 +30,11 @@ export function inspectMailFile(args: { path: string }): Promise<MailFileContent
   return call('inspect_mail_file', args)
 }
 
+/** The mail accounts an import can copy into. */
+export function listImportAccounts(): Promise<Account[]> {
+  return call('list_import_accounts')
+}
+
 /** Runs until everything is copied.  Progress arrives as
  *  `mail-import-progress` events carrying the same `importId`. */
 export function importMailFile(args: { request: MailImportRequest }): Promise<MailImportReport> {

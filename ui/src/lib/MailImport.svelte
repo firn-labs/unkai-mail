@@ -1,24 +1,26 @@
 <script lang="ts">
   /**
    * MailImport — the wizard that brings mail from a file into Unkai
-   * (#658): pick the file, choose folders, name the archive, copy.
+   * (#658): pick the file, choose folders, choose where it goes, copy.
+   * The mail becomes an archive in Unkai, goes into an account, or both.
    *
    * It knows no file format.  The backend recognises the file and
    * answers with a folder list, whatever the format is.
    */
 
-  import { onDestroy } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import * as api from './api'
-  import type { MailFileContents, MailImportProgress, MailImportReport } from './api'
+  import type { Account, MailFileContents, MailImportProgress, MailImportReport } from './api'
   import { archiveNameFromPath, mailFolderRows, toggleFolder } from './archives'
   import { formatError } from './errors'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
   import WizardShell, { type WizardStep } from './WizardShell.svelte'
   import { m } from '../paraglide/messages'
 
   interface Props {
-    /** The archive is ready; the user wants to see it. */
-    ondone: (archiveId: string) => void
+    /** Finished; the user wants to see the mail. */
+    ondone: (target: { archiveId?: string; accountId?: string }) => void
     oncancel: () => void
   }
   let { ondone, oncancel }: Props = $props()
@@ -26,7 +28,7 @@
   const steps: ReadonlyArray<WizardStep> = [
     { title: () => m.mail_import_step_file(), icon: 'files' },
     { title: () => m.mail_import_step_contents(), icon: 'bullet-list' },
-    { title: () => m.mail_import_step_archive(), icon: 'archive' },
+    { title: () => m.mail_import_step_destination(), icon: 'move-to-folder' },
     { title: () => m.mail_import_step_copy(), icon: 'download' },
   ]
   let step = $state(0)
@@ -53,6 +55,7 @@
       contents = found
       chosen = new Set(found.folders.filter((f) => f.kind === 'mail').map((f) => f.id))
       name = archiveNameFromPath(picked)
+      folderName = name
     } catch (e) {
       error = formatError(e) || m.mail_import_read_failed()
     } finally {
@@ -79,8 +82,48 @@
     chosen = new Set(all ? [] : mailFolders.map((f) => f.id))
   }
 
-  // ── Archive ─────────────────────────────────────────────────
+  // ── Destination ─────────────────────────────────────────────
+  let destination = $state<'archive' | 'account' | 'both'>('archive')
+  const toArchive = $derived(destination !== 'account')
+  const toAccount = $derived(destination !== 'archive')
   let name = $state('')
+
+  let accounts = $state<Account[]>([])
+  let accountId = $state('')
+  const accountOptions = $derived(
+    accounts.map((a) => ({ value: a.id, label: `${a.display_name} (${a.email})` })),
+  )
+  /** A folder of its own is the default, because mixing old mail into
+   *  a full mailbox is hard to undo. */
+  let placement = $state<'folder' | 'merge'>('folder')
+  let folderName = $state('')
+
+  onMount(async () => {
+    try {
+      accounts = await api.archives.listImportAccounts()
+      accountId = accounts[0]?.id ?? ''
+    } catch (e) {
+      console.warn('list_import_accounts failed:', e)
+    }
+  })
+
+  const destinations = [
+    {
+      value: 'archive',
+      label: () => m.mail_import_to_archive(),
+      hint: () => m.mail_import_to_archive_hint(),
+    },
+    {
+      value: 'account',
+      label: () => m.mail_import_to_account(),
+      hint: () => m.mail_import_to_account_hint(),
+    },
+    {
+      value: 'both',
+      label: () => m.mail_import_to_both(),
+      hint: () => m.mail_import_to_both_hint(),
+    },
+  ] as const
 
   // ── Copy ────────────────────────────────────────────────────
   let importId = ''
@@ -110,7 +153,10 @@
           importId,
           path,
           folders: [...chosen],
-          archiveName: name.trim(),
+          archiveName: toArchive ? name.trim() : null,
+          account: toAccount
+            ? { accountId, folder: placement === 'folder' ? folderName.trim() : null }
+            : null,
         },
       })
     } catch (e) {
@@ -139,7 +185,8 @@
       ? !!contents && mailFolders.length > 0
       : step === 1
         ? chosen.size > 0
-        : name.trim() !== '',
+        : (!toArchive || name.trim() !== '') &&
+          (!toAccount || (!!accountId && (placement === 'merge' || folderName.trim() !== ''))),
   )
   function next() {
     if (!canContinue) return
@@ -151,7 +198,8 @@
     step--
   }
   function close() {
-    if (report?.archive) ondone(report.archive.id)
+    if (report?.archive) ondone({ archiveId: report.archive.id })
+    else if (report?.upload) ondone({ accountId })
     else oncancel()
   }
 
@@ -172,6 +220,15 @@
       : 'border-surface-300 dark:border-surface-600'}"
   >
     <span class="mt-0.5"><Icon name={icon} size={14} /></span>
+    <span>{text}</span>
+  </div>
+{/snippet}
+
+{#snippet done(text: string)}
+  <div
+    class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-sm text-surface-700 dark:text-surface-300 flex items-start gap-2"
+  >
+    <span class="text-success-500 mt-0.5"><Icon name="success" size={16} /></span>
     <span>{text}</span>
   </div>
 {/snippet}
@@ -273,35 +330,119 @@
       )}
     {/if}
   {:else if step === 2}
-    <p class="text-sm text-surface-500 mb-4">{m.mail_import_archive_explainer()}</p>
-    <label class="block mb-4">
-      <span class="text-sm font-medium text-surface-700 dark:text-surface-300">
-        {m.mail_import_name_label()}
-      </span>
-      <div class="relative mt-1">
-        <span
-          class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center"
-          aria-hidden="true"
+    <p class="text-sm text-surface-500 mb-4">{m.mail_import_destination_explainer()}</p>
+    <div class="space-y-2 mb-4">
+      {#each destinations as option (option.value)}
+        {@const disabled = option.value !== 'archive' && accounts.length === 0}
+        <label
+          class="flex items-start gap-2 p-3 rounded-lg border transition-colors {disabled
+            ? 'opacity-50 cursor-not-allowed'
+            : 'cursor-pointer'} {destination === option.value
+            ? 'border-primary-500/60 bg-primary-500/5'
+            : 'border-surface-300 dark:border-surface-600 hover:bg-surface-200/40 dark:hover:bg-surface-700/30'}"
         >
-          <Icon name="archive" size={14} />
+          <input
+            type="radio"
+            class="radio mt-0.5"
+            name="mail-import-destination"
+            value={option.value}
+            {disabled}
+            bind:group={destination}
+          />
+          <span class="min-w-0">
+            <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">
+              {option.label()}
+            </span>
+            <span class="block text-xs text-surface-500">{option.hint()}</span>
+          </span>
+        </label>
+      {/each}
+    </div>
+    {#if accounts.length === 0}
+      {@render notice('info', m.mail_import_no_accounts())}
+    {/if}
+
+    {#if toArchive}
+      <label class="block mb-4">
+        <span class="text-sm font-medium text-surface-700 dark:text-surface-300">
+          {m.mail_import_name_label()}
         </span>
-        <input
-          type="text"
-          bind:value={name}
-          class="input w-full pl-8 pr-3 py-2 rounded-lg"
-          onkeydown={(e) => {
-            if (e.key === 'Enter') next()
-          }}
+        <div class="relative mt-1">
+          <span
+            class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center"
+            aria-hidden="true"
+          >
+            <Icon name="archive" size={14} />
+          </span>
+          <input
+            type="text"
+            bind:value={name}
+            class="input w-full pl-8 pr-3 py-2 rounded-lg"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') next()
+            }}
+          />
+        </div>
+        <span class="block text-xs text-surface-500 mt-1">{m.mail_import_name_hint()}</span>
+      </label>
+    {/if}
+
+    {#if toAccount}
+      <div class="mb-4">
+        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+          {m.mail_import_account_label()}
+        </span>
+        <Select
+          bind:value={accountId}
+          options={accountOptions}
+          ariaLabel={m.mail_import_account_label()}
         />
       </div>
-      <span class="block text-xs text-surface-500 mt-1">{m.mail_import_name_hint()}</span>
-    </label>
+      <div class="mb-4">
+        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+          {m.mail_import_placement_label()}
+        </span>
+        <Select
+          bind:value={placement}
+          options={[
+            { value: 'folder', label: m.mail_import_placement_folder() },
+            { value: 'merge', label: m.mail_import_placement_merge() },
+          ]}
+          ariaLabel={m.mail_import_placement_label()}
+        />
+        <span class="block text-xs text-surface-500 mt-1">
+          {placement === 'folder'
+            ? m.mail_import_placement_folder_hint()
+            : m.mail_import_placement_merge_hint()}
+        </span>
+      </div>
+      {#if placement === 'folder'}
+        <label class="block mb-4">
+          <span class="text-sm font-medium text-surface-700 dark:text-surface-300">
+            {m.mail_import_folder_name_label()}
+          </span>
+          <input
+            type="text"
+            bind:value={folderName}
+            class="input w-full mt-1 px-3 py-2 rounded-lg"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') next()
+            }}
+          />
+        </label>
+      {/if}
+    {/if}
     <dl class="mb-4 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40 text-sm">
       {@render fact(m.mail_import_summary_file(), path.split(/[\\/]/).pop() ?? path)}
       {@render fact(m.mail_import_summary_folders(), count(chosen.size))}
       {@render fact(m.mail_import_summary_mails(), count(chosenMails))}
     </dl>
-    {@render notice('info', m.mail_import_space_hint())}
+    {#if toArchive}
+      {@render notice('info', m.mail_import_space_hint())}
+    {/if}
+    {#if toAccount}
+      {@render notice('info', m.mail_import_upload_hint())}
+    {/if}
   {:else if !report}
     <p class="text-sm text-surface-500 mb-4">{m.mail_import_copy_explainer()}</p>
     <div class="mb-4">
@@ -312,7 +453,13 @@
         ></div>
       </div>
       <div class="flex justify-between gap-4 text-xs text-surface-500 mt-1 tabular-nums">
-        <span class="truncate">{progress?.folder ?? ''}</span>
+        <span class="truncate">
+          {#if progress}
+            {progress.stage === 'upload'
+              ? m.mail_import_stage_upload({ folder: progress.folder })
+              : m.mail_import_stage_read({ folder: progress.folder })}
+          {/if}
+        </span>
         {#if progress}
           <span class="shrink-0">
             {m.mail_import_progress({ done: count(progress.done), total: count(progress.total) })}
@@ -321,12 +468,39 @@
       </div>
     </div>
   {:else}
-    <div
-      class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-sm text-surface-700 dark:text-surface-300 flex items-start gap-2"
-    >
-      <span class="text-success-500 mt-0.5"><Icon name="success" size={16} /></span>
-      <span>{m.mail_import_done({ mails: count(report.imported) })}</span>
-    </div>
+    {#if report.archive}
+      {@render done(m.mail_import_done({ mails: count(report.imported) }))}
+    {/if}
+    {#if report.upload}
+      {@const upload = report.upload}
+      {#if upload.complete}
+        {@render done(m.mail_import_uploaded({ mails: count(upload.uploaded) }))}
+      {:else}
+        {@render notice(
+          'warning',
+          cancelling
+            ? m.mail_import_upload_stopped({ mails: count(upload.uploaded) })
+            : m.mail_import_upload_failed({
+                mails: count(upload.uploaded),
+                error: upload.error ?? '',
+              }),
+          'warning',
+        )}
+      {/if}
+      {#if upload.alreadyThere > 0}
+        {@render notice(
+          'info',
+          m.mail_import_already_there({ mails: count(upload.alreadyThere) }),
+        )}
+      {/if}
+      {#if upload.complete && upload.refused > 0}
+        {@render notice(
+          'warning',
+          m.mail_import_refused({ mails: count(upload.refused), error: upload.error ?? '' }),
+          'warning',
+        )}
+      {/if}
+    {/if}
     {#if report.failed > 0}
       {@render notice('warning', m.mail_import_done_failed({ items: count(report.failed) }), 'warning')}
     {/if}
@@ -386,8 +560,8 @@
       </button>
     {:else}
       <button class="btn preset-filled-primary-500 flex items-center gap-1" onclick={close}>
-        <Icon name="archive" size={14} />
-        {m.mail_import_open_archive()}
+        <Icon name={report.archive ? 'archive' : 'email-envelope'} size={14} />
+        {report.archive ? m.mail_import_open_archive() : m.mail_import_open_account()}
       </button>
     {/if}
   </div>

@@ -1,8 +1,10 @@
 //! IMAP client — connects to a mail server via TLS and provides
 //! methods to interact with mailboxes.
 
+use std::collections::HashSet;
+
 use async_imap::Session;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use futures::TryStreamExt;
 use mail_parser::{MessageParser, MimeHeaders, PartType};
 use rustls_pki_types::ServerName;
@@ -904,6 +906,13 @@ type ImapSession = Session<Compat<TlsStream<TcpStream>>>;
 /// straight to async-imap and let its built-in quoter do its job.
 fn to_wire(name: &str) -> String {
     mutf7::encode(name)
+}
+
+/// The quoted date `APPEND` expects.  `None` for dates before 1970,
+/// which some servers refuse.
+fn internal_date(date: DateTime<Utc>) -> Option<String> {
+    (date.timestamp() > 0 && date.year() <= 9999)
+        .then(|| date.format("\"%d-%b-%Y %H:%M:%S +0000\"").to_string())
 }
 
 /// Wrap a `to_wire`-encoded mailbox name in IMAP quoted-string
@@ -2096,6 +2105,9 @@ impl ImapClient {
     /// list (e.g. `&["\\Seen"]` — pre-marked read because the user
     /// just wrote it themselves).
     ///
+    /// `received` becomes the server's INTERNALDATE, so an imported mail
+    /// keeps its age.  `None` lets the server use the current time.
+    ///
     /// `raw` must already be properly CRLF-terminated RFC 822 bytes —
     /// `lettre::Message::formatted()` produces exactly that.
     pub async fn append_message(
@@ -2103,6 +2115,7 @@ impl ImapClient {
         folder: &str,
         raw: &[u8],
         flags: &[&str],
+        received: Option<DateTime<Utc>>,
     ) -> Result<(), UnkaiError> {
         let session = self
             .session
@@ -2125,7 +2138,12 @@ impl ImapClient {
         );
 
         session
-            .append(to_wire(folder), flag_atom.as_deref(), None, raw)
+            .append(
+                to_wire(folder),
+                flag_atom.as_deref(),
+                received.and_then(internal_date).as_deref(),
+                raw,
+            )
             .await
             .map_err(|e| UnkaiError::Protocol(format!("APPEND to '{folder}' failed: {e}")))?;
 
@@ -2178,6 +2196,40 @@ impl ImapClient {
             .collect();
 
         Ok(uids.into_iter().max())
+    }
+
+    /// The Message-IDs of all messages in a folder, without brackets.
+    ///
+    /// Leaves the folder closed afterwards: while it is open, the server
+    /// may announce changes in it at any time, and a message upload takes
+    /// an announcement at the wrong moment for a refusal.
+    pub async fn list_message_ids(&mut self, folder: &str) -> Result<HashSet<String>, UnkaiError> {
+        let (total, _) = self.select_folder(folder).await?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let mut ids = HashSet::new();
+        if total > 0 {
+            let mut fetches = session
+                .fetch("1:*", "(ENVELOPE)")
+                .await
+                .map_err(|e| UnkaiError::Protocol(format!("FETCH failed: {e}")))?;
+            // One at a time: a folder can hold a hundred thousand.
+            while let Some(fetch) = fetches
+                .try_next()
+                .await
+                .map_err(|e| UnkaiError::Protocol(format!("Failed to read FETCH response: {e}")))?
+            {
+                ids.extend(extract_threading_headers(&fetch).0);
+            }
+        }
+        // The folder is open read-only, so CLOSE deletes nothing.
+        session
+            .close()
+            .await
+            .map_err(|e| UnkaiError::Protocol(format!("CLOSE failed: {e}")))?;
+        Ok(ids)
     }
 
     /// Move a message between folders via `UID COPY` + delete.
@@ -3471,7 +3523,21 @@ fn parse_rfc2822(s: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{quoted_mailbox_arg, to_wire};
+    use super::{internal_date, quoted_mailbox_arg, to_wire};
+
+    #[test]
+    fn internal_dates_have_the_form_imap_wants() {
+        let at = |secs| chrono::DateTime::from_timestamp(secs, 0).unwrap();
+        assert_eq!(
+            internal_date(at(1_015_200_005)).as_deref(),
+            Some("\"04-Mar-2002 00:00:05 +0000\"")
+        );
+        assert_eq!(internal_date(at(0)), None);
+        assert_eq!(
+            internal_date(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+            None
+        );
+    }
 
     #[test]
     fn to_wire_is_bare_mutf7_no_quoting() {

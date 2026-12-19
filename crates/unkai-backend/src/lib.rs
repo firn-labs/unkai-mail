@@ -33,7 +33,10 @@ mod jmap;
 mod kind;
 mod pool;
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Email, EmailEnvelope, Folder};
 
@@ -214,11 +217,13 @@ pub trait MailBackend: Send {
     // ── Storing messages ────────────────────────────────────────
 
     /// Store a complete message.  `flags` are IMAP system flags.
+    /// `received` is when it originally arrived; `None` means now.
     async fn append_message(
         &mut self,
         _folder: &str,
         _raw: &[u8],
         _flags: &[&str],
+        _received: Option<DateTime<Utc>>,
     ) -> Result<(), UnkaiError> {
         Err(self.kind().unsupported(Operation::Append))
     }
@@ -228,6 +233,12 @@ pub trait MailBackend: Send {
         _folder: &str,
         _message_id: &str,
     ) -> Result<Option<u32>, UnkaiError> {
+        Err(self.kind().unsupported(Operation::Append))
+    }
+
+    /// The Message-IDs of everything in a folder, without the angle
+    /// brackets, so an import can skip what is already there.
+    async fn list_message_ids(&mut self, _folder: &str) -> Result<HashSet<String>, UnkaiError> {
         Err(self.kind().unsupported(Operation::Append))
     }
 

@@ -7210,6 +7210,7 @@ name = "unkai-backend"
 version = "0.6.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "serde_json",
  "tokio",
  "tracing",
@@ -7256,6 +7257,7 @@ dependencies = [
 name = "unkai-commands"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "chrono",
  "dirs 6.0.0",
