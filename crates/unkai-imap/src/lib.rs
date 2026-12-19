@@ -7,6 +7,7 @@ mod attachment_filename;
 mod client;
 mod inline_images;
 mod mutf7;
+mod raw_message;
 
 pub use client::{
     EnvelopeBatch, FlagSnapshot, ImapClient, MdnReportData, OlderEnvelopeBatch,
@@ -14,3 +15,4 @@ pub use client::{
     probe_server_certificate, verify_signed_message,
 };
 pub use inline_images::{InlineImage, collect_inline_images, extract_decrypted_inline_images};
+pub use raw_message::{attachment, calendar_payload, parse_stored_message};

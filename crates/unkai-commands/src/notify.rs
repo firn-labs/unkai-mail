@@ -75,6 +75,9 @@ pub trait UiNotifier: Send + Sync + 'static {
     /// The custom-theme catalogue on disk changed.
     fn custom_themes_changed(&self);
 
+    /// A mail file import moved on (#658).
+    fn mail_import_progress(&self, payload: &MailImportProgress);
+
     /// The profile registry changed (#534): a profile was created,
     /// renamed, re-iconed, or deleted, or the startup mode moved.
     /// The registry is machine-global, so unlike the other push
@@ -91,6 +94,17 @@ pub trait UiNotifier: Send + Sync + 'static {
     /// persists so a bad slug can't wedge the user on a style they
     /// can't undo.
     fn apply_logo_style(&self, style: &str) -> Result<(), UnkaiError>;
+}
+
+/// `mail-import-progress` event payload (#658).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailImportProgress {
+    pub import_id: String,
+    /// Name of the folder being read.
+    pub folder: String,
+    pub done: u32,
+    pub total: u32,
 }
 
 /// `calendars-updated` event payload (#236 follow-up).  Fired when

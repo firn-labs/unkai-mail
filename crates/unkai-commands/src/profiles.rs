@@ -394,6 +394,7 @@ mod tests {
         fn unread_total_changed(&self, _: u32) {}
         fn unread_by_account_changed(&self, _: &std::collections::HashMap<String, u32>) {}
         fn custom_themes_changed(&self) {}
+        fn mail_import_progress(&self, _: &crate::notify::MailImportProgress) {}
         fn profiles_changed(&self) {}
         fn apply_logo_style(&self, _: &str) -> Result<(), UnkaiError> {
             Ok(())

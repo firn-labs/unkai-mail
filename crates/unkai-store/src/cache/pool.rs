@@ -86,6 +86,19 @@ fn apply_scaling_pragmas(conn: &mut Connection) -> rusqlite::Result<()> {
 /// The `key_hex` is the 64-char hex master key (see `key::get_or_create_master_key`).
 /// Every connection the pool hands out will already be unlocked.
 pub fn open_pool(path: &Path, key_hex: String) -> Result<SqlitePool, CacheError> {
+    // Small pool — a desktop app rarely benefits from more than a handful
+    // of connections. The cost of a connection is ~100KB of SQLite state.
+    open_sized_pool(path, key_hex, 8, 8)
+}
+
+/// [`open_pool`] with explicit limits.  `idle` connections are opened
+/// right away, so databases that are rarely used pass a low number.
+pub(crate) fn open_sized_pool(
+    path: &Path,
+    key_hex: String,
+    max: u32,
+    idle: u32,
+) -> Result<SqlitePool, CacheError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| CacheError::Open(format!("create cache dir: {e}")))?;
@@ -94,12 +107,22 @@ pub fn open_pool(path: &Path, key_hex: String) -> Result<SqlitePool, CacheError>
     let manager =
         SqliteConnectionManager::file(path).with_init(move |c| apply_pragmas(c, &key_hex));
 
-    // Small pool — a desktop app rarely benefits from more than a handful
-    // of connections. The cost of a connection is ~100KB of SQLite state.
     Pool::builder()
-        .max_size(8)
+        .max_size(max)
+        .min_idle(Some(idle))
         .build(manager)
         .map_err(|e| CacheError::Open(format!("build pool: {e}")))
+}
+
+/// Open the database once, so a wrong key or a damaged file is reported
+/// at once.  A pool would keep retrying for 30 seconds.
+pub(crate) fn check_key(path: &Path, key_hex: &str) -> Result<(), CacheError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CacheError::Open(format!("create cache dir: {e}")))?;
+    }
+    apply_pragmas(&mut Connection::open(path)?, key_hex)?;
+    Ok(())
 }
 
 /// Open (or create) a **plaintext** SQLite pool — no SQLCipher key.

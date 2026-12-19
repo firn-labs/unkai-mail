@@ -14,6 +14,7 @@
 //! └── profiles/
 //!     └── <uuid>/
 //!         ├── cache.db               # existing schema, own SQLCipher key
+//!         ├── archives/<uuid>.db     # one per mail archive, same schema and key
 //!         ├── app_settings.json
 //!         ├── settings_sync.json
 //!         └── themes/

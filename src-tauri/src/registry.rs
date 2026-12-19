@@ -31,7 +31,8 @@ use unkai_commands::state::{
 use unkai_core::UnkaiError;
 use unkai_mcp::McpServer;
 use unkai_store::{
-    Cache, ProfilePaths, SharedCache, account_store, app_settings, credentials, settings_sync,
+    ArchiveStore, Cache, ProfilePaths, SharedCache, account_store, app_settings, credentials,
+    settings_sync,
 };
 
 use crate::notifier::TauriNotifier;
@@ -334,6 +335,7 @@ pub async fn shutdown_profile_context(reg: &ProfileRegistry, profile_id: &str) {
         let _ = task.await;
     }
     handle.mcp.shutdown().await;
+    handle.ctx.imports.shutdown().await;
     tracing::info!("profile '{profile_id}' runtime context shut down");
 }
 
@@ -419,6 +421,8 @@ pub fn build_profile_handle(
 
     let ctx = AppContext {
         cache: cache.clone(),
+        archives: ArchiveStore::new(cache.clone()),
+        imports: Arc::default(),
         shared: shared.clone(),
         settings: shared_settings.clone(),
         reminders: Arc::new(EventReminderState::default()),
@@ -531,6 +535,7 @@ mod tests {
         fn unread_total_changed(&self, _: u32) {}
         fn unread_by_account_changed(&self, _: &HashMap<String, u32>) {}
         fn custom_themes_changed(&self) {}
+        fn mail_import_progress(&self, _: &unkai_commands::notify::MailImportProgress) {}
         fn profiles_changed(&self) {}
         fn apply_logo_style(&self, _: &str) -> Result<(), unkai_core::UnkaiError> {
             Ok(())
@@ -545,6 +550,8 @@ mod tests {
         let settings: SharedSettings = Arc::new(tokio::sync::RwLock::new(Default::default()));
         let ctx = AppContext {
             cache: cache.clone(),
+            archives: ArchiveStore::new(cache.clone()),
+            imports: Arc::default(),
             shared: SharedCache::open_in_memory().expect("in-memory shared cache"),
             settings: settings.clone(),
             reminders: Arc::new(EventReminderState::default()),

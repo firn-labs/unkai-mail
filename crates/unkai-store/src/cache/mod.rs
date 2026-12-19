@@ -35,6 +35,7 @@ pub mod key;
 pub mod notes;
 pub mod pgp_keys;
 pub mod pool;
+pub mod raw_messages;
 pub mod schema;
 pub mod search;
 pub mod smime_certs;
@@ -47,6 +48,7 @@ pub use calendars::{
 pub use contacts::{AddressbookSyncState, ContactRow, ContactServerHandle};
 pub use notes::NotesSyncState;
 pub use pgp_keys::{PgpKeySource, PgpPublicKeyRow};
+pub use raw_messages::CompleteMessage;
 pub use search::{DatePeriod, SearchFilters, SearchHit, SearchScope, parse_date_period};
 pub use smime_certs::{SmimeCertRow, SmimeCertSource};
 pub use tasks::{CachedTaskList, TaskListSyncState};
@@ -321,6 +323,33 @@ impl Cache {
         })
     }
 
+    /// Open an archive's database (#658).
+    ///
+    /// Unlike [`Self::open_with_key`] a key that doesn't fit is an
+    /// error, never a reason to wipe: an archive can't be synced again.
+    pub(crate) fn open_archive(path: &Path, key_hex: String) -> Result<Self, CacheError> {
+        pool::check_key(path, &key_hex)?;
+        let pool = pool::open_sized_pool(path, key_hex.clone(), 4, 1)?;
+        schema::run_migrations(&mut *pool.get()?)?;
+        Ok(Self {
+            pool: Arc::new(RwLock::new(Some(pool))),
+            path: path.to_path_buf(),
+            master_key_hex: Arc::new(RwLock::new(Some(key_hex))),
+        })
+    }
+
+    /// Close the database for every clone of this handle.  Later calls
+    /// fail with `Locked`.
+    pub(crate) fn close(&self) {
+        *self.pool.write().expect("Cache pool RwLock poisoned") = None;
+    }
+
+    /// Where this profile keeps its archives.  `None` for an in-memory
+    /// cache, which has no directory.
+    pub(crate) fn archives_dir(&self) -> Option<PathBuf> {
+        (self.path.as_os_str() != ":memory:").then(|| self.path.with_file_name("archives"))
+    }
+
     /// True when the pool isn't open yet — every data method
     /// returns `Locked` until `unlock_with_master_key` runs.
     pub fn is_locked(&self) -> bool {
@@ -385,8 +414,15 @@ impl Cache {
     /// (pool is `None` either way) — the caller is responsible
     /// for clearing the keychain envelope's wraps if it wants a
     /// completely fresh setup on next launch.
+    ///
+    /// The profile's archives go too.  They hold the same kind of mail,
+    /// and nothing could decrypt them once the key is gone.
     pub fn wipe_on_disk(&self) -> Result<(), CacheError> {
-        wipe_cache_files(&self.path)
+        let archives = self
+            .archives_dir()
+            .map_or(Ok(()), |dir| crate::archives::wipe_dir(&dir));
+        wipe_cache_files(&self.path)?;
+        archives
     }
 
     /// Borrow a pooled connection or return `Locked`.  Every

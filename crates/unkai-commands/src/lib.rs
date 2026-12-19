@@ -23,6 +23,7 @@
 //! | module | mirrors |
 //! |---|---|
 //! | [`accounts`] | `api/accounts.ts` |
+//! | [`archives`] | `api/archives.ts` |
 //! | [`calendar`] | `api/calendar.ts` |
 //! | [`compose`] | `api/compose.ts` |
 //! | [`contacts`] | `api/contacts.ts` |
@@ -50,6 +51,7 @@ pub mod state;
 pub mod support;
 
 pub mod accounts;
+pub mod archives;
 pub mod calendar;
 pub mod compose;
 pub mod contacts;

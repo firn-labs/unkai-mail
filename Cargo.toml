@@ -222,6 +222,7 @@ unkai-core = { path = "crates/unkai-core" }
 unkai-imap = { path = "crates/unkai-imap" }
 unkai-smtp = { path = "crates/unkai-smtp" }
 unkai-jmap = { path = "crates/unkai-jmap" }
+unkai-archive = { path = "crates/unkai-archive" }
 unkai-backend = { path = "crates/unkai-backend" }
 unkai-caldav = { path = "crates/unkai-caldav" }
 unkai-carddav = { path = "crates/unkai-carddav" }

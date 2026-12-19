@@ -395,7 +395,7 @@ pub async fn run_send_pipeline(
                     .into(),
             ));
         }
-        let mut client = Connector::new(account)?.jmap().await?;
+        let mut client = Connector::new(account, cache)?.jmap().await?;
         client.send_email(email).await?;
         if let Some(rt) = replied_to {
             // JMAP is HTTPS-pooled, so the client that just sent the
@@ -693,7 +693,7 @@ pub async fn edit_outbox_entry(
 /// left the building.
 async fn mark_original_answered(account: &Account, cache: &Cache, rt: &RepliedToRef) {
     mark_replied_in_cache(account, cache, rt);
-    match connect(account).await {
+    match connect(account, cache).await {
         Ok(mut client) => {
             store_answered_flag(client.as_mut(), rt).await;
             let _ = client.logout().await;
@@ -738,7 +738,7 @@ pub async fn append_to_sent(
         ));
     };
 
-    let mut client = connect(account).await?;
+    let mut client = connect(account, cache).await?;
     let result = client.append_message(&sent, raw, &["\\Seen"]).await;
     let _ = client.logout().await;
     result
@@ -854,7 +854,7 @@ pub async fn save_draft(
         tracing::warn!("save_draft upsert_message_pending(delete) failed: {e}");
     }
 
-    let connector = Connector::new(&account)?;
+    let connector = Connector::new(&account, cache)?;
     let mut client = match connector.connect().await {
         Ok(c) => c,
         Err(e) => {
@@ -1050,7 +1050,7 @@ pub async fn expunge_draft_after_send(
         tracing::warn!("expunge_draft_after_send upsert_message_pending failed: {e}");
     }
 
-    let connector = Connector::new(&account)?;
+    let connector = Connector::new(&account, cache)?;
     let mut client = match connector.connect().await {
         Ok(c) => c,
         Err(e) => {

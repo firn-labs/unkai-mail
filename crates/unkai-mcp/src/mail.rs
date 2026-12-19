@@ -548,7 +548,7 @@ pub(crate) async fn append_draft(
         )
     })?;
 
-    let connector = Connector::new(account).map_err(|e| {
+    let connector = Connector::new(account, &ctx.cache).map_err(|e| {
         internal(format!(
             "could not read the account's mail password from the OS keychain: {e}"
         ))
