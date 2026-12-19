@@ -1,7 +1,7 @@
 name: Package repositories
 
 # Tells firn-labs/packages to rebuild the Linux package
-# repositories (pacman / apt / dnf on GitHub Pages, #603) after a
+# repositories (pacman / apt / dnf / Flatpak on GitHub Pages, #603) after a
 # release is *published*.  The heavy lifting lives over there — this
 # workflow is one API call.
 #

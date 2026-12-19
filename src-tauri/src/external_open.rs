@@ -186,7 +186,8 @@ pub fn handle_second_launch(app: &AppHandle, argv: &[String]) {
 ///      `register()` is what writes the per-user registry keys on
 ///      Windows (and the per-user `.desktop` association on Linux)
 ///      for dev / portable launches that never run an installer.
-///      Idempotent — safe to call every boot.
+///      Idempotent — safe to call every boot.  Skipped in a Flatpak
+///      (#604), whose exported desktop file is the registration.
 ///   2. Drain `get_current()` into the cold-start buffer.  Tauri
 ///      exposes the URL the OS used to spawn us here; without
 ///      this, a fresh launch from a mailto link delivers the URL
@@ -198,7 +199,9 @@ pub fn handle_second_launch(app: &AppHandle, argv: &[String]) {
 pub fn setup_deep_links(app: &AppHandle) {
     use tauri_plugin_deep_link::DeepLinkExt;
     let dl = app.deep_link();
-    if let Err(e) = dl.register("mailto") {
+    if !crate::flatpak::is_flatpak()
+        && let Err(e) = dl.register("mailto")
+    {
         tracing::warn!(
             "deep-link mailto registration failed (OS will not route mailto links here \
              until next launch / installer run): {e}"

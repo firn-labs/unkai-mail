@@ -20,6 +20,7 @@
 
 mod badge;
 mod external_open;
+mod flatpak;
 mod notifier;
 mod registry;
 mod tray;
@@ -223,11 +224,14 @@ fn send_native_notification(
         uid,
         reg.profile_for_label(window.label()),
     );
+    // The hint must name the desktop file the session knows us by, and
+    // a Flatpak exports that under its own app id (#604).
+    let desktop_entry = flatpak::app_id().unwrap_or_else(|| "com.unkai.mail".to_string());
     let mut n = Notification::new();
     n.summary(&title)
         .body(&body)
         .appname("Unkai Mail")
-        .hint(Hint::DesktopEntry("com.unkai.mail".to_string()))
+        .hint(Hint::DesktopEntry(desktop_entry))
         .hint(Hint::Category("email".to_string()));
     let icon_path = icon.0.to_string_lossy();
     if !icon_path.is_empty() {
@@ -826,12 +830,26 @@ fn set_window_identity(
 /// records the preference, and [`reconcile_autostart_entry`] removes
 /// any entry a debug build finds on boot.  Release builds register
 /// for real, exactly as before.
+///
+/// A Flatpak goes through the Background portal instead (#604): the
+/// plugin would write its entry inside the sandbox, where no session
+/// ever looks.  Async because the portal may wait for the user.
 #[tauri::command]
-fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), UnkaiError> {
+async fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), UnkaiError> {
     if cfg!(debug_assertions) {
         tracing::info!(
             "autostart: debug build — recording enabled={enabled} without              touching the OS login item (#577)"
         );
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if flatpak::is_flatpak() {
+        let granted = flatpak::set_autostart(enabled).await?;
+        if enabled && !granted {
+            return Err(UnkaiError::Other(
+                "the desktop did not allow Unkai Mail to start at login".into(),
+            ));
+        }
         return Ok(());
     }
     let launcher = app.autolaunch();
@@ -847,13 +865,14 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), UnkaiError> {
 /// builds there never is one (see [`set_autostart`]), so the answer is
 /// simply the stored preference — that keeps the settings page's
 /// mount-time reconcile from unchecking the box under a developer.
+/// Same in a Flatpak (#604): the portal has no "is it on?" query.
 #[tauri::command]
 async fn is_autostart_enabled(
     app: AppHandle,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<bool, UnkaiError> {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || flatpak::is_flatpak() {
         let h = profile_ctx(&window, &reg)?;
         return Ok(h.ctx.settings.read().await.autostart_enabled);
     }
@@ -875,6 +894,8 @@ async fn is_autostart_enabled(
 ///   it, so a developer's machine never autostarts a console binary.
 ///   The stored preference is left alone — it's honoured again by the
 ///   next release build.
+/// * A Flatpak re-sends the request to the portal in the background
+///   (#604), so boot never waits for it.
 fn reconcile_autostart_entry(app: &AppHandle, autostart_enabled: bool) {
     let launcher = app.autolaunch();
     if cfg!(debug_assertions) {
@@ -891,6 +912,17 @@ fn reconcile_autostart_entry(app: &AppHandle, autostart_enabled: bool) {
         return;
     }
     if !autostart_enabled {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if flatpak::is_flatpak() {
+        tauri::async_runtime::spawn(async {
+            match flatpak::set_autostart(true).await {
+                Ok(true) => tracing::debug!("autostart: login item refreshed via the portal"),
+                Ok(false) => tracing::warn!("autostart: the desktop declined the login item"),
+                Err(e) => tracing::warn!("autostart: could not refresh login item: {e}"),
+            }
+        });
         return;
     }
     match launcher.enable() {
@@ -4249,7 +4281,13 @@ fn main() {
             // change or style swap.
             app.manage(TrayBaseIcon(std::sync::Mutex::new(initial_bitmap)));
 
-            let _tray = TrayIconBuilder::with_id("unkai-main")
+            let tray_builder = TrayIconBuilder::with_id("unkai-main");
+            #[cfg(target_os = "linux")]
+            let tray_builder = match flatpak::tray_icon_dir() {
+                Some(dir) => tray_builder.temp_dir_path(dir),
+                None => tray_builder,
+            };
+            let _tray = tray_builder
                 .icon(tray_icon)
                 .tooltip("Unkai Mail")
                 .menu(&menu)

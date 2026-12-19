@@ -1,0 +1,65 @@
+# Flatpak manifest for Unkai Mail (#604).
+#
+# Repacks the release .deb, like the pacman package does, so every
+# Linux channel ships the same binary.  Don't run flatpak-builder on
+# this directory: `build.sh` stages the .deb, the rendered metainfo and
+# the pinned shared-modules checkout next to it first.
+id: io.github.firn_labs.unkai_mail
+runtime: org.gnome.Platform
+runtime-version: "51"
+sdk: org.gnome.Sdk
+branch: stable
+# A single-file bundle can't carry a .Locale extension.
+separate-locales: false
+command: unkai-mail
+rename-desktop-file: Unkai-Mail.desktop
+rename-icon: unkai-app
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # New-mail and reminder notifications.
+  - --talk-name=org.freedesktop.Notifications
+  # Account passwords and the cache master key.
+  - --talk-name=org.freedesktop.secrets
+  # Tray icon.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # tauri-plugin-single-instance derives this from the Tauri
+  # identifier, not from the Flatpak id.
+  - --own-name=com.unkai.mail.SingleInstance
+# No --filesystem: opening and saving files goes through the portals.
+build-options:
+  no-debuginfo: true
+  strip: true
+modules:
+  # Tray library, loaded with dlopen; not part of the GNOME runtime.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: unkai-mail
+    buildsystem: simple
+    build-commands:
+      - ar x unkai-mail.deb
+      - tar -xf data.tar.*
+      - install -Dm755 usr/bin/unkai-app -t /app/bin
+      - install -Dm755 unkai-mail.sh /app/bin/unkai-mail
+      # Tauri's GStreamer plugin, looked up as ../lib/<productName>.
+      - mkdir -p /app/lib /app/share
+      - cp -r usr/lib/Unkai-Mail /app/lib/
+      - cp -r usr/share/icons /app/share/
+      - install -Dm644 usr/share/applications/Unkai-Mail.desktop -t /app/share/applications
+      - desktop-file-edit --set-name="Unkai Mail" --set-key=Exec --set-value="unkai-mail %U" /app/share/applications/Unkai-Mail.desktop
+      - install -Dm644 metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 LICENSE License.md -t /app/share/licenses/${FLATPAK_ID}
+    sources:
+      - type: file
+        path: unkai-mail.deb
+      - type: file
+        path: unkai-mail.sh
+      - type: file
+        path: metainfo.xml
+      - type: file
+        path: LICENSE
+      - type: file
+        path: License.md

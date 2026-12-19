@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (#604).  build.sh fills @VERSION@ and @DATE@. -->
+<component type="desktop-application">
+  <id>io.github.firn_labs.unkai_mail</id>
+  <name>Unkai Mail</name>
+  <summary>Mail client with deep Nextcloud integration</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="com.firn-labs">
+    <name>Firn Labs</name>
+  </developer>
+  <description>
+    <p>
+      Unkai Mail is a native desktop mail client for IMAP, SMTP and JMAP,
+      built around Nextcloud. Talk rooms, Files, Calendar, Contacts, Tasks,
+      Notes and Forms sit next to your inbox instead of in a browser tab.
+    </p>
+    <ul>
+      <li>OpenPGP and S/MIME end-to-end encryption</li>
+      <li>Works offline, with an encrypted local store</li>
+      <li>Separate profiles for work and private mail</li>
+      <li>Unsafe-link checking before you open a link</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.firn_labs.unkai_mail.desktop</launchable>
+  <url type="homepage">https://github.com/firn-labs/unkai-mail</url>
+  <url type="bugtracker">https://github.com/firn-labs/unkai-mail/issues</url>
+  <url type="vcs-browser">https://github.com/firn-labs/unkai-mail</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Inbox with the integrated Nextcloud views</caption>
+      <image>https://raw.githubusercontent.com/firn-labs/unkai-mail/main/docs/screenshots/hero.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Writing a message</caption>
+      <image>https://raw.githubusercontent.com/firn-labs/unkai-mail/main/docs/screenshots/compose.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choosing a theme</caption>
+      <image>https://raw.githubusercontent.com/firn-labs/unkai-mail/main/docs/screenshots/theming.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Network</category>
+    <category>Email</category>
+    <category>Office</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="@VERSION@" date="@DATE@">
+      <url type="details">https://github.com/firn-labs/unkai-mail/releases/tag/v@VERSION@</url>
+    </release>
+  </releases>
+</component>
