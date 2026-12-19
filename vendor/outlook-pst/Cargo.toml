@@ -1,0 +1,15 @@
+[package]
+name = "outlook-pst"
+description = "Outlook PST Store Provider in Rust"
+version = "1.2.0"
+authors = ["Microsoft"]
+edition = "2021"
+rust-version = "1.82"
+repository = "https://github.com/microsoft/outlook-pst-rs"
+license = "MIT"
+publish = false
+
+[dependencies]
+byteorder = "1"
+thiserror = "2"
+tracing = "0.1"

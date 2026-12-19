@@ -152,6 +152,9 @@ us, that's GPL-3.0 via `rrule`.
 | `sha2` | MIT OR Apache-2.0 | SHA-256 (cert fingerprint display). |
 | `lettre` | MIT OR Apache-2.0 | SMTP client. |
 | `mail-parser` | Apache-2.0 OR MIT | RFC 5322 / MIME parser. |
+| `mail-builder` | Apache-2.0 OR MIT | Writes MIME for mails read from Outlook data files. |
+| `encoding_rs` | (Apache-2.0 OR MIT) AND BSD-3-Clause | Legacy character sets in Outlook data files. |
+| `outlook-pst` | MIT | Microsoft's PST parser, patched copy in `vendor/outlook-pst`. |
 | `quick-xml` | MIT | XML parser (CalDAV / CardDAV). |
 | `ical` | Apache-2.0 OR MIT | iCalendar / vCard parsing. |
 | `base64` | MIT OR Apache-2.0 | Base64 codec. |

@@ -43,8 +43,10 @@ The following packages are distributed under the MIT License:
 `dirs`, `keyring`, `rusqlite`, `r2d2`, `r2d2_sqlite`, `getrandom`,
 `open`, `hex`, `async-imap`, `futures`, `tokio-rustls`,
 `rustls-pki-types`, `tokio-util`, `sha2`, `lettre`, `mail-parser`,
-`quick-xml`, `ical`, `base64`, `aes-gcm`, `pbkdf2`, `hmac`, `uuid`,
-`hickory-resolver`, `font-kit`, `pgp` (rpgp), `rand`, `zeroize`, `flate2`,
+`mail-builder`, `encoding_rs`, `outlook-pst` (Microsoft, patched copy in
+`vendor/outlook-pst`), `quick-xml`, `ical`, `base64`, `aes-gcm`,
+`pbkdf2`, `hmac`, `uuid`, `hickory-resolver`, `font-kit`, `pgp` (rpgp),
+`rand`, `zeroize`, `flate2`,
 `axum`, `tauri`,
 `tauri-build`, `tauri-plugin-notification`, `tauri-plugin-dialog`,
 `tauri-plugin-autostart`, `tauri-plugin-deep-link`,
