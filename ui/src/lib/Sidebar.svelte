@@ -24,7 +24,7 @@
   import EmojiPicker from './EmojiPicker.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import { resizableSidebar } from './resizableSidebar'
-  import { buildFolderRows } from './folderTree'
+  import { buildFolderRows, isInFolder } from './folderTree'
   import { m } from '../paraglide/messages'
   import {
     UNIFIED_SENT_FOLDER,
@@ -33,7 +33,7 @@
     UNIFIED_ARCHIVE_FOLDER,
     UNIFIED_TRASH_FOLDER,
   } from './unifiedFolders'
-  import { isArchive } from './archives'
+  import { firstArchiveFolder, isArchive } from './archives'
 
   interface Folder {
     name: string
@@ -138,8 +138,8 @@
    *  files so the constant is the single source of truth. */
   const OUTBOX_FOLDER = 'Outbox'
 
-  /** An archive's folders are fixed (#658): nothing to create, rename
-   *  or delete, and nowhere to drop mail. */
+  /** A local mail archive (#658).  It may have a real folder named
+   *  like the Outbox, and deleting a folder takes its mail along. */
   const archived = $derived(isArchive(accountId) && !unified)
 
   let folders = $state<Folder[]>([])
@@ -175,7 +175,7 @@
     // onto it has no sensible meaning — `move_messages` would
     // fail with "no such folder".  Reject the drop and skip the
     // hover highlight.
-    if (archived || target.name === OUTBOX_FOLDER) {
+    if (!archived && target.name === OUTBOX_FOLDER) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
       return
     }
@@ -210,7 +210,7 @@
     e.preventDefault()
     // Outbox is local-only (#276) — bail before parsing any
     // payload so the drop is a hard no-op.
-    if (archived || target.name === OUTBOX_FOLDER) return
+    if (!archived && target.name === OUTBOX_FOLDER) return
     const raw = e.dataTransfer?.getData('application/x-unkai-mail')
     // No payload → not our drag (or the engine forgot to
     // hand it over); silently bail.
@@ -457,8 +457,10 @@
       })
       // Follow the selection if the user was standing on the
       // renamed folder — otherwise the mail-list column would
-      // silently snap to an empty view.
-      if (selectedFolder === oldName) onselectfolder(newName)
+      // silently snap to an empty view. Subfolders move along.
+      if (isInFolder(selectedFolder, oldName, delimiterFor(oldName))) {
+        onselectfolder(newName + selectedFolder.slice(oldName.length))
+      }
       renamingFolder = null
       renameValue = ''
       await refreshAfterFolderOp(accountId)
@@ -517,7 +519,15 @@
       // If the user was viewing the folder they just deleted, bounce
       // them to INBOX — otherwise MailList keeps trying to fetch
       // from a mailbox the server no longer has.
-      if (selectedFolder === folder.name) onselectfolder('INBOX')
+      // An archive loses the subfolders too and may have no INBOX.
+      if (archived) {
+        if (isInFolder(selectedFolder, folder.name, folder.delimiter)) {
+          const left = folders.filter((f) => !isInFolder(f.name, folder.name, folder.delimiter))
+          onselectfolder(firstArchiveFolder(left) ?? 'INBOX')
+        }
+      } else if (selectedFolder === folder.name) {
+        onselectfolder('INBOX')
+      }
       deleteConfirm = null
       await refreshAfterFolderOp(accountId)
     } catch (e) {
@@ -635,6 +645,15 @@
     return () => {
       unlisten?.()
     }
+  })
+
+  // Moving or deleting mail in an archive changes its folder badges but
+  // not the unread total, so the listener above never hears of it.
+  $effect(() => {
+    const unlisten = api.onAppEvent('folder-counts-changed', (e) => {
+      if (e.payload === accountId) void reloadCachedFolders(accountId)
+    })
+    return () => void unlisten.then((stop) => stop())
   })
 
   /** Cache-only re-read used by the unread-count event listener.
@@ -1083,7 +1102,6 @@
       >
         {archiveName ?? 'Folders'}
       </span>
-      {#if !archived}
       <button
         class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50"
         title="New folder"
@@ -1096,7 +1114,6 @@
           newFolderInput = { parent: null, value: '' }
         }}
       >+</button>
-      {/if}
     </div>
     <!-- Non-blocking feedback for the last folder-management
          operation's error. Sits outside the scroll container so it
@@ -1296,7 +1313,6 @@
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
   >
-    {#if !archived}
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy}
@@ -1309,7 +1325,6 @@
       <Icon name="add-folder" size={16} />
       <span>New subfolder</span>
     </button>
-    {/if}
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy}
@@ -1338,7 +1353,6 @@
         <span>{m.sidebar_menu_mark_all_read()}</span>
       </button>
     {/if}
-    {#if !archived}
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy || stdFolder}
@@ -1383,7 +1397,6 @@
       <Icon name="delete-folder" size={16} />
       <span>Delete</span>
     </button>
-    {/if}
   </div>
 {/if}
 
@@ -1403,8 +1416,12 @@
     <div class="glass-float rounded-2xl w-96 max-w-full p-5">
       <h3 class="text-base font-semibold mb-2">Delete folder?</h3>
       <p class="text-sm text-surface-700 dark:text-surface-300 mb-4">
-        Delete <span class="font-medium">{displayName(deleteConfirm.folder)}</span>?
-        This can't be undone.
+        {#if archived}
+          {m.archives_delete_folder({ folder: displayName(deleteConfirm.folder) })}
+        {:else}
+          Delete <span class="font-medium">{displayName(deleteConfirm.folder)}</span>?
+          This can't be undone.
+        {/if}
       </p>
       {#if folderOpError}
         <p class="text-xs text-error-500 mb-3 wrap-break-word">{folderOpError}</p>

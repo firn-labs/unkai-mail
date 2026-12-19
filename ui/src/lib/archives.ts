@@ -2,8 +2,9 @@
  * Helpers for local mail archives (#658).
  *
  * An archive is opened with the same commands as a mail account, but
- * nothing in it can be moved, sent or synced.  Components ask
- * `isArchive` before offering such an action.
+ * nothing in it can be sent or synced, and deleting is always final.
+ * Mail and folders can be moved and renamed, but only inside the
+ * archive.  Components ask `isArchive` before offering anything else.
  */
 
 import type { MailFileFolder } from './api'

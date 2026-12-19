@@ -122,7 +122,12 @@ impl BackendKind {
                     | Operation::LoadOlder
                     | Operation::FetchAttachment
                     | Operation::FetchCalendar
+                    | Operation::Move
                     | Operation::Delete
+                    | Operation::ClearFolder
+                    | Operation::CreateFolder
+                    | Operation::DeleteFolder
+                    | Operation::RenameFolder
             ),
         }
     }
@@ -187,17 +192,17 @@ mod tests {
     }
 
     #[test]
-    fn archives_are_local_and_never_change_folders() {
+    fn archives_are_local_and_take_no_new_mail() {
         let mut archive = account(true, Some("https://jmap.example.com"));
         archive.id = archive_id::from_uuid("0f8fad5b-d9cb-469f-a165-70867728950e");
         let kind = BackendKind::of(&archive);
         assert_eq!(kind, BackendKind::Archive);
         assert!(kind.is_local());
-        assert!(kind.supports(Operation::Delete));
-        let err = kind.require(Operation::Move).unwrap_err();
+        assert!(kind.supports(Operation::Move));
+        let err = kind.require(Operation::SaveDraft).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Moving messages isn't possible in an archive"
+            "Saving drafts isn't possible in an archive"
         );
     }
 

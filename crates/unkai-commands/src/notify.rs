@@ -43,6 +43,11 @@ pub trait UiNotifier: Send + Sync + 'static {
     /// should re-read the cache.
     fn mail_flags_updated(&self, payload: &MailFlagsUpdatedPayload);
 
+    /// Unread counts next to an archive's folders changed (#658).  They
+    /// aren't part of the app's unread total, so the sidebar needs a
+    /// signal of its own.
+    fn folder_counts_changed(&self, account_id: &str);
+
     /// The outbox queue changed shape (enqueue / drain / delete).
     fn outbox_updated(&self, payload: &OutboxUpdatedPayload);
 

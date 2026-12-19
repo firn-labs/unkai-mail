@@ -27,6 +27,9 @@ export interface AppEventPayloads {
   /* ── backend → UI push channels ─────────────────────────────── */
   'new-mail': any
   'mail-flags-updated': any
+  /* #658 — unread counts next to an archive's folders changed;
+     payload is the archive's account id */
+  'folder-counts-changed': string
   'unread-count-updated': any
   'unread-count-by-account-updated': any
   'outbox-updated': any

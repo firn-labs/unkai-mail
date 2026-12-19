@@ -102,3 +102,8 @@ export function buildFolderRows<F extends TreeFolderLike>(
 
   return { standard, custom }
 }
+
+/** Is `path` the folder `name` or anywhere below it? */
+export function isInFolder(path: string, name: string, delimiter: string | null): boolean {
+  return path === name || path.startsWith(`${name}${delimiter ?? '/'}`)
+}

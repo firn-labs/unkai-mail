@@ -521,6 +521,7 @@ mod tests {
     /// notification plumbing.
     struct NullNotifier;
     impl UiNotifier for NullNotifier {
+        fn folder_counts_changed(&self, _: &str) {}
         fn new_mail(&self, _: &unkai_commands::notify::NewMailPayload) {}
         fn mail_flags_updated(&self, _: &unkai_commands::notify::MailFlagsUpdatedPayload) {}
         fn outbox_updated(&self, _: &unkai_commands::notify::OutboxUpdatedPayload) {}

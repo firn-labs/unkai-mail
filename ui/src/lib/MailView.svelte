@@ -2814,7 +2814,6 @@
           aria-label={effectiveWhiteBackground ? 'Use mail theme' : 'White background'}
         ><Icon name={effectiveWhiteBackground ? 'design-palette' : 'sun'} size={16} /></button>
       {/if}
-      {#if !archived}
       <!-- Move to folder (#89) — single button that opens the
            `MoveFolderPicker` modal.  Picker presents folders with
            the same icons + ordering the sidebar uses, plus an
@@ -2825,6 +2824,7 @@
         title="Move this message to a different folder"
         aria-label="Move to folder"
       ><Icon name="move-to-folder" size={16} /></button>
+      {#if !archived}
       <button
         class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
         onclick={archiveMessage}

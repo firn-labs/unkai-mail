@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildFolderRows, type TreeFolderLike } from './folderTree'
+import { buildFolderRows, isInFolder, type TreeFolderLike } from './folderTree'
 
 interface TestFolder extends TreeFolderLike {
   name: string
@@ -139,5 +139,14 @@ describe('buildFolderRows', () => {
       ['Lists', 0],
       ['Lists.Rust', 1],
     ])
+  })
+})
+
+describe('isInFolder', () => {
+  it('tells subfolders from folders with a similar name', () => {
+    expect(isInFolder('Work', 'Work', '/')).toBe(true)
+    expect(isInFolder('Work/2019', 'Work', null)).toBe(true)
+    expect(isInFolder('Work.2019', 'Work', '.')).toBe(true)
+    expect(isInFolder('Workshop', 'Work', '/')).toBe(false)
   })
 })
