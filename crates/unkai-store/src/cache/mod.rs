@@ -600,6 +600,44 @@ impl Cache {
         Ok(())
     }
 
+    /// Add one just-created mailbox to the cached folder list, so the
+    /// sidebar can show it without waiting for a full server listing.
+    ///
+    /// The hierarchy delimiter is borrowed from the account's other
+    /// folders (servers use one per namespace) and the unread count of
+    /// a brand-new mailbox is zero. The next `upsert_folders` replaces
+    /// the row with whatever the server reports. A no-op if the folder
+    /// is already cached.
+    pub fn insert_folder(&self, account_id: &str, name: &str) -> Result<(), CacheError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO folders (account_id, name, delimiter, attributes, unread_count)
+             VALUES (
+                 ?1, ?2,
+                 (SELECT delimiter FROM folders
+                  WHERE account_id = ?1 AND delimiter IS NOT NULL
+                  ORDER BY rowid LIMIT 1),
+                 '[]', 0
+             )",
+            params![account_id, name],
+        )?;
+        Ok(())
+    }
+
+    /// Forget a mailbox that was deleted on the server: its messages
+    /// and sync bookmark (via [`Self::wipe_folder`]) plus its row in
+    /// the folder list. `wipe_folder` alone keeps that row because its
+    /// UIDVALIDITY-reset caller still has a live folder.
+    pub fn remove_folder(&self, account_id: &str, name: &str) -> Result<(), CacheError> {
+        self.wipe_folder(account_id, name)?;
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM folders WHERE account_id = ?1 AND name = ?2",
+            params![account_id, name],
+        )?;
+        Ok(())
+    }
+
     /// Read the cached folder list for an account.
     ///
     /// Returns folders in the order they were inserted — i.e. the
@@ -3505,6 +3543,48 @@ mod tests {
             .map(|f| f.name)
             .collect();
         assert_eq!(got, vec!["INBOX", "Drafts", "Sent", "Archive", "Trash"]);
+    }
+
+    #[test]
+    fn insert_and_remove_folder_update_the_cached_list() {
+        let cache = open_test_cache();
+        cache
+            .upsert_folders(
+                "acc",
+                &[Folder {
+                    name: "INBOX".into(),
+                    delimiter: Some(".".into()),
+                    attributes: vec![],
+                    unread_count: Some(3),
+                }],
+            )
+            .unwrap();
+
+        cache.insert_folder("acc", "Projects").unwrap();
+        // Already cached: must not fail or reset the existing row.
+        cache.insert_folder("acc", "INBOX").unwrap();
+
+        let got = cache.get_folders("acc").unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].unread_count, Some(3));
+        assert_eq!(got[1].name, "Projects");
+        assert_eq!(got[1].delimiter.as_deref(), Some("."));
+        assert_eq!(got[1].unread_count, Some(0));
+
+        cache.upsert_message(&make_email(1, "Projects")).unwrap();
+        cache.upsert_message(&make_email(2, "INBOX")).unwrap();
+        cache.remove_folder("acc", "Projects").unwrap();
+
+        let got = cache.get_folders("acc").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "INBOX");
+        assert!(
+            cache
+                .get_envelopes("acc", "Projects", 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(cache.get_envelopes("acc", "INBOX", 5).unwrap().len(), 1);
     }
 
     #[test]

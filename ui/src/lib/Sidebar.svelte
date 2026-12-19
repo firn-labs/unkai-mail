@@ -310,7 +310,9 @@
 
   /** "Create new folder" input. `parent = null` = top-level,
    *  `parent = "INBOX/Projects"` = subfolder under that. The input
-   *  renders at the end of the folder list while this is non-null. */
+   *  renders while this is non-null: at the top of the user's own
+   *  folders, below the special-use ones, for a top-level create
+   *  (#649); at the end of the list for a subfolder. */
   let newFolderInput = $state<{ parent: string | null; value: string } | null>(null)
 
   /** "Are you sure?" modal for destructive delete. Null when
@@ -403,6 +405,7 @@
     // fresh row should clear the noise.
     renamingFolder = null
     newFolderInput = null
+    folderOpError = ''
     contextMenu = { folder, ...clampToViewport(cursorAnchor(e), 200, 220) }
   }
 
@@ -450,7 +453,7 @@
       if (selectedFolder === oldName) onselectfolder(newName)
       renamingFolder = null
       renameValue = ''
-      await load(accountId)
+      await refreshAfterFolderOp(accountId)
     } catch (e) {
       folderOpError = formatError(e) || 'Failed to rename folder'
     } finally {
@@ -480,11 +483,12 @@
         ? null
         : folders.find((f) => f.name === newFolderInput!.parent) ?? null
     const name = joinPath(parentFolder, leaf)
+    folderOpError = ''
     folderOpBusy = true
     try {
       await api.mail.createFolder({ accountId, name })
       newFolderInput = null
-      await load(accountId)
+      await refreshAfterFolderOp(accountId)
     } catch (e) {
       folderOpError = formatError(e) || 'Failed to create folder'
     } finally {
@@ -507,7 +511,7 @@
       // from a mailbox the server no longer has.
       if (selectedFolder === folder.name) onselectfolder('INBOX')
       deleteConfirm = null
-      await load(accountId)
+      await refreshAfterFolderOp(accountId)
     } catch (e) {
       folderOpError = formatError(e) || 'Failed to delete folder'
     } finally {
@@ -550,7 +554,7 @@
   /** Mark every message in a folder as read (#483). Non-destructive
    *  and reversible per-message, so no confirm modal — it fires
    *  straight from the context menu. Errors surface via the inline
-   *  `folderOpError` strip under the folder list. */
+   *  `folderOpError` strip above the folder list. */
   async function markAllRead(folder: Folder) {
     folderOpBusy = true
     try {
@@ -673,19 +677,40 @@
       console.warn('get_cached_folders failed:', e)
     }
 
+    await fetchFreshFolders(id)
+  }
+
+  /** Show the result of a create / rename / delete immediately. The
+   *  backend has already applied the change to the cache, so re-reading
+   *  that is enough to update the list. The server listing costs one
+   *  `STATUS` round-trip per folder (seconds on large accounts), so it
+   *  reconciles in the background instead of holding up the UI. */
+  async function refreshAfterFolderOp(id: string) {
+    await reloadCachedFolders(id)
+    void fetchFreshFolders(id)
+  }
+
+  /** Only the most recently started listing may update the sidebar. An
+   *  older one still in flight can predate a folder change and would
+   *  briefly undo it on screen. Not `$state`: nothing renders it. */
+  let latestFolderFetch = 0
+
+  async function fetchFreshFolders(id: string) {
+    const fetchId = ++latestFolderFetch
     try {
       const fresh = await api.mail.fetchFolders({ accountId: id })
-      if (id === accountId) {
+      if (id === accountId && fetchId === latestFolderFetch) {
         folders = fresh
       }
     } catch (e) {
+      if (fetchId !== latestFolderFetch) return
       if (folders.length === 0) {
         error = formatError(e) || 'Failed to load folders'
       } else {
         console.warn('fetch_folders failed (showing cached):', e)
       }
     } finally {
-      loading = false
+      if (fetchId === latestFolderFetch) loading = false
     }
   }
 
@@ -997,11 +1022,45 @@
             // Reuse the same `contextMenu` state that the
             // right-click handler populates so both surfaces
             // share one menu component.
+            folderOpError = ''
             contextMenu = { folder, ...clampToViewport({ x: r.right + 4, y: r.top }, 200, 220) }
           }}
         ><Icon name="more" size={14} /></button>
       </div>
     {/if}
+  {/snippet}
+
+  <!-- New-folder inline input. Focused explicitly rather than with
+       `autofocus`: Svelte only honours that attribute while nothing
+       else has focus, and here the `+` button that was just clicked
+       still holds it (#649). -->
+  {#snippet newFolderRow(draft: { parent: string | null; value: string })}
+    <div class="flex items-center gap-2 px-3 py-1.5">
+      <Icon name="files" size={16} />
+      <input
+        type="text"
+        class="input flex-1 text-sm px-2 py-1 rounded-lg"
+        placeholder={draft.parent
+          ? `New subfolder in ${displayNameFromPath(draft.parent)}`
+          : 'New folder'}
+        bind:value={draft.value}
+        disabled={folderOpBusy}
+        {@attach (node: HTMLInputElement) => node.focus()}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); void commitNewFolder() }
+          else if (e.key === 'Escape') { e.preventDefault(); cancelNewFolder() }
+        }}
+        onblur={() => {
+          // Commit on blur only if there's actually text —
+          // tabbing away from an empty input should just close.
+          if (newFolderInput && newFolderInput.value.trim()) {
+            void commitNewFolder()
+          } else {
+            cancelNewFolder()
+          }
+        }}
+      />
+    </div>
   {/snippet}
 
   <!-- Subtle header. "Folders" label + a `+` for adding a new
@@ -1021,10 +1080,18 @@
         onclick={() => {
           renamingFolder = null
           contextMenu = null
+          folderOpError = ''
           newFolderInput = { parent: null, value: '' }
         }}
       >+</button>
     </div>
+    <!-- Non-blocking feedback for the last folder-management
+         operation's error. Sits outside the scroll container so it
+         stays visible wherever in the list the operation happened.
+         Clears when a folder menu or the new-folder input opens. -->
+    {#if folderOpError}
+      <p class="px-3 py-1.5 text-xs text-error-500 wrap-break-word">{folderOpError}</p>
+    {/if}
   {/if}
 
   <!-- `py-1` reserves space inside the scroll container so the
@@ -1179,55 +1246,20 @@
         {@render folderRow(row.folder, row.depth)}
       {/each}
 
-      {#if folderRows.standard.length > 0 && folderRows.custom.length > 0}
+      {#if folderRows.standard.length > 0 && (folderRows.custom.length > 0 || newFolderInput?.parent === null)}
         <hr class="my-2 mx-2 border-surface-200 dark:border-surface-700" />
+      {/if}
+
+      {#if newFolderInput && newFolderInput.parent === null}
+        {@render newFolderRow(newFolderInput)}
       {/if}
 
       {#each folderRows.custom as row (row.folder.name)}
         {@render folderRow(row.folder, row.depth)}
       {/each}
 
-      <!-- New-folder inline input. Appears at the bottom of the
-           folder list regardless of whether it's a top-level or
-           subfolder create — the `parent` label makes the context
-           clear without routing the input into the middle of the
-           tree (which would be nice but gets fiddly with the
-           two-tier standard/custom split). -->
-      {#if newFolderInput}
-        <div class="flex items-center gap-2 px-3 py-1.5 mt-1">
-          <Icon name="files" size={16} />
-          <!-- svelte-ignore a11y_autofocus -->
-          <input
-            type="text"
-            class="input flex-1 text-sm px-2 py-1 rounded-lg"
-            placeholder={newFolderInput.parent
-              ? `New subfolder in ${displayNameFromPath(newFolderInput.parent)}`
-              : 'New folder'}
-            bind:value={newFolderInput.value}
-            disabled={folderOpBusy}
-            autofocus
-            onkeydown={(e) => {
-              if (e.key === 'Enter') { e.preventDefault(); void commitNewFolder() }
-              else if (e.key === 'Escape') { e.preventDefault(); cancelNewFolder() }
-            }}
-            onblur={() => {
-              // Commit on blur only if there's actually text —
-              // tabbing away from an empty input should just close.
-              if (newFolderInput && newFolderInput.value.trim()) {
-                void commitNewFolder()
-              } else {
-                cancelNewFolder()
-              }
-            }}
-          />
-        </div>
-      {/if}
-
-      <!-- Non-blocking feedback for the last folder-management
-           operation's error. Clears when the next menu opens or the
-           user starts a new operation. -->
-      {#if folderOpError}
-        <p class="px-3 py-1.5 mt-1 text-xs text-error-500 wrap-break-word">{folderOpError}</p>
+      {#if newFolderInput && newFolderInput.parent !== null}
+        {@render newFolderRow(newFolderInput)}
       {/if}
     {/if}
   </nav>
