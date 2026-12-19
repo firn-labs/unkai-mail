@@ -1799,6 +1799,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
+name = "encodify"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab7f638cb35e10aa08efd439d11ddcbeef7d52dd987c4956a6ff2cc1061020f3"
+dependencies = [
+ "memchr",
+ "simdutf8",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3508,6 +3518,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mail-builder"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "066112dbd8dc56cfff1dac9b11af2fafbd6ecc178c9856e86d34389c61bb39c5"
+dependencies = [
+ "encodify",
+ "web-time",
+]
+
+[[package]]
 name = "mail-parser"
 version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4244,6 +4264,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "outlook-pst"
+version = "1.2.0"
+dependencies = [
+ "byteorder",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -7160,6 +7189,20 @@ dependencies = [
  "windows",
  "zbus 6.6.0",
  "zeroize",
+]
+
+[[package]]
+name = "unkai-archive"
+version = "0.6.0"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "mail-builder",
+ "mail-parser",
+ "outlook-pst",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

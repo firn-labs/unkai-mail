@@ -5,6 +5,7 @@ members = [
     "crates/unkai-imap",
     "crates/unkai-smtp",
     "crates/unkai-jmap",
+    "crates/unkai-archive",
     "crates/unkai-backend",
     "crates/unkai-caldav",
     "crates/unkai-carddav",
@@ -15,6 +16,8 @@ members = [
     "crates/unkai-mcp",
     "crates/unkai-commands",
     "src-tauri",
+    # Patched third-party code, see vendor/outlook-pst/UNKAI.md.
+    "vendor/outlook-pst",
 ]
 
 [workspace.package]
@@ -115,6 +118,13 @@ sha2 = "0.11"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
 # MIME / email parsing (headers, bodies, encodings)
 mail-parser = "0.11"
+# Writes MIME for mails converted from Outlook data files (#658).
+# Without `gethostname`: we never let it invent a Message-ID.
+mail-builder = { version = "2", default-features = false }
+# Legacy character sets in those files.
+encoding_rs = "0.8"
+# Outlook data file parser, our patched copy.
+outlook-pst = { path = "vendor/outlook-pst" }
 # XML for CardDAV / CalDAV PROPFIND + REPORT bodies and the multistatus
 # responses they return. We hand-roll the small XML we emit and parse
 # the responses with quick-xml's pull parser; no full DAV client crate

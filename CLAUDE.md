@@ -30,6 +30,7 @@ unkai-mail/
 │   ├── unkai-smtp/        # SMTP mail sending
 │   ├── unkai-jmap/        # JMAP modern mail access
 │   ├── unkai-backend/     # `MailBackend` trait: one interface over IMAP / JMAP (#658)
+│   ├── unkai-archive/     # Readers for mail archive files such as .pst (#658)
 │   ├── unkai-caldav/      # CalDAV calendar sync
 │   ├── unkai-carddav/     # CardDAV contact sync
 │   ├── unkai-nextcloud/   # Nextcloud API (Talk, Files, Forms, OCS)
@@ -38,6 +39,7 @@ unkai-mail/
 │   ├── unkai-crypto/      # OpenPGP + S/MIME primitives
 │   ├── unkai-mcp/         # Local MCP server (#438)
 │   └── unkai-commands/    # Transport-agnostic application layer (#476)
+├── vendor/outlook-pst/     # Patched copy of Microsoft's PST parser, see its UNKAI.md
 ├── src-tauri/              # Tauri desktop shell (command shims + chrome)
 └── ui/                     # Frontend (Svelte 5 + TypeScript + Vite)
     ├── src/
@@ -62,6 +64,7 @@ unkai-mail/
 ## Architecture Principles
 
 - **Separation of concerns** — Rust core library handles all protocol/business logic; UI layer is a thin presentation layer
+- **One archive reader interface (#658)** — files with mail in them go through `unkai_archive::open(path)`, which detects the format and returns a `Box<dyn ArchiveReader>`. Every reader hands out standard RFC 822 bytes plus flags, so storage, views and imports never know the format. A new format adds an `ArchiveFormat` variant and a module. Readers block and are not `Send`: use one inside a single `spawn_blocking`. One unreadable item is an `Err` for that item only, never the end of the import. Never open the user's file for writing (the vendored parser's `open` / `open_store` do, use `read_from`).
 - **One mail backend interface (#658)** — commands never ask which protocol an account speaks. They call `BackendKind::of(&account).require(Operation::…)` before touching the cache, then `unkai_backend::connect(&account)` for a `Box<dyn MailBackend>`. `BackendKind::supports` is the single capability table. A new mail source implements `MailBackend` and adds a `BackendKind`; never add a protocol `if` to a command. Sending is the one exception (SMTP vs. JMAP submission, in `compose.rs`). Optimistic actions build the `Connector` *before* hiding rows, so a missing password leaves the cache untouched. `logout()` returns the connection to a pool (`unkai-backend/src/pool.rs`) instead of closing it, so always call it; a connection whose last command failed is closed. IMAP methods must therefore SELECT / EXAMINE their folder themselves and never rely on a fresh session.
 - **Offline-first** — local caching and sync so the client works without constant connectivity
 - **Security-first** — TLS everywhere, credential storage via OS keychain, no plaintext secrets
