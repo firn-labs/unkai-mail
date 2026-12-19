@@ -2151,8 +2151,9 @@ pub fn get_cached_folders(account_id: String, cache: &Cache) -> Result<Vec<Folde
 /// Create a new mailbox. Hierarchy is expressed in the `name`
 /// argument itself (e.g. `"Projects/2026"` with the server's
 /// delimiter) — the caller decides whether this is top-level or a
-/// subfolder, we just forward to IMAP. After success the frontend
-/// re-runs `fetch_folders` so the new entry shows up.
+/// subfolder, we just forward to IMAP. On success the folder is added
+/// to the cached list so the sidebar can show it right away; the
+/// frontend's follow-up `fetch_folders` then reconciles with the server.
 pub async fn create_folder(
     account_id: String,
     name: String,
@@ -2167,13 +2168,20 @@ pub async fn create_folder(
     let mut client = connect_imap(&account).await?;
     let result = client.create_folder(&name).await;
     let _ = client.logout().await;
+
+    if result.is_ok()
+        && let Err(e) = cache.insert_folder(&account_id, &name)
+    {
+        tracing::warn!("cache.insert_folder failed: {e}");
+    }
+
     result
 }
 
 /// Delete a mailbox. The IMAP server usually refuses to drop a
 /// non-empty folder (errors bubble up unchanged). On success we
-/// wipe the folder's cache rows so the sidebar / MailList don't
-/// keep showing ghost envelopes until the next reconcile.
+/// drop the folder and its messages from the cache so the sidebar /
+/// MailList don't keep showing ghosts until the next reconcile.
 pub async fn delete_folder(
     account_id: String,
     name: String,
@@ -2190,9 +2198,9 @@ pub async fn delete_folder(
     let _ = client.logout().await;
 
     if result.is_ok()
-        && let Err(e) = cache.wipe_folder(&account_id, &name)
+        && let Err(e) = cache.remove_folder(&account_id, &name)
     {
-        tracing::warn!("wipe_folder after delete_folder failed: {e}");
+        tracing::warn!("cache.remove_folder failed: {e}");
     }
 
     result
