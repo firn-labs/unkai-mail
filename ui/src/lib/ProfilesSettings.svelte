@@ -19,6 +19,7 @@
   import { profileStore } from './profileStore.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { formatError } from './errors'
   import { m } from '../paraglide/messages'
@@ -329,15 +330,17 @@
       {m.profiles_startup_hint()}
     </p>
     <div class="space-y-2 text-sm">
-      <select
-        class="select px-2 py-1 text-sm rounded-lg max-w-80"
+      <Select
+        size="sm"
+        class="w-80 max-w-full"
         value={startupKind}
-        onchange={(e) => onStartupKindChange((e.currentTarget as HTMLSelectElement).value)}
-      >
-        <option value="last_used">{m.profiles_startup_last_used()}</option>
-        <option value="fixed">{m.profiles_startup_fixed()}</option>
-        <option value="all">{m.profiles_startup_all()}</option>
-      </select>
+        options={[
+          { value: 'last_used', label: m.profiles_startup_last_used() },
+          { value: 'fixed', label: m.profiles_startup_fixed() },
+          { value: 'all', label: m.profiles_startup_all() },
+        ]}
+        onchange={(v) => onStartupKindChange(v)}
+      />
       {#if startupKind === 'fixed'}
         <!-- Multi-select (#552) via the house left-swatch toggle
              (filled = opens at startup, outlined = stays closed;

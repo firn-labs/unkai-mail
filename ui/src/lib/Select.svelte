@@ -1,15 +1,16 @@
 <script lang="ts" generics="T extends string | number | null">
   /**
-   * Select — custom popover dropdown (#128).
+   * Select — the app's one dropdown (#128).
    *
-   * Replaces the native `<select>` element for fields that
-   * need a more modern look.  Native selects render the
-   * platform's system dropdown which clashes badly with the
-   * rest of the editor (especially on Linux Chromium).  This
-   * component matches the styling vocabulary of `DateField`
-   * and `TimeField`: a button face, a popover anchored below,
-   * hover / selected highlights with the primary colour, and
-   * keyboard navigation (Arrow Up/Down, Enter, Escape).
+   * Use it instead of the native `<select>`: the native option list is
+   * drawn by the OS and follows the theme only partly, which made some
+   * lists unreadable.  This one matches `DateField` and `TimeField`: a
+   * button face, a themed list, and keyboard navigation (arrows,
+   * Home/End, Enter, Escape, and typing the first letters).
+   *
+   * The list opens in the browser's top layer, so a scrolling panel or
+   * a modal can't cut it off.  It stays a DOM child of the component,
+   * which keeps "click outside closes" logic in parent popovers working.
    *
    * Generic over the option `value` so the same component can
    * back string-keyed selects (calendar id, RSVP partstat,
@@ -17,8 +18,10 @@
    * without coercing through `string`.
    */
 
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import Icon, { type IconName } from './Icon.svelte'
+  import { anchorRect, layoutViewport } from './coords'
+  import { placeDropdown, typeaheadMatch } from './dropdown'
 
   /** Optional icon adornment for an option.  Renders before the
    *  label both in the trigger face and in the dropdown rows.
@@ -38,14 +41,23 @@
     placeholder = '',
     id,
     ariaLabel,
+    title,
+    size = 'md',
+    class: className = '',
     disabled = false,
     onchange,
   }: {
     value: T
     options: Option<T>[]
+    /** Shown while `value` matches no option. */
     placeholder?: string
     id?: string
     ariaLabel?: string
+    title?: string
+    /** `md` for forms, `sm` for settings rows, `xs` for sidebars. */
+    size?: 'md' | 'sm' | 'xs'
+    /** Layout classes for the outer element (width, flex, margin). */
+    class?: string
     disabled?: boolean
     /** Optional callback fired when the user picks an option.
      *  Useful when the parent doesn't want to use `bind:value`
@@ -54,9 +66,20 @@
     onchange?: (v: T) => void
   } = $props()
 
+  const SIZE_CLASS = {
+    md: 'px-3 py-2 text-sm',
+    sm: 'px-2 py-1 text-sm',
+    xs: 'px-2 py-1 text-xs',
+  }
+  const uid = $props.id()
+  /** Webviews without the popover API get a plain anchored list. */
+  const hasTopLayer = 'popover' in HTMLElement.prototype
+
   let open = $state(false)
   let anchor: HTMLDivElement | undefined = $state()
+  let trigger: HTMLButtonElement | undefined = $state()
   let listEl: HTMLUListElement | undefined = $state()
+  let listStyle = $state('')
   /** Index of the option highlighted by keyboard nav.  Resets
    *  to the currently-selected value on open so the cursor
    *  starts on something familiar. */
@@ -66,41 +89,78 @@
   let displayLabel = $derived(selectedOption?.label ?? placeholder)
 
   function pick(opt: Option<T>) {
-    value = opt.value
     open = false
+    // Like the native element: picking the current value is no change.
+    if (opt.value === value) return
+    value = opt.value
     onchange?.(opt.value)
   }
 
-  function toggle() {
+  async function toggle() {
     if (disabled) return
-    if (!open) {
-      activeIndex = Math.max(
-        0,
-        options.findIndex((o) => o.value === value),
-      )
+    if (open) {
+      open = false
+      return
     }
-    open = !open
+    activeIndex = Math.max(
+      0,
+      options.findIndex((o) => o.value === value),
+    )
+    // WebKit does not focus a button on click, and the keys go to it.
+    trigger?.focus()
+    if (hasTopLayer && trigger) {
+      const p = placeDropdown(anchorRect(trigger), layoutViewport())
+      listStyle =
+        `position:fixed;margin:0;padding:0;inset:auto;left:${p.left}px;` +
+        (p.top !== undefined ? `top:${p.top}px;` : `bottom:${p.bottom}px;`) +
+        `min-width:${p.minWidth}px;max-width:${p.maxWidth}px;max-height:${p.maxHeight}px`
+    }
+    open = true
+    await tick()
+    if (hasTopLayer) listEl?.showPopover()
+    ensureVisible()
+  }
+
+  let typed = ''
+  let typedAt = 0
+  function typeahead(key: string) {
+    const now = Date.now()
+    typed = now - typedAt > 700 ? key : typed + key
+    typedAt = now
+    const hit = typeaheadMatch(
+      options.map((o) => o.label),
+      typed,
+      activeIndex,
+    )
+    if (hit >= 0) {
+      activeIndex = hit
+      ensureVisible()
+    }
   }
 
   function onKey(e: KeyboardEvent) {
     if (disabled) return
     if (!open) {
-      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
-        toggle()
+        void toggle()
       }
       return
     }
     if (e.key === 'Escape') {
       e.preventDefault()
+      // Only the list closes, not the modal around it.
+      e.stopPropagation()
+      open = false
+    } else if (e.key === 'Tab') {
       open = false
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()
-      activeIndex = (activeIndex + 1) % options.length
+      if (options.length) activeIndex = (activeIndex + 1) % options.length
       ensureVisible()
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      activeIndex = (activeIndex - 1 + options.length) % options.length
+      if (options.length) activeIndex = (activeIndex - 1 + options.length) % options.length
       ensureVisible()
     } else if (e.key === 'Enter') {
       e.preventDefault()
@@ -114,6 +174,9 @@
       e.preventDefault()
       activeIndex = options.length - 1
       ensureVisible()
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      typeahead(e.key)
     }
   }
 
@@ -132,24 +195,42 @@
       if (!open || !anchor) return
       if (!anchor.contains(e.target as Node)) open = false
     }
+    // The list is placed once, when it opens.  If the page moves
+    // underneath it, close it rather than let it float off its button.
+    function onMove(e: Event) {
+      if (open && !(e.target instanceof Node && listEl?.contains(e.target))) open = false
+    }
     document.addEventListener('mousedown', onClick)
-    return () => document.removeEventListener('mousedown', onClick)
+    window.addEventListener('resize', onMove)
+    window.addEventListener('scroll', onMove, true)
+    return () => {
+      document.removeEventListener('mousedown', onClick)
+      window.removeEventListener('resize', onMove)
+      window.removeEventListener('scroll', onMove, true)
+    }
   })
 </script>
 
-<div class="relative" bind:this={anchor}>
+<div class="relative min-w-0 {className}" bind:this={anchor}>
   <button
+    bind:this={trigger}
     type="button"
     {id}
+    {title}
+    role="combobox"
     aria-label={ariaLabel}
     aria-haspopup="listbox"
     aria-expanded={open}
+    aria-controls="{uid}-list"
+    aria-activedescendant={open ? `${uid}-${activeIndex}` : undefined}
     {disabled}
-    class="input w-full px-3 py-2 text-sm rounded-lg text-left flex items-center justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-    onclick={toggle}
+    class="input w-full {SIZE_CLASS[
+      size
+    ]} rounded-lg text-left flex items-center justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+    onclick={() => void toggle()}
     onkeydown={onKey}
   >
-    <span class="truncate flex items-center gap-1.5 {selectedOption ? '' : 'text-surface-400'}">
+    <span class="truncate flex items-center gap-1.5 {selectedOption ? '' : 'text-on-glass-muted'}">
       {#if selectedOption?.iconName}
         <span class={selectedOption.iconColorClass ?? ''}>
           <Icon name={selectedOption.iconName} size={14} />
@@ -159,7 +240,7 @@
     </span>
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      class="w-4 h-4 text-surface-500 shrink-0 transition-transform {open
+      class="w-4 h-4 text-on-glass-muted shrink-0 transition-transform {open
         ? 'rotate-180'
         : ''}"
       viewBox="0 0 24 24"
@@ -175,23 +256,33 @@
   </button>
 
   {#if open}
+    <!-- `text-on-glass` is required: the browser gives popover elements
+         their own default text colour, which ignores the theme. -->
     <ul
       bind:this={listEl}
-      class="absolute z-50 mt-1 w-full max-h-72 overflow-y-auto popover-opaque rounded-xl"
+      id="{uid}-list"
+      popover={hasTopLayer ? 'manual' : undefined}
+      style={listStyle}
+      class="overflow-y-auto popover-opaque text-on-glass rounded-xl {hasTopLayer
+        ? ''
+        : 'absolute z-50 mt-1 w-full max-h-72'}"
       role="listbox"
     >
       {#each options as opt, i (`${i}-${String(opt.value)}`)}
         {@const isSelected = opt.value === value}
         {@const isActive = i === activeIndex}
         <li
+          id="{uid}-{i}"
           role="option"
           aria-selected={isSelected}
           data-idx={i}
-          class="px-3 py-2 text-sm cursor-pointer flex items-center justify-between gap-2 {isSelected
-            ? 'bg-primary-500 text-white'
+          class="{size === 'xs'
+            ? 'px-2 py-1.5 text-xs'
+            : 'px-3 py-2 text-sm'} cursor-pointer flex items-center justify-between gap-2 {isSelected
+            ? 'bg-primary-500 text-primary-contrast-500'
             : isActive
               ? 'bg-primary-500/15'
-              : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
+              : ''} {isSelected && isActive ? 'ring-2 ring-inset ring-primary-contrast-500/40' : ''}"
           onmousedown={(e) => {
             e.preventDefault()
             pick(opt)

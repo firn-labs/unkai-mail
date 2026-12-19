@@ -40,6 +40,7 @@
   import { m } from '../paraglide/messages'
   import type { ComposeInitial } from './Compose.svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import NotesMarkdownEditor from './NotesMarkdownEditor.svelte'
   import { resizableSidebar } from './resizableSidebar'
@@ -1146,15 +1147,13 @@
 
       {#if accounts.length > 1}
         <div class="px-3 py-1.5 border-b border-surface-200 dark:border-surface-700">
-          <select
-            class="select text-xs py-1 px-2 rounded-lg w-full"
+          <Select
+            size="xs"
+            class="w-full"
             value={accountId}
-            onchange={(e) => selectAccount((e.currentTarget as HTMLSelectElement).value)}
-          >
-            {#each accounts as a (a.id)}
-              <option value={a.id}>{a.display_name || a.username}</option>
-            {/each}
-          </select>
+            options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
+            onchange={(v) => void selectAccount(v)}
+          />
         </div>
       {/if}
 

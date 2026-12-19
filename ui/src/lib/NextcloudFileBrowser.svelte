@@ -32,6 +32,7 @@
   import { isNextcloudSource } from './ncSources'
   import { formatError } from './errors'
   import Icon, { type IconName } from './Icon.svelte'
+  import Select from './Select.svelte'
   import FileTypeIcon from './FileTypeIcon.svelte'
   import NcPreview from './NcPreview.svelte'
   import { m } from '../paraglide/messages'
@@ -376,17 +377,18 @@
   {#if accounts.length > 1}
     <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
       <label for="nc-files-account" class="text-xs text-surface-500">Account</label>
-      <select
+      <Select
         id="nc-files-account"
-        class="select text-sm"
+        size="sm"
+        class="w-72 max-w-full"
         value={accountId}
-        onchange={(e) => selectAccount((e.target as HTMLSelectElement).value)}
-      >
-        <option value="" disabled>Choose an account</option>
-        {#each accounts as acc (acc.id)}
-          <option value={acc.id}>{acc.display_name ?? acc.username} ({acc.server_url})</option>
-        {/each}
-      </select>
+        placeholder="Choose an account"
+        options={accounts.map((a) => ({
+          value: a.id,
+          label: `${a.display_name ?? a.username} (${a.server_url})`,
+        }))}
+        onchange={(v) => void selectAccount(v)}
+      />
     </div>
   {/if}
 

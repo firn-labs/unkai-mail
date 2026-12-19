@@ -37,6 +37,7 @@
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
   import { type ShareLink } from './NextcloudShareDialog.svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import FileTypeIcon from './FileTypeIcon.svelte'
   import AttachmentThumb, { prewarm as prewarmAttachmentThumb } from './AttachmentThumb.svelte'
@@ -2872,21 +2873,21 @@
          internal scroll, and swap `space-y-3` (margins don't play well
          with `flex-1` siblings) for `gap-3`. -->
     <div class="flex-1 min-h-0 flex flex-col p-5 gap-3">
-      <!-- From: picker. Shown as a real <select> when the user has
+      <!-- From: picker. Shown as a dropdown when the user has
            more than one account, otherwise collapsed to a static label
            so single-account users see no extra chrome. -->
       <div class="flex items-center gap-2">
         <label class="text-xs w-14 text-on-glass-muted" for="compose-from">From</label>
         {#if accounts.length > 1}
-          <select
+          <Select
             id="compose-from"
-            class="select flex-1 px-3 py-2 text-sm rounded-lg"
+            class="flex-1"
             bind:value={fromAccountId}
-          >
-            {#each accounts as a (a.id)}
-              <option value={a.id}>{a.display_name || a.email} &lt;{a.email}&gt;</option>
-            {/each}
-          </select>
+            options={accounts.map((a) => ({
+              value: a.id,
+              label: `${a.display_name || a.email} <${a.email}>`,
+            }))}
+          />
         {:else}
           <span id="compose-from" class="text-sm text-on-glass">
             {(fromAccount?.person_name ?? fromAccount?.display_name) || ''} &lt;{fromAddress}&gt;

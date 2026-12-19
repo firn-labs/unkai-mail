@@ -26,6 +26,7 @@
   import * as api from './api'
   import { onMount, onDestroy } from 'svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import { applyTheme, installSystemModeListener } from './theme'
   import {
     takeReminderPopoutPayload,
@@ -83,6 +84,17 @@
     // the option is just noise.
     return target.getTime() - Date.now() > 30_000
   }
+
+  const SNOOZE_LABELS: { value: SnoozeChoice; label: string }[] = [
+    { value: 'before-15', label: '15 min before' },
+    { value: 'before-10', label: '10 min before' },
+    { value: 'before-5', label: '5 min before' },
+    { value: 'at-start', label: 'At event start' },
+  ]
+  const snoozeOptions = $derived.by(() => {
+    const start = reminder?.start
+    return start ? SNOOZE_LABELS.filter((o) => isSnoozeOptionAvailable(o.value, start)) : []
+  })
 
   /** "now" / "in 5 min" / "in 1h 30m" — same wording the OS
    *  toast body uses, repeated on the popup so the user
@@ -339,31 +351,14 @@
            centres against the row's vertical midline. -->
       <div class="flex items-center gap-2 mt-1">
         <span class="text-surface-500 shrink-0"><Icon name="snooze" size={14} /></span>
-        <select
-          class="select px-2 py-1 text-sm rounded-lg flex-1 min-w-0"
+        <Select
+          size="sm"
+          class="flex-1"
+          ariaLabel="Remind me"
+          placeholder="Remind me…"
           bind:value={snoozeChoice}
-          aria-label="Remind me"
-        >
-          <!-- `hidden` + `disabled` keep "Remind me…" as the
-               closed-state placeholder text without surfacing
-               it as a clickable option in the open dropdown.
-               All real options are left-aligned at the same
-               column as the placeholder — no numeric padding
-               so the labels start flush. -->
-          <option value="" hidden disabled selected>Remind me…</option>
-          {#if isSnoozeOptionAvailable('before-15', reminder.start)}
-            <option value="before-15">15 min before</option>
-          {/if}
-          {#if isSnoozeOptionAvailable('before-10', reminder.start)}
-            <option value="before-10">10 min before</option>
-          {/if}
-          {#if isSnoozeOptionAvailable('before-5', reminder.start)}
-            <option value="before-5">5 min before</option>
-          {/if}
-          {#if isSnoozeOptionAvailable('at-start', reminder.start)}
-            <option value="at-start">At event start</option>
-          {/if}
-        </select>
+          options={snoozeOptions}
+        />
         <button
           type="button"
           class="btn btn-sm preset-outlined-surface-500"

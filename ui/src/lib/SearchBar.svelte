@@ -24,6 +24,7 @@
 
   import { onMount, onDestroy, tick, untrack } from 'svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import AddressAutocomplete from './AddressAutocomplete.svelte'
   import { displayFolderName } from './unifiedFolders'
@@ -586,20 +587,21 @@
         >
           {m.search_scope_label()}
         </label>
-        <select
+        <Select
           id="search-scope"
-          bind:value={scope}
-          onchange={onScopeChange}
-          class="select text-xs py-1 px-1.5 rounded-lg flex-1 min-w-0"
+          size="xs"
+          class="flex-1"
           title={m.search_scope_title()}
-        >
-          <option value="current">
-            {m.search_scope_current({
-              folder: displayFolderName(currentFolder),
-            })}
-          </option>
-          <option value="allFolders">{m.search_scope_all()}</option>
-        </select>
+          bind:value={scope}
+          options={[
+            {
+              value: 'current',
+              label: m.search_scope_current({ folder: displayFolderName(currentFolder) }),
+            },
+            { value: 'allFolders', label: m.search_scope_all() },
+          ]}
+          onchange={onScopeChange}
+        />
         <button
           type="button"
           class="{ghostBtn} text-surface-500"
