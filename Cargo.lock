@@ -1210,7 +1210,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1533,7 +1533,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7150,7 +7150,7 @@ version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "font-kit",
  "futures",
  "gtk",
@@ -7260,7 +7260,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "flate2",
  "font-kit",
  "futures",
@@ -7440,7 +7440,7 @@ dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.23.1",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "getrandom 0.4.4",
  "hex",
  "hmac 0.13.0",
