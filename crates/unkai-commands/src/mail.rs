@@ -1632,7 +1632,8 @@ pub async fn delete_message(
 /// delete path interprets that as "no Trash on this account, fall back
 /// to permanent expunge".
 pub fn pick_trash_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let folders = cache.get_folders(account_id).ok()?;
+    let mut folders = cache.get_folders(account_id).ok()?;
+    folders.retain(|f| f.can_hold_mail());
 
     if let Some(by_attr) = folders.iter().find(|f| {
         f.attributes
@@ -1872,7 +1873,8 @@ pub async fn archive_messages(
 /// special-use attribute or a name-based fallback. Same strategy as
 /// `pick_sent_folder` / `pick_trash_folder`.
 pub fn pick_junk_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let folders = cache.get_folders(account_id).ok()?;
+    let mut folders = cache.get_folders(account_id).ok()?;
+    folders.retain(|f| f.can_hold_mail());
 
     if let Some(by_attr) = folders.iter().find(|f| {
         f.attributes
@@ -1905,7 +1907,8 @@ pub fn pick_junk_folder(account_id: &str, cache: &Cache) -> Option<String> {
 /// special-use attribute or a name-based fallback. Same strategy as
 /// `pick_sent_folder` / `pick_drafts_folder`.
 pub fn pick_archive_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let folders = cache.get_folders(account_id).ok()?;
+    let mut folders = cache.get_folders(account_id).ok()?;
+    folders.retain(|f| f.can_hold_mail());
 
     if let Some(by_attr) = folders.iter().find(|f| {
         f.attributes

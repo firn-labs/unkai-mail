@@ -24,7 +24,7 @@
   import EmojiPicker from './EmojiPicker.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import { resizableSidebar } from './resizableSidebar'
-  import { buildFolderRows, isInFolder } from './folderTree'
+  import { buildFolderRows, canHoldMail, isInFolder } from './folderTree'
   import { m } from '../paraglide/messages'
   import {
     UNIFIED_SENT_FOLDER,
@@ -174,8 +174,9 @@
     // doesn't exist on the IMAP server, so dropping a mail row
     // onto it has no sensible meaning — `move_messages` would
     // fail with "no such folder".  Reject the drop and skip the
-    // hover highlight.
-    if (!archived && target.name === OUTBOX_FOLDER) {
+    // hover highlight.  The same goes for a name that only holds
+    // subfolders.
+    if (!canHoldMail(target) || (!archived && target.name === OUTBOX_FOLDER)) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
       return
     }
@@ -210,7 +211,7 @@
     e.preventDefault()
     // Outbox is local-only (#276) — bail before parsing any
     // payload so the drop is a hard no-op.
-    if (!archived && target.name === OUTBOX_FOLDER) return
+    if (!canHoldMail(target) || (!archived && target.name === OUTBOX_FOLDER)) return
     const raw = e.dataTransfer?.getData('application/x-unkai-mail')
     // No payload → not our drag (or the engine forgot to
     // hand it over); silently bail.
@@ -1001,21 +1002,29 @@
       </div>
     {:else}
       {@const glyph = folderIcon(folder)}
+      <!-- A name that only holds subfolders keeps its place in the
+           tree and its menu, but there is nothing to open. -->
+      {@const usable = canHoldMail(folder)}
       <div
         role="button"
+        aria-disabled={!usable}
+        title={usable ? undefined : m.folder_only_subfolders()}
         tabindex="0"
-        class="group w-full flex items-center gap-2 pr-3 py-2 rounded-lg text-sm cursor-pointer transition-colors duration-150 ease-out
+        class="group w-full flex items-center gap-2 pr-3 py-2 rounded-lg text-sm transition-colors duration-150 ease-out
+          {usable ? 'cursor-pointer' : 'cursor-default text-on-glass-muted'}
           {selectedFolder === folder.name
             ? 'bg-primary-500/12 text-primary-500 font-medium ring-1 ring-inset ring-primary-500/30'
             : dragOverFolder === folder.name
               ? 'bg-primary-500/20 ring-2 ring-primary-500'
               : 'hover:bg-primary-500/10'}"
         style:padding-left={`${0.75 + depth * 1}rem`}
-        onclick={() => onselectfolder(folder.name)}
+        onclick={() => {
+          if (usable) onselectfolder(folder.name)
+        }}
         onkeydown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
-            onselectfolder(folder.name)
+            if (usable) onselectfolder(folder.name)
           }
         }}
         oncontextmenu={(e) => openContextMenu(e, folder)}
@@ -1338,8 +1347,9 @@
       <span>Change icon…</span>
     </button>
     <!-- #483: whole-folder read toggle. Hidden for the synthetic
-         local-only Outbox — its rows have no `\Seen` flag to set. -->
-    {#if !outboxRow}
+         local-only Outbox — its rows have no `\Seen` flag to set —
+         and for names that only hold subfolders. -->
+    {#if !outboxRow && canHoldMail(contextMenu.folder)}
       <button
         class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
         disabled={folderOpBusy}

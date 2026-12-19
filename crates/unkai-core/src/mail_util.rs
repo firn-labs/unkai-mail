@@ -14,7 +14,8 @@ use crate::models::Folder;
 /// attribute (the canonical, locale-independent answer) and falls
 /// back to common localized folder names.
 pub fn pick_drafts_folder(folders: &[Folder]) -> Option<String> {
-    if let Some(by_attr) = folders.iter().find(|f| {
+    let usable = || folders.iter().filter(|f| f.can_hold_mail());
+    if let Some(by_attr) = usable().find(|f| {
         f.attributes
             .iter()
             .any(|a| a.eq_ignore_ascii_case("drafts") || a.eq_ignore_ascii_case("\\drafts"))
@@ -30,8 +31,7 @@ pub fn pick_drafts_folder(folders: &[Folder]) -> Option<String> {
         "brouillons",
         "brouillon",
     ];
-    folders
-        .iter()
+    usable()
         .find(|f| {
             let lower = f.name.to_lowercase();
             NAME_HINTS.iter().any(|h| lower.contains(h))
@@ -73,6 +73,18 @@ pub fn extract_message_id(raw: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_that_only_hold_subfolders_are_never_picked() {
+        // The spellings of the IMAP library and of the protocol.
+        for attribute in ["NoSelect", "Extension(\"\\\\NonExistent\")", "\\Noselect"] {
+            let container = folder("Drafts", &[attribute]);
+            assert!(!container.can_hold_mail(), "{attribute}");
+            let folders = [container, folder("Drafts/Mine", &["\\HasNoChildren"])];
+            let picked = pick_drafts_folder(&folders);
+            assert_eq!(picked.as_deref(), Some("Drafts/Mine"));
+        }
+    }
 
     fn folder(name: &str, attributes: &[&str]) -> Folder {
         Folder {

@@ -1100,7 +1100,8 @@ pub async fn expunge_draft_after_send(
 /// sensible. Returns `None` if nothing matches — the caller surfaces
 /// that as a warning rather than an error.
 pub fn pick_sent_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let folders = cache.get_folders(account_id).ok()?;
+    let mut folders = cache.get_folders(account_id).ok()?;
+    folders.retain(|f| f.can_hold_mail());
 
     if let Some(by_attr) = folders.iter().find(|f| {
         f.attributes

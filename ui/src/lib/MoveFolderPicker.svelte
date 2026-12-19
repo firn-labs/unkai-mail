@@ -16,6 +16,7 @@
 
   import * as api from './api'
   import { formatError } from './errors'
+  import { canHoldMail } from './folderTree'
   import Icon, { type IconName } from './Icon.svelte'
   import { m } from '../paraglide/messages'
 
@@ -212,16 +213,23 @@
       {:else}
         {#each visibleFolders as f (f.name)}
           {@const isCurrent = f.name === currentFolder}
+          {@const usable = canHoldMail(f)}
           {@const glyph = folderIcon(f)}
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
               {isCurrent
                 ? 'bg-surface-200/50 dark:bg-surface-700/50'
-                : 'hover:bg-primary-500/10'}"
+                : usable
+                  ? 'hover:bg-primary-500/10'
+                  : ''}"
             style:padding-left={`${0.75 + depth(f) * 1.25}rem`}
-            disabled={isCurrent}
+            disabled={isCurrent || !usable}
             onclick={() => onPickFolder(f.name)}
-            title={isCurrent ? 'Already in this folder' : `Move to ${f.name}`}
+            title={isCurrent
+              ? 'Already in this folder'
+              : usable
+                ? `Move to ${f.name}`
+                : m.folder_only_subfolders()}
           >
             {#if glyph.kind === 'icon'}
               <Icon name={glyph.name} size={16} />

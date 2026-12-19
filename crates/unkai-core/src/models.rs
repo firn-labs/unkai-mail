@@ -994,6 +994,20 @@ pub struct Folder {
     pub unread_count: Option<u32>,
 }
 
+impl Folder {
+    /// `false` for a name that only exists as a level above other
+    /// folders.  Opening one or moving mail there is always an error.
+    ///
+    /// Looks for a part of the attribute, because the IMAP library
+    /// writes `\NonExistent` as `Extension("\\NonExistent")`.
+    pub fn can_hold_mail(&self) -> bool {
+        !self.attributes.iter().any(|a| {
+            let a = a.to_lowercase();
+            a.contains("noselect") || a.contains("nonexistent")
+        })
+    }
+}
+
 /// Represents an email to be composed and sent via SMTP.
 ///
 /// Unlike `Email` (which models a received message), this struct
