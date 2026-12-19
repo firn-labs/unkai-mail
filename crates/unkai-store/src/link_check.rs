@@ -61,10 +61,38 @@ pub struct UrlhausMatch {
 pub struct UrlhausStatus {
     pub total_urls: u32,
     pub last_refreshed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Machine-readable code of the most recent refresh failure,
+    /// cleared by the next success.  Persisted so Settings can show a
+    /// failure that happened in the background worker.  A code only,
+    /// never free text: the download URL contains the user's key.
+    pub last_error: Option<String>,
+}
+
+/// How old a snapshot may be before "not on the list" stops meaning
+/// anything.  The worker refreshes hourly, so two days tolerates an
+/// outage without vouching for links from a dead feed.
+pub const MAX_SNAPSHOT_AGE_HOURS: i64 = 48;
+
+impl UrlhausStatus {
+    /// Whether a URL *missing* from the snapshot may be called safe.
+    /// Matches don't need this: being listed stays bad news however
+    /// old the list is.
+    pub fn is_usable(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let Some(refreshed) = self.last_refreshed_at else {
+            return false;
+        };
+        let age = now.signed_duration_since(refreshed);
+        // A timestamp well in the future means the clock was moved,
+        // so the age is unknowable; small skew is tolerated.
+        self.total_urls > 0
+            && age <= chrono::Duration::hours(MAX_SNAPSHOT_AGE_HOURS)
+            && age >= chrono::Duration::hours(-1)
+    }
 }
 
 /// Look up a URL in the local URLhaus snapshot.  Returns `None`
-/// for "no known threat indicators" (i.e. the safe path).
+/// for "not listed" — which only means "safe" when the snapshot is
+/// usable, see [`UrlhausStatus::is_usable`].
 ///
 /// Two lookups in sequence:
 ///   1. Exact-URL match against the primary key.
@@ -78,7 +106,7 @@ pub fn lookup(shared: &SharedCache, url: &str) -> Result<Option<UrlhausMatch>, C
     let host = match extract_host(&trimmed) {
         Some(h) => h,
         // Couldn't parse a host — nothing to match against, so
-        // we report "safe" and let the UI render the green pill.
+        // we report "not listed".
         // A weird URL is much more likely to be a `mailto:` /
         // `tel:` / `javascript:` than something URLhaus would
         // flag anyway.
@@ -171,11 +199,27 @@ pub fn replace_all(shared: &SharedCache, entries: &[UrlhausCsvRow]) -> Result<u3
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![now.to_string()],
     )?;
+    tx.execute("DELETE FROM urlhaus_meta WHERE key = 'last_error'", [])?;
 
     tx.commit()?;
 
     debug!("URLhaus snapshot replaced: {} URL(s)", inserted);
     Ok(inserted)
+}
+
+/// Record (or, with `None`, clear) the code of the last refresh
+/// failure.  The snapshot itself is left untouched.
+pub fn set_last_error(shared: &SharedCache, code: Option<&str>) -> Result<(), CacheError> {
+    let conn = shared.conn()?;
+    match code {
+        Some(code) => conn.execute(
+            "INSERT INTO urlhaus_meta (key, value) VALUES ('last_error', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![code],
+        )?,
+        None => conn.execute("DELETE FROM urlhaus_meta WHERE key = 'last_error'", [])?,
+    };
+    Ok(())
 }
 
 /// Count rows in the snapshot whose `host` column matches a
@@ -216,8 +260,17 @@ pub fn status(shared: &SharedCache) -> Result<UrlhausStatus, CacheError> {
         .optional()?
         .flatten();
 
+    let last_error: Option<String> = conn
+        .query_row(
+            "SELECT value FROM urlhaus_meta WHERE key = 'last_error'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+
     Ok(UrlhausStatus {
         total_urls: total,
+        last_error,
         last_refreshed_at: last_refreshed_epoch
             .and_then(|epoch| chrono::DateTime::<chrono::Utc>::from_timestamp(epoch, 0)),
     })
@@ -383,5 +436,37 @@ mod tests {
         let s = status(&cache).expect("status");
         assert_eq!(s.total_urls, 2);
         assert!(s.last_refreshed_at.is_some());
+        assert!(s.is_usable(Utc::now()));
+    }
+
+    #[test]
+    fn snapshot_is_usable_only_when_filled_and_recent() {
+        let now = Utc::now();
+        let status = |total_urls, age_hours: Option<i64>| UrlhausStatus {
+            total_urls,
+            last_refreshed_at: age_hours.map(|h| now - chrono::Duration::hours(h)),
+            last_error: None,
+        };
+        assert!(status(5, Some(0)).is_usable(now));
+        assert!(status(5, Some(48)).is_usable(now));
+        assert!(!status(5, Some(49)).is_usable(now));
+        assert!(!status(0, Some(0)).is_usable(now), "empty list");
+        assert!(!status(5, None).is_usable(now), "never refreshed");
+        assert!(!status(5, Some(-24)).is_usable(now), "clock moved back");
+    }
+
+    #[test]
+    fn last_error_is_kept_until_the_next_success() {
+        let cache = open_test_cache();
+        set_last_error(&cache, Some("offline")).expect("set");
+        assert_eq!(
+            status(&cache).expect("status").last_error.as_deref(),
+            Some("offline")
+        );
+        replace_all(&cache, &[]).expect("replace");
+        assert_eq!(status(&cache).expect("status").last_error, None);
+        set_last_error(&cache, Some("key_rejected")).expect("set");
+        set_last_error(&cache, None).expect("clear");
+        assert_eq!(status(&cache).expect("status").last_error, None);
     }
 }

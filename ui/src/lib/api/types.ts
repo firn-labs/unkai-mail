@@ -113,7 +113,16 @@ export interface InlineImagePart {
   base64: string
 }
 export type InviteSummary = any
-export type LinkVerdict = any
+/** Mirrors `unkai_commands::mail::LinkVerdict`. */
+export interface LinkVerdict {
+  url: string
+  /** `'unknown'`: not listed, but the local list is missing or too
+   *  old to call the link safe.  `'off'`: the master toggle is off. */
+  verdict: 'safe' | 'unsafe' | 'unknown' | 'off'
+  threat: string | null
+  tags: string | null
+  exact: boolean
+}
 export type LoginFlowInit = any
 export type MailingListView = any
 export type McpServerStatus = any
@@ -220,5 +229,25 @@ export interface TrustedCert {
   /** Unix epoch seconds when the cert was trusted. */
   added_at: number
 }
-export type UrlhausStatus = any
+/** Mirrors `unkai_commands::mail::UrlhausError` — what the link-check
+ *  key / refresh commands reject with. */
+export type UrlhausErrorCode =
+  | 'no_key'
+  | 'invalid_key'
+  | 'key_rejected'
+  | 'offline'
+  | 'server_error'
+  | 'bad_data'
+  | 'keychain'
+  | 'storage'
+/** Mirrors `unkai_commands::mail::LinkCheckStatusView`. */
+export interface UrlhausStatus {
+  totalUrls: number
+  /** ISO timestamp, `null` when the list was never downloaded. */
+  lastRefreshedAt: string | null
+  lastError: UrlhausErrorCode | null
+  hasKey: boolean
+  /** `false` while unlisted links get the `'unknown'` verdict. */
+  usable: boolean
+}
 export type WipePolicyView = any

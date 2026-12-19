@@ -373,6 +373,16 @@ export function getLinkCheckStatus(): Promise<UrlhausStatus> {
   return call('get_link_check_status')
 }
 
+/** Rejects with a `UrlhausErrorCode`, as do the two key commands. */
 export function refreshUrlhausNow(): Promise<number> {
   return call('refresh_urlhaus_now')
+}
+
+/** Store the user's abuse.ch Auth-Key in the OS keychain. */
+export function setUrlhausAuthKey(args: { key: string }): Promise<void> {
+  return call('set_urlhaus_auth_key', args)
+}
+
+export function deleteUrlhausAuthKey(): Promise<void> {
+  return call('delete_urlhaus_auth_key')
 }

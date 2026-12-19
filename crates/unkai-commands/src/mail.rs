@@ -2692,14 +2692,19 @@ pub async fn check_mail_now(ctx: &AppContext) -> Result<(), UnkaiError> {
 //
 // Local snapshot of abuse.ch's URLhaus "online malicious URLs"
 // CSV.  Refreshed every hour by a background task; lookups go
-// against the encrypted SQLite cache (so the URL list inherits
-// the same at-rest protection as the user's mail).
+// against the machine-level `shared.db` (#532).
+//
+// Download access: abuse.ch retired the anonymous exports in
+// October 2026.  Each user enters their own free Auth-Key in
+// Settings; we never ship one.  The key is a path segment of the
+// download URL, so that URL must never reach a log line or an
+// error message — hence `UrlhausError` carries no free text.
 //
 // Frontend behaviour:
 //   - On message open, MailView walks every <a href> in the
 //     rendered body, batches the URLs into one `check_urls`
-//     IPC, and renders a green "Safe" / red "Unsafe" pill next
-//     to each link.
+//     IPC, and renders a red "Unsafe" pill next to listed links
+//     plus one message-level "all safe" / "not checked" box.
 //   - Click on an Unsafe link is intercepted: a confirm modal
 //     offers "Delete mail" (move to Trash) or "Open link
 //     anyway".  Safe links open normally.
@@ -2713,40 +2718,102 @@ pub async fn check_mail_now(ctx: &AppContext) -> Result<(), UnkaiError> {
 //     previous snapshot so a transient outage at abuse.ch
 //     doesn't wipe the list.
 
-// URLhaus exposes three feed sizes:
-//   - `csv_online`  — currently-active malicious URLs only (~10-20k)
-//   - `csv_recent`  — last 30 days, online + offline (~30k)
-//   - `csv`         — full historical dump (~5M, ~500MB)
+// URLhaus exposes three feed sizes: currently-active URLs only,
+// everything added in the last 30 days (`recent`, online + offline),
+// and the full dump.
 //
-// `csv_online` is too narrow for email use: malware infrastructure
+// The active-only feed is too narrow for email use: malware infrastructure
 // usually goes offline within hours of being identified, so a URL
 // the user copied from the URLhaus website is more often than not
-// already missing from `csv_online` even though URLhaus publicly
-// shows it as a known-bad URL.  `csv_recent` covers the practical
+// already missing from it even though URLhaus publicly
+// shows it as a known-bad URL.  `recent` covers the practical
 // "this URL has been flagged in the last month" case at a quarter
 // the storage size of going to the full dump.  Anything older than
 // 30 days that's not also currently online drops off the local
 // snapshot — acceptable trade-off for a 30k-row hourly refresh
 // vs. a 5M-row monthly download.
-pub const URLHAUS_CSV_URL: &str = "https://urlhaus.abuse.ch/downloads/csv_recent/";
+//
+// Full URL: `<base>/<auth-key>/recent.csv`.
+const URLHAUS_EXPORTS_URL: &str = "https://urlhaus-api.abuse.ch/v2/files/exports";
 
-/// Verdict surfaced to the frontend per URL.  `safe` means the
-/// URL didn't match anything in URLhaus; `unsafe` means there
+/// Why a URLhaus refresh failed.  Crosses the IPC boundary as a bare
+/// snake_case code the frontend maps to a localised message, and is
+/// persisted as the snapshot's `last_error`.  No variant carries text:
+/// the download URL contains the user's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrlhausError {
+    /// No Auth-Key stored yet.
+    NoKey,
+    /// The entered text can't be an Auth-Key.
+    InvalidKey,
+    /// abuse.ch answered 401 / 403.
+    KeyRejected,
+    /// No usable connection to abuse.ch.
+    Offline,
+    /// abuse.ch answered with any other non-success status.
+    ServerError,
+    /// The download wasn't a URLhaus CSV, or had no entries.
+    BadData,
+    /// The OS keychain failed.
+    Keychain,
+    /// The local snapshot database failed.
+    Storage,
+}
+
+impl UrlhausError {
+    /// Same string serde produces, for the persisted `last_error`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NoKey => "no_key",
+            Self::InvalidKey => "invalid_key",
+            Self::KeyRejected => "key_rejected",
+            Self::Offline => "offline",
+            Self::ServerError => "server_error",
+            Self::BadData => "bad_data",
+            Self::Keychain => "keychain",
+            Self::Storage => "storage",
+        }
+    }
+}
+
+impl std::fmt::Display for UrlhausError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// What the link-check settings render.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkCheckStatusView {
+    #[serde(flatten)]
+    pub snapshot: link_check::UrlhausStatus,
+    /// Whether an Auth-Key is stored.  The key itself never goes back
+    /// to the frontend.
+    pub has_key: bool,
+    /// `false` while unlisted links get the `"unknown"` verdict.
+    pub usable: bool,
+}
+
+/// Verdict surfaced to the frontend per URL.  `unsafe` means there
 /// was either an exact-URL match or a host match (the v1 UI
-/// collapses both into the red pill).
+/// collapses both into the red pill).  `safe` means the URL isn't
+/// listed *and* the snapshot is filled and recent; without such a
+/// snapshot an unlisted URL is `unknown`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkVerdict {
     /// The URL the verdict was computed for, echoed back so the
     /// frontend can correlate without keeping its own index.
     pub url: String,
-    /// `"safe"` | `"unsafe"`.  String tag rather than a bool so
-    /// future tiers ("caution", "unknown") slot in without an
-    /// IPC schema break.
+    /// `"safe"` | `"unsafe"` | `"unknown"` | `"off"` (master toggle
+    /// off).  String tag rather than a bool so future tiers slot in
+    /// without an IPC schema break.
     pub verdict: String,
     /// Optional context for the unsafe path: URLhaus' threat
     /// classification (e.g. `"malware_download"`) and tag list.
-    /// `None` for safe URLs.
+    /// `None` unless the verdict is `"unsafe"`.
     pub threat: Option<String>,
     pub tags: Option<String>,
     /// `true` when the URL itself was on the list (vs only the
@@ -2787,9 +2854,9 @@ pub fn check_urls(
     settings: &SharedSettings,
 ) -> Result<Vec<LinkVerdict>, UnkaiError> {
     // Master toggle short-circuit: when the user has the link
-    // checker turned off, return "unknown" verdicts that the
+    // checker turned off, return "off" verdicts that the
     // frontend renders without a pill at all.  We use the
-    // existing `verdict` string ("off") rather than carrying a
+    // existing `verdict` string rather than carrying a
     // separate enabled flag so the UI's per-URL render code
     // stays a single match.
     let enabled = futures::executor::block_on(settings.read()).link_check_enabled;
@@ -2806,88 +2873,195 @@ pub fn check_urls(
             .collect());
     }
 
-    let mut out = Vec::with_capacity(urls.len());
-    for url in urls {
-        match link_check::lookup(shared, &url) {
-            Ok(Some(m)) => out.push(LinkVerdict {
+    Ok(verdicts_for(urls, shared, chrono::Utc::now()))
+}
+
+/// The lookup half of [`check_urls`], with the clock passed in so the
+/// snapshot-age rule is testable.
+fn verdicts_for(
+    urls: Vec<String>,
+    shared: &SharedCache,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<LinkVerdict> {
+    let usable = match link_check::status(shared) {
+        Ok(status) => status.is_usable(now),
+        Err(e) => {
+            tracing::warn!("link_check status failed: {e}");
+            false
+        }
+    };
+    let plain = |url, verdict: &str| LinkVerdict {
+        url,
+        verdict: verdict.into(),
+        threat: None,
+        tags: None,
+        exact: false,
+    };
+    urls.into_iter()
+        .map(|url| match link_check::lookup(shared, &url) {
+            Ok(Some(m)) => LinkVerdict {
                 url,
                 verdict: "unsafe".into(),
                 threat: Some(m.threat),
                 tags: Some(m.tags),
                 exact: m.exact,
-            }),
-            Ok(None) => out.push(LinkVerdict {
-                url,
-                verdict: "safe".into(),
-                threat: None,
-                tags: None,
-                exact: false,
-            }),
+            },
+            Ok(None) if usable => plain(url, "safe"),
+            Ok(None) => plain(url, "unknown"),
             Err(e) => {
-                // Surface as "unknown" rather than failing the
-                // whole batch; an SQLite error mid-walk is rare
-                // and a single bad lookup shouldn't wipe pills
-                // off every other link in the email.
+                // One failed lookup must not take the verdicts of
+                // the mail's other links down with it.
                 tracing::warn!("link_check lookup failed for {url}: {e}");
-                out.push(LinkVerdict {
-                    url,
-                    verdict: "off".into(),
-                    threat: None,
-                    tags: None,
-                    exact: false,
-                });
+                plain(url, "unknown")
             }
-        }
-    }
-    Ok(out)
+        })
+        .collect()
 }
 
-pub fn get_link_check_status(
-    shared: &SharedCache,
-) -> Result<link_check::UrlhausStatus, UnkaiError> {
-    link_check::status(shared).map_err(UnkaiError::from)
+pub fn get_link_check_status(shared: &SharedCache) -> Result<LinkCheckStatusView, UnkaiError> {
+    let snapshot = link_check::status(shared).map_err(UnkaiError::from)?;
+    // A broken keychain shouldn't blank the whole status line; the
+    // next refresh reports it as its own error.
+    let has_key = credentials::get_urlhaus_auth_key()
+        .inspect_err(|e| tracing::warn!("abuse.ch Auth-Key probe failed: {e}"))
+        .is_ok_and(|key| key.map(zeroize::Zeroizing::new).is_some());
+    Ok(LinkCheckStatusView {
+        usable: snapshot.is_usable(chrono::Utc::now()),
+        has_key,
+        snapshot,
+    })
 }
 
-/// Manually trigger a URLhaus refresh.  Used by the "Refresh
-/// now" button on the Settings page; also called by the
-/// background worker on its hourly tick.
-pub async fn refresh_urlhaus_now(shared: &SharedCache) -> Result<u32, UnkaiError> {
+/// Save the user's abuse.ch Auth-Key.  Only rejects text that can't be
+/// a key; whether abuse.ch accepts it shows on the next refresh.
+pub fn set_urlhaus_auth_key(key: String, shared: &SharedCache) -> Result<(), UrlhausError> {
+    let key = zeroize::Zeroizing::new(key);
+    let key = key.trim();
+    urlhaus_csv_url(key)?;
+    credentials::store_urlhaus_auth_key(key).map_err(keychain_error)?;
+    link_check::set_last_error(shared, None).map_err(storage_error)
+}
+
+/// Forget the Auth-Key.  The snapshot stays: its matches are still
+/// worth warning about, and it ages into "unknown" by itself.
+pub fn delete_urlhaus_auth_key(shared: &SharedCache) -> Result<(), UrlhausError> {
+    credentials::delete_urlhaus_auth_key().map_err(keychain_error)?;
+    link_check::set_last_error(shared, None).map_err(storage_error)
+}
+
+fn keychain_error(e: UnkaiError) -> UrlhausError {
+    tracing::warn!("abuse.ch Auth-Key keychain access failed: {e}");
+    UrlhausError::Keychain
+}
+
+fn storage_error(e: unkai_store::cache::CacheError) -> UrlhausError {
+    tracing::warn!("URLhaus snapshot access failed: {e}");
+    UrlhausError::Storage
+}
+
+/// Manually trigger a URLhaus refresh.  Used by the refresh button on
+/// the Settings page and right after a key is saved.
+pub async fn refresh_urlhaus_now(shared: &SharedCache) -> Result<u32, UrlhausError> {
     refresh_urlhaus_inner(shared).await
 }
 
-pub async fn refresh_urlhaus_inner(shared: &SharedCache) -> Result<u32, UnkaiError> {
-    let http = reqwest::Client::builder()
-        .user_agent(concat!("unkai-mail/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| UnkaiError::Network(format!("urlhaus client build: {e}")))?;
-    let resp = http
-        .get(URLHAUS_CSV_URL)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("urlhaus fetch: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(UnkaiError::Network(format!(
-            "urlhaus fetch returned HTTP {status}"
-        )));
+/// Download the list with the stored key and replace the snapshot.  On
+/// failure the old snapshot stays and the reason is recorded for the
+/// Settings UI.
+pub async fn refresh_urlhaus_inner(shared: &SharedCache) -> Result<u32, UrlhausError> {
+    let result = async {
+        let key = credentials::get_urlhaus_auth_key()
+            .map_err(keychain_error)?
+            .map(zeroize::Zeroizing::new)
+            .ok_or(UrlhausError::NoKey)?;
+        refresh_urlhaus_from(urlhaus_csv_url(&key)?, shared).await
     }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("urlhaus body read: {e}")))?;
+    .await;
+    if let Err(e) = result {
+        // `NoKey` is already visible as `has_key: false`; storing it
+        // would leave a stale error behind.
+        let code = (e != UrlhausError::NoKey).then(|| e.code());
+        if let Err(e) = link_check::set_last_error(shared, code) {
+            tracing::warn!("could not record the URLhaus refresh error: {e}");
+        }
+    }
+    result
+}
+
+async fn refresh_urlhaus_from(
+    url: reqwest::Url,
+    shared: &SharedCache,
+) -> Result<u32, UrlhausError> {
+    let body = download_urlhaus_csv(url).await?;
     let rows = parse_urlhaus_csv(&body);
-    let shared_clone = shared.clone();
-    let count = tokio::task::spawn_blocking(move || link_check::replace_all(&shared_clone, &rows))
+    if rows.is_empty() {
+        // The 30-day list is never legitimately empty.  Keep the old
+        // snapshot rather than wiping it over a format change or an
+        // error page served with status 200.
+        tracing::warn!("URLhaus download had no usable rows ({} bytes)", body.len());
+        return Err(UrlhausError::BadData);
+    }
+    let shared = shared.clone();
+    let count = tokio::task::spawn_blocking(move || link_check::replace_all(&shared, &rows))
         .await
-        .map_err(|e| UnkaiError::Other(format!("urlhaus replace_all join: {e}")))?
-        .map_err(UnkaiError::from)?;
+        .map_err(|e| {
+            tracing::warn!("URLhaus replace_all join: {e}");
+            UrlhausError::Storage
+        })?
+        .map_err(storage_error)?;
     tracing::info!("URLhaus refresh complete — {count} URL(s)");
     Ok(count)
 }
 
+/// Build the export URL for a key.  **The result is a secret** — don't
+/// log it or put it in an error.
+fn urlhaus_csv_url(key: &str) -> Result<reqwest::Url, UrlhausError> {
+    // The key format isn't documented, so only refuse what can't be a
+    // single path segment; `path_segments_mut` escapes the rest.
+    if key.is_empty()
+        || key == "."
+        || key == ".."
+        || key.contains(['/', '\\'])
+        || !key.chars().all(|c| c.is_ascii_graphic())
+    {
+        return Err(UrlhausError::InvalidKey);
+    }
+    let mut url = reqwest::Url::parse(URLHAUS_EXPORTS_URL).map_err(|_| UrlhausError::InvalidKey)?;
+    url.path_segments_mut()
+        .map_err(|()| UrlhausError::InvalidKey)?
+        .extend([key, "recent.csv"]);
+    Ok(url)
+}
+
+async fn download_urlhaus_csv(url: reqwest::Url) -> Result<String, UrlhausError> {
+    // reqwest appends the request URL to its errors, and ours contains
+    // the key.
+    let offline = |e: reqwest::Error| {
+        tracing::warn!("URLhaus download failed: {}", e.without_url());
+        UrlhausError::Offline
+    };
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("unkai-mail/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(60))
+        // Following a redirect would hand the key to the target in the
+        // Referer header.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(offline)?;
+    let resp = http.get(url).send().await.map_err(offline)?;
+    let status = resp.status();
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(UrlhausError::KeyRejected);
+    }
+    if !status.is_success() {
+        tracing::warn!("URLhaus download returned HTTP {status}");
+        return Err(UrlhausError::ServerError);
+    }
+    resp.text().await.map_err(offline)
+}
+
 /// Hand-rolled minimal CSV parser for the URLhaus
-/// `csv_online` dump.  The format is well-defined and stable:
+/// `recent.csv` export.  The format is well-defined and stable:
 ///
 /// ```text
 /// # comment line
@@ -2910,6 +3084,11 @@ pub fn parse_urlhaus_csv(body: &str) -> Vec<link_check::UrlhausCsvRow> {
         // Expect the canonical 9 fields; rows with the wrong
         // arity are upstream malformations we silently skip.
         if fields.len() < 7 {
+            continue;
+        }
+        // Also guards against a changed column order or a non-CSV
+        // body: neither may turn into a "valid" snapshot.
+        if !fields[2].starts_with("http://") && !fields[2].starts_with("https://") {
             continue;
         }
         let date_added = parse_urlhaus_date(&fields[1]).unwrap_or(0);
@@ -3001,6 +3180,182 @@ pub fn parse_eml_file_inline_images(path: String) -> Result<Vec<InlineImageView>
     Ok(inline_image_views(unkai_imap::collect_inline_images(
         &bytes,
     )?))
+}
+
+#[cfg(test)]
+mod urlhaus_tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const CSV: &str = concat!(
+        "# URLhaus Database Dump (CSV - recent URLs only)\r\n",
+        "# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter\r\n",
+        r#""1","2026-12-19 10:00:00","http://evil.example.com/a,b.exe","online","#,
+        r#""2026-12-19 10:00:00","malware_download","elf,mirai","#,
+        r#""https://urlhaus.abuse.ch/url/1/","someone""#,
+        "\r\n",
+    );
+
+    fn listed() -> SharedCache {
+        let shared = SharedCache::open_in_memory().expect("shared cache");
+        link_check::replace_all(&shared, &parse_urlhaus_csv(CSV)).expect("replace");
+        shared
+    }
+
+    fn verdict(shared: &SharedCache, url: &str, now: chrono::DateTime<Utc>) -> String {
+        verdicts_for(vec![url.into()], shared, now)
+            .remove(0)
+            .verdict
+    }
+
+    /// Serve one canned HTTP response and return a URL pointing at it.
+    async fn serve(response: String) -> reqwest::Url {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(response.as_bytes()).await;
+        });
+        format!("http://{addr}/secret-key/recent.csv")
+            .parse()
+            .expect("url")
+    }
+
+    #[test]
+    fn parses_the_export_and_skips_everything_else() {
+        let rows = parse_urlhaus_csv(CSV);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].url, "http://evil.example.com/a,b.exe");
+        assert_eq!(rows[0].threat, "malware_download");
+        assert_eq!(rows[0].tags, "elf,mirai");
+        assert!(rows[0].date_added > 0);
+
+        for not_rows in [
+            "<html><body>a,b,c,d,e,f,g</body></html>",
+            "id,dateadded,url,url_status,last_online,threat,tags",
+        ] {
+            assert!(parse_urlhaus_csv(not_rows).is_empty(), "{not_rows}");
+        }
+    }
+
+    #[test]
+    fn unlisted_is_safe_only_with_a_filled_recent_snapshot() {
+        let other = "https://example.org/";
+        let listed = listed();
+        assert_eq!(verdict(&listed, other, Utc::now()), "safe");
+        assert_eq!(
+            verdict(&listed, other, Utc::now() + Duration::hours(49)),
+            "unknown"
+        );
+
+        let empty = SharedCache::open_in_memory().expect("shared cache");
+        assert_eq!(verdict(&empty, other, Utc::now()), "unknown");
+        link_check::replace_all(&empty, &[]).expect("replace");
+        assert_eq!(verdict(&empty, other, Utc::now()), "unknown");
+    }
+
+    #[test]
+    fn matches_in_an_old_snapshot_stay_unsafe() {
+        let later = Utc::now() + Duration::days(60);
+        let shared = listed();
+        for url in [
+            "http://evil.example.com/a,b.exe",
+            "http://evil.example.com/other",
+        ] {
+            assert_eq!(verdict(&shared, url, later), "unsafe", "{url}");
+        }
+    }
+
+    #[test]
+    fn key_becomes_one_path_segment() {
+        assert_eq!(
+            urlhaus_csv_url("abc123").expect("url").as_str(),
+            "https://urlhaus-api.abuse.ch/v2/files/exports/abc123/recent.csv"
+        );
+        assert_eq!(
+            urlhaus_csv_url("a?b#c").expect("url").path(),
+            "/v2/files/exports/a%3Fb%23c/recent.csv"
+        );
+        for bad in ["", ".", "..", "a/b", "a\\b", "a b", "a\nb", "ä"] {
+            assert_eq!(
+                urlhaus_csv_url(bad),
+                Err(UrlhausError::InvalidKey),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn codes_match_the_serialised_form() {
+        for e in [
+            UrlhausError::NoKey,
+            UrlhausError::InvalidKey,
+            UrlhausError::KeyRejected,
+            UrlhausError::Offline,
+            UrlhausError::ServerError,
+            UrlhausError::BadData,
+            UrlhausError::Keychain,
+            UrlhausError::Storage,
+        ] {
+            assert_eq!(serde_json::json!(e), serde_json::json!(e.code()));
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_stores_a_good_download() {
+        let url = serve(format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{CSV}",
+            CSV.len()
+        ))
+        .await;
+        let shared = SharedCache::open_in_memory().expect("shared cache");
+        assert_eq!(refresh_urlhaus_from(url, &shared).await, Ok(1));
+        assert_eq!(link_check::status(&shared).expect("status").total_urls, 1);
+    }
+
+    #[tokio::test]
+    async fn failed_refreshes_are_classified_and_keep_the_snapshot() {
+        let shared = listed();
+        for (head, body, expected) in [
+            ("401 Unauthorized", "", UrlhausError::KeyRejected),
+            ("410 Gone", "", UrlhausError::ServerError),
+            (
+                "302 Found\r\nlocation: http://127.0.0.1:1/",
+                "",
+                UrlhausError::ServerError,
+            ),
+            ("200 OK", "{}", UrlhausError::BadData),
+        ] {
+            let url = serve(format!(
+                "HTTP/1.1 {head}\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            ))
+            .await;
+            assert_eq!(
+                refresh_urlhaus_from(url, &shared).await,
+                Err(expected),
+                "{head}"
+            );
+        }
+
+        // Bind and drop, so nothing listens on the port any more.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("addr");
+        let url = format!("http://{closed}/secret-key/recent.csv")
+            .parse()
+            .expect("url");
+        assert_eq!(
+            refresh_urlhaus_from(url, &shared).await,
+            Err(UrlhausError::Offline)
+        );
+        assert_eq!(link_check::status(&shared).expect("status").total_urls, 1);
+    }
 }
 
 #[cfg(test)]
