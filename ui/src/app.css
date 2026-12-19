@@ -164,6 +164,12 @@ body {
   color: var(--text-on-glass-muted);
 }
 
+/* The Windows webview draws its own reveal button in password fields.
+   `PasswordInput` already has one, so hide the native duplicate. */
+input::-ms-reveal {
+  display: none;
+}
+
 /* Central input treatment: every Skeleton `.input` / `.select` gets a
    slightly lighter-than-chrome opaque-leaning fill, a visible 1px
    border, and an unmistakable primary focus state. background-color

@@ -185,6 +185,10 @@ rand = "0.8"
 # passphrase buffers in `Zeroizing` rather than leaving them as
 # plain `Vec<u8>` that linger in freed heap until reuse.
 zeroize = "1.8"
+# Decodes the gzip-compressed URLhaus export.  Used directly instead of
+# reqwest's `gzip` feature, which would change every HTTP client in the
+# workspace.  Already in the tree transitively.
+flate2 = "1"
 # MCP (Model Context Protocol) server SDK for the local AI
 # integration surface (#438).  Official Rust SDK from the MCP
 # project.  We only enable the server half plus the streamable-HTTP

@@ -2992,23 +2992,17 @@ async fn refresh_urlhaus_from(
     url: reqwest::Url,
     shared: &SharedCache,
 ) -> Result<u32, UrlhausError> {
-    let body = download_urlhaus_csv(url).await?;
-    let rows = parse_urlhaus_csv(&body);
-    if rows.is_empty() {
-        // The 30-day list is never legitimately empty.  Keep the old
-        // snapshot rather than wiping it over a format change or an
-        // error page served with status 200.
-        tracing::warn!("URLhaus download had no usable rows ({} bytes)", body.len());
-        return Err(UrlhausError::BadData);
-    }
+    let (body, gzipped) = download_urlhaus_csv(url).await?;
     let shared = shared.clone();
-    let count = tokio::task::spawn_blocking(move || link_check::replace_all(&shared, &rows))
-        .await
-        .map_err(|e| {
-            tracing::warn!("URLhaus replace_all join: {e}");
-            UrlhausError::Storage
-        })?
-        .map_err(storage_error)?;
+    let count = tokio::task::spawn_blocking(move || {
+        let rows = decode_urlhaus_export(&body, gzipped)?;
+        link_check::replace_all(&shared, &rows).map_err(storage_error)
+    })
+    .await
+    .map_err(|e| {
+        tracing::warn!("URLhaus import task failed: {e}");
+        UrlhausError::Storage
+    })??;
     tracing::info!("URLhaus refresh complete — {count} URL(s)");
     Ok(count)
 }
@@ -3033,22 +3027,40 @@ fn urlhaus_csv_url(key: &str) -> Result<reqwest::Url, UrlhausError> {
     Ok(url)
 }
 
-async fn download_urlhaus_csv(url: reqwest::Url) -> Result<String, UrlhausError> {
-    // reqwest appends the request URL to its errors, and ours contains
-    // the key.
+/// Ceiling for the list, packed or unpacked — several times its real
+/// size, so a broken or hostile response can't exhaust memory.
+const MAX_URLHAUS_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Returns the raw body and whether it is gzip-compressed.
+async fn download_urlhaus_csv(url: reqwest::Url) -> Result<(Vec<u8>, bool), UrlhausError> {
+    let started = std::time::Instant::now();
     let offline = |e: reqwest::Error| {
-        tracing::warn!("URLhaus download failed: {}", e.without_url());
+        tracing::warn!(
+            "URLhaus download failed after {:.1?}: {}",
+            started.elapsed(),
+            describe_without_url(e)
+        );
         UrlhausError::Offline
     };
     let http = reqwest::Client::builder()
         .user_agent(concat!("unkai-mail/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(60))
+        // The list is tens of megabytes, so a slow line needs minutes:
+        // give up on a stalled transfer, not on a long one.
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(15 * 60))
         // Following a redirect would hand the key to the target in the
         // Referer header.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(offline)?;
-    let resp = http.get(url).send().await.map_err(offline)?;
+    let mut resp = http
+        .get(url)
+        // Compressed it is a few megabytes an hour instead of dozens.
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .send()
+        .await
+        .map_err(offline)?;
     let status = resp.status();
     if matches!(status.as_u16(), 401 | 403) {
         return Err(UrlhausError::KeyRejected);
@@ -3057,7 +3069,75 @@ async fn download_urlhaus_csv(url: reqwest::Url) -> Result<String, UrlhausError>
         tracing::warn!("URLhaus download returned HTTP {status}");
         return Err(UrlhausError::ServerError);
     }
-    resp.text().await.map_err(offline)
+    let gzipped = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|encoding| encoding == "gzip");
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(offline)? {
+        body.extend_from_slice(&chunk);
+        if body.len() as u64 > MAX_URLHAUS_BYTES {
+            tracing::warn!("URLhaus download exceeds {MAX_URLHAUS_BYTES} bytes");
+            return Err(UrlhausError::BadData);
+        }
+    }
+    tracing::info!(
+        "URLhaus download: {} bytes in {:.1?}",
+        body.len(),
+        started.elapsed()
+    );
+    Ok((body, gzipped))
+}
+
+/// Unpack and parse a downloaded export.  CPU-bound (tens of megabytes
+/// of CSV), so call it off the async threads.
+fn decode_urlhaus_export(
+    body: &[u8],
+    gzipped: bool,
+) -> Result<Vec<link_check::UrlhausCsvRow>, UrlhausError> {
+    use std::io::Read;
+
+    let mut unpacked = Vec::new();
+    let csv = if gzipped {
+        // One byte past the limit tells "too big" from "just fits".
+        flate2::read::MultiGzDecoder::new(body)
+            .take(MAX_URLHAUS_BYTES + 1)
+            .read_to_end(&mut unpacked)
+            .map_err(|e| {
+                tracing::warn!("URLhaus download isn't valid gzip: {e}");
+                UrlhausError::BadData
+            })?;
+        if unpacked.len() as u64 > MAX_URLHAUS_BYTES {
+            tracing::warn!("URLhaus list exceeds {MAX_URLHAUS_BYTES} bytes");
+            return Err(UrlhausError::BadData);
+        }
+        unpacked.as_slice()
+    } else {
+        body
+    };
+    let rows = parse_urlhaus_csv(&String::from_utf8_lossy(csv));
+    if rows.is_empty() {
+        // The 30-day list is never legitimately empty.  Keep the old
+        // snapshot rather than wiping it over a format change or an
+        // error page served with status 200.
+        tracing::warn!("URLhaus download had no usable rows ({} bytes)", csv.len());
+        return Err(UrlhausError::BadData);
+    }
+    Ok(rows)
+}
+
+/// An error with its causes, minus the request URL reqwest attaches:
+/// ours contains the key.
+fn describe_without_url(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 /// Hand-rolled minimal CSV parser for the URLhaus
@@ -3210,7 +3290,8 @@ mod urlhaus_tests {
     }
 
     /// Serve one canned HTTP response and return a URL pointing at it.
-    async fn serve(response: String) -> reqwest::Url {
+    async fn serve(response: impl Into<Vec<u8>>) -> reqwest::Url {
+        let response = response.into();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -3219,7 +3300,7 @@ mod urlhaus_tests {
             let (mut sock, _) = listener.accept().await.expect("accept");
             let mut buf = [0u8; 4096];
             let _ = sock.read(&mut buf).await;
-            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.write_all(&response).await;
         });
         format!("http://{addr}/secret-key/recent.csv")
             .parse()
@@ -3319,6 +3400,23 @@ mod urlhaus_tests {
     }
 
     #[tokio::test]
+    async fn refresh_unpacks_a_gzipped_download() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(CSV.as_bytes()).expect("compress");
+        let body = gz.finish().expect("compress");
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend(body);
+        let url = serve(response).await;
+        let shared = SharedCache::open_in_memory().expect("shared cache");
+        assert_eq!(refresh_urlhaus_from(url, &shared).await, Ok(1));
+    }
+
+    #[tokio::test]
     async fn failed_refreshes_are_classified_and_keep_the_snapshot() {
         let shared = listed();
         for (head, body, expected) in [
@@ -3330,6 +3428,11 @@ mod urlhaus_tests {
                 UrlhausError::ServerError,
             ),
             ("200 OK", "{}", UrlhausError::BadData),
+            (
+                "200 OK\r\ncontent-encoding: gzip",
+                "not gzip",
+                UrlhausError::BadData,
+            ),
         ] {
             let url = serve(format!(
                 "HTTP/1.1 {head}\r\ncontent-length: {}\r\n\r\n{body}",
@@ -3342,6 +3445,16 @@ mod urlhaus_tests {
                 "{head}"
             );
         }
+
+        // A connection lost halfway must not import half a list.
+        let url = serve(format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: 99999\r\n\r\n{CSV}"
+        ))
+        .await;
+        assert_eq!(
+            refresh_urlhaus_from(url, &shared).await,
+            Err(UrlhausError::Offline)
+        );
 
         // Bind and drop, so nothing listens on the port any more.
         let closed = std::net::TcpListener::bind("127.0.0.1:0")
