@@ -52,8 +52,8 @@ use unkai_core::models::{
 use unkai_mcp::McpServerStatus;
 use unkai_nextcloud::{FileEntry, LoginFlowInit};
 use unkai_store::cache::{SearchFilters, SearchHit, SearchScope};
+use unkai_store::credentials;
 use unkai_store::profiles::{ProfileIcon, ProfileMeta, StartupMode};
-use unkai_store::{credentials, link_check};
 
 use unkai_commands::accounts::ProbedCert;
 use unkai_commands::calendar::{
@@ -68,7 +68,9 @@ use unkai_commands::contacts::{
     ImportContactsReport, MailingListView, SyncContactsReport,
 };
 use unkai_commands::crypto::{PgpKeyStatus, PgpPublicKeyDto, SmimeCertDto, SmimeCertStatus};
-use unkai_commands::mail::{AttachmentPreviewView, InlineImageView, LinkVerdict};
+use unkai_commands::mail::{
+    AttachmentPreviewView, InlineImageView, LinkCheckStatusView, LinkVerdict, UrlhausError,
+};
 use unkai_commands::nextcloud::{
     NextcloudFormRow, NextcloudGroupView, NextcloudShareResult, NextcloudShareRow,
     NextcloudUserLookup,
@@ -1583,6 +1585,11 @@ async fn delete_talk_room(
 }
 
 #[tauri::command]
+fn delete_urlhaus_auth_key(reg: State<'_, ProfileRegistry>) -> Result<(), UrlhausError> {
+    cmds::mail::delete_urlhaus_auth_key(reg.shared())
+}
+
+#[tauri::command]
 async fn detect_jmap(host: String) -> Result<Option<String>, UnkaiError> {
     cmds::accounts::detect_jmap(host).await
 }
@@ -2128,7 +2135,7 @@ async fn get_event_partstat_for_user(
 fn get_link_check_status(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<link_check::UrlhausStatus, UnkaiError> {
+) -> Result<LinkCheckStatusView, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::mail::get_link_check_status(&h.ctx.shared)
 }
@@ -2929,12 +2936,9 @@ async fn refresh_nextcloud_capabilities(
 }
 
 #[tauri::command]
-async fn refresh_urlhaus_now(
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<u32, UnkaiError> {
-    let h = profile_ctx(&window, &reg)?;
-    cmds::mail::refresh_urlhaus_now(&h.ctx.shared).await
+async fn refresh_urlhaus_now(reg: State<'_, ProfileRegistry>) -> Result<u32, UrlhausError> {
+    // Machine-scoped (snapshot and key alike), so no profile context.
+    cmds::mail::refresh_urlhaus_now(reg.shared()).await
 }
 
 #[tauri::command]
@@ -3434,6 +3438,11 @@ async fn set_talk_room_public(
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::talk::set_talk_room_public(nc_id, room_token, public, &h.ctx.cache).await
+}
+
+#[tauri::command]
+fn set_urlhaus_auth_key(key: String, reg: State<'_, ProfileRegistry>) -> Result<(), UrlhausError> {
+    cmds::mail::set_urlhaus_auth_key(key, reg.shared())
 }
 
 #[tauri::command]
@@ -4688,6 +4697,8 @@ fn main() {
             debug_link_check,
             get_link_check_status,
             refresh_urlhaus_now,
+            set_urlhaus_auth_key,
+            delete_urlhaus_auth_key,
             set_logo_style,
             import_custom_theme,
             remove_custom_theme,

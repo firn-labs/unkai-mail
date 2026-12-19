@@ -10,8 +10,10 @@
    */
 
   import * as api from './api'
+  import type { LinkVerdict } from './api'
   import DOMPurify from 'dompurify'
   import { formatError } from './errors'
+  import { summarizeLinkVerdicts } from './linkSafety'
   import { m } from '../paraglide/messages'
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -1873,7 +1875,8 @@
   // an annotated HTML string with a red pill inserted next to each
   // unsafe link; when every link checks out the body stays untouched
   // and a single all-clear box renders under the action bar instead
-  // (#482).
+  // (#482) — or a "not checked" box when the local list is missing or
+  // too old to vouch for links.
   // Until pass 2 completes the user sees the sanitised body *without*
   // pills — never with a flash of the wrong colour.
   //
@@ -1881,14 +1884,6 @@
   // doesn't re-run the lookup; the cache is cleared whenever `email`
   // changes to a different id.
 
-  interface LinkVerdict {
-    url: string
-    /** `'safe'` | `'unsafe'` | `'off'` (the master toggle is off). */
-    verdict: 'safe' | 'unsafe' | 'off'
-    threat: string | null
-    tags: string | null
-    exact: boolean
-  }
   let linkVerdicts = $state<Record<string, LinkVerdict>>({})
   let lastCheckedEmailId = $state<string | null>(null)
 
@@ -1914,6 +1909,9 @@
       return
     }
     const expectedId = email.id
+    // Drop the previous message's verdicts first, or its all-clear
+    // would show on this one until the answer arrives.
+    linkVerdicts = {}
     void api.mail.checkUrls({ urls })
       .then((rows) => {
         // Drop the response if the user moved on to a different
@@ -1927,6 +1925,13 @@
       })
       .catch((e) => {
         console.warn('check_urls failed', e)
+        if (email?.id !== expectedId) return
+        linkVerdicts = Object.fromEntries(
+          urls.map((url) => [
+            url,
+            { url, verdict: 'unknown', threat: null, tags: null, exact: false },
+          ]),
+        )
       })
   })
 
@@ -1991,20 +1996,10 @@
     }
   }
 
-  /** #482 — all-clear-box summary over the verdict map.  `null`
-   *  while the check is off, still pending, or the message has no
-   *  checkable links; otherwise the checked/unsafe counts.  `'off'`
-   *  verdicts (master toggle off on the backend) count as unchecked
-   *  so the box never claims an all-clear it didn't verify. */
-  let linkSafetySummary = $derived.by(() => {
-    if (!linkCheckEnabled) return null
-    const checked = Object.values(linkVerdicts).filter((v) => v.verdict !== 'off')
-    if (checked.length === 0) return null
-    return {
-      total: checked.length,
-      unsafe: checked.filter((v) => v.verdict === 'unsafe').length,
-    }
-  })
+  /** #482 — summary behind the all-clear / "not checked" box. */
+  let linkSafetySummary = $derived(
+    linkCheckEnabled ? summarizeLinkVerdicts(Object.values(linkVerdicts)) : null,
+  )
 
   // Re-serialising the DOM is only worth it when there's a red pill
   // to insert — an all-safe message renders the processed HTML as-is.
@@ -2142,8 +2137,8 @@
     // anchor is tagged with `data-unkai-unsafe-link` by
     // `annotateLinkPills` only when the verdict came back
     // 'unsafe' (and the master toggle is on), so a missing
-    // attribute is the safe / off path that keeps the original
-    // open-in-browser behaviour.
+    // attribute is the safe / unknown / off path that keeps the
+    // original open-in-browser behaviour.
     if (anchor.hasAttribute('data-unkai-unsafe-link')) {
       e.preventDefault()
       e.stopPropagation()
@@ -2838,8 +2833,24 @@
          Same card shape as the cannot-decrypt / invite banners so
          it reads as message-level status, not body content.  Unsafe
          links keep their inline red pill (annotateLinkPills), so
-         this box and the red pills are mutually exclusive. -->
-    {#if linkSafetySummary && linkSafetySummary.unsafe === 0}
+         this box and the red pills are mutually exclusive.  When
+         the list can't vouch for links, a neutral "not checked" box
+         takes its place, also next to red pills: matches in an old
+         list still count, the other links stay unchecked. -->
+    {#if linkSafetySummary && linkSafetySummary.unknown > 0}
+      <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
+        <div
+          class="rounded-lg border border-surface-300 bg-surface-100 dark:border-surface-600 dark:bg-surface-800 p-3 text-sm flex items-center gap-3"
+          data-test="link-safety-unavailable"
+        >
+          <Icon name="warning" size={20} />
+          <div class="flex flex-col min-w-0">
+            <span class="font-medium">{m.mail_view_links_unchecked()}</span>
+            <span class="text-xs opacity-80">{m.mail_view_links_unchecked_detail()}</span>
+          </div>
+        </div>
+      </div>
+    {:else if linkSafetySummary && linkSafetySummary.unsafe === 0}
       <!-- #529 — `py-3` + `border-b` (not `pt-3` alone): the strip
            sits directly above the body's scroll container, so
            without its own bottom gap and terminating border the

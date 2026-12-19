@@ -169,16 +169,13 @@ pub struct AppSettings {
     pub ui_locale_auto: bool,
     /// Master toggle for the URLhaus link-safety check (#165).
     /// When on (default), every link in a rendered email is
-    /// looked up against the local URLhaus snapshot and rendered
-    /// with a green "Safe" or red "Unsafe" pill; clicks on
-    /// unsafe links go through a confirm modal.  When off, the
-    /// pills are suppressed, links open without interception,
-    /// and the background refresh worker sleeps.  Default-on
-    /// matches the project's privacy-first defaults — the
-    /// URLhaus list is fetched once an hour over plain HTTPS
-    /// with no per-user identifiers, so the privacy cost is
-    /// negligible compared to the value of catching malware
-    /// links before the user clicks them.
+    /// looked up against the local URLhaus snapshot; unsafe ones
+    /// get a red pill and a confirm modal on click.  When off,
+    /// the pills are suppressed, links open without
+    /// interception, and the background refresh worker sleeps.
+    /// Default-on is harmless: without the user's own abuse.ch
+    /// Auth-Key (OS keychain, not part of these settings)
+    /// nothing is downloaded, and lookups are always local.
     #[serde(default = "default_true")]
     pub link_check_enabled: bool,
     /// Master toggle for the EventEditor's location autocomplete

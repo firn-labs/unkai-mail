@@ -200,7 +200,11 @@ verification across IMAP, SMTP, and JMAP:
   [URLhaus](https://urlhaus.abuse.ch) malware-URL feed. Flagged links
   get a red "Unsafe" pill and a confirm gate before anything opens.
   The feed snapshot refreshes hourly and lookups happen locally — no
-  per-click phoning home.
+  per-click phoning home. abuse.ch requires a free personal
+  [Auth-Key](https://auth.abuse.ch/) for the download: enter yours under
+  **Settings → E-Mail**. It is stored in the OS keychain and shared by all
+  profiles on the computer. Without a list from the last 48 hours, links
+  show as "not checked" instead of safe.
 - Signed in-app updates: release bundles are minisign-signed, and the
   built-in updater verifies the signature before installing. Check
   manually from Settings or let it poll in the background.

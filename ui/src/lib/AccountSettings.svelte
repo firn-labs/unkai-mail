@@ -29,6 +29,7 @@
   } from './standaloneSignatureEditorWindow'
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
+  import LinkCheckSettings from './LinkCheckSettings.svelte'
   import {
     STOCK_THEMES,
     applyTheme,
@@ -428,47 +429,6 @@
   let prefsSaveStatus = $state<'' | 'saving' | 'saved' | 'error'>('')
   let checkNowBusy = $state(false)
 
-  // ── Link-check status (#165) ─────────────────────────────────
-  // Surfaced under Settings → E-Mail next to the toggle.  Two
-  // pieces of state: the snapshot status (count + last refresh
-  // timestamp) and a busy flag for the manual "Refresh now"
-  // button so it can show a spinner-ish disabled state.
-  interface LinkCheckStatus {
-    totalUrls: number
-    lastRefreshedAt: string | null
-  }
-  let linkCheckStatus = $state<LinkCheckStatus>({ totalUrls: 0, lastRefreshedAt: null })
-  let linkCheckRefreshing = $state(false)
-  async function loadLinkCheckStatus() {
-    try {
-      linkCheckStatus = await api.mail.getLinkCheckStatus()
-    } catch (e) {
-      console.warn('get_link_check_status failed', e)
-    }
-  }
-  async function onRefreshUrlhausNow() {
-    if (linkCheckRefreshing) return
-    linkCheckRefreshing = true
-    try {
-      await api.mail.refreshUrlhausNow()
-      await loadLinkCheckStatus()
-    } catch (e) {
-      console.warn('refresh_urlhaus_now failed', e)
-    } finally {
-      linkCheckRefreshing = false
-    }
-  }
-  function formatRefreshAge(ts: string | null): string {
-    if (!ts) return 'Never'
-    const then = new Date(ts).getTime()
-    if (!Number.isFinite(then)) return 'Unknown'
-    const ageSec = Math.max(0, (Date.now() - then) / 1000)
-    if (ageSec < 60) return 'Just now'
-    if (ageSec < 3600) return `${Math.floor(ageSec / 60)} min ago`
-    if (ageSec < 86_400) return `${Math.floor(ageSec / 3600)} h ago`
-    return `${Math.floor(ageSec / 86_400)} d ago`
-  }
-
   // ── Backup & Sync (#168) ─────────────────────────────────────
   // State for the Backup & Sync category panel.  The dropdown
   // shows every connected NC account so the user can pick which
@@ -588,7 +548,6 @@
     loadCalendarsForPicker()
     loadSyncState()
     loadNcOptions()
-    loadLinkCheckStatus()
   })
 
   async function loadCalendarsForPicker() {
@@ -1590,52 +1549,29 @@
         </div>
       </div>
       <div class="space-y-3 text-sm">
-        <!-- #165 — URLhaus link checker.  When on, every link in
-             a rendered email gets a green "Safe" / red "Unsafe"
-             pill, and a click on an Unsafe link goes through a
-             confirm modal in MailView.  When off, links open
-             without interception and the pills are suppressed. -->
+        <!-- #165 — URLhaus link checker.  When on, unsafe links in
+             a rendered email get a red pill and a click on one goes
+             through a confirm modal in MailView.  When off, links
+             open without interception. -->
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.link_check_enabled}
-            label="Check links against URLhaus"
+            label={m.link_check_toggle()}
             onchange={() => scheduleSave()}
           />
           <div class="flex-1">
-            <span>Check links against URLhaus</span>
+            <span>{m.link_check_toggle()}</span>
             <p class="text-xs text-surface-400 mt-0.5">
-              Looks up every link in a received mail against
+              {m.link_check_description()}
               <a
                 href="https://urlhaus.abuse.ch/"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="text-primary-500 underline"
-              >abuse.ch's URLhaus</a> malicious-URL list. Marks safe links
-              with a green pill and unsafe ones with a red pill; clicking an
-              unsafe link asks before opening. The list is downloaded over
-              HTTPS once an hour with no per-user identifiers.
+              >{m.link_check_about_link()}</a>
             </p>
             {#if appSettings.link_check_enabled}
-              <!-- Wrapping <div> instead of <p> so the
-                   `text-surface-500` on the status line stays
-                   on the status line and doesn't cascade into
-                   the refresh button's icon via `currentColor`. -->
-              <div class="flex flex-wrap items-center gap-2 mt-2">
-                <span class="text-xs text-surface-500">
-                  Last refreshed: <strong>{formatRefreshAge(linkCheckStatus.lastRefreshedAt)}</strong>
-                  · {linkCheckStatus.totalUrls.toLocaleString()} URLs in local snapshot
-                </span>
-                <button
-                  type="button"
-                  class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-                  disabled={linkCheckRefreshing}
-                  onclick={() => void onRefreshUrlhausNow()}
-                  title={m.account_settings_link_check_refresh_button()}
-                  aria-label={m.account_settings_link_check_refresh_button()}
-                >
-                  <Icon name={linkCheckRefreshing ? 'loading' : 'sync'} size={14} />
-                </button>
-              </div>
+              <LinkCheckSettings />
             {/if}
           </div>
         </div>

@@ -248,7 +248,7 @@ or terms change.
 
 | Source | Licence | Notes |
 |---|---|---|
-| URLhaus by abuse.ch (`urlhaus.abuse.ch/downloads/csv_online/`) | CC0-1.0 | Malicious-URL feed for the link-safety check (#165). Fetched once an hour over HTTPS, stored in the encrypted SQLCipher cache. Public domain — no attribution clause forces redistribution semantics, but we still credit abuse.ch in the Settings UI as a goodwill gesture. |
+| URLhaus by abuse.ch (`urlhaus-api.abuse.ch/v2/files/exports/<Auth-Key>/recent.csv`) | CC0-1.0 | Malicious-URL feed for the link-safety check (#165). Fetched once an hour over HTTPS with the user's own free abuse.ch Auth-Key (OS keychain; we never ship a key), stored in the machine-level `shared.db`. Public domain — no attribution clause forces redistribution semantics, but we still credit abuse.ch in the Settings UI as a goodwill gesture. |
 
 ---
 

@@ -76,6 +76,16 @@ const MCP_TOKEN_SERVICE: &str = "unkai-mail-mcp";
 /// [`migrate_legacy_mcp_token`].
 const MCP_TOKEN_USER: &str = "bearer-token";
 
+/// Keychain service name for the abuse.ch Auth-Key that unlocks the
+/// URLhaus export (#165).
+const URLHAUS_KEY_SERVICE: &str = "unkai-mail-urlhaus";
+
+/// Keychain "user" for the abuse.ch Auth-Key.  Deliberately *not*
+/// suffixed with a profile id: the snapshot the key downloads is
+/// machine-scoped (`shared.db`, fetched by one process-wide worker),
+/// so the key has the same scope.
+const URLHAUS_KEY_USER: &str = "auth-key";
+
 fn entry(account_id: &str) -> Result<Entry, UnkaiError> {
     Entry::new(IMAP_SERVICE, account_id)
         .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
@@ -268,6 +278,55 @@ pub fn delete_mcp_token(profile_id: &str) -> Result<(), UnkaiError> {
         }
         Err(e) => Err(UnkaiError::Storage(format!(
             "failed to delete MCP token: {e}"
+        ))),
+    }
+}
+
+// ── abuse.ch Auth-Key (URLhaus export) ─────────────────────────
+//
+// One entry per machine / OS user, shared by every profile — see
+// `URLHAUS_KEY_USER`.  Deleting a profile therefore leaves it alone,
+// exactly like `shared.db`.
+
+fn urlhaus_key_entry() -> Result<Entry, UnkaiError> {
+    Entry::new(URLHAUS_KEY_SERVICE, URLHAUS_KEY_USER)
+        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
+}
+
+/// Store (or overwrite) the abuse.ch Auth-Key.
+pub fn store_urlhaus_auth_key(key: &str) -> Result<(), UnkaiError> {
+    urlhaus_key_entry()?
+        .set_password(key)
+        .map_err(|e| UnkaiError::Storage(format!("failed to store abuse.ch Auth-Key: {e}")))?;
+    info!("Stored abuse.ch Auth-Key in OS keychain");
+    Ok(())
+}
+
+/// Retrieve the abuse.ch Auth-Key, or `Ok(None)` when the user hasn't
+/// entered one — a normal state, not an error.
+pub fn get_urlhaus_auth_key() -> Result<Option<String>, UnkaiError> {
+    match urlhaus_key_entry()?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(UnkaiError::Storage(format!(
+            "failed to read abuse.ch Auth-Key: {e}"
+        ))),
+    }
+}
+
+/// Remove the abuse.ch Auth-Key; no-op if missing.
+pub fn delete_urlhaus_auth_key() -> Result<(), UnkaiError> {
+    match urlhaus_key_entry()?.delete_credential() {
+        Ok(()) => {
+            info!("Deleted abuse.ch Auth-Key");
+            Ok(())
+        }
+        Err(keyring::Error::NoEntry) => {
+            debug!("No abuse.ch Auth-Key to delete (ok)");
+            Ok(())
+        }
+        Err(e) => Err(UnkaiError::Storage(format!(
+            "failed to delete abuse.ch Auth-Key: {e}"
         ))),
     }
 }

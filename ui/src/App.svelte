@@ -761,8 +761,8 @@
      *  picks from `navigator.language` on launch. */
     ui_locale_auto?: boolean
     /** #165 master toggle for the URLhaus link checker.  When
-     *  true, every link in a rendered email gets a green / red
-     *  safety pill and unsafe clicks confirm.  When false,
+     *  true, unsafe links in a rendered email get a red pill
+     *  and clicking one asks first.  When false,
      *  links open without interception. */
     link_check_enabled?: boolean
     /** #260: when true, clicking a `mail://` link in a note

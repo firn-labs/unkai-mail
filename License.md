@@ -346,7 +346,8 @@ blessing that replaces a licence notice in SQLite's source:
 ## CC0-1.0 (runtime data feeds)
 
 The link-safety check (#165) consumes the **URLhaus** malicious-URL
-feed published by [abuse.ch](https://urlhaus.abuse.ch/). The data
+feed published by [abuse.ch](https://urlhaus.abuse.ch/), downloaded
+with each user's own free abuse.ch Auth-Key. The data
 itself is dedicated to the public domain under
 [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/) — no
 attribution clause forces redistribution semantics, and no

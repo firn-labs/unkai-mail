@@ -20,7 +20,8 @@ use unkai_store::settings_sync;
 
 use crate::compose::try_drain_outbox_entry;
 use crate::mail::{
-    check_mail_now_inner, fetch_message_inner, refresh_urlhaus_inner, verify_pending_signatures,
+    UrlhausError, check_mail_now_inner, fetch_message_inner, refresh_urlhaus_inner,
+    verify_pending_signatures,
 };
 use crate::notify::{EventReminderPayload, MessageReminderPayload};
 use crate::settings::{UNKAI_SETTINGS_DIR, UNKAI_SETTINGS_FILE};
@@ -747,6 +748,9 @@ pub type ProfileSettingsSnapshot = Arc<dyn Fn() -> Vec<SharedSettings> + Send + 
 /// if the shared snapshot is empty or older than 24 h, refresh
 /// immediately; otherwise wait.
 ///
+/// Without an abuse.ch Auth-Key (machine-scoped, OS keychain) every
+/// refresh is a quiet no-op until the user enters one in Settings.
+///
 /// The `link_check_enabled` master toggle is a per-profile setting,
 /// so the machine-level gate is its natural lift: refresh while
 /// **any** open profile has the checker on, sleep only when every
@@ -785,11 +789,8 @@ pub async fn urlhaus_refresh_worker(shared: SharedCache, profiles: ProfileSettin
         },
         Err(_) => true,
     };
-    if stale
-        && any_profile_enabled(&profiles).await
-        && let Err(e) = refresh_urlhaus_inner(&shared).await
-    {
-        tracing::warn!("URLhaus initial refresh failed: {e}");
+    if stale && any_profile_enabled(&profiles).await {
+        refresh_urlhaus_logged(&shared).await;
     }
 
     let mut tick = interval(Duration::from_secs(60 * 60));
@@ -803,8 +804,17 @@ pub async fn urlhaus_refresh_worker(shared: SharedCache, profiles: ProfileSettin
         if !any_profile_enabled(&profiles).await {
             continue;
         }
-        if let Err(e) = refresh_urlhaus_inner(&shared).await {
-            tracing::warn!("URLhaus refresh failed (will retry next tick): {e}");
+        refresh_urlhaus_logged(&shared).await;
+    }
+}
+
+async fn refresh_urlhaus_logged(shared: &SharedCache) {
+    match refresh_urlhaus_inner(shared).await {
+        Ok(_) => {}
+        // A normal state, not worth an hourly warning.
+        Err(UrlhausError::NoKey) => {
+            tracing::debug!("URLhaus refresh skipped: no abuse.ch Auth-Key stored");
         }
+        Err(e) => tracing::warn!("URLhaus refresh failed (will retry next tick): {e}"),
     }
 }
