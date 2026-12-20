@@ -1944,6 +1944,27 @@ pub(crate) mod tests {
             let lists = tasks::sync_nextcloud_task_lists(nc_id.clone(), main).await;
             let lists = lists.unwrap();
             let list = lists.into_iter().find(|l| !l.read_only).unwrap().id;
+            // What users create themselves is saved by the same code.
+            if attempt == 0 {
+                let (nc, to) = (nc_id.clone(), list.clone());
+                let (subject, from) = ("Offer".into(), "ada@example.com".into());
+                tasks::create_nextcloud_task_from_mail(
+                    nc.clone(),
+                    to,
+                    "account".into(),
+                    "INBOX".into(),
+                    7,
+                    subject,
+                    from,
+                    main,
+                )
+                .await
+                .unwrap();
+                let text = format!("Written by hand {nc}");
+                notes::create_nextcloud_note(nc, "Own".into(), text, String::new(), main)
+                    .await
+                    .unwrap();
+            }
             // Without the sync in the second attempt, so that only the
             // server can tell what is there already.
             if attempt == 2 {
