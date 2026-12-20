@@ -292,7 +292,8 @@ impl Cache {
     /// in this table (#523 — without this, the contact form showed
     /// those fields empty and the next save cleared them on the
     /// server). Injected as a closure so this crate stays a dep leaf
-    /// without a vCard parser — same pattern as `backfill_addresses`.
+    /// without a vCard parser — same pattern as
+    /// `refresh_contact_columns`.
     /// Callers that only need the columnar fields (ids, names,
     /// emails) pass `|_, _| {}`.
     pub fn list_contacts<F>(
@@ -370,74 +371,58 @@ impl Cache {
         }))
     }
 
-    /// Re-parse `vcard_raw` for every contact and rewrite
-    /// `addresses_json` when the freshly-parsed result differs
-    /// from what's stored.
+    /// Parse the stored `vcard_raw` of every contact again and update the
+    /// columns that were derived from it.
     ///
-    /// Why so aggressive: two stale-data sources accumulate over
-    /// time —
-    ///   1. The `ALTER TABLE` migration that added `addresses_json`
-    ///      defaulted it to `'[]'` for every existing row.  CardDAV
-    ///      delta-sync only re-pulls contacts that have changed in
-    ///      NC since the last token, so unchanged rows kept the
-    ///      empty default forever even though their cached body
-    ///      held the original `ADR`.
-    ///   2. Bugs in the vCard parser (e.g. a missed group prefix
-    ///      like `item1.ADR`) caused the parser to silently drop
-    ///      the address at sync time, again writing `'[]'` (or a
-    ///      stub) to the column.  The contact's `vcard_raw` still
-    ///      has the address, but every subsequent list-render
-    ///      reads the empty cached value.
+    /// They can be outdated: a migration adds a column, or the parser
+    /// learns something new.  The sync only fetches contacts that
+    /// changed on the server, and local ones never, so this is what
+    /// brings the rest up to date.  Rows that are still right are left
+    /// alone.
     ///
-    /// Walking every row and re-parsing fixes both classes in one
-    /// pass: when the parser is later corrected, the next boot
-    /// rewrites the affected rows; once corrected, the comparison
-    /// short-circuits and the loop is a no-op.
-    ///
-    /// `parse` is injected so this crate stays a dep leaf and
-    /// doesn't grow a `unkai-carddav` dependency.  Returns the
-    /// number of rows actually rewritten.
-    pub fn backfill_addresses<F>(&self, parse: F) -> Result<usize, CacheError>
+    /// `parse` is given so that this crate doesn't depend on
+    /// `unkai-carddav`.  What identifies the contact, its photo and its
+    /// group members aren't touched.  Returns the number of updated rows.
+    pub fn refresh_contact_columns<F>(&self, parse: F) -> Result<usize, CacheError>
     where
-        F: Fn(&str) -> Option<Vec<ContactAddress>>,
+        F: Fn(&str) -> Option<ContactRow>,
     {
-        let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, vcard_raw, addresses_json
-             FROM contacts
-             WHERE vcard_raw IS NOT NULL AND vcard_raw != ''",
-        )?;
-        let rows: Vec<(String, String, String)> = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
-        drop(stmt);
-
-        let mut updated = 0usize;
-        for (id, raw, current_json) in rows {
-            let Some(addresses) = parse(&raw) else {
-                continue;
-            };
-            let addresses_json = serde_json::to_string(&addresses).unwrap_or_else(|_| "[]".into());
-            // Skip when the parsed result matches what's already
-            // stored.  Cheap string compare; serde's output is
-            // deterministic for a given input shape so this
-            // catches every steady-state row.
-            if addresses_json == current_json {
-                continue;
-            }
-            conn.execute(
-                "UPDATE contacts SET addresses_json = ?2 WHERE id = ?1",
-                params![id, addresses_json],
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let mut updated = 0;
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, vcard_raw FROM contacts WHERE vcard_raw != ''")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+            let mut update = tx.prepare(
+                "UPDATE contacts SET
+                    display_name = ?2, organization = ?3, title = ?4, note = ?5,
+                    addresses_json = ?6, categories_json = ?7
+                 WHERE id = ?1
+                   AND (display_name, organization, title, note, addresses_json, categories_json)
+                       IS NOT (?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
-            updated += 1;
+            for (id, raw) in rows {
+                let Some(c) = parse(&raw) else {
+                    continue;
+                };
+                let addresses = serde_json::to_string(&c.addresses).unwrap_or_else(|_| "[]".into());
+                let categories =
+                    serde_json::to_string(&c.categories).unwrap_or_else(|_| "[]".into());
+                updated += update.execute(params![
+                    id,
+                    c.display_name,
+                    c.organization,
+                    c.title,
+                    c.note,
+                    addresses,
+                    categories,
+                ])?;
+            }
         }
+        tx.commit()?;
         Ok(updated)
     }
 
@@ -1175,6 +1160,31 @@ mod tests {
             member_uids: Vec::new(),
             categories: Vec::new(),
         }
+    }
+
+    #[test]
+    fn refreshing_updates_only_outdated_columns() {
+        let cache = open_test_cache();
+        let rows = [
+            row("u1", "Firn\\, Labs", "a@example.com"),
+            row("u2", "Eva", "e@example.com"),
+        ];
+        cache
+            .apply_contact_delta("nc1", "work", None, &rows, &[], None, None)
+            .unwrap();
+        let parse = |raw: &str| {
+            let fixed = row("", "Firn, Labs", "other@example.com");
+            match raw.contains("u1") {
+                true => Some(fixed),
+                false => Some(row("", "Eva", "other@example.com")),
+            }
+        };
+        assert_eq!(cache.refresh_contact_columns(parse).unwrap(), 1);
+        assert_eq!(cache.refresh_contact_columns(parse).unwrap(), 0);
+        assert_eq!(cache.refresh_contact_columns(|_| None).unwrap(), 0);
+        let contacts = cache.list_contacts(None, |_, _| {}).unwrap();
+        assert_eq!(contacts[1].display_name, "Firn, Labs");
+        assert_eq!(contacts[1].email[0].value, "a@example.com");
     }
 
     #[test]

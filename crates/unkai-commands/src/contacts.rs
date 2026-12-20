@@ -370,17 +370,13 @@ pub enum VcardKeyMaterial {
 /// a future follow-up) and malformed data URIs — so callers skip them
 /// cleanly rather than emitting a hard error.
 ///
-/// The vCard writer in `unkai_carddav` runs `KEY:` values through the
-/// RFC 6350 §3.4 text-escape pass (`\\`, `\n`, `\,`, `\;`).  The
-/// upstream ical parser surfaces the *escaped* form unchanged, so the
-/// first thing we do is unescape — without it an inline armored block
-/// round-trips as `…\\n\\n<base64>\\n…` and the armor parser fails on
-/// the `\n` literal where it expects a real CRLF; same story for a
-/// `data:` URI whose `;base64,` separators got escaped on the way out.
+/// Older versions of Unkai escaped a key again with every edit of its
+/// contact, so one level of escaping may be left.  Removing it can't
+/// hurt: no form of a key contains backslashes.
 pub fn classify_vcard_key_value(value: &str) -> Option<VcardKeyMaterial> {
     use base64::Engine;
 
-    let unescaped = unescape_vcard_text(value);
+    let unescaped = unkai_carddav::unescape_text(value);
     let trimmed = unescaped.trim();
 
     // Inline armored ASCII — pass through unchanged, routed by the
@@ -454,45 +450,12 @@ pub fn decode_vcard_smime_cert_value(value: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Unescape RFC 6350 §3.4 vCard text-value escape sequences:
-///
-///   `\\` → `\`,  `\n` or `\N` → newline,  `\,` → `,`,  `\;` → `;`
-///
-/// Unknown `\<char>` escapes are preserved verbatim so we don't
-/// silently lose data on a malformed input; a lone trailing `\` is
-/// also preserved.  Idempotent on already-unescaped strings —
-/// none of the escape-pair forms appear in pure base64 or
-/// armored OpenPGP content (the armored format uses `=`, `+`, `/`,
-/// real `\n` LFs, never `\<char>` pairs).
-pub fn unescape_vcard_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') | Some('N') => out.push('\n'),
-            Some('\\') => out.push('\\'),
-            Some(',') => out.push(','),
-            Some(';') => out.push(';'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 pub mod vcard_key_decode_tests {
     use super::{
         Cache, ContactRow, decode_vcard_key_value, decode_vcard_smime_cert_value, get_contacts,
-        unescape_vcard_text,
     };
+    use unkai_carddav::unescape_text;
 
     #[test]
     fn unescape_round_trips_armored_newlines() {
@@ -500,7 +463,7 @@ pub mod vcard_key_decode_tests {
         // Unescape must turn them back so rpgp sees a clean
         // PEM-style block.
         let escaped = "-----BEGIN PGP PUBLIC KEY BLOCK-----\\n\\nABCD\\n-----END PGP PUBLIC KEY BLOCK-----\\n";
-        let got = unescape_vcard_text(escaped);
+        let got = unescape_text(escaped);
         assert_eq!(
             got,
             "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nABCD\n-----END PGP PUBLIC KEY BLOCK-----\n"
@@ -514,7 +477,7 @@ pub mod vcard_key_decode_tests {
         // writer emits as `\\\\n` (four chars: backslash, backslash,
         // backslash, n).  After one unescape pass we get the
         // original literal `\n` (backslash + n).
-        assert_eq!(unescape_vcard_text("\\\\n"), "\\n");
+        assert_eq!(unescape_text("\\\\n"), "\\n");
     }
 
     #[test]
@@ -523,21 +486,21 @@ pub mod vcard_key_decode_tests {
         // `\,` escapes; unescape restores the raw URI form.
         let escaped = "data:application/pgp-keys\\;base64\\,AAAA";
         assert_eq!(
-            unescape_vcard_text(escaped),
+            unescape_text(escaped),
             "data:application/pgp-keys;base64,AAAA"
         );
     }
 
     #[test]
     fn unescape_lone_trailing_backslash_is_preserved() {
-        assert_eq!(unescape_vcard_text("abc\\"), "abc\\");
+        assert_eq!(unescape_text("abc\\"), "abc\\");
     }
 
     #[test]
     fn unescape_unknown_escape_is_preserved() {
         // `\?` isn't a recognised escape; emit both characters
         // verbatim rather than swallowing the `?`.
-        assert_eq!(unescape_vcard_text("a\\?b"), "a\\?b");
+        assert_eq!(unescape_text("a\\?b"), "a\\?b");
     }
 
     #[test]

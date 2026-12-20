@@ -378,31 +378,21 @@ pub fn build_profile_handle(
         }
     }
 
-    // One-time backfill for `addresses_json`.  The column was
-    // added via ALTER TABLE with default `'[]'`; CardDAV's
-    // delta-sync only re-pulls contacts that have changed in NC
-    // since the last sync token, so unchanged ones kept the empty
-    // default forever.  Self-narrowing: a fixed row's SELECT
-    // condition no longer matches on subsequent opens.
-    match cache.backfill_addresses(|raw| {
-        let p = unkai_carddav::parse_vcard(raw).ok()?;
-        Some(
-            p.addresses
-                .into_iter()
-                .map(|a| unkai_core::models::ContactAddress {
-                    kind: a.kind,
-                    street: a.street,
-                    locality: a.locality,
-                    region: a.region,
-                    postal_code: a.postal_code,
-                    country: a.country,
-                })
-                .collect(),
-        )
+    // Contacts are stored the way an older version of Unkai understood
+    // them, and the sync only fetches those that changed.
+    match cache.refresh_contact_columns(|raw| {
+        let card = unkai_carddav::parse_vcard(raw).ok()?;
+        Some(unkai_commands::contacts::parsed_to_row(
+            "",
+            "",
+            "",
+            &card,
+            String::new(),
+        ))
     }) {
         Ok(0) => {}
-        Ok(n) => tracing::info!("contact backfill: rewrote addresses_json on {n} rows"),
-        Err(e) => tracing::warn!("contact backfill failed: {e}"),
+        Ok(n) => tracing::info!("updated {n} stored contact(s)"),
+        Err(e) => tracing::warn!("the stored contacts can't be updated: {e}"),
     }
 
     // This profile's preferences.  A missing file is fine on first

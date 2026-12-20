@@ -257,19 +257,19 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
             .unwrap_or(upper.as_str());
         let Some(value) = &prop.value else { continue };
         match name {
-            "UID" => uid = Some(value.clone()),
-            "FN" => formatted_name = value.clone(),
+            "UID" => uid = Some(text(value)),
+            "FN" => formatted_name = text(value),
             "N" => {
                 // N is Family;Given;Additional;Prefix;Suffix per
                 // RFC 6350 §6.2.2.  We capture each piece for
                 // the contact form (#143) and also keep a flat
                 // "given family" string as the FN-fallback.
-                let parts: Vec<&str> = value.split(';').collect();
-                let family = parts.first().copied().unwrap_or("").trim().to_string();
-                let given = parts.get(1).copied().unwrap_or("").trim().to_string();
-                let additional = parts.get(2).copied().unwrap_or("").trim().to_string();
-                let prefix = parts.get(3).copied().unwrap_or("").trim().to_string();
-                let suffix = parts.get(4).copied().unwrap_or("").trim().to_string();
+                let mut parts = split_text(value, &[';']).into_iter();
+                let family = parts.next().unwrap_or_default();
+                let given = parts.next().unwrap_or_default();
+                let additional = parts.next().unwrap_or_default();
+                let prefix = parts.next().unwrap_or_default();
+                let suffix = parts.next().unwrap_or_default();
                 structured_display_name = format!("{given} {family}").trim().to_string();
                 structured_name = VcardStructuredName {
                     family,
@@ -280,7 +280,7 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 };
             }
             "EMAIL" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if v.is_empty() {
                     continue;
                 }
@@ -293,7 +293,7 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 }
             }
             "TEL" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if v.is_empty() {
                     continue;
                 }
@@ -308,13 +308,13 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
             "ORG" => {
                 // ORG is Company;Department;... — first segment is the
                 // organisation proper.
-                let first = value.split(';').next().unwrap_or("").trim().to_string();
+                let first = split_text(value, &[';']).swap_remove(0);
                 if !first.is_empty() {
                     organization = Some(first);
                 }
             }
             "TITLE" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     title = Some(v);
                 }
@@ -323,12 +323,12 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 // ADR is PO-box;Extended;Street;Locality;Region;Postal;Country.
                 // PO-box and Extended are commonly empty; keep them absent
                 // from our flat model.
-                let parts: Vec<&str> = value.split(';').collect();
-                let street = parts.get(2).copied().unwrap_or("").trim().to_string();
-                let locality = parts.get(3).copied().unwrap_or("").trim().to_string();
-                let region = parts.get(4).copied().unwrap_or("").trim().to_string();
-                let postal_code = parts.get(5).copied().unwrap_or("").trim().to_string();
-                let country = parts.get(6).copied().unwrap_or("").trim().to_string();
+                let mut parts = split_text(value, &[';']).into_iter();
+                let street = parts.nth(2).unwrap_or_default();
+                let locality = parts.next().unwrap_or_default();
+                let region = parts.next().unwrap_or_default();
+                let postal_code = parts.next().unwrap_or_default();
+                let country = parts.next().unwrap_or_default();
                 if street.is_empty()
                     && locality.is_empty()
                     && region.is_empty()
@@ -348,19 +348,19 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 });
             }
             "BDAY" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     birthday = Some(v);
                 }
             }
             "URL" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() && !urls.contains(&v) {
                     urls.push(v);
                 }
             }
             "NOTE" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     note = Some(v);
                 }
@@ -378,7 +378,7 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 kind = value.trim().to_ascii_lowercase();
             }
             "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() && !members.contains(&v) {
                     members.push(v);
                 }
@@ -389,10 +389,9 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 // the same property, preserve cross-property
                 // accumulation in case a card has CATEGORIES
                 // listed twice.
-                for raw in value.split([',', ';']) {
-                    let t = raw.trim();
-                    if !t.is_empty() && !categories.iter().any(|c| c == t) {
-                        categories.push(t.to_string());
+                for t in split_text(value, &[',', ';']) {
+                    if !t.is_empty() && !categories.contains(&t) {
+                        categories.push(t);
                     }
                 }
             }
@@ -402,30 +401,26 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 // but every client we've seen treats the field
                 // as a single nickname.  Take the first non-empty
                 // entry and ignore the rest.
-                let v = value
-                    .split(',')
-                    .map(str::trim)
+                nickname = split_text(value, &[','])
+                    .into_iter()
                     .find(|s| !s.is_empty())
-                    .unwrap_or("")
-                    .to_string();
-                if !v.is_empty() {
-                    nickname = Some(v);
-                }
+                    .or(nickname);
             }
-            "ANNIVERSARY" => {
-                let v = value.trim().to_string();
+            // Nextcloud's name for it in the vCard 3.0 form it syncs.
+            "ANNIVERSARY" | "X-ANNIVERSARY" => {
+                let v = text(value);
                 if !v.is_empty() {
                     anniversary = Some(v);
                 }
             }
             "GENDER" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     gender = Some(v);
                 }
             }
             "IMPP" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if v.is_empty() {
                     continue;
                 }
@@ -435,31 +430,31 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
                 }
             }
             "ROLE" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     role = Some(v);
                 }
             }
             "LANG" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() && !languages.contains(&v) {
                     languages.push(v);
                 }
             }
             "GEO" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     geo = Some(v);
                 }
             }
             "TZ" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() {
                     timezone = Some(v);
                 }
             }
             "KEY" => {
-                let v = value.trim().to_string();
+                let v = text(value);
                 if !v.is_empty() && !keys.contains(&v) {
                     keys.push(v);
                 }
@@ -511,6 +506,52 @@ fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> Parsed
         timezone,
         keys,
     }
+}
+
+/// A property value without its escaping.  The `ical` parser hands out
+/// the raw form.
+fn text(value: &str) -> String {
+    unescape_text(value.trim())
+}
+
+/// Split a structured value or a list.  Escaped separators belong to the
+/// text.  Returns at least one part.
+fn split_text(value: &str, separators: &[char]) -> Vec<String> {
+    let mut parts = Vec::new();
+    let (mut start, mut escaped) = (0, false);
+    for (at, c) in value.char_indices() {
+        if !escaped && separators.contains(&c) {
+            parts.push(text(&value[start..at]));
+            start = at + c.len_utf8();
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    parts.push(text(&value[start..]));
+    parts
+}
+
+/// Undo the escaping of RFC 6350 §3.4:
+///
+///   `\\` → `\`,  `\n` or `\N` → newline,  `\,` → `,`,  `\;` → `;`
+///
+/// Anything else after a backslash stays as it is, so that no data is
+/// lost on malformed input.
+pub fn unescape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n' | 'N') => out.push('\n'),
+            Some(c @ ('\\' | ',' | ';')) => out.push(c),
+            Some(other) => out.extend(['\\', other]),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Pull a kind hint for an `IMPP` property — TYPE param wins,
@@ -1009,9 +1050,7 @@ mod tests {
 
     #[test]
     fn build_then_parse_round_trips_unescaped_fields() {
-        // Test the common case (no characters that need escaping) end
-        // to end. `escape_value` is exercised separately below since
-        // the `ical` parser doesn't un-escape `\;` / `\,` on read.
+        // The common case: no characters that need escaping.
         let original = ParsedVcard {
             uid: "abc-123".into(),
             display_name: "Alice Example".into(),
@@ -1058,10 +1097,61 @@ mod tests {
     }
 
     #[test]
+    fn special_characters_survive_every_edit() {
+        let odd = |name: &str| Some(format!("{name}; a, b\\n\\; c\nnext \\"));
+        let field = |name: &str| odd(name).unwrap();
+        let card = ParsedVcard {
+            uid: "u".into(),
+            display_name: field("fn"),
+            organization: odd("org"),
+            title: odd("title"),
+            note: odd("note"),
+            nickname: odd("nick"),
+            role: odd("role"),
+            categories: vec![field("one"), field("two")],
+            structured_name: VcardStructuredName {
+                family: field("family"),
+                given: field("given"),
+                suffix: field("suffix"),
+                ..Default::default()
+            },
+            addresses: vec![VcardAddress {
+                kind: "work".into(),
+                street: field("street"),
+                locality: field("town"),
+                country: field("country"),
+                ..Default::default()
+            }],
+            keys: vec!["data:application/pgp-keys;base64,AAAA".into()],
+            ..Default::default()
+        };
+        let once = build_vcard(&card);
+        let parsed = parse_vcard(&once).unwrap();
+        assert_eq!(parsed.organization, card.organization);
+        assert_eq!(parsed.note, card.note);
+        assert_eq!(parsed.categories, card.categories);
+        assert_eq!(parsed.structured_name.family, field("family"));
+        assert_eq!(parsed.structured_name.suffix, field("suffix"));
+        assert_eq!(parsed.addresses[0].country, field("country"));
+        assert_eq!(parsed.keys, card.keys);
+        assert_eq!(build_vcard(&parsed), once);
+    }
+
+    #[test]
+    fn reads_the_anniversary_of_a_converted_card() {
+        // As Nextcloud delivers a vCard 4.0 during a sync.
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u\r\nFN:Ada\r\n\
+                   ITEM1.X-ABDATE;VALUE=DATE-AND-OR-TIME:2011-06-04\r\n\
+                   ITEM1.X-ABLABEL:_$!<Anniversary>!$_\r\n\
+                   X-ANNIVERSARY;VALUE=DATE-AND-OR-TIME:2011-06-04\r\nEND:VCARD\r\n";
+        let card = parse_vcard(raw).unwrap();
+        assert_eq!(card.anniversary.as_deref(), Some("2011-06-04"));
+    }
+
+    #[test]
     fn build_escapes_special_characters() {
         // Build-side correctness: special chars in input must end up
-        // as escape sequences in the wire format. (Round-trip on read
-        // is limited by the ical parser, which is a separate concern.)
+        // as escape sequences in the wire format.
         let card = ParsedVcard {
             uid: "u".into(),
             display_name: "Smith; Jr., \"Bob\"".into(),
