@@ -1487,9 +1487,16 @@ pub(crate) mod tests {
         assert_eq!(*seen.last().unwrap(), 1);
 
         let uid = seen[0];
-        let email = mail::fetch_message(setup.ui.as_ref(), id.clone(), folder(), uid, &cache)
-            .await
-            .unwrap();
+        let email = mail::fetch_message(
+            setup.ui.as_ref(),
+            id.clone(),
+            folder(),
+            uid,
+            &cache,
+            &setup.main,
+        )
+        .await
+        .unwrap();
         assert!(email.body_text.unwrap().contains("invoice"));
         mail::set_message_read(id.clone(), folder(), uid, true, &cache, setup.ui.as_ref())
             .await
@@ -1499,7 +1506,8 @@ pub(crate) mod tests {
         mail::delete_message(id.clone(), folder(), uid, &cache, setup.ui.as_ref())
             .await
             .unwrap();
-        let gone = mail::fetch_message(setup.ui.as_ref(), id, folder(), uid, &cache).await;
+        let gone =
+            mail::fetch_message(setup.ui.as_ref(), id, folder(), uid, &cache, &setup.main).await;
         assert!(matches!(gone, Err(UnkaiError::MessageGone)));
     }
 
@@ -1563,10 +1571,16 @@ pub(crate) mod tests {
             .await
             .unwrap();
         for uid in uids("Kept") {
-            let email =
-                mail::fetch_message(setup.ui.as_ref(), id.clone(), "Kept".into(), uid, &cache)
-                    .await
-                    .unwrap();
+            let email = mail::fetch_message(
+                setup.ui.as_ref(),
+                id.clone(),
+                "Kept".into(),
+                uid,
+                &cache,
+                &setup.main,
+            )
+            .await
+            .unwrap();
             assert!(email.body_text.unwrap().contains("invoice"));
         }
         let cleared = mail::clear_folder(id.clone(), "Kept".into(), &cache, setup.ui.as_ref())

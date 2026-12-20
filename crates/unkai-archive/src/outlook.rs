@@ -172,13 +172,17 @@ impl OutlookMessage {
         } else {
             name
         };
+        // Says whether it is signed or encrypted.  Mail programs go by
+        // this, and Outlook doesn't store it.
+        let mut content_type =
+            ContentType::new("application/pkcs7-mime").attribute("name", name.clone());
+        if let Some(smime_type) = unkai_core::smime::smime_type(bytes) {
+            content_type = content_type.attribute("smime-type", smime_type);
+        }
         let mut out = Vec::new();
-        MimePart::new(
-            ContentType::new("application/pkcs7-mime").attribute("name", name.clone()),
-            bytes.as_slice(),
-        )
-        .attachment(name)
-        .write_part(&mut out);
+        MimePart::new(content_type, bytes.as_slice())
+            .attachment(name)
+            .write_part(&mut out);
         Some(out)
     }
 
@@ -505,5 +509,12 @@ mod tests {
         let raw = String::from_utf8(m.to_rfc822()).unwrap();
         assert!(raw.contains("Content-Type: application/pkcs7-mime"));
         assert!(raw.contains("MIIB"), "{raw}");
+
+        let encrypted = b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x03\xa0\x80";
+        m.attachments = vec![attachment("smime.p7m", "", None, encrypted)];
+        let raw = m.to_rfc822();
+        let p = MessageParser::default().parse(&raw).unwrap();
+        let content_type = p.content_type().unwrap();
+        assert_eq!(content_type.attribute("smime-type"), Some("enveloped-data"));
     }
 }

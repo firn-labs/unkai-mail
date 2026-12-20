@@ -68,6 +68,7 @@ use unkai_commands::contacts::{
     ImportContactsReport, MailingListView, SyncContactsReport,
 };
 use unkai_commands::crypto::{PgpKeyStatus, PgpPublicKeyDto, SmimeCertDto, SmimeCertStatus};
+use unkai_commands::crypto_bridge::KeySource;
 use unkai_commands::mail::{
     AttachmentPreviewView, InlineImageView, LinkCheckStatusView, LinkVerdict, UrlhausError,
 };
@@ -1394,7 +1395,9 @@ async fn decrypt_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Email, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::crypto::decrypt_message(account_id, folder, uid, pgp_passphrase, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    let keys = KeySource::new(&account_id, &h.ctx.cache)?;
+    cmds::crypto::decrypt_message(account_id, folder, uid, pgp_passphrase, &cache, &keys).await
 }
 
 #[tauri::command]
@@ -1670,13 +1673,16 @@ async fn download_decrypted_attachment(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<u8>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
+    let cache = h.ctx.cache_for(&account_id)?;
+    let keys = KeySource::new(&account_id, &h.ctx.cache)?;
     cmds::crypto::download_decrypted_attachment(
         account_id,
         folder,
         uid,
         part_id,
         pgp_passphrase,
-        &h.ctx.cache,
+        &cache,
+        &keys,
     )
     .await
 }
@@ -1803,7 +1809,8 @@ async fn fetch_inline_images(
 ) -> Result<Vec<InlineImageView>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::fetch_inline_images(account_id, folder, uid, pgp_passphrase, &cache).await
+    let keys = KeySource::new(&account_id, &h.ctx.cache)?;
+    cmds::mail::fetch_inline_images(account_id, folder, uid, pgp_passphrase, &cache, &keys).await
 }
 
 #[tauri::command]
@@ -1816,7 +1823,8 @@ async fn fetch_message(
 ) -> Result<Email, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::fetch_message(h.ctx.ui.as_ref(), account_id, folder, uid, &cache).await
+    let keys = &h.ctx.cache;
+    cmds::mail::fetch_message(h.ctx.ui.as_ref(), account_id, folder, uid, &cache, keys).await
 }
 
 #[tauri::command]
@@ -3255,6 +3263,7 @@ async fn save_attachment_as(
         return Ok(None);
     };
     let cache = h.ctx.cache_for(&account_id)?;
+    let keys = KeySource::new(&account_id, &h.ctx.cache)?;
     cmds::system::save_attachment_to_path(
         &path,
         account_id,
@@ -3263,6 +3272,7 @@ async fn save_attachment_as(
         part_id,
         pgp_passphrase,
         &cache,
+        &keys,
     )
     .await?;
     Ok(Some(path.display().to_string()))
@@ -3810,6 +3820,18 @@ async fn tombstone_draft_for_expunge(
     cmds::compose::tombstone_draft_for_expunge(account_id, folder, uid, &h.ctx.cache).await
 }
 
+/// Can mail of this account or archive be decrypted without asking for a
+/// passphrase?
+#[tauri::command]
+fn unlocks_automatically(
+    account_id: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<bool, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    KeySource::new(&account_id, &h.ctx.cache)?.unlocks_automatically()
+}
+
 #[tauri::command]
 async fn try_auto_decrypt_message(
     account_id: String,
@@ -3819,7 +3841,9 @@ async fn try_auto_decrypt_message(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Option<Email>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::crypto::try_auto_decrypt_message(account_id, folder, uid, &h.ctx.cache).await
+    let cache = h.ctx.cache_for(&account_id)?;
+    let keys = KeySource::new(&account_id, &h.ctx.cache)?;
+    cmds::crypto::try_auto_decrypt_message(account_id, folder, uid, &cache, &keys).await
 }
 
 #[tauri::command]
@@ -4911,6 +4935,7 @@ fn main() {
             // #57 — on-demand decrypt for inbound PGP/MIME messages
             decrypt_message,
             try_auto_decrypt_message,
+            unlocks_automatically,
             // #534 — profile management
             list_profiles,
             get_current_profile,

@@ -24,7 +24,7 @@ use unkai_store::link_check;
 
 use crate::compose::pick_sent_folder;
 use crate::crypto::addresses_match;
-use crate::crypto_bridge::AppCryptoBridge;
+use crate::crypto_bridge::{AppCryptoBridge, KeySource};
 use crate::notify::UiNotifier;
 use crate::notify::{MailFlagsUpdatedPayload, NewMailPayload};
 use crate::state::AppContext;
@@ -841,14 +841,18 @@ pub async fn poll_folder(
 /// drops the stale row.  The error still propagates to the frontend
 /// so MailView can route it through its existing `onmessageremoved`
 /// auto-advance flow.
+///
+/// `keys` is the cache with the senders' public keys: the profile's main
+/// one, also when `cache` is an archive's.
 pub async fn fetch_message(
     ui: &dyn UiNotifier,
     account_id: String,
     folder: String,
     uid: u32,
     cache: &Cache,
+    keys: &Cache,
 ) -> Result<Email, UnkaiError> {
-    match fetch_message_inner(&account_id, &folder, uid, cache).await {
+    match fetch_message_inner(&account_id, &folder, uid, cache, keys).await {
         Ok(email) => Ok(email),
         Err(UnkaiError::MessageGone) => {
             tracing::info!(
@@ -956,6 +960,7 @@ pub async fn fetch_message_inner(
     folder: &str,
     uid: u32,
     cache: &Cache,
+    keys: &Cache,
 ) -> Result<Email, UnkaiError> {
     let account = load_account(cache, account_id)?;
 
@@ -967,7 +972,7 @@ pub async fn fetch_message_inner(
     if email.protection.as_deref() == Some("signed")
         && let Some(raw) = raw
     {
-        verify_signature(&mut email, &raw, cache);
+        verify_signature(&mut email, &raw, keys);
     }
 
     // #414/#415/#416: pin + priority-override + reminder +
@@ -1005,7 +1010,7 @@ pub async fn fetch_message_inner(
     Ok(email)
 }
 
-/// Check a clear-signed message's signature and stamp the result onto
+/// Check a signed message's signature and stamp the result onto
 /// `email` (#644), so the reading pane and the mail-list badge can tell
 /// "signed" apart from "signed, and the signature checks out".
 ///
@@ -1018,8 +1023,30 @@ pub async fn fetch_message_inner(
 /// When verification can't run (a malformed signature),
 /// `signature_status` stays `None` and the UI keeps its neutral
 /// "signed" chip.
-fn verify_signature(email: &mut Email, raw: &[u8], cache: &Cache) {
-    let bridge = AppCryptoBridge::verify_only(cache.clone());
+///
+/// Opaque-signed S/MIME mail also gets its body and attachments here,
+/// because they are wrapped inside the signature (#658).
+fn verify_signature(email: &mut Email, raw: &[u8], keys: &Cache) {
+    let bridge = AppCryptoBridge::verify_only(keys.clone());
+    if unkai_imap::is_opaque_signed(raw) {
+        match unkai_imap::parse_eml_bytes_with_crypto(
+            raw,
+            &email.id,
+            &email.account_id,
+            &email.folder,
+            Some(&bridge),
+        ) {
+            Ok(opened) => {
+                *email = Email {
+                    is_read: email.is_read,
+                    is_starred: email.is_starred,
+                    ..opened
+                };
+            }
+            Err(e) => tracing::warn!("opening a signed message failed: {e}"),
+        }
+        return;
+    }
     if let Some(outcome) = unkai_imap::verify_signed_message(raw, &bridge, &email.from) {
         email.signature_status = Some(outcome.status);
         email.signer_fingerprint = outcome.signer_fingerprint;
@@ -1065,7 +1092,14 @@ pub async fn background_decrypt_new(
     // *neither* a PGP key nor an S/MIME identity could be unlocked —
     // there's nothing to decrypt with, so the per-message fetch loop
     // would just churn.
-    let bridge = AppCryptoBridge::for_account_receive(account_id, "", (*cache).clone());
+    let keys = match KeySource::new(account_id, cache) {
+        Ok(keys) => keys,
+        Err(e) => {
+            tracing::warn!("background-decrypt: no keys for '{account_id}': {e}");
+            return Vec::new();
+        }
+    };
+    let bridge = AppCryptoBridge::for_receive(&keys, "");
     if !bridge.can_decrypt() {
         tracing::debug!(
             "background-decrypt: no auto-unlockable PGP or S/MIME identity for '{account_id}'; \
@@ -1149,8 +1183,22 @@ pub async fn download_email_attachment(
 ) -> Result<Vec<u8>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
     BackendKind::of(&account).require(Operation::FetchAttachment)?;
+    // The attachments of opaque-signed S/MIME mail are inside its
+    // signature, which the backends don't look into.
+    let signed = cache
+        .get_message(&account_id, &folder, uid)?
+        .is_some_and(|m| m.protection.as_deref() == Some("signed"));
     let mut client = connect(&account, cache).await?;
-    let data = client.fetch_attachment(&folder, uid, part_id).await?;
+    let data = if signed {
+        let raw = client.fetch_raw_message(&folder, uid).await?;
+        let bridge = AppCryptoBridge::verify_only(cache.clone());
+        match unkai_imap::extract_decrypted_attachment(&raw, &bridge, part_id)? {
+            Some((_meta, data)) => data,
+            None => unkai_imap::attachment(&raw, part_id)?,
+        }
+    } else {
+        client.fetch_attachment(&folder, uid, part_id).await?
+    };
     let _ = client.logout().await;
     Ok(data)
 }
@@ -1219,6 +1267,7 @@ pub async fn fetch_inline_images(
     uid: u32,
     pgp_passphrase: Option<String>,
     cache: &Cache,
+    keys: &KeySource,
 ) -> Result<Vec<InlineImageView>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
@@ -1227,7 +1276,7 @@ pub async fn fetch_inline_images(
     // use it.  `None` here means the message is plaintext.
     let bridge = pgp_passphrase
         .as_ref()
-        .map(|pass| AppCryptoBridge::for_account_receive(&account_id, pass, (*cache).clone()));
+        .map(|pass| AppCryptoBridge::for_receive(keys, pass));
 
     // #341 ciphertext cache — reading the body of an encrypted
     // message already populated it, so the common case (open mail →
@@ -1267,10 +1316,18 @@ pub async fn fetch_inline_images(
         // Best-effort cache write, same as the attachment path: a
         // failure just means the next open pays the network cost
         // again.
-        if let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw) {
+        if !BackendKind::of(&account).is_local()
+            && let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw)
+        {
             tracing::debug!("put_encrypted_raw_eml after inline-image fetch failed: {e}");
         }
         return Ok(inline_image_views(images));
+    }
+
+    if unkai_imap::is_opaque_signed(&raw) {
+        let bridge = AppCryptoBridge::verify_only(cache.clone());
+        let images = unkai_imap::extract_decrypted_inline_images(&raw, &bridge)?;
+        return Ok(inline_image_views(images.unwrap_or_default()));
     }
 
     Ok(inline_image_views(unkai_imap::collect_inline_images(&raw)?))

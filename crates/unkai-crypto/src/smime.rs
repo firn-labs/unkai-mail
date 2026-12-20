@@ -566,6 +566,22 @@ pub fn smime_verify(
     }
 }
 
+/// Take the content out of an opaque-signed CMS `SignedData` message.
+/// Checks nothing: pass the content and the same bytes to
+/// [`smime_verify`] for the signature's status.
+pub fn smime_signed_content(signed: &[u8]) -> Result<Vec<u8>, UnkaiError> {
+    let mut cms = CmsContentInfo::from_der(signed)
+        .map_err(|e| UnkaiError::Crypto(format!("Failed to parse CMS message: {e}")))?;
+    let mut content = Vec::new();
+    let flags = CMSOptions::BINARY
+        | CMSOptions::NO_SIGNER_CERT_VERIFY
+        | CMSOptions::NO_ATTR_VERIFY
+        | CMSOptions::NO_CONTENT_VERIFY;
+    cms.verify(None, None, None, Some(&mut content), flags)
+        .map_err(|e| UnkaiError::Crypto(format!("Failed to read the signed message: {e}")))?;
+    Ok(content)
+}
+
 /// Run one CMS verify attempt, re-parsing the signature DER fresh so
 /// repeated passes don't share mutable `CmsContentInfo` state.  Returns
 /// `Ok(true)` on a verified signature, `Ok(false)` on a verify failure,
@@ -988,6 +1004,56 @@ mod tests {
             smime_verify(tampered, &sig, &[&alice_cert], &empty_trust_store()).expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::Invalid);
+    }
+
+    #[test]
+    fn opaque_signed_content_is_readable_and_graded() {
+        let signer = make_test_cert("Alice", "alice@example.com");
+        let content = b"Content-Type: text/plain\r\n\r\nhi\r\n";
+        let mut signed = CmsContentInfo::sign(
+            Some(&signer.leaf),
+            Some(&signer.private_key),
+            None,
+            Some(content),
+            CMSOptions::BINARY,
+        )
+        .unwrap()
+        .to_der()
+        .unwrap();
+        assert_eq!(unkai_core::smime::smime_type(&signed), Some("signed-data"));
+
+        let cert = public_view(&signer);
+        let store = X509StoreBuilder::new().unwrap().build();
+        let read = smime_signed_content(&signed).unwrap();
+        assert_eq!(read, content);
+        let outcome = smime_verify(&read, &signed, &[&cert], &store).unwrap();
+        assert_eq!(outcome.status, SignatureStatus::Valid);
+
+        // Changed on the way: still readable, but marked.
+        let at = signed.windows(2).position(|w| w == b"hi").unwrap();
+        signed[at] = b'H';
+        let read = smime_signed_content(&signed).unwrap();
+        assert!(read.ends_with(b"Hi\r\n"));
+        let outcome = smime_verify(&read, &signed, &[&cert], &store).unwrap();
+        assert_eq!(outcome.status, SignatureStatus::Invalid);
+    }
+
+    /// Newer Outlook versions encrypt with AES-GCM, which CMS wraps in a
+    /// type of its own.
+    #[test]
+    fn decrypts_aes_gcm_messages() {
+        let bob = make_test_cert("Bob", "bob@example.com");
+        let mut to = Stack::new().unwrap();
+        to.push(bob.leaf.clone()).unwrap();
+        let cms = CmsContentInfo::encrypt(&to, b"hi", Cipher::aes_256_gcm(), CMSOptions::BINARY)
+            .unwrap()
+            .to_der()
+            .unwrap();
+        assert_eq!(
+            unkai_core::smime::smime_type(&cms),
+            Some("authEnveloped-data")
+        );
+        assert_eq!(smime_decrypt(&cms, &bob).unwrap().plaintext, b"hi");
     }
 
     #[test]

@@ -62,6 +62,46 @@ pub fn resolve_smime_passphrase(account_id: &str, supplied: &str) -> Result<Stri
     credentials::get_smime_passphrase(account_id)
 }
 
+/// The keys to read an account's mail with.
+///
+/// An archive has none of its own: its mail may have been sent to any of
+/// the user's addresses.  So it gets the keys of all accounts in the
+/// profile, and the profile's main cache with the senders' public keys
+/// instead of the archive's own database (#658).
+pub struct KeySource {
+    cache: Cache,
+    account_ids: Vec<String>,
+}
+
+impl KeySource {
+    /// `cache` is always the profile's main cache.
+    pub fn new(account_id: &str, cache: &Cache) -> Result<Self, UnkaiError> {
+        let account_ids = if unkai_core::archive_id::is_archive(account_id) {
+            unkai_store::account_store::load_accounts(cache)?
+                .into_iter()
+                .map(|a| a.id)
+                .collect()
+        } else {
+            vec![account_id.to_string()]
+        };
+        Ok(Self {
+            cache: cache.clone(),
+            account_ids,
+        })
+    }
+
+    /// Is a passphrase saved ("Unlock automatically"), so mail may open
+    /// without asking for one?
+    pub fn unlocks_automatically(&self) -> Result<bool, UnkaiError> {
+        for id in &self.account_ids {
+            if credentials::has_pgp_passphrase(id)? || credentials::has_smime_passphrase(id)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// Concrete `CryptoBridge` implementation used at the Tauri-command
 /// boundary.  Holds the account's signing key (the user just unlocked
 /// it via the passphrase prompt) plus a `Cache` handle for recipient
@@ -70,16 +110,21 @@ pub fn resolve_smime_passphrase(account_id: &str, supplied: &str) -> Result<Stri
 pub struct AppCryptoBridge {
     /// Pre-parsed and (logically) unlocked OpenPGP private key.  rpgp
     /// doesn't actually unlock until it needs the secret material, so
-    /// this wrapper carries the passphrase too.  `None` on the receive
+    /// this wrapper carries the passphrase too.  Empty on the receive
     /// path when the account has no PGP key configured (e.g. an
     /// S/MIME-only account) — the PGP trait methods then surface a clean
     /// `Auth` error rather than the bridge refusing to build.
-    pub private_key: Option<unkai_crypto::PrivateKey>,
+    ///
+    /// Sending uses exactly one key.  Receiving may hold several, see
+    /// [`KeySource`], and tries them in turn.
+    pub private_keys: Vec<unkai_crypto::PrivateKey>,
     /// The account's S/MIME identity (leaf cert + private key), parsed
-    /// from the stored `.p12` (#338).  `None` for the PGP-only send path
+    /// from the stored `.p12` (#338).  Empty for the PGP-only send path
     /// and whenever the account hasn't imported an S/MIME cert; the
     /// `decrypt_smime` method errors cleanly when it's missing.
-    pub smime_identity: Option<unkai_crypto::CertificateWithKey>,
+    pub smime_identities: Vec<unkai_crypto::CertificateWithKey>,
+    /// There is an S/MIME certificate that the passphrase didn't open.
+    pub smime_locked: bool,
     /// Used to look up recipient public keys by email at encrypt
     /// time and trusted-signer keys at verify time.  Cheap to clone
     /// because `Cache` is an `Arc` internally.
@@ -98,7 +143,7 @@ impl AppCryptoBridge {
     /// This is the **send-side** constructor — it requires a PGP key
     /// because the only caller (the SMTP send path) is already gated on
     /// `encryption_mode == "pgp"`.  The receive path uses
-    /// [`Self::for_account_receive`] instead, which loads whichever
+    /// [`Self::for_receive`] instead, which loads whichever
     /// stacks the account has and tolerates either being absent.
     pub fn for_account(
         account_id: &str,
@@ -109,8 +154,9 @@ impl AppCryptoBridge {
         let private_key = unkai_crypto::parse_private_key(armored.as_bytes(), Some(passphrase))
             .map_err(|e| UnkaiError::Crypto(format!("Stored PGP key won't parse: {e}")))?;
         Ok(Self {
-            private_key: Some(private_key),
-            smime_identity: None,
+            private_keys: vec![private_key],
+            smime_identities: Vec::new(),
+            smime_locked: false,
             cache,
         })
     }
@@ -141,8 +187,9 @@ impl AppCryptoBridge {
             None => None,
         };
         Ok(Self {
-            private_key: None,
-            smime_identity,
+            private_keys: Vec::new(),
+            smime_identities: smime_identity.into_iter().collect(),
+            smime_locked: false,
             cache,
         })
     }
@@ -157,52 +204,46 @@ impl AppCryptoBridge {
     ///
     /// `supplied_passphrase` is whatever the user typed into the Decrypt
     /// prompt (empty on the background-decrypt path).  It's tried against
-    /// *both* stacks:
+    /// *both* stacks of every account in `keys`:
     /// - PGP: rpgp defers passphrase checking, so a wrong/empty value
     ///   parses fine here and only fails if a PGP message actually needs
     ///   decrypting with it.
     /// - S/MIME: PKCS#12 verifies the passphrase at parse time (MAC), so
     ///   a value that doesn't match the `.p12` simply leaves
-    ///   `smime_identity = None`; that's correct, because a non-matching
-    ///   passphrase means this typed value was for the other stack.
+    ///   that identity out; that's correct, because a non-matching
+    ///   passphrase means this typed value was for another key.
     ///
     /// Each stack falls back to its keychain "Unlock automatically"
     /// passphrase when `supplied_passphrase` is empty, via
     /// [`resolve_pgp_passphrase`] / [`resolve_smime_passphrase`].
-    pub fn for_account_receive(account_id: &str, supplied_passphrase: &str, cache: Cache) -> Self {
-        let private_key = (|| {
-            let armored = credentials::get_pgp_private_key(account_id).ok()?;
-            let passphrase = resolve_pgp_passphrase(account_id, supplied_passphrase).ok()?;
-            match unkai_crypto::parse_private_key(armored.as_bytes(), Some(&passphrase)) {
-                Ok(k) => Some(k),
-                Err(e) => {
-                    tracing::debug!(
+    pub fn for_receive(keys: &KeySource, supplied_passphrase: &str) -> Self {
+        let mut bridge = Self::verify_only(keys.cache.clone());
+        for account_id in &keys.account_ids {
+            if let Ok(armored) = credentials::get_pgp_private_key(account_id)
+                && let Ok(passphrase) = resolve_pgp_passphrase(account_id, supplied_passphrase)
+            {
+                match unkai_crypto::parse_private_key(armored.as_bytes(), Some(&passphrase)) {
+                    Ok(k) => bridge.private_keys.push(k),
+                    Err(e) => tracing::debug!(
                         "receive bridge: stored PGP key won't parse for '{account_id}': {e}"
-                    );
-                    None
+                    ),
                 }
             }
-        })();
-
-        let smime_identity = (|| {
-            let p12 = credentials::get_smime_private_cert(account_id).ok()?;
-            let passphrase = resolve_smime_passphrase(account_id, supplied_passphrase).ok()?;
-            match unkai_crypto::parse_pkcs12(&p12, &passphrase) {
-                Ok(id) => Some(id),
-                Err(e) => {
-                    tracing::debug!(
-                        "receive bridge: stored S/MIME cert won't unlock for '{account_id}': {e}"
-                    );
-                    None
+            if let Ok(p12) = credentials::get_smime_private_cert(account_id)
+                && let Ok(passphrase) = resolve_smime_passphrase(account_id, supplied_passphrase)
+            {
+                match unkai_crypto::parse_pkcs12(&p12, &passphrase) {
+                    Ok(id) => bridge.smime_identities.push(id),
+                    Err(e) => {
+                        bridge.smime_locked = true;
+                        tracing::debug!(
+                            "receive bridge: stored S/MIME cert won't unlock for '{account_id}': {e}"
+                        );
+                    }
                 }
             }
-        })();
-
-        Self {
-            private_key,
-            smime_identity,
-            cache,
         }
+        bridge
     }
 
     /// Build a bridge that can only **verify** signatures (#644).
@@ -219,8 +260,9 @@ impl AppCryptoBridge {
     /// usual clean "no key configured" `Auth` error.
     pub fn verify_only(cache: Cache) -> Self {
         Self {
-            private_key: None,
-            smime_identity: None,
+            private_keys: Vec::new(),
+            smime_identities: Vec::new(),
+            smime_locked: false,
             cache,
         }
     }
@@ -232,7 +274,7 @@ impl AppCryptoBridge {
     /// for either stack), exactly as the old PGP-only path bailed when
     /// the keychain passphrase didn't resolve.
     pub fn can_decrypt(&self) -> bool {
-        self.private_key.is_some() || self.smime_identity.is_some()
+        !self.private_keys.is_empty() || !self.smime_identities.is_empty()
     }
 
     /// The unlocked PGP key, or a clean `Auth` error when the account
@@ -241,9 +283,20 @@ impl AppCryptoBridge {
     /// layer sees ("no PGP key") routes to the same "set up encryption"
     /// prompt as the missing-keychain-entry case.
     pub fn pgp_key(&self) -> Result<&unkai_crypto::PrivateKey, UnkaiError> {
-        self.private_key
-            .as_ref()
+        self.private_keys
+            .first()
             .ok_or_else(|| UnkaiError::Auth("No PGP key is configured for this account".into()))
+    }
+
+    /// Like [`Self::pgp_key`], for the S/MIME identity.
+    fn smime_identity(&self) -> Result<&unkai_crypto::CertificateWithKey, UnkaiError> {
+        self.smime_identities.first().ok_or_else(|| {
+            if self.smime_locked {
+                UnkaiError::Crypto("Wrong encryption passphrase".into())
+            } else {
+                UnkaiError::Auth("No S/MIME certificate is configured for this account".into())
+            }
+        })
     }
 
     /// Resolve `recipient_emails` to the cached public keys we hold for
@@ -490,8 +543,10 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
     ) -> Result<unkai_core::crypto::DecryptedPayload, UnkaiError> {
         let trusted = self.collect_all_trusted_keys()?;
         let trusted_refs: Vec<&unkai_crypto::PublicKey> = trusted.iter().collect();
-        let result =
-            unkai_crypto::decrypt_and_verify(ciphertext_armor, self.pgp_key()?, &trusted_refs)?;
+        self.pgp_key()?;
+        let result = try_each(&self.private_keys, |key| {
+            unkai_crypto::decrypt_and_verify(ciphertext_armor, key, &trusted_refs)
+        })?;
         Ok(unkai_core::crypto::DecryptedPayload {
             plaintext: result.plaintext,
             signature_status: result.signature_status.map(serialize_signature_status),
@@ -503,20 +558,15 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
         &self,
         cms_der: &[u8],
     ) -> Result<unkai_core::crypto::DecryptedPayload, UnkaiError> {
-        let identity = self.smime_identity.as_ref().ok_or_else(|| {
-            UnkaiError::Auth("No S/MIME certificate is configured for this account".into())
+        self.smime_identity()?;
+        let result = try_each(&self.smime_identities, |identity| {
+            unkai_crypto::smime_decrypt(cms_der, identity)
         })?;
-        let result = unkai_crypto::smime_decrypt(cms_der, identity)?;
         Ok(unkai_core::crypto::DecryptedPayload {
             plaintext: result.plaintext,
-            // `signature_status` is always `None` from `smime_decrypt`
-            // today (the nested sign-then-encrypt form is a follow-up);
-            // map it through the same serializer the PGP path uses so the
-            // two stacks stay wire-identical the moment it lands.
-            signature_status: result.signature_status.map(serialize_signature_status),
-            // S/MIME attributes the signer by subject DN rather than a
-            // fingerprint; until the nested-signature path is wired there
-            // is nothing to surface here.
+            // An inner signature is part of the plaintext; the receive
+            // path opens it with `open_smime_signed` / `verify_smime`.
+            signature_status: None,
             signer_fingerprint: None,
         })
     }
@@ -561,6 +611,20 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
         })
     }
 
+    fn open_smime_signed(
+        &self,
+        cms_der: &[u8],
+        sender_from: &str,
+    ) -> Result<unkai_core::crypto::DecryptedPayload, UnkaiError> {
+        let plaintext = unkai_crypto::smime_signed_content(cms_der)?;
+        let outcome = self.verify_smime(&plaintext, cms_der, sender_from)?;
+        Ok(unkai_core::crypto::DecryptedPayload {
+            plaintext,
+            signature_status: Some(outcome.status),
+            signer_fingerprint: outcome.signer_fingerprint,
+        })
+    }
+
     fn encrypt(
         &self,
         inner_mime: &[u8],
@@ -594,11 +658,24 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
     }
 
     fn sign_smime(&self, signed_payload: &[u8]) -> Result<Vec<u8>, UnkaiError> {
-        let identity = self.smime_identity.as_ref().ok_or_else(|| {
-            UnkaiError::Auth("No S/MIME certificate is configured for this account".into())
-        })?;
-        unkai_crypto::smime_sign(signed_payload, identity)
+        unkai_crypto::smime_sign(signed_payload, self.smime_identity()?)
     }
+}
+
+/// Use the first key that works.  Fails with the last key's error.
+/// `keys` must not be empty.
+fn try_each<K, T>(
+    keys: &[K],
+    mut decrypt: impl FnMut(&K) -> Result<T, UnkaiError>,
+) -> Result<T, UnkaiError> {
+    let mut result = Err(UnkaiError::Auth("No key is configured".into()));
+    for key in keys {
+        result = decrypt(key);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
 }
 
 /// Pull the bare address out of a `From`-style value: `"Name <a@b>"`
@@ -623,5 +700,181 @@ pub fn serialize_signature_status(status: unkai_crypto::SignatureStatus) -> Stri
         unkai_crypto::SignatureStatus::UnknownSigner => "unknown-signer".into(),
         unkai_crypto::SignatureStatus::ValidUntrustedIssuer => "valid-untrusted-issuer".into(),
         unkai_crypto::SignatureStatus::ValidExpiredCert => "valid-expired-cert".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use openssl::asn1::Asn1Time;
+    use openssl::cms::{CMSOptions, CmsContentInfo};
+    use openssl::hash::MessageDigest;
+    use openssl::pkcs12::Pkcs12;
+    use openssl::pkey::{PKey, Private};
+    use openssl::rsa::Rsa;
+    use openssl::stack::Stack;
+    use openssl::symm::Cipher;
+    use openssl::x509::{X509, X509Name};
+    use unkai_store::cache::CompleteMessage;
+
+    use super::*;
+    use crate::archives::tests::Setup;
+
+    const ALICE: &str = "alice@example.com";
+    /// Signed content the way Outlook writes it, without mail headers.
+    const CONTENT: &[u8] = b"MIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=m\r\n\r\n\
+        --m\r\nContent-Type: text/plain\r\n\r\nthe plan\r\n\
+        --m\r\nContent-Type: application/pdf; name=a.pdf\r\n\
+        Content-Disposition: attachment; filename=a.pdf\r\n\r\nPDF\r\n--m--\r\n";
+
+    struct Person {
+        cert: X509,
+        key: PKey<Private>,
+    }
+
+    impl Person {
+        fn new(name: &str) -> Self {
+            let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+            let mut subject = X509Name::builder().unwrap();
+            subject.append_entry_by_text("CN", name).unwrap();
+            let subject = subject.build();
+            let mut cert = X509::builder().unwrap();
+            cert.set_version(2).unwrap();
+            cert.set_subject_name(&subject).unwrap();
+            cert.set_issuer_name(&subject).unwrap();
+            cert.set_pubkey(&key).unwrap();
+            let (from, to) = (Asn1Time::days_from_now(0), Asn1Time::days_from_now(9));
+            cert.set_not_before(&from.unwrap()).unwrap();
+            cert.set_not_after(&to.unwrap()).unwrap();
+            cert.sign(&key, MessageDigest::sha256()).unwrap();
+            let cert = cert.build();
+            Self { cert, key }
+        }
+
+        fn identity(&self) -> unkai_crypto::CertificateWithKey {
+            let mut p12 = Pkcs12::builder();
+            p12.name("me").pkey(&self.key).cert(&self.cert);
+            let p12 = p12.build2("pw").unwrap().to_der().unwrap();
+            unkai_crypto::parse_pkcs12(&p12, "pw").unwrap()
+        }
+
+        fn sign(&self, content: &[u8]) -> Vec<u8> {
+            let (cert, key) = (Some(&*self.cert), Some(&*self.key));
+            CmsContentInfo::sign(cert, key, None, Some(content), CMSOptions::BINARY)
+                .unwrap()
+                .to_der()
+                .unwrap()
+        }
+
+        fn encrypt(&self, content: &[u8]) -> Vec<u8> {
+            let mut to = Stack::new().unwrap();
+            to.push(self.cert.clone()).unwrap();
+            CmsContentInfo::encrypt(&to, content, Cipher::aes_256_cbc(), CMSOptions::BINARY)
+                .unwrap()
+                .to_der()
+                .unwrap()
+        }
+
+        /// Add the certificate to the ones known for `email`.
+        fn known_as(&self, email: &str, cache: &Cache) {
+            let der_cert = self.cert.to_der().unwrap();
+            let cert = unkai_crypto::parse_der_cert(&der_cert).unwrap();
+            cache
+                .upsert_smime_cert(&SmimeCertRow {
+                    fingerprint: cert.fingerprint(),
+                    email: Some(email.into()),
+                    der_cert,
+                    source: SmimeCertSource::Manual,
+                    added_at: 0,
+                })
+                .unwrap();
+        }
+    }
+
+    fn pkcs7(headers: &str, cms: &[u8]) -> Vec<u8> {
+        format!(
+            "{headers}Content-Type: application/pkcs7-mime; name=smime.p7m\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            STANDARD.encode(cms)
+        )
+        .into_bytes()
+    }
+
+    fn mail(cms: &[u8]) -> Vec<u8> {
+        pkcs7(
+            "From: Alice <alice@example.com>\r\nSubject: Plan\r\nMIME-Version: 1.0\r\n",
+            cms,
+        )
+    }
+
+    #[test]
+    fn mail_opens_with_the_key_of_any_account() {
+        let (alice, work, home) = (Person::new("a"), Person::new("w"), Person::new("h"));
+        let cache = Cache::open_in_memory().unwrap();
+        alice.known_as(ALICE, &cache);
+        let raw = mail(&home.encrypt(&pkcs7("", &alice.sign(CONTENT))));
+
+        let mut bridge = AppCryptoBridge::verify_only(cache);
+        bridge.smime_identities = vec![work.identity(), home.identity()];
+        let open = |b: &AppCryptoBridge| {
+            unkai_imap::parse_eml_bytes_with_crypto(&raw, "F:1", "a", "F", Some(b))
+        };
+        let email = open(&bridge).unwrap();
+        assert_eq!(email.subject, "Plan");
+        assert!(email.body_text.unwrap().contains("the plan"));
+        assert_eq!(email.protection.as_deref(), Some("signed-and-encrypted"));
+        assert_eq!(email.signature_status.as_deref(), Some("valid"));
+        let (_, pdf) = unkai_imap::extract_decrypted_attachment(&raw, &bridge, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pdf, b"PDF");
+
+        bridge.smime_identities.pop();
+        assert!(open(&bridge).is_err());
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_not_a_missing_certificate() {
+        let mut bridge = AppCryptoBridge::verify_only(Cache::open_in_memory().unwrap());
+        let message = |b: &AppCryptoBridge| b.smime_identity().unwrap_err().to_string();
+        assert!(message(&bridge).contains("No S/MIME certificate"));
+        bridge.smime_locked = true;
+        assert!(message(&bridge).contains("Wrong encryption passphrase"));
+    }
+
+    #[tokio::test]
+    async fn signed_mail_in_an_archive_is_checked_with_the_main_cache() {
+        let alice = Person::new("a");
+        let setup = Setup::new(u32::MAX);
+        alice.known_as(ALICE, &setup.main);
+        let mut new = setup.archives.create().unwrap();
+        let id = new.finish("Old").unwrap().id;
+        let cache = new.cache().clone();
+        let raw = mail(&alice.sign(CONTENT));
+        let email = unkai_imap::parse_stored_message(&raw, &id, "F", 1).unwrap();
+        assert_eq!(email.protection.as_deref(), Some("signed"));
+        let message = CompleteMessage {
+            email,
+            uid: 1,
+            is_answered: false,
+            raw,
+        };
+        cache.insert_complete_messages(&[message]).unwrap();
+
+        // The second time it comes from the cache, already opened.
+        for _ in 0..2 {
+            let ui = setup.ui.as_ref();
+            let email =
+                crate::mail::fetch_message(ui, id.clone(), "F".into(), 1, &cache, &setup.main)
+                    .await
+                    .unwrap();
+            assert_eq!(email.from, "Alice <alice@example.com>");
+            assert!(email.body_text.unwrap().contains("the plan"));
+            assert_eq!(email.signature_status.as_deref(), Some("valid"));
+            assert_eq!(email.attachments.len(), 1);
+        }
+        let pdf = crate::mail::download_email_attachment(id, "F".into(), 1, 0, &cache).await;
+        assert_eq!(pdf.unwrap(), b"PDF");
     }
 }
