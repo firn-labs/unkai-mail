@@ -987,6 +987,12 @@ impl Cache {
             return Ok(Vec::new());
         }
         let conn = self.conn()?;
+        // Groups refer to `urn:uuid:<uid>`, and contacts can have their
+        // UID with or without that prefix.
+        let member_uids: Vec<String> = member_uids
+            .iter()
+            .flat_map(|uid| [uid.clone(), format!("urn:uuid:{uid}")])
+            .collect();
         let placeholders = member_uids
             .iter()
             .enumerate()
@@ -1003,7 +1009,7 @@ impl Cache {
         let mut stmt = conn.prepare(&sql)?;
         let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + member_uids.len());
         params_vec.push(&nc_account_id);
-        for u in member_uids {
+        for u in &member_uids {
             params_vec.push(u);
         }
         let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {

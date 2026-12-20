@@ -2,7 +2,7 @@
 //! format from before Outlook 2003.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{BufReader, Read},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -11,12 +11,14 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use mail_parser::decoders::html::html_to_text;
 use outlook_pst::{
     AnsiPstFile, UnicodePstFile,
     ltp::{prop_context::PropertyValue, table_context::TableContext},
     messaging::{
         attachment::AttachmentData,
         message::Message,
+        named_prop::{NamedPropertyGuid, NamedPropertyId, PS_PUBLIC_STRINGS},
         store::{AnsiStore, Store, UnicodeStore},
     },
     ndb::node_id::NodeId,
@@ -25,7 +27,11 @@ use outlook_pst::{
 use crate::{
     ArchiveError, ArchiveFolder, ArchiveFormat, ArchiveItem, ArchiveReader, ArchivedMail, FolderId,
     ItemKind, Items, codepage,
-    outlook::{Address, Attachment, Content, OutlookMessage, RecipientKind},
+    outlook::{
+        Address, Attachment, Content, OutlookMessage, RecipientKind, contact, event,
+        item::{Item, Prop, Set},
+        subject,
+    },
     rtf::{self, RtfBody},
 };
 
@@ -66,6 +72,7 @@ mod tag {
     pub const ATTACH_LONG_NAME: u16 = 0x3707;
     pub const ATTACH_MIME: u16 = 0x370E;
     pub const ATTACH_CONTENT_ID: u16 = 0x3712;
+    pub const IS_CONTACT_PHOTO: u16 = 0x7FFF;
     pub const SMTP: u16 = 0x39FE;
     pub const INTERNET_CODE_PAGE: u16 = 0x3FDE;
     pub const MESSAGE_CODE_PAGE: u16 = 0x3FFD;
@@ -99,7 +106,11 @@ pub struct PstReader {
     /// Same order as `folders`.
     nodes: Vec<NodeId>,
     unreadable_folders: usize,
+    names: Names,
 }
+
+/// The numbers this file uses for named properties.
+type Names = HashMap<Prop, u16>;
 
 impl PstReader {
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
@@ -125,8 +136,14 @@ impl PstReader {
             .and_then(|v| string(v, codepage::DEFAULT))
             .filter(|title| !title.trim().is_empty());
         let root = store.properties().ipm_sub_tree_entry_id()?.node_id();
+        // Mail needs none of them, so it can be read in any case.
+        let names = guarded(|| read_names(store.as_ref())).unwrap_or_else(|e| {
+            tracing::warn!("The names of properties can't be read: {e}");
+            Names::new()
+        });
         let mut reader = Self {
             store,
+            names,
             title,
             folders: Vec::new(),
             nodes: Vec::new(),
@@ -209,8 +226,12 @@ impl PstReader {
         let message = self.store.open_message(&id, None)?;
         let p = Properties::of(message.as_ref());
         let kind = item_kind(&p.string(tag::MESSAGE_CLASS).unwrap_or_default());
-        if kind != ItemKind::Mail {
-            return Ok(ArchiveItem::Unconverted(kind));
+        match kind {
+            ItemKind::Mail => {}
+            ItemKind::Contact | ItemKind::Event => {
+                return self.contact_or_event(&message, &p, kind);
+            }
+            kind => return Ok(ArchiveItem::Unconverted(kind)),
         }
         let flags = p.integer(tag::MESSAGE_FLAGS).unwrap_or(0);
         let mail = read_message(&message, 0);
@@ -228,6 +249,89 @@ impl PstReader {
             missing_attachments: mail.missing_attachments,
         })))
     }
+
+    fn contact_or_event(
+        &self,
+        message: &Rc<dyn Message>,
+        p: &Properties<'_>,
+        kind: ItemKind,
+    ) -> Result<ArchiveItem, ArchiveError> {
+        let item = NamedProperties {
+            p,
+            names: &self.names,
+        };
+        let (text, html) = p.body();
+        let body = text.or_else(|| Some(html_to_text(&html?)));
+        if kind == ItemKind::Event {
+            return event::event_to_ics(&item, body).map(ArchiveItem::Event);
+        }
+        let class = p.string(tag::MESSAGE_CLASS).unwrap_or_default();
+        if class.to_ascii_lowercase().starts_with("ipm.distlist") {
+            return Ok(ArchiveItem::ContactGroup(contact::group_to_vcard(
+                &item, body,
+            )));
+        }
+        let photo = contact_photo(message);
+        Ok(ArchiveItem::Contact(contact::contact_to_vcard(
+            &item,
+            body,
+            photo.as_deref(),
+        )))
+    }
+}
+
+fn read_names(store: &dyn Store) -> Result<Names, ArchiveError> {
+    let map = store.named_property_map()?;
+    let guids = map.properties().stream_guid()?;
+    // All of Outlook's own sets look like {0006xxxx-0000-0000-C000-…}.
+    let set = |guid| match guid {
+        NamedPropertyGuid::PublicStrings => Some(Set::PublicStrings),
+        NamedPropertyGuid::GuidIndex(index) => {
+            let guid = guids.get(usize::from(index))?;
+            match (guid.data1(), guid.data4()[0]) {
+                (0x0006_2002, 0xC0) => Some(Set::Appointment),
+                (0x0006_2004, 0xC0) => Some(Set::Address),
+                (0x0006_2008, 0xC0) => Some(Set::Common),
+                (0x6ED8_DA90, 0x98) => Some(Set::Meeting),
+                (id, _) if id == PS_PUBLIC_STRINGS.data1() => Some(Set::PublicStrings),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut names = Names::new();
+    for entry in map.properties().stream_entry()? {
+        let Some(set) = set(entry.guid()) else {
+            continue;
+        };
+        let prop = match entry.id() {
+            NamedPropertyId::Number(id) => Prop::Named(set, id),
+            // The only text we look for.
+            NamedPropertyId::StringOffset(offset) => {
+                match map.properties().lookup_string(offset)?.to_string().as_str() {
+                    "Keywords" => Prop::Text(set, "Keywords"),
+                    _ => continue,
+                }
+            }
+        };
+        names.insert(prop, entry.prop_id());
+    }
+    Ok(names)
+}
+
+fn contact_photo(message: &Rc<dyn Message>) -> Option<Vec<u8>> {
+    row_ids(message.attachment_table())
+        .into_iter()
+        .find_map(|node| {
+            let attachment = message.clone().open_attachment(node).ok()?;
+            let is_photo = attachment.properties().get(tag::IS_CONTACT_PHOTO);
+            match (is_photo, attachment.data()) {
+                (Some(PropertyValue::Boolean(true)), Some(AttachmentData::Binary(data))) => {
+                    Some(data.buffer().to_vec())
+                }
+                _ => None,
+            }
+        })
 }
 
 impl ArchiveReader for PstReader {
@@ -287,6 +391,7 @@ fn read_message(message: &Rc<dyn Message>, nesting: usize) -> OutlookMessage {
         tag::SENDER_EMAIL,
         tag::SENDER_SMTP,
     );
+    let (text, html) = p.body();
     let mut out = OutlookMessage {
         class: p.string(tag::MESSAGE_CLASS).unwrap_or_default(),
         headers: p.string(tag::TRANSPORT_HEADERS),
@@ -308,19 +413,10 @@ fn read_message(message: &Rc<dyn Message>, nesting: usize) -> OutlookMessage {
         message_id: p.string(tag::MESSAGE_ID),
         in_reply_to: p.string(tag::IN_REPLY_TO),
         references: p.string(tag::REFERENCES),
-        text: p.string(tag::BODY),
-        html: p.html(),
+        text,
+        html,
         ..Default::default()
     };
-    if out.html.is_none()
-        && let Some(PropertyValue::Binary(data)) = p.get(tag::RTF)
-        && let Some(rtf) = rtf::decompress(data.buffer())
-    {
-        match rtf::extract(&rtf) {
-            RtfBody::Html(html) => out.html = Some(html),
-            RtfBody::Text(text) => out.text = out.text.or(Some(text)),
-        }
-    }
     read_attachments(message, p.code_page, nesting, &mut out);
     out
 }
@@ -460,6 +556,21 @@ impl<'a> Properties<'a> {
         )
     }
 
+    /// The body as text and as HTML, as far as the file has them.
+    fn body(&self) -> (Option<String>, Option<String>) {
+        let (mut text, mut html) = (self.string(tag::BODY), self.html());
+        if html.is_none()
+            && let Some(PropertyValue::Binary(data)) = self.get(tag::RTF)
+            && let Some(rtf) = rtf::decompress(data.buffer())
+        {
+            match rtf::extract(&rtf) {
+                RtfBody::Html(found) => html = Some(found),
+                RtfBody::Text(found) => text = text.or(Some(found)),
+            }
+        }
+        (text, html)
+    }
+
     fn html(&self) -> Option<String> {
         let html = match self.get(tag::HTML)? {
             // Stored as raw bytes in the character set of the mail.
@@ -471,6 +582,79 @@ impl<'a> Properties<'a> {
             value => string(value, self.code_page)?,
         };
         (!html.trim().is_empty()).then_some(html)
+    }
+}
+
+struct NamedProperties<'a> {
+    p: &'a Properties<'a>,
+    names: &'a Names,
+}
+
+impl<'a> NamedProperties<'a> {
+    fn get(&self, prop: Prop) -> Option<&'a PropertyValue> {
+        self.p.get(match prop {
+            Prop::Tag(id) => id,
+            named => *self.names.get(&named)?,
+        })
+    }
+}
+
+impl Item for NamedProperties<'_> {
+    fn string(&self, prop: Prop) -> Option<String> {
+        string(self.get(prop)?, self.p.code_page).filter(|s| !s.trim().is_empty())
+    }
+
+    fn strings(&self, prop: Prop) -> Vec<String> {
+        let texts: Vec<String> = match self.get(prop) {
+            Some(PropertyValue::MultipleUnicode(values)) => values
+                .iter()
+                .map(|v| String::from_utf16_lossy(v.buffer()))
+                .collect(),
+            Some(PropertyValue::MultipleString8(values)) => values
+                .iter()
+                .map(|v| codepage::decode(v.buffer(), self.p.code_page))
+                .collect(),
+            _ => Vec::new(),
+        };
+        texts
+            .iter()
+            .map(|text| text.trim_end_matches('\0').trim().to_string())
+            .filter(|text| !text.is_empty())
+            .collect()
+    }
+
+    fn integer(&self, prop: Prop) -> Option<i32> {
+        self.get(prop).and_then(integer)
+    }
+
+    fn boolean(&self, prop: Prop) -> Option<bool> {
+        match self.get(prop)? {
+            PropertyValue::Boolean(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn time(&self, prop: Prop) -> Option<DateTime<Utc>> {
+        match self.get(prop)? {
+            PropertyValue::Time(ticks) => file_time(*ticks),
+            _ => None,
+        }
+    }
+
+    fn binary(&self, prop: Prop) -> Option<&[u8]> {
+        match self.get(prop)? {
+            PropertyValue::Binary(data) => Some(data.buffer()),
+            _ => None,
+        }
+    }
+
+    fn binaries(&self, prop: Prop) -> Vec<&[u8]> {
+        match self.get(prop) {
+            Some(PropertyValue::MultipleBinary(values)) => {
+                values.iter().map(|data| data.buffer()).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -531,15 +715,6 @@ fn integer(value: &PropertyValue) -> Option<i32> {
     }
 }
 
-/// Outlook may start a subject with two marker characters that give the
-/// length of its "RE: " prefix.
-fn subject(text: String) -> String {
-    match text.strip_prefix('\u{1}') {
-        Some(rest) => rest.chars().skip(1).collect(),
-        None => text,
-    }
-}
-
 /// Outlook writes a date in the year 4501 for "none".
 const YEAR_4500: i64 = 79_839_000_000;
 
@@ -557,9 +732,12 @@ fn folder_kind(class: &str) -> ItemKind {
     let is = |prefix| class.starts_with(prefix);
     if class.is_empty() || is("ipf.note") || is("ipf.imap") {
         ItemKind::Mail
-    } else if is("ipf.contact") {
+    } else if class == "ipf.contact" {
+        // Not its subclasses.  Those are lists Outlook keeps for itself,
+        // such as everyone you ever wrote to, or a calendar with the
+        // birthdays of your contacts.
         ItemKind::Contact
-    } else if is("ipf.appointment") {
+    } else if class == "ipf.appointment" {
         ItemKind::Event
     } else if is("ipf.task") {
         ItemKind::Task
@@ -633,6 +811,37 @@ mod tests {
             .unwrap();
         assert!(parsed.attachments().any(|a| a.message().is_some()));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn leaves_out_folders_outlook_made_for_itself() {
+        assert_eq!(folder_kind("IPF.Contact"), ItemKind::Contact);
+        assert_eq!(folder_kind("IPF.Contact.RecipientCache"), ItemKind::Other);
+        assert_eq!(folder_kind("IPF.Appointment"), ItemKind::Event);
+        assert_eq!(folder_kind("IPF.Appointment.Birthday"), ItemKind::Other);
+    }
+
+    /// Prints contacts and appointments of a file made with Outlook.
+    /// Such files hold the address of whoever made them, so there is none
+    /// in the repository.
+    #[test]
+    #[ignore = "needs UNKAI_TEST_PST"]
+    fn prints_contacts_and_events() {
+        let path = std::env::var("UNKAI_TEST_PST").unwrap();
+        let reader = crate::open(Path::new(&path)).unwrap();
+        for folder in reader.folders() {
+            for item in reader.items(folder.id).unwrap() {
+                match item {
+                    Ok(
+                        ArchiveItem::Contact(text)
+                        | ArchiveItem::ContactGroup(text)
+                        | ArchiveItem::Event(text),
+                    ) => println!("{text}"),
+                    Ok(other) => println!("{:?}", other.kind()),
+                    Err(e) => println!("ERROR {e}"),
+                }
+            }
+        }
     }
 
     #[test]

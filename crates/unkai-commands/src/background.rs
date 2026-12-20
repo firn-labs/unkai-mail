@@ -162,26 +162,14 @@ pub async fn check_event_reminders_inner(ctx: &AppContext) -> Result<(), UnkaiEr
     // Re-run the same RRULE expansion the agenda grid uses so
     // the recurring-event case is handled once, here, instead of
     // duplicated.
-    let mut overrides_by_master: std::collections::HashMap<&str, Vec<&CalendarEvent>> =
-        std::collections::HashMap::new();
-    for ov in &input.overrides {
-        if let Some(master_id) = ov.id.rsplit_once("::").map(|(prefix, _)| prefix) {
-            overrides_by_master.entry(master_id).or_default().push(ov);
-        }
-    }
-    let mut events: Vec<CalendarEvent> = input.singletons;
-    for master in &input.masters {
-        let ovs = overrides_by_master
-            .get(master.id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        events.extend(unkai_caldav::expand_event(
-            master,
-            &ovs,
-            range_start,
-            range_end,
-        ));
-    }
+    let events = unkai_caldav::expand_events(
+        input.singletons,
+        &input.masters,
+        &input.overrides,
+        &input.time_zones,
+        range_start,
+        range_end,
+    );
 
     let state = &ctx.reminders;
     {

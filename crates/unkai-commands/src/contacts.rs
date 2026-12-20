@@ -2,6 +2,8 @@
 //!
 //! Mirrors `ui/src/lib/api/contacts.ts`.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::Deserialize;
 use serde::Serialize;
 use unkai_carddav::Addressbook;
@@ -12,6 +14,7 @@ use unkai_carddav::list_addressbooks_at;
 use unkai_carddav::sync_addressbook;
 use unkai_core::UnkaiError;
 use unkai_core::models::Contact;
+use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::cache::ContactRow;
 use unkai_store::cache::ContactServerHandle;
@@ -889,6 +892,127 @@ pub async fn create_contact(
     Ok(row_to_contact(&nc_id, &addressbook_name, &row))
 }
 
+/// What became of an imported contact or event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Written {
+    New,
+    /// Skipped as a duplicate.
+    AlreadyThere,
+}
+
+/// Puts imported contacts into one address book.  Every kind of import
+/// uses it, so all of them agree on what a duplicate is.
+///
+/// Duplicates are looked up in the whole account: the same person in
+/// another address book still is one.
+pub(crate) struct ContactWriter<'a> {
+    cache: &'a Cache,
+    account: NextcloudAccount,
+    addressbook_url: String,
+    addressbook_name: String,
+    uids: HashSet<String>,
+    /// E-mail address → UID of its contact.
+    by_email: HashMap<String, String>,
+}
+
+impl<'a> ContactWriter<'a> {
+    pub(crate) fn new(
+        nc_id: &str,
+        addressbook_url: String,
+        addressbook_name: String,
+        cache: &'a Cache,
+    ) -> Result<Self, UnkaiError> {
+        let mut writer = Self {
+            cache,
+            account: load_nextcloud_account(cache, nc_id)?,
+            addressbook_url,
+            addressbook_name,
+            uids: HashSet::new(),
+            by_email: HashMap::new(),
+        };
+        let bare = |id: &str| id.rsplit("::").next().unwrap_or("").to_string();
+        for contact in cache.list_contacts(Some(nc_id), |_, _| {})? {
+            let emails = contact.email.iter().map(|e| e.value.as_str());
+            writer.note(bare(&contact.id), emails);
+        }
+        for group in cache.list_contact_groups()? {
+            if group.nextcloud_account_id == nc_id {
+                writer.note(bare(&group.id), std::iter::empty());
+            }
+        }
+        writer.uids.remove("");
+        Ok(writer)
+    }
+
+    fn note<'e>(&mut self, uid: String, emails: impl Iterator<Item = &'e str>) {
+        for email in emails {
+            self.by_email
+                .entry(email_key(email))
+                .or_insert_with(|| uid.clone());
+        }
+        self.uids.insert(uid);
+    }
+
+    /// Add a contact or group, unless there is one with the same UID or
+    /// one of its e-mail addresses.
+    pub(crate) async fn write(&mut self, mut card: ParsedVcard) -> Result<Written, UnkaiError> {
+        // CSV rows and old vCards carry no UID.  Mint one like the
+        // create form does.
+        if card.uid.is_empty() {
+            card.uid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
+        }
+        if self.uids.contains(&card.uid)
+            || card
+                .emails
+                .iter()
+                .any(|e| self.by_email.contains_key(&email_key(&e.value)))
+        {
+            return Ok(Written::AlreadyThere);
+        }
+        // Unkai shows the members of a group that are contacts.
+        for member in &mut card.members {
+            if let Some(uid) = member
+                .strip_prefix("mailto:")
+                .and_then(|email| self.by_email.get(&email_key(email)))
+            {
+                *member = member_uri(uid);
+            }
+        }
+
+        let vcard = build_vcard(&card);
+        let result =
+            dav_create_contact_for(&self.account, &self.addressbook_url, &card.uid, &vcard).await;
+        let written = match result {
+            Ok(outcome) => {
+                let row = parsed_to_row(&outcome.href, &outcome.etag, &card.uid, &card, vcard);
+                self.cache
+                    .upsert_single_contact(&self.account.id, &self.addressbook_name, &row)?;
+                Written::New
+            }
+            // Not synced yet.
+            Err(UnkaiError::AlreadyExists(_)) => Written::AlreadyThere,
+            Err(e) => return Err(e),
+        };
+        // So a file that lists someone twice adds them once.
+        self.note(card.uid, card.emails.iter().map(|e| e.value.as_str()));
+        Ok(written)
+    }
+}
+
+fn email_key(address: &str) -> String {
+    address.trim().to_ascii_lowercase()
+}
+
+/// How a group refers to a member.
+fn member_uri(uid: &str) -> String {
+    // Members that are no contacts are listed by their address.
+    if uid.starts_with("urn:uuid:") || uid.starts_with("mailto:") {
+        uid.to_string()
+    } else {
+        format!("urn:uuid:{uid}")
+    }
+}
+
 /// Summary of a completed contact import (#484). Follows the
 /// `SyncContactsReport` shape: a long-running, partial-failure-prone
 /// operation returns counts plus per-entry errors instead of failing
@@ -929,8 +1053,6 @@ pub async fn import_contacts_file(
     path: String,
     cache: &Cache,
 ) -> Result<ImportContactsReport, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-
     let bytes = std::fs::read(&path).map_err(|e| UnkaiError::Other(format!("read {path}: {e}")))?;
     let text = crate::contacts_csv::decode_import_text(&bytes);
 
@@ -964,62 +1086,13 @@ pub async fn import_contacts_file(
     }
     report.total += cards.len() as u32;
 
-    // Existing UIDs + emails for this account, loaded once up front —
-    // O(1) duplicate checks per entry instead of a query per card.
-    // Scoped to the whole account (not just the target book): the
-    // same person in a sibling addressbook is still a duplicate.
-    // No hydrate closure — the dup-check only reads UIDs + emails,
-    // which are columnar.
-    let existing = cache
-        .list_contacts(Some(&nc_id), |_, _| {})
-        .map_err(UnkaiError::from)?;
-    let mut seen_uids: std::collections::HashSet<String> = existing
-        .iter()
-        .map(|c| c.id.rsplit("::").next().unwrap_or("").to_string())
-        .collect();
-    seen_uids.remove("");
-    let mut seen_emails: std::collections::HashSet<String> = existing
-        .iter()
-        .flat_map(|c| c.email.iter())
-        .map(|e| e.value.trim().to_ascii_lowercase())
-        .collect();
-
-    for mut card in cards {
-        // CSV rows and pre-vCard-4 exports carry no UID — mint one,
-        // same convention as the create form.
-        if card.uid.is_empty() {
-            card.uid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
-        }
-        if seen_uids.contains(&card.uid)
-            || card
-                .emails
-                .iter()
-                .any(|e| seen_emails.contains(&e.value.trim().to_ascii_lowercase()))
-        {
-            report.skipped_duplicates += 1;
-            continue;
-        }
-
-        let vcard = build_vcard(&card);
-        match dav_create_contact_for(&account, &addressbook_url, &card.uid, &vcard).await {
-            Ok(outcome) => {
-                let row = parsed_to_row(&outcome.href, &outcome.etag, &card.uid, &card, vcard);
-                if let Err(e) = cache.upsert_single_contact(&nc_id, &addressbook_name, &row) {
-                    report.errors.push(format!("{}: {e}", card.display_name));
-                    continue;
-                }
-                report.imported += 1;
-                // Later entries in the same file dedupe against the
-                // ones just written, so a file listing one person
-                // twice imports them once.
-                seen_uids.insert(card.uid.clone());
-                for e in &card.emails {
-                    seen_emails.insert(e.value.trim().to_ascii_lowercase());
-                }
-            }
-            Err(e) => {
-                report.errors.push(format!("{}: {e}", card.display_name));
-            }
+    let mut writer = ContactWriter::new(&nc_id, addressbook_url, addressbook_name, cache)?;
+    for card in cards {
+        let name = card.display_name.clone();
+        match writer.write(card).await {
+            Ok(Written::New) => report.imported += 1,
+            Ok(Written::AlreadyThere) => report.skipped_duplicates += 1,
+            Err(e) => report.errors.push(format!("{name}: {e}")),
         }
     }
 
@@ -1751,16 +1824,7 @@ pub async fn create_contact_group(
         uid: uid.clone(),
         display_name: display_name.clone(),
         kind: "group".to_string(),
-        members: member_uids
-            .iter()
-            .map(|u| {
-                if u.starts_with("urn:uuid:") {
-                    u.clone()
-                } else {
-                    format!("urn:uuid:{u}")
-                }
-            })
-            .collect(),
+        members: member_uids.iter().map(|uid| member_uri(uid)).collect(),
         // Auto-tag manual mailing lists with the reserved
         // CATEGORY so iOS / NC Contacts surface them in a
         // dedicated Kontaktgruppe.  The list_mailing_lists IPC
@@ -1814,16 +1878,7 @@ pub async fn update_contact_group(
         parsed.display_name = n;
     }
     if let Some(uids) = member_uids {
-        parsed.members = uids
-            .iter()
-            .map(|u| {
-                if u.starts_with("urn:uuid:") {
-                    u.clone()
-                } else {
-                    format!("urn:uuid:{u}")
-                }
-            })
-            .collect();
+        parsed.members = uids.iter().map(|uid| member_uri(uid)).collect();
     }
     let vcard = build_vcard(&parsed);
     let outcome = dav_update_contact_for(&account, &handle.href, &handle.etag, &vcard).await?;

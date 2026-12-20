@@ -1,8 +1,9 @@
 //! Read mail archives from files, independent of their format (#658).
 //!
 //! [`open`] detects the format and returns an [`ArchiveReader`].  Every
-//! reader hands out mail as RFC 822 bytes, the form the rest of Unkai
-//! already stores, parses and uploads.  To support a new format, add an
+//! reader hands out mail as RFC 822 bytes, contacts as vCards and
+//! appointments as iCalendar objects, the forms the rest of Unkai already
+//! stores, parses and uploads.  To support a new format, add an
 //! [`ArchiveFormat`] variant and a module implementing the trait;
 //! callers don't change.
 //!
@@ -126,8 +127,26 @@ pub struct ArchivedMail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveItem {
     Mail(Box<ArchivedMail>),
+    /// A vCard.  Its UID is empty if the file has none.
+    Contact(String),
+    /// A vCard for a group of contacts, with `mailto:` members.
+    ContactGroup(String),
+    /// An iCalendar object with one event.  If it recurs, its changed
+    /// occurrences are included.  It has no participants.
+    Event(String),
     /// Recognised, but not converted yet.
     Unconverted(ItemKind),
+}
+
+impl ArchiveItem {
+    pub fn kind(&self) -> ItemKind {
+        match self {
+            Self::Mail(_) => ItemKind::Mail,
+            Self::Contact(_) | Self::ContactGroup(_) => ItemKind::Contact,
+            Self::Event(_) => ItemKind::Event,
+            Self::Unconverted(kind) => *kind,
+        }
+    }
 }
 
 /// Items of one folder.  Stop early by dropping it.  An `Err` concerns

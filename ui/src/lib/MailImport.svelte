@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
-   * MailImport — the wizard that brings mail from a file into Unkai
-   * (#658): pick the file, choose folders, choose where it goes, copy.
-   * The mail becomes an archive in Unkai, goes into an account, or both.
+   * MailImport — the wizard that brings mail, contacts and events from a
+   * file into Unkai (#658): pick the file, choose folders, choose where
+   * they go, copy.  The mail becomes an archive in Unkai, goes into an
+   * account, or both.  Contacts go into an address book and events into
+   * a calendar.
    * The copy runs in the backend, so closing the wizard doesn't stop it.
    *
    * It knows no file format.  The backend recognises the file and
@@ -11,8 +13,23 @@
 
   import { onMount } from 'svelte'
   import * as api from './api'
-  import type { Account, MailFileContents } from './api'
-  import { archiveNameFromPath, importTarget, mailFolderRows, toggleFolder } from './archives'
+  import type {
+    Account,
+    AddressbookSummary,
+    CalendarSummary,
+    MailFileContents,
+    MailFileFolder,
+    MailImportRequest,
+    NextcloudAccount,
+  } from './api'
+  import {
+    archiveNameFromPath,
+    importFolderIcon,
+    importFolderRows,
+    importTarget,
+    isImportable,
+    toggleFolder,
+  } from './archives'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import { hasEnded, mailImportsStore } from './mailImportsStore.svelte'
@@ -57,9 +74,10 @@
       reading = true
       const found = await api.archives.inspectMailFile({ path: picked })
       contents = found
-      chosen = new Set(found.folders.filter((f) => f.kind === 'mail').map((f) => f.id))
+      chosen = new Set(found.folders.filter(isImportable).map((f) => f.id))
       name = archiveNameFromPath(picked)
       folderName = name
+      void loadPlaces(found)
     } catch (e) {
       error = formatError(e) || m.mail_import_read_failed()
     } finally {
@@ -69,27 +87,35 @@
 
   // ── Contents ────────────────────────────────────────────────
   let chosen = $state.raw<Set<number>>(new Set())
-  const rows = $derived(mailFolderRows(contents?.folders ?? []))
-  const mailFolders = $derived((contents?.folders ?? []).filter((f) => f.kind === 'mail'))
+  const rows = $derived(importFolderRows(contents?.folders ?? []))
+  const folders = $derived((contents?.folders ?? []).filter(isImportable))
   const otherFolders = $derived(
-    (contents?.folders ?? []).filter((f) => f.kind !== 'mail' && f.itemCount > 0),
+    (contents?.folders ?? []).filter((f) => !isImportable(f) && f.itemCount > 0),
   )
-  const chosenMails = $derived(
-    mailFolders.reduce((sum, f) => sum + (chosen.has(f.id) ? f.itemCount : 0), 0),
-  )
+  /** Kind → number of items in the chosen folders of that kind. */
+  const chosenItems = $derived.by(() => {
+    const items: Partial<Record<MailFileFolder['kind'], number>> = {}
+    for (const f of folders) {
+      if (chosen.has(f.id)) items[f.kind] = (items[f.kind] ?? 0) + f.itemCount
+    }
+    return items
+  })
+  const hasMail = $derived(chosenItems.mail !== undefined)
+  const hasContacts = $derived(chosenItems.contact !== undefined)
+  const hasEvents = $derived(chosenItems.event !== undefined)
 
   function toggle(id: number, on: boolean) {
     chosen = toggleFolder(contents?.folders ?? [], chosen, id, on)
   }
   function toggleAll() {
-    const all = chosen.size === mailFolders.length
-    chosen = new Set(all ? [] : mailFolders.map((f) => f.id))
+    const all = chosen.size === folders.length
+    chosen = new Set(all ? [] : folders.map((f) => f.id))
   }
 
   // ── Destination ─────────────────────────────────────────────
   let destination = $state<'archive' | 'account' | 'both'>('archive')
-  const toArchive = $derived(destination !== 'account')
-  const toAccount = $derived(destination !== 'archive')
+  const toArchive = $derived(hasMail && destination !== 'account')
+  const toAccount = $derived(hasMail && destination !== 'archive')
   let name = $state('')
 
   let accounts = $state<Account[]>([])
@@ -110,6 +136,67 @@
       console.warn('list_import_accounts failed:', e)
     }
   })
+
+  /** Address books and calendars of all accounts. */
+  let books = $state.raw<{ label: string; target: NonNullable<MailImportRequest['contacts']> }[]>([])
+  let bookIndex = $state(0)
+  let calendars = $state.raw<{ value: string; label: string }[]>([])
+  let calendarId = $state('')
+  let loadingPlaces = $state(false)
+
+  /** One server that doesn't answer must not hide the others. */
+  async function fromAll<T>(sources: NextcloudAccount[], get: (ncId: string) => Promise<T[]>) {
+    const lists = await Promise.all(
+      sources.map(async (source) => {
+        try {
+          return (await get(source.id)).map((item) => ({ item, source }))
+        } catch (e) {
+          console.warn('import: an account has no answer:', e)
+          return []
+        }
+      }),
+    )
+    return lists.flat()
+  }
+
+  /** Only what the file needs, because address books are looked up on
+   *  the server. */
+  async function loadPlaces({ folders }: MailFileContents) {
+    const contacts = folders.some((f) => f.kind === 'contact')
+    const events = folders.some((f) => f.kind === 'event')
+    if (!contacts && !events) return
+    loadingPlaces = true
+    try {
+      const sources: NextcloudAccount[] = await api.nextcloud.getNextcloudAccounts()
+      const label = (name: string, source: NextcloudAccount) =>
+        sources.length > 1 ? `${name} (${source.display_name ?? source.username})` : name
+      const [foundBooks, foundCalendars] = await Promise.all([
+        fromAll<AddressbookSummary>(contacts ? sources : [], (ncId) =>
+          api.contacts.listNextcloudAddressbooks({ ncId }),
+        ),
+        fromAll<CalendarSummary>(events ? sources : [], (ncId) =>
+          api.calendar.getCachedCalendars({ ncId }),
+        ),
+      ])
+      if (contacts) {
+        books = foundBooks.map(({ item, source }) => ({
+          label: label(item.display_name ?? item.name, source),
+          target: { ncId: source.id, url: item.path, name: item.name },
+        }))
+        bookIndex = 0
+      }
+      if (events) {
+        calendars = foundCalendars
+          .filter(({ item }) => !item.read_only && !item.hidden)
+          .map(({ item, source }) => ({ value: item.id, label: label(item.display_name, source) }))
+        calendarId = calendars[0]?.value ?? ''
+      }
+    } catch (e) {
+      console.warn('import: address books and calendars not loaded:', e)
+    } finally {
+      loadingPlaces = false
+    }
+  }
 
   const destinations = [
     {
@@ -149,6 +236,8 @@
           account: toAccount
             ? { accountId, folder: placement === 'folder' ? folderName.trim() : null }
             : null,
+          contacts: hasContacts ? books[bookIndex].target : null,
+          calendarId: hasEvents ? calendarId : null,
         },
       })
       await mailImportsStore.load()
@@ -175,11 +264,13 @@
 
   const canContinue = $derived(
     step === 0
-      ? !!contents && mailFolders.length > 0
+      ? !!contents && folders.length > 0
       : step === 1
         ? chosen.size > 0
         : (!toArchive || name.trim() !== '') &&
-          (!toAccount || (!!accountId && (placement === 'merge' || folderName.trim() !== ''))),
+          (!toAccount || (!!accountId && (placement === 'merge' || folderName.trim() !== ''))) &&
+          (!hasContacts || !!books[bookIndex]) &&
+          (!hasEvents || !!calendarId),
   )
   function next() {
     if (!canContinue || starting) return
@@ -249,7 +340,7 @@
         {m.mail_import_pick_file()}
       </button>
     </div>
-    {#if contents && mailFolders.length === 0}
+    {#if contents && folders.length === 0}
       <Notice tone="warning" text={m.mail_import_no_mail()} />
     {/if}
     <Notice icon="lock" text={m.mail_import_file_untouched()} />
@@ -257,10 +348,10 @@
     <p class="text-sm text-surface-500 mb-4">{m.mail_import_contents_explainer()}</p>
     <div class="flex items-center justify-between mb-2 text-xs text-surface-500">
       <span>
-        {m.mail_import_selected({ folders: count(chosen.size), mails: count(chosenMails) })}
+        {m.mail_import_selected({ folders: count(chosen.size), items: count(Object.values(chosenItems).reduce((sum, n) => sum + n, 0)) })}
       </span>
       <button type="button" class="text-primary-600 dark:text-primary-300 hover:underline" onclick={toggleAll}>
-        {chosen.size === mailFolders.length
+        {chosen.size === folders.length
           ? m.mail_import_select_none()
           : m.mail_import_select_all()}
       </button>
@@ -273,7 +364,7 @@
           class="flex items-center gap-2 pr-3 py-1.5 rounded-lg text-sm cursor-pointer hover:bg-primary-500/10 transition-colors duration-150 ease-out"
           style:padding-left={`${0.75 + depth}rem`}
         >
-          {#if folder.kind === 'mail'}
+          {#if isImportable(folder)}
             <input
               type="checkbox"
               class="checkbox"
@@ -283,9 +374,9 @@
           {:else}
             <span class="w-4"></span>
           {/if}
-          <Icon name="files" size={16} />
+          <Icon name={importFolderIcon(folder)} size={16} />
           <span class="flex-1 truncate">{folder.name}</span>
-          {#if folder.kind === 'mail'}
+          {#if isImportable(folder)}
             <span class="text-xs text-surface-500 tabular-nums">{count(folder.itemCount)}</span>
           {/if}
         </label>
@@ -298,36 +389,38 @@
       <Notice tone="warning" text={m.mail_import_unreadable_folders({ folders: count(contents.unreadableFolders) })} />
     {/if}
   {:else if step === 2}
-    <p class="text-sm text-surface-500 mb-4">{m.mail_import_destination_explainer()}</p>
-    <div class="space-y-2 mb-4">
-      {#each destinations as option (option.value)}
-        {@const disabled = option.value !== 'archive' && accounts.length === 0}
-        <label
-          class="flex items-start gap-2 p-3 rounded-lg border transition-colors {disabled
-            ? 'opacity-50 cursor-not-allowed'
-            : 'cursor-pointer'} {destination === option.value
-            ? 'border-primary-500/60 bg-primary-500/5'
-            : 'border-surface-300 dark:border-surface-600 hover:bg-surface-200/40 dark:hover:bg-surface-700/30'}"
-        >
-          <input
-            type="radio"
-            class="radio mt-0.5"
-            name="mail-import-destination"
-            value={option.value}
-            {disabled}
-            bind:group={destination}
-          />
-          <span class="min-w-0">
-            <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">
-              {option.label()}
+    {#if hasMail}
+      <p class="text-sm text-surface-500 mb-4">{m.mail_import_destination_explainer()}</p>
+      <div class="space-y-2 mb-4">
+        {#each destinations as option (option.value)}
+          {@const disabled = option.value !== 'archive' && accounts.length === 0}
+          <label
+            class="flex items-start gap-2 p-3 rounded-lg border transition-colors {disabled
+              ? 'opacity-50 cursor-not-allowed'
+              : 'cursor-pointer'} {destination === option.value
+              ? 'border-primary-500/60 bg-primary-500/5'
+              : 'border-surface-300 dark:border-surface-600 hover:bg-surface-200/40 dark:hover:bg-surface-700/30'}"
+          >
+            <input
+              type="radio"
+              class="radio mt-0.5"
+              name="mail-import-destination"
+              value={option.value}
+              {disabled}
+              bind:group={destination}
+            />
+            <span class="min-w-0">
+              <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">
+                {option.label()}
+              </span>
+              <span class="block text-xs text-surface-500">{option.hint()}</span>
             </span>
-            <span class="block text-xs text-surface-500">{option.hint()}</span>
-          </span>
-        </label>
-      {/each}
-    </div>
-    {#if accounts.length === 0}
-      <Notice text={m.mail_import_no_accounts()} />
+          </label>
+        {/each}
+      </div>
+      {#if accounts.length === 0}
+        <Notice text={m.mail_import_no_accounts()} />
+      {/if}
     {/if}
 
     {#if toArchive}
@@ -400,10 +493,54 @@
         </label>
       {/if}
     {/if}
+    {#if hasContacts}
+      <div class="mb-4">
+        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+          {m.mail_import_addressbook_label()}
+        </span>
+        {#if books.length > 0 || loadingPlaces}
+          <Select
+            bind:value={bookIndex}
+            options={books.map((book, i) => ({ value: i, label: book.label }))}
+            ariaLabel={m.mail_import_addressbook_label()}
+            disabled={loadingPlaces}
+          />
+          <span class="block text-xs text-surface-500 mt-1">{m.mail_import_addressbook_hint()}</span>
+        {:else}
+          <Notice tone="warning" text={m.mail_import_no_addressbook()} />
+        {/if}
+      </div>
+    {/if}
+    {#if hasEvents}
+      <div class="mb-4">
+        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+          {m.mail_import_calendar_label()}
+        </span>
+        {#if calendars.length > 0 || loadingPlaces}
+          <Select
+            bind:value={calendarId}
+            options={calendars}
+            ariaLabel={m.mail_import_calendar_label()}
+            disabled={loadingPlaces}
+          />
+          <span class="block text-xs text-surface-500 mt-1">{m.mail_import_calendar_hint()}</span>
+        {:else}
+          <Notice tone="warning" text={m.mail_import_no_calendar()} />
+        {/if}
+      </div>
+    {/if}
     <dl class="mb-4 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40 text-sm">
       {@render fact(m.mail_import_summary_file(), path.split(/[\\/]/).pop() ?? path)}
       {@render fact(m.mail_import_summary_folders(), count(chosen.size))}
-      {@render fact(m.mail_import_summary_mails(), count(chosenMails))}
+      {#if hasMail}
+        {@render fact(m.mail_import_summary_mails(), count(chosenItems.mail ?? 0))}
+      {/if}
+      {#if hasContacts}
+        {@render fact(m.mail_import_contacts(), count(chosenItems.contact ?? 0))}
+      {/if}
+      {#if hasEvents}
+        {@render fact(m.mail_import_events(), count(chosenItems.event ?? 0))}
+      {/if}
     </dl>
     {#if toArchive}
       <Notice text={m.mail_import_space_hint()} />
@@ -454,8 +591,16 @@
       </button>
     {:else if job?.state === 'done'}
       <button class="btn preset-filled-primary-500 flex items-center gap-1" onclick={close}>
-        <Icon name={job.report.archive ? 'archive' : 'email-envelope'} size={14} />
-        {job.report.archive ? m.mail_import_open_archive() : m.mail_import_open_account()}
+        {#if job.report.archive}
+          <Icon name="archive" size={14} />
+          {m.mail_import_open_archive()}
+        {:else if job.accountId}
+          <Icon name="email-envelope" size={14} />
+          {m.mail_import_open_account()}
+        {:else}
+          <Icon name="success" size={14} />
+          {m.mail_import_finish()}
+        {/if}
       </button>
     {:else if job}
       <div class="flex gap-2">

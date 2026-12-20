@@ -1716,6 +1716,7 @@
   mailImportsStore.onEnded = (job) => {
     // New mail in an open account shows up right away.
     refreshToken++
+    if (job.state === 'done' && job.report.contacts) void contactsStore.load()
     const watching = document.hasFocus() && (mailImportOpen || mailImportsDialogOpen)
     if (watching || job.cancelled || !shouldNotify()) return
     void fireToast(

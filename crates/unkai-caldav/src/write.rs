@@ -53,8 +53,11 @@ pub async fn create_event(
     let resp = put_ics(&http, &href, username, app_password, ics, None, true).await?;
     let status = resp.status();
     if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::Nextcloud(format!(
-            "event with UID {uid} already exists on the server"
+        return Err(UnkaiError::AlreadyExists(format!("event with UID {uid}")));
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(UnkaiError::Auth(format!(
+            "PUT new event returned HTTP {status}"
         )));
     }
     // 403 / 404 on the create-side PUT is the same permission

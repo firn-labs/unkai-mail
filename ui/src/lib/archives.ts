@@ -8,6 +8,7 @@
  */
 
 import type { MailFileFolder, MailImportJob } from './api'
+import type { IconName } from './Icon.svelte'
 
 /** Same prefix as `unkai_core::archive_id`. */
 export function isArchive(accountId: string | null | undefined): boolean {
@@ -29,24 +30,40 @@ export function archiveNameFromPath(path: string): string {
   return file.replace(/\.[^.]+$/, '').trim() || file
 }
 
-/** Where an import put its mail, the archive first. */
+/** What an import can bring over, with the icon of its folders. */
+const importable: Partial<Record<MailFileFolder['kind'], IconName>> = {
+  mail: 'files',
+  contact: 'contacts',
+  event: 'calendar',
+}
+
+export function isImportable(folder: MailFileFolder): boolean {
+  return folder.kind in importable
+}
+
+export function importFolderIcon(folder: MailFileFolder): IconName {
+  return importable[folder.kind] ?? 'files'
+}
+
+/** Where an import put its mail, the archive first.  Empty if it had
+ *  only contacts and events. */
 export function importTarget(job: MailImportJob): { archiveId?: string; accountId?: string } {
   if (job.state !== 'done') return {}
   if (job.report.archive) return { archiveId: job.report.archive.id }
   return job.accountId ? { accountId: job.accountId } : {}
 }
 
-/** Mail folders of a file with their indentation, parents first.
- *  A folder of another kind is only there if it has mail folders
- *  below it, because the tree would have a gap without it. */
-export function mailFolderRows(
+/** The folders to choose from with their indentation, parents first.
+ *  A folder that can't be imported is only there if it has others below
+ *  it, because the tree would have a gap without it. */
+export function importFolderRows(
   folders: MailFileFolder[],
 ): { folder: MailFileFolder; depth: number }[] {
   const byId = new Map(folders.map((f) => [f.id, f]))
   const needed = new Set<number>()
-  for (const mail of folders.filter((f) => f.kind === 'mail')) {
+  for (const folder of folders.filter(isImportable)) {
     for (
-      let f: MailFileFolder | undefined = mail;
+      let f: MailFileFolder | undefined = folder;
       f && !needed.has(f.id);
       f = f.parent == null ? undefined : byId.get(f.parent)
     ) {
@@ -63,7 +80,7 @@ export function mailFolderRows(
     })
 }
 
-/** Tick or untick a folder together with the mail folders below it. */
+/** Tick or untick a folder together with those below it. */
 export function toggleFolder(
   folders: MailFileFolder[],
   chosen: ReadonlySet<number>,
@@ -75,7 +92,7 @@ export function toggleFolder(
   // Parents come first in the list.
   for (const f of folders) {
     if (f.parent != null && branch.has(f.parent)) branch.add(f.id)
-    if (!branch.has(f.id) || f.kind !== 'mail') continue
+    if (!branch.has(f.id) || !isImportable(f)) continue
     if (on) next.add(f.id)
     else next.delete(f.id)
   }

@@ -53,12 +53,17 @@ use unkai_core::models::CalendarEvent;
 /// that have none. The caller is responsible for grouping — this
 /// function doesn't check UID equality.
 ///
+/// `tzid` is the zone the series was written in.  It decides when a
+/// 09:00 meeting happens after the clocks change.  `None` for UTC and
+/// for all-day events.
+///
 /// Returns a ready-to-render `Vec<CalendarEvent>`. Each synthesized
 /// occurrence gets a stable composite id (`{master.id}::occ::{epoch}`)
 /// so Svelte keyed-each loops can tell them apart.
 pub fn expand_event(
     master: &CalendarEvent,
     overrides: &[&CalendarEvent],
+    tzid: Option<&str>,
     range_start: DateTime<Utc>,
     range_end: DateTime<Utc>,
 ) -> Vec<CalendarEvent> {
@@ -86,7 +91,8 @@ pub fn expand_event(
     // possible but the string route trivially handles the flag soup
     // in `FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR` etc. without us having to
     // re-tokenise it.
-    let text = build_ical_text(master);
+    let zone = tzid.and_then(|id| id.parse().ok());
+    let text = build_ical_text(master, zone);
     let set: RRuleSet = match text.parse() {
         Ok(s) => s,
         Err(err) => {
@@ -142,32 +148,66 @@ pub fn expand_event(
     out
 }
 
+/// Everything the calendar shows between two times: single events, and
+/// the occurrences of recurring ones.
+///
+/// An override belongs to the master whose ID is the first part of its
+/// own.  `time_zones` has the zones of the masters that have one.
+pub fn expand_events(
+    singletons: Vec<CalendarEvent>,
+    masters: &[CalendarEvent],
+    overrides: &[CalendarEvent],
+    time_zones: &HashMap<String, String>,
+    range_start: DateTime<Utc>,
+    range_end: DateTime<Utc>,
+) -> Vec<CalendarEvent> {
+    let mut by_master: HashMap<&str, Vec<&CalendarEvent>> = HashMap::new();
+    for event in overrides {
+        if let Some((master, _)) = event.id.rsplit_once("::") {
+            by_master.entry(master).or_default().push(event);
+        }
+    }
+    let mut out = singletons;
+    for master in masters {
+        let id = master.id.as_str();
+        out.extend(expand_event(
+            master,
+            by_master.get(id).map_or(&[], Vec::as_slice),
+            time_zones.get(id).map(String::as_str),
+            range_start,
+            range_end,
+        ));
+    }
+    out
+}
+
 /// Build the minimal iCalendar text `RRuleSet::from_str` expects.
 ///
-/// We intentionally emit times as UTC (`Z` suffix). The master's
-/// `DateTime<Utc>` already carries the resolved absolute instant —
-/// whatever TZID the server originally sent has been converted to UTC
-/// during parsing. Expanding in UTC keeps `rrule` on its simplest
-/// path; the final `DateTime<Utc>` values are then rendered in the
-/// user's local time by the UI layer.
-fn build_ical_text(master: &CalendarEvent) -> String {
-    let mut s = format!("DTSTART:{}\n", fmt_ical_utc(master.start));
+/// With a zone the rule is applied to local times, so occurrences and
+/// exceptions on both sides of a clock change line up.
+fn build_ical_text(master: &CalendarEvent, zone: Option<chrono_tz::Tz>) -> String {
+    let time = |name: &str, times: &[DateTime<Utc>]| {
+        let param = zone.map_or(String::new(), |z| format!(";TZID={}", z.name()));
+        let values: Vec<String> = times
+            .iter()
+            .map(|t| match zone {
+                Some(zone) => t.with_timezone(&zone).format("%Y%m%dT%H%M%S").to_string(),
+                None => fmt_ical_utc(*t),
+            })
+            .collect();
+        format!("{name}{param}:{}\n", values.join(","))
+    };
+    let mut s = time("DTSTART", &[master.start]);
     if let Some(rule) = &master.rrule {
         s.push_str("RRULE:");
         s.push_str(&normalise_rrule(rule));
         s.push('\n');
     }
     if !master.rdate.is_empty() {
-        let parts: Vec<String> = master.rdate.iter().map(|d| fmt_ical_utc(*d)).collect();
-        s.push_str("RDATE:");
-        s.push_str(&parts.join(","));
-        s.push('\n');
+        s.push_str(&time("RDATE", &master.rdate));
     }
     if !master.exdate.is_empty() {
-        let parts: Vec<String> = master.exdate.iter().map(|d| fmt_ical_utc(*d)).collect();
-        s.push_str("EXDATE:");
-        s.push_str(&parts.join(","));
-        s.push('\n');
+        s.push_str(&time("EXDATE", &master.exdate));
     }
     s
 }
@@ -271,6 +311,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap(),
             Utc.with_ymd_and_hms(2026, 5, 2, 0, 0, 0).unwrap(),
         );
@@ -286,6 +327,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
             Utc.with_ymd_and_hms(2026, 6, 2, 0, 0, 0).unwrap(),
         );
@@ -301,6 +343,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             s,
             Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
         );
@@ -344,6 +387,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             s,
             Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap(),
         );
@@ -384,6 +428,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[&ov],
+            None,
             s,
             Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap(),
         );
@@ -430,6 +475,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[&ov],
+            None,
             s,
             Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
         );
@@ -447,7 +493,7 @@ mod tests {
         // End the window exactly on the 2nd occurrence — it must be
         // excluded (half-open `[start, end)`).
         let end = Utc.with_ymd_and_hms(2026, 5, 11, 9, 0, 0).unwrap();
-        let out = expand_event(&m, &[], s, end);
+        let out = expand_event(&m, &[], None, s, end);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].start, s);
     }
@@ -462,6 +508,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             s,
             Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
         );
@@ -526,6 +573,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
             Utc.with_ymd_and_hms(2028, 1, 1, 0, 0, 0).unwrap(),
         );
@@ -550,6 +598,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
             Utc.with_ymd_and_hms(2028, 1, 1, 0, 0, 0).unwrap(),
         );
@@ -565,6 +614,7 @@ mod tests {
         let out = expand_event(
             &m,
             &[],
+            None,
             s,
             Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap(),
         );
@@ -572,5 +622,44 @@ mod tests {
         // series.
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "cal1::broken");
+    }
+
+    #[test]
+    fn a_series_stays_at_its_local_time_when_the_clocks_change() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        // 09:00 in Berlin, where summer starts on 2024-03-31.
+        let mut m = master(
+            "cal::weekly",
+            at("2024-03-18T08:00:00Z"),
+            at("2024-03-18T09:00:00Z"),
+            Some("FREQ=WEEKLY;UNTIL=20240422T070000Z"),
+        );
+        m.exdate = vec![at("2024-04-08T07:00:00Z")];
+        let mut moved = m.clone();
+        moved.id = "cal::weekly::1".into();
+        moved.recurrence_id = Some(at("2024-04-15T07:00:00Z"));
+        moved.start = at("2024-04-16T12:00:00Z");
+        moved.end = at("2024-04-16T13:00:00Z");
+        let zones = HashMap::from([("cal::weekly".to_string(), "Europe/Berlin".to_string())]);
+        let starts = |zones: &HashMap<String, String>| -> Vec<_> {
+            expand_events(
+                vec![],
+                std::slice::from_ref(&m),
+                std::slice::from_ref(&moved),
+                zones,
+                at("2024-03-01T00:00:00Z"),
+                at("2024-05-01T00:00:00Z"),
+            )
+            .iter()
+            .map(|e| e.start.format("%m-%d %H").to_string())
+            .collect()
+        };
+        assert_eq!(
+            starts(&zones),
+            ["03-18 08", "03-25 08", "04-01 07", "04-16 12", "04-22 07"]
+        );
+        // An unknown zone must not lose the series.
+        let unknown = HashMap::from([("cal::weekly".to_string(), "Mars".to_string())]);
+        assert_eq!(starts(&unknown)[0], "03-18 08");
     }
 }

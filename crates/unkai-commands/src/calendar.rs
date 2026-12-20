@@ -2,6 +2,8 @@
 //!
 //! Mirrors `ui/src/lib/api/calendar.ts`.
 
+use std::collections::HashSet;
+
 use serde::Deserialize;
 use serde::Serialize;
 use unkai_backend::{BackendKind, Operation};
@@ -31,6 +33,7 @@ use unkai_store::cache::CalendarEventServerHandle;
 use unkai_store::cache::CalendarRow;
 use unkai_store::credentials;
 
+use crate::contacts::Written;
 use crate::notify::CalendarsUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::{EventReminderState, SharedSettings};
@@ -641,27 +644,14 @@ pub fn expand_calendar_events_in_range(
         .list_events_for_expansion(calendar_ids, range_start, range_end)
         .map_err(UnkaiError::from)?;
 
-    let mut overrides_by_master: std::collections::HashMap<&str, Vec<&CalendarEvent>> =
-        std::collections::HashMap::new();
-    for ov in &input.overrides {
-        if let Some(master_id) = ov.id.rsplit_once("::").map(|(prefix, _)| prefix) {
-            overrides_by_master.entry(master_id).or_default().push(ov);
-        }
-    }
-
-    let mut out: Vec<CalendarEvent> = input.singletons;
-    for master in &input.masters {
-        let ovs = overrides_by_master
-            .get(master.id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        out.extend(unkai_caldav::expand_event(
-            master,
-            &ovs,
-            range_start,
-            range_end,
-        ));
-    }
+    let mut out = unkai_caldav::expand_events(
+        input.singletons,
+        &input.masters,
+        &input.overrides,
+        &input.time_zones,
+        range_start,
+        range_end,
+    );
     out.sort_by_key(|e| e.start);
     Ok(out)
 }
@@ -2394,6 +2384,97 @@ pub struct ImportCalendarReport {
     pub errors: Vec<String>,
 }
 
+/// Puts imported events into one calendar.  Every kind of import uses
+/// it, so all of them agree on what a duplicate is.
+///
+/// The events must not have participants: the server could take that for
+/// new meetings and send invitations to all of them.
+pub(crate) struct EventWriter<'a> {
+    cache: &'a Cache,
+    ui: &'a dyn UiNotifier,
+    account: NextcloudAccount,
+    calendar_id: String,
+    calendar_path: String,
+    uids: HashSet<String>,
+    wrote: bool,
+}
+
+impl<'a> EventWriter<'a> {
+    pub(crate) fn new(
+        calendar_id: &str,
+        cache: &'a Cache,
+        ui: &'a dyn UiNotifier,
+    ) -> Result<Self, UnkaiError> {
+        let (nc_id, calendar_path) =
+            cache
+                .get_calendar_server_path(calendar_id)?
+                .ok_or_else(|| {
+                    UnkaiError::Other(format!(
+                        "calendar '{calendar_id}' is not in the local cache — refresh and try again"
+                    ))
+                })?;
+        Ok(Self {
+            cache,
+            ui,
+            account: load_nextcloud_account(cache, &nc_id)?,
+            calendar_id: calendar_id.to_string(),
+            calendar_path,
+            uids: HashSet::new(),
+            wrote: false,
+        })
+    }
+
+    /// Add the events of one iCalendar object: a single event, or a
+    /// series with its changed occurrences.  Skipped if any calendar
+    /// already has an event with this UID.
+    pub(crate) async fn write(
+        &mut self,
+        events: Vec<CalendarEvent>,
+        ics: String,
+    ) -> Result<Written, UnkaiError> {
+        let uid = match events.first() {
+            Some(event) => event.id.clone(),
+            None => return Err(UnkaiError::Protocol("there is no event in it".into())),
+        };
+        if self.uids.contains(&uid) || self.cache.find_event_id_by_uid(&uid)?.is_some() {
+            return Ok(Written::AlreadyThere);
+        }
+        let result = dav_create_event_for(&self.account, &self.calendar_path, &uid, &ics).await;
+        let written = match result {
+            Ok(outcome) => {
+                let rows = raw_event_to_rows(&RawEvent {
+                    href: outcome.href,
+                    etag: outcome.etag,
+                    events,
+                    ics_raw: ics,
+                });
+                for row in &rows {
+                    self.cache.upsert_single_event(&self.calendar_id, row)?;
+                }
+                self.wrote = true;
+                Written::New
+            }
+            // Not synced yet.
+            Err(UnkaiError::AlreadyExists(_)) => Written::AlreadyThere,
+            Err(e) => {
+                flag_calendar_read_only_on_forbidden(self.ui, self.cache, &self.calendar_id, &e);
+                return Err(e);
+            }
+        };
+        self.uids.insert(uid);
+        Ok(written)
+    }
+
+    /// Let the calendar view show what is new.
+    pub(crate) fn show_new_events(self) {
+        if self.wrote {
+            self.ui.calendars_updated(&CalendarsUpdatedPayload {
+                nextcloud_account_id: Some(self.account.id),
+            });
+        }
+    }
+}
+
 /// Import every VEVENT from an `.ics` file into one calendar (#518).
 ///
 /// Each event funnels through the same write path as the create
@@ -2429,15 +2510,7 @@ pub async fn import_calendar_file(
     cache: &Cache,
     ui: &dyn UiNotifier,
 ) -> Result<ImportCalendarReport, UnkaiError> {
-    let (nc_id, calendar_path) =
-        cache
-            .get_calendar_server_path(&calendar_id)?
-            .ok_or_else(|| {
-                UnkaiError::Other(format!(
-                    "calendar '{calendar_id}' is not in the local cache — refresh and try again"
-                ))
-            })?;
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let mut writer = EventWriter::new(&calendar_id, cache, ui)?;
 
     let body = std::fs::read_to_string(&path)
         .map_err(|e| UnkaiError::Other(format!("read {path}: {e}")))?;
@@ -2449,10 +2522,6 @@ pub async fn import_calendar_file(
         skipped_duplicates: 0,
         errors: Vec::new(),
     };
-
-    // UIDs written during this run — a file listing the same UID
-    // twice imports it once instead of erroring on the second PUT.
-    let mut seen_uids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for mut event in events {
         let label = if event.summary.is_empty() {
@@ -2466,42 +2535,22 @@ pub async fn import_calendar_file(
             ));
             continue;
         }
-        let uid = event.id.clone();
-        if seen_uids.contains(&uid) || cache.find_event_id_by_uid(&uid)?.is_some() {
-            report.skipped_duplicates += 1;
-            continue;
-        }
-
         event.attendees.clear();
         let ics = caldav_build_ics(&event, None, None);
-        match dav_create_event_for(&account, &calendar_path, &uid, &ics).await {
-            Ok(outcome) => {
-                let row = calendar_event_to_row(&event, &outcome.href, &outcome.etag, &ics);
-                if let Err(e) = cache.upsert_single_event(&calendar_id, &row) {
-                    report.errors.push(format!("{label}: {e}"));
-                    continue;
-                }
-                report.imported += 1;
-                seen_uids.insert(uid);
-            }
+        match writer.write(vec![event], ics).await {
+            Ok(Written::New) => report.imported += 1,
+            Ok(Written::AlreadyThere) => report.skipped_duplicates += 1,
             Err(e) => {
-                flag_calendar_read_only_on_forbidden(ui, cache, &calendar_id, &e);
+                report.errors.push(format!("{label}: {e}"));
                 // A calendar flipped read-only mid-import fails the
                 // same way for every remaining event — stop early
                 // with one clear reason instead of N copies.
                 if matches!(e, UnkaiError::CalDavWriteForbidden(_)) {
-                    report.errors.push(format!("{label}: {e}"));
                     break;
                 }
-                report.errors.push(format!("{label}: {e}"));
             }
         }
     }
-
-    if report.imported > 0 {
-        ui.calendars_updated(&CalendarsUpdatedPayload {
-            nextcloud_account_id: Some(nc_id),
-        });
-    }
+    writer.show_new_events();
     Ok(report)
 }

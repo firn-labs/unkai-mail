@@ -78,20 +78,33 @@ export interface MailImportRequest {
     /** Folder for all the mail; `null` sorts it into the account's own. */
     folder: string | null
   } | null
+  /** Add the contacts to this address book. */
+  contacts: {
+    ncId: string
+    url: string
+    /** `AddressbookSummary.name`, not the name users see. */
+    name: string
+  } | null
+  /** Add the events to this calendar. */
+  calendarId: string | null
 }
 export interface MailImportReport {
   archive: Account | null
-  upload: MailUploadReport | null
+  /** The mail that went into an account. */
+  upload: ImportUploadReport | null
+  contacts: ImportUploadReport | null
+  events: ImportUploadReport | null
   /** Messages read from the file. */
   imported: number
-  /** Contacts, appointments and other items that aren't mail. */
+  /** Items that don't belong in their folder, such as deleted contacts
+   *  between deleted mail. */
   skipped: number
   failed: number
   missingAttachments: number
 }
-export interface MailUploadReport {
+export interface ImportUploadReport {
   uploaded: number
-  /** Skipped, because the folder already had them. */
+  /** Skipped, because the target already had them. */
   alreadyThere: number
   refused: number
   /** Why it ended early, or the reason for the last refusal. */
@@ -102,7 +115,7 @@ export interface MailUploadReport {
 /** `done` and `total` start over with each stage. */
 export interface MailImportProgress {
   importId: string
-  stage: 'read' | 'upload'
+  stage: 'read' | 'contacts' | 'events' | 'upload'
   /** Name of the folder being copied. */
   folder: string
   done: number
