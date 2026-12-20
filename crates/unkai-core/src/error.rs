@@ -43,6 +43,11 @@ pub enum UnkaiError {
     #[error("Resource changed on the server since last sync: {0}")]
     EtagMismatch(String),
 
+    /// The server already has a contact or event with the UID of the
+    /// one to create.  An import takes that for "nothing to do".
+    #[error("Already exists on the server: {0}")]
+    AlreadyExists(String),
+
     /// CalDAV / WebDAV write refused with 403 Forbidden or 404
     /// Not Found (#236 follow-up).  Distinguished from
     /// `Nextcloud` so the calling Tauri command can react —

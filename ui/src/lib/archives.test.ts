@@ -3,8 +3,8 @@ import type { MailFileFolder } from './api'
 import {
   archiveNameFromPath,
   firstArchiveFolder,
+  importFolderRows,
   isArchive,
-  mailFolderRows,
   toggleFolder,
 } from './archives'
 
@@ -14,14 +14,14 @@ const folder = (
   kind: MailFileFolder['kind'] = 'mail',
 ): MailFileFolder => ({ id, parent, name: `F${id}`, kind, itemCount: 1 })
 
-/** 1 ─ 2 ─ 3, then contacts 4 ─ mail 5, and contacts 6 alone. */
+/** 1 ─ 2 ─ 3, then tasks 4 ─ contacts 5, and tasks 6 alone. */
 const tree = [
   folder(1, null),
   folder(2, 1),
   folder(3, 2),
-  folder(4, null, 'contact'),
-  folder(5, 4),
-  folder(6, null, 'contact'),
+  folder(4, null, 'task'),
+  folder(5, 4, 'contact'),
+  folder(6, null, 'task'),
 ]
 
 describe('archives', () => {
@@ -45,8 +45,8 @@ describe('archives', () => {
     expect(firstArchiveFolder([])).toBeNull()
   })
 
-  it('lists mail folders and the parents they need', () => {
-    const rows = mailFolderRows(tree)
+  it('lists what can be imported and the parents it needs', () => {
+    const rows = importFolderRows(tree)
     expect(rows.map((r) => [r.folder.id, r.depth])).toEqual([
       [1, 0],
       [2, 1],
@@ -56,7 +56,7 @@ describe('archives', () => {
     ])
   })
 
-  it('ticks a whole branch, but only mail folders', () => {
+  it('ticks a whole branch, but only what can be imported', () => {
     expect([...toggleFolder(tree, new Set(), 4, true)]).toEqual([5])
     const without2 = toggleFolder(tree, new Set([1, 2, 3, 5]), 2, false)
     expect([...without2]).toEqual([1, 5])

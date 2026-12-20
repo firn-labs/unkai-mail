@@ -7196,6 +7196,7 @@ name = "unkai-archive"
 version = "0.6.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "encoding_rs",
  "mail-builder",
  "mail-parser",
@@ -7203,6 +7204,9 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tracing",
+ "unkai-caldav",
+ "unkai-carddav",
+ "unkai-core",
 ]
 
 [[package]]

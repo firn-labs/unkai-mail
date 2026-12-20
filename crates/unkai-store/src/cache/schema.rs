@@ -1603,6 +1603,21 @@ const MIGRATIONS: &[&str] = &[
         state  TEXT NOT NULL
     );
     "#,
+    // ─────────────────────────────────────────────────────────────
+    // v48 → v49: contacts and appointments of an import (#658).
+    //
+    // They are read from the file together with the mail and wait here
+    // until they are in their address book or calendar.  A row is
+    // deleted as soon as it is, so an interrupted import goes on with
+    // the rest.
+    // ─────────────────────────────────────────────────────────────
+    r#"
+    CREATE TABLE import_items (
+        id    INTEGER PRIMARY KEY,
+        kind  TEXT NOT NULL,
+        data  TEXT NOT NULL
+    );
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

@@ -6,15 +6,18 @@ publish.workspace = true
 
 # Readers for mail that lives in a file instead of on a server (#658).
 # Each format implements `ArchiveReader` and hands out standard RFC 822
-# mail, so storing, showing and importing never depend on the format.
+# mail, vCards and iCalendar objects, so storing, showing and importing
+# never depend on the format.
 [dependencies]
 chrono.workspace = true
+chrono-tz.workspace = true
 encoding_rs.workspace = true
 mail-builder.workspace = true
+mail-parser.workspace = true
 outlook-pst.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-mail-parser.workspace = true
+unkai-caldav.workspace = true
+unkai-carddav.workspace = true
+unkai-core.workspace = true

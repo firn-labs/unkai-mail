@@ -7,23 +7,32 @@
  */
 
 import * as api from './api'
-import type { MailImportJob, MailImportProgress } from './api'
+import type {
+  ImportUploadReport,
+  MailImportJob,
+  MailImportProgress,
+  MailImportReport,
+} from './api'
 
 export function hasEnded(job: MailImportJob): boolean {
   return job.state === 'done' || job.state === 'failed'
+}
+
+/** What happened to the mail, contacts and events that were uploaded. */
+function uploads({ upload, contacts, events }: MailImportReport): ImportUploadReport[] {
+  return [upload, contacts, events].filter((u) => u !== null)
 }
 
 /** Did everything that was asked for arrive? */
 export function hasProblem(job: MailImportJob): boolean {
   if (job.state === 'failed') return true
   if (job.state !== 'done') return false
-  const { failed, upload } = job.report
-  return failed > 0 || (!!upload && (!upload.complete || upload.refused > 0))
+  return job.report.failed > 0 || uploads(job.report).some((u) => !u.complete || u.refused > 0)
 }
 
-/** Did the upload end early, so that it can be continued? */
+/** Did an upload end early, so that it can be continued? */
 export function canResume(job: MailImportJob): boolean {
-  return job.state === 'done' && !job.cancelled && job.report.upload?.complete === false
+  return job.state === 'done' && !job.cancelled && uploads(job.report).some((u) => !u.complete)
 }
 
 export function percentDone(job: MailImportJob): number {

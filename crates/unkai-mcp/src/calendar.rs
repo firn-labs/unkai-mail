@@ -23,7 +23,6 @@
 //! text is also what the AI settings page shows next to the
 //! toggles.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -215,26 +214,14 @@ pub(crate) fn expand_events_in_range(
         .list_events_for_expansion(calendar_ids, range_start, range_end)
         .map_err(|e| internal(format!("cache read failed: {e}")))?;
 
-    let mut overrides_by_master: HashMap<&str, Vec<&CalendarEvent>> = HashMap::new();
-    for ov in &input.overrides {
-        if let Some(master_id) = ov.id.rsplit_once("::").map(|(prefix, _)| prefix) {
-            overrides_by_master.entry(master_id).or_default().push(ov);
-        }
-    }
-
-    let mut out: Vec<CalendarEvent> = input.singletons;
-    for master in &input.masters {
-        let ovs = overrides_by_master
-            .get(master.id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        out.extend(unkai_caldav::expand_event(
-            master,
-            &ovs,
-            range_start,
-            range_end,
-        ));
-    }
+    let mut out = unkai_caldav::expand_events(
+        input.singletons,
+        &input.masters,
+        &input.overrides,
+        &input.time_zones,
+        range_start,
+        range_end,
+    );
     out.sort_by_key(|e| e.start);
     Ok(out)
 }

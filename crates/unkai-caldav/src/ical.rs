@@ -24,7 +24,9 @@
 //!   on the same day, so the UI can treat them uniformly with timed
 //!   events.
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
+};
 use chrono_tz::Tz;
 use ical::parser::ical::IcalParser;
 use ical::parser::ical::component::{IcalAlarm, IcalEvent};
@@ -603,6 +605,191 @@ pub fn build_ics_with_method(
     if let Some(m) = method {
         lines.push(format!("METHOD:{m}"));
     }
+    push_vevent(
+        &mut lines,
+        event,
+        organizer_email,
+        organizer_name,
+        method,
+        &Form {
+            all_day: is_all_day_window(event.start, event.end),
+            zone: None,
+            private: false,
+        },
+    );
+    finish(lines)
+}
+
+/// A recurring event with its changed occurrences, or a single event.
+pub struct Series<'a> {
+    /// The master first, then one event per changed occurrence with its
+    /// `recurrence_id`.  All share one `id`.
+    pub events: &'a [CalendarEvent],
+    /// Where the event takes place.  A recurring event needs it to stay
+    /// at the same local time when the clocks change.
+    pub zone: Option<Tz>,
+    /// Hide it from others who can see the calendar.
+    pub private: bool,
+}
+
+/// Render a whole series as one calendar object, the form CalDAV needs.
+/// Leaves attendees out, because servers send them invitations.
+pub fn build_ics_series(series: &Series<'_>) -> String {
+    let Some(master) = series.events.first() else {
+        return String::new();
+    };
+    let form = Form {
+        all_day: is_all_day_window(master.start, master.end),
+        zone: series.zone.filter(|_| master.rrule.is_some()),
+        private: series.private,
+    };
+    let mut lines: Vec<String> = vec![
+        "BEGIN:VCALENDAR".into(),
+        "VERSION:2.0".into(),
+        format!(
+            "PRODID:-//Unkai Mail//CalDAV {}//EN",
+            env!("CARGO_PKG_VERSION")
+        ),
+    ];
+    if let Some(zone) = form.zone.filter(|_| !form.all_day) {
+        push_vtimezone(&mut lines, zone, master.start.year());
+    }
+    for event in series.events {
+        let event = CalendarEvent {
+            attendees: Vec::new(),
+            ..event.clone()
+        };
+        push_vevent(&mut lines, &event, None, None, None, &form);
+    }
+    finish(lines)
+}
+
+/// How the values of a VEVENT are written.
+struct Form {
+    /// The series is all-day, so its exceptions are dates, too.
+    all_day: bool,
+    /// Write times in this zone instead of UTC.
+    zone: Option<Tz>,
+    private: bool,
+}
+
+impl Form {
+    /// Parameters and value of a date-time property.
+    fn time(&self, dt: &DateTime<Utc>) -> String {
+        match self.zone {
+            Some(zone) => format!(
+                ";TZID={}:{}",
+                zone.name(),
+                dt.with_timezone(&zone).format("%Y%m%dT%H%M%S")
+            ),
+            None => format!(":{}", format_utc_dt(dt)),
+        }
+    }
+
+    /// The same for `RDATE`, `EXDATE` and `RECURRENCE-ID`.  They must
+    /// have the type of the series' `DTSTART`.
+    fn occurrences(&self, times: &[DateTime<Utc>]) -> String {
+        if self.all_day {
+            let dates: Vec<_> = times
+                .iter()
+                .map(|t| t.format("%Y%m%d").to_string())
+                .collect();
+            return format!(";VALUE=DATE:{}", dates.join(","));
+        }
+        let mut out = String::new();
+        for time in times {
+            let time = self.time(time);
+            if out.is_empty() {
+                out = time;
+            } else {
+                let value = time.rsplit(':').next().unwrap_or_default();
+                out.push(',');
+                out.push_str(value);
+            }
+        }
+        out
+    }
+}
+
+/// Describe a zone the way it works in `year`.  Most programs know the
+/// zone by its name and ignore this, but the standard asks for it.
+fn push_vtimezone(lines: &mut Vec<String>, zone: Tz, year: i32) {
+    let offset = |t: DateTime<Utc>| {
+        zone.offset_from_utc_datetime(&t.naive_utc())
+            .fix()
+            .local_minus_utc()
+    };
+    let format_offset = |seconds: i32| {
+        let sign = if seconds < 0 { '-' } else { '+' };
+        let minutes = seconds.abs() / 60;
+        format!("{sign}{:02}{:02}", minutes / 60, minutes % 60)
+    };
+    let Some(new_year) = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single() else {
+        return;
+    };
+    let changes: Vec<_> = (0..366 * 24)
+        .map(|hour| new_year + Duration::hours(hour))
+        .take_while(|t| t.year() == year)
+        .filter_map(|t| {
+            let (before, after) = (offset(t - Duration::hours(1)), offset(t));
+            (before != after).then_some((t, before, after))
+        })
+        .collect();
+
+    lines.push("BEGIN:VTIMEZONE".into());
+    lines.push(format!("TZID:{}", zone.name()));
+    // Two changes are daylight saving time.  Anything else is a one-time
+    // decision or no change at all.
+    if let [first, second] = changes[..] {
+        for (at, before, after) in [first, second] {
+            let local = at + Duration::seconds(before.into());
+            let kind = if after > before {
+                "DAYLIGHT"
+            } else {
+                "STANDARD"
+            };
+            let is_last = (local + Duration::days(7)).month() != local.month();
+            let nth = if is_last {
+                -1
+            } else {
+                (local.day() as i32 - 1) / 7 + 1
+            };
+            let weekday = &local.weekday().to_string().to_uppercase()[..2];
+            lines.push(format!("BEGIN:{kind}"));
+            lines.push(format!("DTSTART:{}", local.format("%Y%m%dT%H%M%S")));
+            lines.push(format!(
+                "RRULE:FREQ=YEARLY;BYMONTH={};BYDAY={nth}{weekday}",
+                local.month()
+            ));
+            lines.push(format!("TZOFFSETFROM:{}", format_offset(before)));
+            lines.push(format!("TZOFFSETTO:{}", format_offset(after)));
+            lines.push(format!("END:{kind}"));
+        }
+    } else {
+        let offset = format_offset(offset(new_year));
+        lines.push("BEGIN:STANDARD".into());
+        lines.push("DTSTART:19700101T000000".into());
+        lines.push(format!("TZOFFSETFROM:{offset}"));
+        lines.push(format!("TZOFFSETTO:{offset}"));
+        lines.push("END:STANDARD".into());
+    }
+    lines.push("END:VTIMEZONE".into());
+}
+
+fn finish(mut lines: Vec<String>) -> String {
+    lines.push("END:VCALENDAR".into());
+    let folded: Vec<String> = lines.iter().map(|l| fold_line(l)).collect();
+    folded.join("\r\n") + "\r\n"
+}
+
+fn push_vevent(
+    lines: &mut Vec<String>,
+    event: &CalendarEvent,
+    organizer_email: Option<&str>,
+    organizer_name: Option<&str>,
+    method: Option<&str>,
+    form: &Form,
+) {
     lines.push("BEGIN:VEVENT".into());
     lines.push(format!("UID:{}", event.id));
     lines.push(format!("DTSTAMP:{}", format_utc_dt(&Utc::now())));
@@ -625,8 +812,8 @@ pub fn build_ics_with_method(
             exclusive_end.format("%Y%m%d")
         ));
     } else {
-        lines.push(format!("DTSTART:{}", format_utc_dt(&event.start)));
-        lines.push(format!("DTEND:{}", format_utc_dt(&event.end)));
+        lines.push(format!("DTSTART{}", form.time(&event.start)));
+        lines.push(format!("DTEND{}", form.time(&event.end)));
     }
 
     if !event.summary.is_empty() {
@@ -654,25 +841,16 @@ pub fn build_ics_with_method(
         lines.push(format!("RRULE:{rrule}"));
     }
     if !event.rdate.is_empty() {
-        let joined = event
-            .rdate
-            .iter()
-            .map(format_utc_dt)
-            .collect::<Vec<_>>()
-            .join(",");
-        lines.push(format!("RDATE:{joined}"));
+        lines.push(format!("RDATE{}", form.occurrences(&event.rdate)));
     }
     if !event.exdate.is_empty() {
-        let joined = event
-            .exdate
-            .iter()
-            .map(format_utc_dt)
-            .collect::<Vec<_>>()
-            .join(",");
-        lines.push(format!("EXDATE:{joined}"));
+        lines.push(format!("EXDATE{}", form.occurrences(&event.exdate)));
     }
     if let Some(rid) = event.recurrence_id {
-        lines.push(format!("RECURRENCE-ID:{}", format_utc_dt(&rid)));
+        lines.push(format!("RECURRENCE-ID{}", form.occurrences(&[rid])));
+    }
+    if form.private {
+        lines.push("CLASS:PRIVATE".into());
     }
     if !event.attendees.is_empty()
         && let Some(email) = organizer_email
@@ -758,10 +936,6 @@ pub fn build_ics_with_method(
     }
 
     lines.push("END:VEVENT".into());
-    lines.push("END:VCALENDAR".into());
-
-    let folded: Vec<String> = lines.iter().map(|l| fold_line(l)).collect();
-    folded.join("\r\n") + "\r\n"
 }
 
 /// Surgical edit of one `ATTENDEE` line in an iCalendar body,
@@ -1436,5 +1610,81 @@ END:VCALENDAR\r\n";
         assert_eq!(parse_duration("P1D"), Some(Duration::days(1)));
         assert_eq!(parse_duration("P1W"), Some(Duration::days(7)));
         assert_eq!(parse_duration("-PT15M"), Some(Duration::minutes(-15)));
+    }
+
+    fn berlin_series() -> Vec<CalendarEvent> {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let master = parse_ics(SIMPLE_UTC).unwrap().remove(0);
+        let master = CalendarEvent {
+            // 09:00 in Berlin, before and after the clocks change.
+            start: at("2024-03-04T08:00:00Z"),
+            end: at("2024-03-04T09:00:00Z"),
+            rrule: Some("FREQ=WEEKLY;COUNT=10".into()),
+            exdate: vec![at("2024-03-11T08:00:00Z"), at("2024-04-08T07:00:00Z")],
+            ..master
+        };
+        let moved = CalendarEvent {
+            start: at("2024-04-16T12:00:00Z"),
+            end: at("2024-04-16T13:00:00Z"),
+            recurrence_id: Some(at("2024-04-15T07:00:00Z")),
+            rrule: None,
+            exdate: vec![],
+            ..master.clone()
+        };
+        vec![master, moved]
+    }
+
+    #[test]
+    fn a_series_keeps_its_local_time_and_exceptions() {
+        let events = berlin_series();
+        let ics = build_ics_series(&Series {
+            events: &events,
+            zone: Some(chrono_tz::Europe::Berlin),
+            private: true,
+        });
+        let text = ics.replace("\r\n ", "");
+        for line in [
+            "DTSTART;TZID=Europe/Berlin:20240304T090000",
+            "EXDATE;TZID=Europe/Berlin:20240311T090000,20240408T090000",
+            "RECURRENCE-ID;TZID=Europe/Berlin:20240415T090000",
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+            "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
+            "DTSTART:20241027T030000",
+            "CLASS:PRIVATE",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} not in\n{text}");
+        }
+        let read = parse_ics(&ics).unwrap();
+        assert_eq!(read.len(), 2);
+        for (read, wrote) in read.iter().zip(&events) {
+            assert_eq!((read.start, read.end), (wrote.start, wrote.end));
+            assert_eq!(read.exdate, wrote.exdate);
+            assert_eq!(read.recurrence_id, wrote.recurrence_id);
+        }
+    }
+
+    #[test]
+    fn describes_time_zones() {
+        let describe = |zone| {
+            let mut lines = Vec::new();
+            push_vtimezone(&mut lines, zone, 2024);
+            lines.join("\n")
+        };
+        let new_york = describe(chrono_tz::America::New_York);
+        assert!(new_york.contains("BYMONTH=3;BYDAY=2SU\nTZOFFSETFROM:-0500\nTZOFFSETTO:-0400"));
+        assert!(new_york.contains("DTSTART:20241103T020000"));
+        let sydney = describe(chrono_tz::Australia::Sydney);
+        assert!(sydney.contains("BEGIN:STANDARD\nDTSTART:20240407T030000"));
+        assert!(describe(chrono_tz::Asia::Kolkata).contains("TZOFFSETTO:+0530"));
+    }
+
+    #[test]
+    fn exceptions_of_an_all_day_series_are_dates() {
+        let mut event = parse_ics(ALL_DAY).unwrap().remove(0);
+        event.rrule = Some("FREQ=DAILY".into());
+        event.exdate = vec![event.start + Duration::days(1)];
+        let ics = build_ics(&event, None, None);
+        assert!(ics.contains("EXDATE;VALUE=DATE:"), "{ics}");
+        assert_eq!(parse_ics(&ics).unwrap()[0].exdate, event.exdate);
     }
 }

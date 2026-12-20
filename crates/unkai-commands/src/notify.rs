@@ -111,6 +111,9 @@ pub trait UiNotifier: Send + Sync + 'static {
 pub enum MailImportStage {
     #[default]
     Read,
+    Contacts,
+    Events,
+    /// Copying mail into the account.
     Upload,
 }
 

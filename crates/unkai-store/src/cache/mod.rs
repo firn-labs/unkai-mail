@@ -32,6 +32,7 @@ pub mod calendars;
 pub mod contacts;
 mod folder_changes;
 pub mod geocode;
+mod imports;
 pub mod key;
 pub mod notes;
 pub mod pgp_keys;
@@ -47,6 +48,7 @@ pub use calendars::{
     ExpansionInput,
 };
 pub use contacts::{AddressbookSyncState, ContactRow, ContactServerHandle};
+pub use imports::{ImportItem, ImportItemKind};
 pub use notes::NotesSyncState;
 pub use pgp_keys::{PgpKeySource, PgpPublicKeyRow};
 pub use raw_messages::CompleteMessage;

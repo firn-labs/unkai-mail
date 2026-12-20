@@ -56,8 +56,11 @@ pub async fn create_contact(
     let resp = put_vcard(&http, &href, username, app_password, vcard, None, true).await?;
     let status = resp.status();
     if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::Nextcloud(format!(
-            "contact with UID {uid} already exists on the server"
+        return Err(UnkaiError::AlreadyExists(format!("contact with UID {uid}")));
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(UnkaiError::Auth(format!(
+            "PUT new contact returned HTTP {status}"
         )));
     }
     if !status.is_success() {

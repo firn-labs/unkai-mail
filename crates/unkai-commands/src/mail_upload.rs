@@ -28,17 +28,17 @@ const CHUNK: usize = 200;
 
 /// After this many refusals in a row the mailbox is full or closed to
 /// us, and trying the rest would only take time.
-const MAX_REFUSED_IN_A_ROW: u32 = 10;
+pub(crate) const MAX_REFUSED_IN_A_ROW: u32 = 10;
 
 /// Waits before each new attempt to reach the server.
-const RECONNECT_DELAYS: [Duration; 3] = [
+pub(crate) const RECONNECT_DELAYS: [Duration; 3] = [
     Duration::ZERO,
     Duration::from_secs(5),
     Duration::from_secs(20),
 ];
 
 /// Time limit for one command …
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// … listing a folder with a hundred thousand messages …
 const LIST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// … and the slowest upload, in bytes per second, that isn't a hang.
@@ -48,11 +48,12 @@ const MIN_UPLOAD_RATE: u64 = 10 * 1024;
 pub(crate) type Connect =
     dyn Fn() -> BoxFuture<'static, Result<Box<dyn MailBackend>, UnkaiError>> + Send + Sync;
 
+/// What became of the mail, contacts or appointments of an import.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MailUploadReport {
+pub struct UploadReport {
     pub uploaded: u32,
-    /// Skipped, because the folder already had them.
+    /// Skipped, because the target already had them.
     pub already_there: u32,
     /// The server didn't accept these.
     pub refused: u32,
@@ -83,9 +84,9 @@ pub(crate) async fn upload(
     saved: &mut SavedImport,
     job: &ImportJob,
     progress: &mut Progress<'_>,
-) -> MailUploadReport {
+) -> UploadReport {
     let before = saved.report.as_ref().and_then(|r| r.upload.clone());
-    let report = MailUploadReport {
+    let report = UploadReport {
         error: None,
         ..before.unwrap_or_default()
     };
@@ -120,7 +121,7 @@ struct Upload<'a, 'p> {
     server: Server<'a>,
     saved: &'a mut SavedImport,
     progress: &'a mut Progress<'p>,
-    report: MailUploadReport,
+    report: UploadReport,
     refused_in_a_row: u32,
 }
 
@@ -370,7 +371,7 @@ async fn reconnect(connect: &Connect, job: &ImportJob) -> Result<Box<dyn MailBac
 }
 
 /// Give up on `work` after `limit`, or when the import is cancelled.
-async fn limited<T>(
+pub(crate) async fn limited<T>(
     job: &ImportJob,
     limit: Duration,
     work: impl Future<Output = Result<T, UnkaiError>>,

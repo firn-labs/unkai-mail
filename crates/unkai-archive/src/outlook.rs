@@ -1,9 +1,16 @@
 //! An Outlook message and its conversion to RFC 822.
 //!
 //! Independent of the file it came from, so other Outlook formats can
-//! reuse it.
+//! reuse it.  The same goes for the conversion of contacts and
+//! appointments in the submodules.
 
 use std::collections::HashSet;
+
+pub mod contact;
+pub mod event;
+pub mod item;
+mod recurrence;
+mod time_zone;
 
 use chrono::{DateTime, Utc};
 use mail_builder::{
@@ -242,6 +249,15 @@ impl Attachment {
             "Content-Disposition",
             ContentType::new(disposition).attribute("filename", name),
         )
+    }
+}
+
+/// Outlook may start a subject with two marker characters that give the
+/// length of its "RE: " prefix.
+pub fn subject(text: String) -> String {
+    match text.strip_prefix('\u{1}') {
+        Some(rest) => rest.chars().skip(1).collect(),
+        None => text,
     }
 }
 

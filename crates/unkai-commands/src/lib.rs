@@ -59,6 +59,7 @@ pub mod contacts;
 /// because only the contacts domain reads CSV.
 mod contacts_csv;
 pub mod crypto;
+mod dav_upload;
 pub mod mail;
 /// Uploading imported mail into an account (#658), for `archives`.
 mod mail_upload;

@@ -2,7 +2,7 @@
 //!
 //! Mirrors `ui/src/lib/api/archives.ts`.  Nothing here knows a file
 //! format: `unkai_archive` recognises the file and hands out standard
-//! mail, so a new format needs no change in this module.
+//! mail, contacts and events, so a new format needs no change in this module.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,9 +20,13 @@ use unkai_archive::{
 use unkai_backend::{BackendKind, Connector, Operation};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Account, EmailEnvelope, Folder};
+use unkai_store::cache::ImportItemKind;
 use unkai_store::{ArchiveStore, Cache, CompleteMessage, NewArchive, account_store};
 
-use crate::mail_upload::{self, Connect, MailUploadReport, Source, Target};
+use crate::calendar::EventWriter;
+use crate::contacts::ContactWriter;
+use crate::dav_upload;
+use crate::mail_upload::{self, Connect, Source, Target, UploadReport};
 use crate::notify::{MailImportProgress, MailImportStage, UiNotifier};
 use crate::state::AppContext;
 use crate::support::load_account;
@@ -134,6 +138,33 @@ pub struct MailImportRequest {
     pub archive_name: Option<String>,
     /// Copy the mail into an account.
     pub account: Option<MailImportAccount>,
+    /// Add the contacts to an address book.
+    #[serde(default)]
+    pub contacts: Option<MailImportAddressbook>,
+    /// Add the appointments to this calendar.
+    #[serde(default)]
+    pub calendar_id: Option<String>,
+}
+
+impl MailImportRequest {
+    /// Is there a place for what a folder of this kind holds?
+    fn wants(&self, kind: ItemKind) -> bool {
+        match kind {
+            ItemKind::Mail => self.archive_name.is_some() || self.account.is_some(),
+            ItemKind::Contact => self.contacts.is_some(),
+            ItemKind::Event => self.calendar_id.is_some(),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailImportAddressbook {
+    pub nc_id: String,
+    pub url: String,
+    /// Its name in the cache, which isn't the one users see.
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,12 +182,19 @@ pub struct MailImportReport {
     /// The finished archive, if one was wanted.
     pub archive: Option<Account>,
     /// What happened on the server, if the mail went to an account.
-    pub upload: Option<MailUploadReport>,
+    pub upload: Option<UploadReport>,
+    /// What happened to the contacts, if they were wanted.
+    #[serde(default)]
+    pub contacts: Option<UploadReport>,
+    /// What happened to the appointments, if they were wanted.
+    #[serde(default)]
+    pub events: Option<UploadReport>,
     /// Messages read from the file.
     pub imported: u32,
-    /// Contacts, appointments and other items that aren't mail.
+    /// Items that don't belong in their folder, such as a deleted
+    /// contact between deleted mail, and those Unkai has no place for.
     pub skipped: u32,
-    /// Messages and folders that couldn't be read.
+    /// Items and folders that couldn't be read.
     pub failed: u32,
     /// Attachments the file mentions but doesn't contain.
     pub missing_attachments: u32,
@@ -195,6 +233,16 @@ pub enum MailImportStatus {
     Failed {
         error: String,
     },
+}
+
+impl MailImportReport {
+    /// Did something end early that can go on later?
+    fn is_incomplete(&self) -> bool {
+        [&self.upload, &self.contacts, &self.events]
+            .into_iter()
+            .flatten()
+            .any(|upload| !upload.complete)
+    }
 }
 
 impl MailImportJob {
@@ -294,7 +342,10 @@ impl ImportJobs {
         tracing::warn!("an import didn't stop in time");
     }
 
-    fn start(self: &Arc<Self>, request: &MailImportRequest) -> Result<ImportJob, UnkaiError> {
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        request: &MailImportRequest,
+    ) -> Result<ImportJob, UnkaiError> {
         let mut jobs = self.jobs();
         let same = |job: &MailImportJob| job.import_id == request.import_id;
         if jobs.iter().any(|(job, _)| same(job) && !job.has_ended()) {
@@ -444,7 +495,7 @@ pub(crate) struct SavedImport {
 }
 
 impl SavedImport {
-    fn new(request: MailImportRequest) -> Self {
+    pub(crate) fn new(request: MailImportRequest) -> Self {
         Self {
             request,
             report: None,
@@ -459,7 +510,9 @@ impl SavedImport {
     }
 }
 
-/// Copy folders of a mail file into a new archive, an account, or both.
+/// Copy folders of a mail file: the mail into a new archive, an account,
+/// or both, contacts into an address book and appointments into a
+/// calendar.
 ///
 /// Returns as soon as the import is accepted; it goes on in the
 /// background, and after a restart of Unkai too.
@@ -473,10 +526,17 @@ pub async fn start_mail_import(
     request: MailImportRequest,
     ctx: &AppContext,
 ) -> Result<(), UnkaiError> {
-    if request.archive_name.is_none() && request.account.is_none() {
+    let kinds = [ItemKind::Mail, ItemKind::Contact, ItemKind::Event];
+    if !kinds.into_iter().any(|kind| request.wants(kind)) {
         return Err(UnkaiError::Other("The import needs a destination".into()));
     }
-    // Everything that can be wrong with the account comes first.
+    // Everything that can be wrong with the destinations comes first.
+    if let Some(book) = &request.contacts {
+        contact_writer(book, &ctx.cache)?;
+    }
+    if let Some(id) = &request.calendar_id {
+        EventWriter::new(id, &ctx.cache, ctx.ui.as_ref())?;
+    }
     let account = match &request.account {
         Some(target) => {
             let account = load_account(&ctx.cache, &target.account_id)?;
@@ -561,6 +621,13 @@ async fn resume(id: String, saved: SavedImport, ctx: &AppContext) -> Result<(), 
     launch(saved, archive, account, ctx)
 }
 
+fn contact_writer<'a>(
+    book: &MailImportAddressbook,
+    cache: &'a Cache,
+) -> Result<ContactWriter<'a>, UnkaiError> {
+    ContactWriter::new(&book.nc_id, book.url.clone(), book.name.clone(), cache)
+}
+
 async fn in_new_archive(
     saved: SavedImport,
     archives: &ArchiveStore,
@@ -636,7 +703,7 @@ async fn import_mail(
         }
     };
     let open = unkai_archive::open;
-    let report = run_import(open, saved, archive, &connect, job, &ctx.ui).await?;
+    let report = run_import(open, saved, archive, &ctx.cache, &connect, job, &ctx.ui).await?;
 
     if let (Some(account), Some(upload)) = (&account, &report.upload)
         && upload.uploaded > 0
@@ -657,13 +724,14 @@ async fn run_import(
     open: impl FnOnce(&Path) -> Result<Box<dyn ArchiveReader>, ArchiveError> + Send + 'static,
     mut saved: SavedImport,
     mut archive: NewArchive,
+    main: &Cache,
     connect: &Connect,
     job: &Arc<ImportJob>,
     ui: &Arc<dyn UiNotifier>,
 ) -> Result<MailImportReport, UnkaiError> {
-    let result = import_steps(open, &mut saved, &mut archive, connect, job, ui).await;
-    let upload = result.as_ref().ok().and_then(|r| r.upload.as_ref());
-    let to_be_continued = upload.is_some_and(|u| !u.complete) && job.check().is_ok();
+    let result = import_steps(open, &mut saved, &mut archive, main, connect, job, ui).await;
+    let incomplete = result.as_ref().is_ok_and(MailImportReport::is_incomplete);
+    let to_be_continued = incomplete && job.check().is_ok();
     // Deleting a big file can take a moment.
     blocking(move || {
         if to_be_continued {
@@ -681,6 +749,7 @@ async fn import_steps(
     open: impl FnOnce(&Path) -> Result<Box<dyn ArchiveReader>, ArchiveError> + Send + 'static,
     saved: &mut SavedImport,
     archive: &mut NewArchive,
+    main: &Cache,
     connect: &Connect,
     job: &Arc<ImportJob>,
     ui: &Arc<dyn UiNotifier>,
@@ -704,7 +773,7 @@ async fn import_steps(
             let (job, ui) = (job.clone(), ui.clone());
             let report = blocking(move || {
                 let reader = open(&request.path).map_err(file_error)?;
-                let report = copy_mail(reader.as_ref(), &request, &id, &cache, &job, ui.as_ref())?;
+                let report = copy_items(reader.as_ref(), &request, &id, &cache, &job, ui.as_ref())?;
                 cache.recount_unread(&id)?;
                 Ok(report)
             })
@@ -727,7 +796,35 @@ async fn import_steps(
         // It can be opened right away, even if an upload follows.
         ui.mail_imports_changed();
     }
-    if let Some(target) = &request.account {
+    // First, because they are few and the mail can take hours.
+    let progress = |section: &dav_upload::Section, stage, before: &Option<UploadReport>| {
+        let done = before
+            .as_ref()
+            .map_or(0, |report| report.uploaded + report.already_there);
+        let total = done + section.waiting(&cache)?;
+        Ok::<_, UnkaiError>(Progress::new(&request, stage, total, job, ui.as_ref()))
+    };
+    if let Some(book) = &request.contacts
+        && !is_complete(&report.contacts)
+    {
+        let section = &dav_upload::CONTACTS;
+        let mut progress = progress(section, MailImportStage::Contacts, &report.contacts)?;
+        let writer = contact_writer(book, main);
+        let done = dav_upload::upload(section, &cache, writer, saved, job, &mut progress).await;
+        report.contacts = Some(done);
+    }
+    if let Some(calendar) = &request.calendar_id
+        && !is_complete(&report.events)
+    {
+        let section = &dav_upload::EVENTS;
+        let mut progress = progress(section, MailImportStage::Events, &report.events)?;
+        let writer = EventWriter::new(calendar, main, ui.as_ref());
+        let done = dav_upload::upload(section, &cache, writer, saved, job, &mut progress).await;
+        report.events = Some(done);
+    }
+    if let Some(target) = &request.account
+        && !is_complete(&report.upload)
+    {
         job.jobs.mark_upload(&target.account_id);
         let mut progress = Progress::new(
             &request,
@@ -745,11 +842,46 @@ async fn import_steps(
             folder: target.folder.as_deref(),
         };
         report.upload = Some(mail_upload::upload(source, to, saved, job, &mut progress).await);
+        if let Some(saved) = &mut saved.report {
+            saved.upload = report.upload.clone();
+        }
+        if let Err(e) = saved.save(&cache) {
+            tracing::warn!("import: the state can't be saved: {e}");
+        }
     }
     Ok(report)
 }
 
-fn copy_mail(
+fn is_complete(upload: &Option<UploadReport>) -> bool {
+    upload.as_ref().is_some_and(|upload| upload.complete)
+}
+
+/// What was read and has to be written together.
+#[derive(Default)]
+struct Batch {
+    mails: Vec<CompleteMessage>,
+    /// Contacts and appointments.
+    items: Vec<(ImportItemKind, String)>,
+    bytes: usize,
+}
+
+impl Batch {
+    fn is_full(&self) -> bool {
+        self.mails.len() + self.items.len() >= BATCH_MESSAGES || self.bytes >= BATCH_BYTES
+    }
+
+    fn write(&mut self, cache: &Cache, report: &mut MailImportReport) -> Result<(), UnkaiError> {
+        cache.insert_complete_messages(&self.mails)?;
+        cache.add_import_items(&self.items)?;
+        report.imported += self.mails.len() as u32;
+        *self = Self::default();
+        Ok(())
+    }
+}
+
+/// Mail is stored in the archive.  Contacts and appointments only wait
+/// there.
+fn copy_items(
     reader: &dyn ArchiveReader,
     request: &MailImportRequest,
     account_id: &str,
@@ -757,7 +889,14 @@ fn copy_mail(
     job: &ImportJob,
     ui: &dyn UiNotifier,
 ) -> Result<MailImportReport, UnkaiError> {
-    let paths = folder_paths(reader.folders(), &request.folders);
+    let chosen: Vec<&ArchiveFolder> = reader
+        .folders()
+        .iter()
+        .filter(|f| request.folders.contains(&f.id) && request.wants(f.kind))
+        .collect();
+    let mail_folders = chosen.iter().filter(|f| f.kind == ItemKind::Mail);
+    let mail_folders: HashSet<FolderId> = mail_folders.map(|f| f.id).collect();
+    let paths = folder_paths(reader.folders(), &mail_folders);
     let folders: Vec<Folder> = reader
         .folders()
         .iter()
@@ -774,16 +913,10 @@ fn copy_mail(
         .collect();
     cache.upsert_folders(account_id, &folders)?;
 
-    let chosen = || {
-        reader
-            .folders()
-            .iter()
-            .filter(|f| request.folders.contains(&f.id))
-    };
-    let total = chosen().map(|f| f.item_count).sum();
+    let total = chosen.iter().map(|f| f.item_count).sum();
     let mut progress = Progress::new(request, MailImportStage::Read, total, job, ui);
     let mut report = MailImportReport::default();
-    for folder in chosen() {
+    for folder in chosen {
         progress.folder(&folder.name);
         let items = match reader.items(folder.id) {
             Ok(items) => items,
@@ -794,17 +927,19 @@ fn copy_mail(
             }
         };
         let mut uids = UidSequence::default();
-        let mut batch = Vec::new();
-        let mut batch_bytes = 0;
+        let mut batch = Batch::default();
         for item in items {
             job.check()?;
             match item {
+                // Deleted contacts and cancelled appointments can be in
+                // mail folders, and nobody expects them to come back.
+                Ok(item) if item.kind() != folder.kind => report.skipped += 1,
                 Ok(ArchiveItem::Mail(mail)) => {
                     report.missing_attachments += mail.missing_attachments.len() as u32;
                     match complete_message(*mail, account_id, &paths[&folder.id], &mut uids) {
                         Ok(message) => {
-                            batch_bytes += message.raw.len();
-                            batch.push(message);
+                            batch.bytes += message.raw.len();
+                            batch.mails.push(message);
                         }
                         Err(e) => {
                             tracing::warn!("import: a message can't be parsed: {e}");
@@ -812,22 +947,30 @@ fn copy_mail(
                         }
                     }
                 }
+                Ok(ArchiveItem::Contact(data)) => {
+                    batch.bytes += data.len();
+                    batch.items.push((ImportItemKind::Contact, data));
+                }
+                Ok(ArchiveItem::ContactGroup(data)) => {
+                    batch.bytes += data.len();
+                    batch.items.push((ImportItemKind::ContactGroup, data));
+                }
+                Ok(ArchiveItem::Event(data)) => {
+                    batch.bytes += data.len();
+                    batch.items.push((ImportItemKind::Event, data));
+                }
                 Ok(ArchiveItem::Unconverted(_)) => report.skipped += 1,
                 Err(e) => {
                     tracing::warn!("import: an item can't be read: {e}");
                     report.failed += 1;
                 }
             }
-            if batch.len() >= BATCH_MESSAGES || batch_bytes >= BATCH_BYTES {
-                cache.insert_complete_messages(&batch)?;
-                report.imported += batch.len() as u32;
-                batch.clear();
-                batch_bytes = 0;
+            if batch.is_full() {
+                batch.write(cache, &mut report)?;
             }
             progress.step();
         }
-        cache.insert_complete_messages(&batch)?;
-        report.imported += batch.len() as u32;
+        batch.write(cache, &mut report)?;
     }
     job.check()?;
     Ok(report)
@@ -841,7 +984,7 @@ pub(crate) struct Progress<'a> {
 }
 
 impl<'a> Progress<'a> {
-    fn new(
+    pub(crate) fn new(
         request: &MailImportRequest,
         stage: MailImportStage,
         total: u32,
@@ -1197,6 +1340,7 @@ pub(crate) mod tests {
 
     pub(crate) struct Setup {
         dir: PathBuf,
+        pub(crate) main: Cache,
         pub(crate) archives: ArchiveStore,
         pub(crate) ui: Arc<Watcher>,
     }
@@ -1210,7 +1354,8 @@ pub(crate) mod tests {
                 unkai_store::Cache::open_with_key(&dir.join("cache.db"), "ab".repeat(32)).unwrap();
             Self {
                 dir,
-                archives: ArchiveStore::new(main),
+                archives: ArchiveStore::new(main.clone()),
+                main,
                 ui: Arc::new(Watcher {
                     jobs: Arc::default(),
                     cancel_after,
@@ -1242,6 +1387,8 @@ pub(crate) mod tests {
                 folders: reader.folders().iter().map(|f| f.id).collect(),
                 archive_name: archive_name.map(str::to_string),
                 account,
+                contacts: None,
+                calendar_id: None,
             };
             self.run(move |_| Ok(reader as _), &request, connect).await
         }
@@ -1256,7 +1403,7 @@ pub(crate) mod tests {
             let (saved, archive) = in_new_archive(saved, &self.archives).await?;
             let job = Arc::new(self.ui.jobs.start(request)?);
             let ui: Arc<dyn UiNotifier> = self.ui.clone();
-            run_import(open, saved, archive, connect, &job, &ui).await
+            run_import(open, saved, archive, &self.main, connect, &job, &ui).await
         }
 
         /// Go on with the one import that was interrupted.
@@ -1271,7 +1418,7 @@ pub(crate) mod tests {
             let job = Arc::new(self.ui.jobs.start(&saved.request).unwrap());
             let ui: Arc<dyn UiNotifier> = self.ui.clone();
             let open = move |_: &Path| Ok(Box::new(reader.expect("already read")) as _);
-            run_import(open, saved, archive, connect, &job, &ui)
+            run_import(open, saved, archive, &self.main, connect, &job, &ui)
                 .await
                 .unwrap()
         }
@@ -1452,6 +1599,8 @@ pub(crate) mod tests {
             folders: HashSet::from([FolderId(0)]),
             archive_name: Some("Old mail".into()),
             account: None,
+            contacts: None,
+            calendar_id: None,
         });
         let (_, archive) = in_new_archive(saved, &setup.archives).await.unwrap();
         // As if the app ended in the middle of it.
@@ -1477,6 +1626,142 @@ pub(crate) mod tests {
         assert!(setup.archives.interrupted().unwrap().is_empty());
     }
 
+    /// A mail, a contact, and an appointment folder, with everything in
+    /// each of them.
+    struct GroupwareReader(Vec<ArchiveFolder>);
+
+    impl GroupwareReader {
+        fn new() -> Self {
+            let kinds = [ItemKind::Mail, ItemKind::Contact, ItemKind::Event];
+            let folders = (0..).zip(kinds).map(|(id, kind)| ArchiveFolder {
+                kind,
+                item_count: 7,
+                ..folder(id, None, &format!("Folder {id}"))
+            });
+            Self(folders.collect())
+        }
+    }
+
+    impl ArchiveReader for GroupwareReader {
+        fn format(&self) -> ArchiveFormat {
+            ArchiveFormat::Pst
+        }
+        fn title(&self) -> Option<&str> {
+            None
+        }
+        fn folders(&self) -> &[ArchiveFolder] {
+            &self.0
+        }
+        fn unreadable_folders(&self) -> usize {
+            0
+        }
+        fn items(&self, _: FolderId) -> Result<unkai_archive::Items<'_>, ArchiveError> {
+            let card = |uid: &str, lines: &str| {
+                format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\n{lines}\r\nEND:VCARD\r\n")
+            };
+            let series = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+                BEGIN:VEVENT\r\nUID:series\r\nDTSTART:20240304T090000Z\r\n\
+                DTEND:20240304T100000Z\r\nSUMMARY:Weekly\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n\
+                BEGIN:VEVENT\r\nUID:series\r\nDTSTART:20240312T090000Z\r\n\
+                DTEND:20240312T100000Z\r\nSUMMARY:Moved\r\n\
+                RECURRENCE-ID:20240311T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            Ok(Box::new(
+                [
+                    ArchiveItem::ContactGroup(card(
+                        "team",
+                        "FN:Team\r\nKIND:group\r\nMEMBER:mailto:ADA@example.com\r\n\
+                         MEMBER:mailto:guest@example.com",
+                    )),
+                    ArchiveItem::Contact(card("ada", "FN:Ada\r\nEMAIL:ada@example.com")),
+                    ArchiveItem::Contact(card("other", "FN:Ada again\r\nEMAIL:ada@example.com")),
+                    ArchiveItem::Contact(card("", "FN:Bob")),
+                    ArchiveItem::Event(series.into()),
+                    ArchiveItem::Mail(Box::new(ArchivedMail {
+                        raw: b"Subject: Hi\r\n\r\nHello".to_vec(),
+                        date: at(1000),
+                        is_read: true,
+                        is_flagged: false,
+                        is_answered: false,
+                        is_draft: false,
+                        missing_attachments: Vec::new(),
+                    })),
+                    ArchiveItem::Unconverted(ItemKind::Task),
+                ]
+                .into_iter()
+                .map(Ok),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn contacts_and_appointments_go_to_their_own_places() {
+        let setup = Setup::new(u32::MAX);
+        let local = crate::nextcloud::add_local_dav_account("Here".into(), true, true, &setup.main)
+            .unwrap();
+        let calendar = setup.main.list_calendars(&local.id).unwrap().remove(0).id;
+        let mut request = MailImportRequest {
+            import_id: "one".into(),
+            path: PathBuf::new(),
+            folders: (0..3).map(FolderId).collect(),
+            archive_name: None,
+            account: None,
+            contacts: Some(MailImportAddressbook {
+                nc_id: local.id.clone(),
+                url: "local".into(),
+                name: "local".into(),
+            }),
+            calendar_id: Some(calendar.clone()),
+        };
+        let connect = || unreachable!("no account");
+        let counts = |upload: Option<UploadReport>| {
+            let upload = upload.unwrap();
+            assert!(upload.complete && upload.error.is_none(), "{upload:?}");
+            (upload.uploaded, upload.already_there)
+        };
+        let open = |_: &Path| Ok(Box::new(GroupwareReader::new()) as _);
+        let report = setup.run(open, &request, &connect).await.unwrap();
+        assert_eq!((report.imported, report.skipped, report.failed), (0, 9, 0));
+        assert_eq!(counts(report.contacts), (3, 1));
+        assert_eq!(counts(report.events), (1, 0));
+        assert!(report.archive.is_none());
+        assert_eq!(setup.files_left(), 0);
+
+        let contacts = setup.main.list_contacts(Some(&local.id), |_, _| {});
+        let names: Vec<_> = contacts
+            .unwrap()
+            .into_iter()
+            .map(|c| c.display_name)
+            .collect();
+        assert_eq!(names, ["Ada", "Bob"]);
+        let team = setup.main.list_contact_groups().unwrap().remove(0);
+        assert_eq!(team.member_uids, ["ada", "mailto:guest@example.com"]);
+        let shown = setup
+            .main
+            .resolve_group_members(&local.id, &team.member_uids);
+        assert_eq!(shown.unwrap()[0].1, "Ada");
+        let range = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let events = crate::calendar::get_cached_events(
+            vec![calendar],
+            range("2024-03-01T00:00:00Z"),
+            range("2024-03-20T00:00:00Z"),
+            &setup.main,
+        );
+        let titles: Vec<_> = events.unwrap().into_iter().map(|e| e.summary).collect();
+        assert_eq!(titles.iter().filter(|t| *t == "Moved").count(), 1);
+        assert_eq!(titles.iter().filter(|t| *t == "Weekly").count(), 2);
+
+        // Again, and this time without the contacts.
+        request.contacts = None;
+        request.archive_name = Some("Mail".into());
+        let report = setup.run(open, &request, &connect).await.unwrap();
+        assert_eq!((report.imported, report.skipped), (1, 12));
+        assert!(report.contacts.is_none());
+        assert_eq!(counts(report.events), (0, 1));
+        let archive = setup.archives.open(&report.archive.unwrap().id).unwrap();
+        let folders = archive.get_folders(&setup.archives.list().unwrap()[0].id);
+        assert_eq!(folders.unwrap().len(), 1, "only the one with mail");
+    }
+
     #[tokio::test]
     async fn imports_wait_for_each_other_and_stay_listed() {
         let jobs = Arc::new(ImportJobs::default());
@@ -1490,6 +1775,8 @@ pub(crate) mod tests {
                     account_id: format!("account-{id}"),
                     folder: None,
                 }),
+                contacts: None,
+                calendar_id: None,
             })
         };
         let (one, two, three) = (
@@ -1546,6 +1833,8 @@ pub(crate) mod tests {
             folders: contents.folders.iter().map(|f| f.id).collect(),
             archive_name: Some("Old mail".into()),
             account: None,
+            contacts: None,
+            calendar_id: None,
         };
         let connect = || unreachable!("no account");
         let report = setup

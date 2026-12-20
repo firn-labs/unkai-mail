@@ -4,7 +4,7 @@
    * (#658).  The wizard's last step and `MailImportsDialog` show it.
    */
 
-  import type { MailImportJob } from './api'
+  import type { ImportUploadReport, MailImportJob } from './api'
   import Icon from './Icon.svelte'
   import { canResume, mailImportsStore, percentDone } from './mailImportsStore.svelte'
   import Notice from './Notice.svelte'
@@ -15,6 +15,37 @@
   const percent = $derived(percentDone(job))
   const count = (n: number) => n.toLocaleString()
 </script>
+
+<!-- Contacts or events; `what` is the plural. -->
+{#snippet added(upload: ImportUploadReport, what: string)}
+  {#if upload.complete}
+    <Notice tone="success" text={m.mail_import_added({ what, items: count(upload.uploaded) })} />
+  {:else}
+    <Notice
+      tone="warning"
+      text={job.cancelled
+        ? m.mail_import_add_stopped({ what, items: count(upload.uploaded) })
+        : m.mail_import_add_failed({
+            what,
+            items: count(upload.uploaded),
+            error: upload.error ?? '',
+          })}
+    />
+  {/if}
+  {#if upload.alreadyThere > 0}
+    <Notice text={m.mail_import_add_duplicates({ what, items: count(upload.alreadyThere) })} />
+  {/if}
+  {#if upload.complete && upload.refused > 0}
+    <Notice
+      tone="warning"
+      text={m.mail_import_add_refused({
+        what,
+        items: count(upload.refused),
+        error: upload.error ?? '',
+      })}
+    />
+  {/if}
+{/snippet}
 
 {#if job.state === 'waiting'}
   <Notice icon="time" text={m.mail_import_waiting()} />
@@ -29,7 +60,11 @@
     </div>
     <div class="flex justify-between gap-4 text-xs text-surface-500 mt-1 tabular-nums">
       <span class="truncate">
-        {#if progress.folder}
+        {#if progress.stage === 'contacts'}
+          {m.mail_import_stage_contacts()}
+        {:else if progress.stage === 'events'}
+          {m.mail_import_stage_events()}
+        {:else if progress.folder}
           {progress.stage === 'upload'
             ? m.mail_import_stage_upload({ folder: progress.folder })
             : m.mail_import_stage_read({ folder: progress.folder })}
@@ -49,6 +84,12 @@
   {#if report.archive}
     <Notice tone="success" text={m.mail_import_done({ mails: count(report.imported) })} />
   {/if}
+  {#if report.contacts}
+    {@render added(report.contacts, m.mail_import_contacts())}
+  {/if}
+  {#if report.events}
+    {@render added(report.events, m.mail_import_events())}
+  {/if}
   {#if report.upload}
     {@const upload = report.upload}
     {#if upload.complete}
@@ -64,22 +105,22 @@
             })}
       />
     {/if}
-    {#if canResume(job)}
-      <button
-        type="button"
-        class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center gap-1.5 mb-4"
-        onclick={() => void mailImportsStore.resume(job.importId)}
-      >
-        <Icon name="sync" size={14} />
-        {m.mail_import_resume()}
-      </button>
-    {/if}
     {#if upload.alreadyThere > 0}
       <Notice text={m.mail_import_already_there({ mails: count(upload.alreadyThere) })} />
     {/if}
     {#if upload.complete && upload.refused > 0}
       <Notice tone="warning" text={m.mail_import_refused({ mails: count(upload.refused), error: upload.error ?? '' })} />
     {/if}
+  {/if}
+  {#if canResume(job)}
+    <button
+      type="button"
+      class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center gap-1.5 mb-4"
+      onclick={() => void mailImportsStore.resume(job.importId)}
+    >
+      <Icon name="sync" size={14} />
+      {m.mail_import_resume()}
+    </button>
   {/if}
   {#if report.failed > 0}
     <Notice tone="warning" text={m.mail_import_done_failed({ items: count(report.failed) })} />

@@ -57,7 +57,7 @@
         <Icon name="success" size={14} />
         {m.mail_import_dismiss()}
       </button>
-      {#if job.state === 'done'}
+      {#if job.state === 'done' && (job.report.archive || job.accountId)}
         <button
           type="button"
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center gap-1.5"

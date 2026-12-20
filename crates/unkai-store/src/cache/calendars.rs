@@ -26,6 +26,8 @@
 //! cross-check a row's parsed `rrule` / `exdate` against the raw
 //! source if anything ever looks off.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{OptionalExtension, params};
 
@@ -172,6 +174,9 @@ pub struct ExpansionInput {
     /// outside, so we hand the expander the full set and let it
     /// decide.
     pub overrides: Vec<CalendarEvent>,
+    /// Master ID → name of the time zone it was written in.  Masters in
+    /// UTC and all-day ones have none.
+    pub time_zones: HashMap<String, String>,
 }
 
 impl Cache {
@@ -712,6 +717,21 @@ impl Cache {
         );
         let masters = self.run_event_query(&conn, &masters_sql, calendar_ids, None)?;
 
+        let mut time_zones = HashMap::new();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, ics_raw
+             FROM calendar_events
+             WHERE calendar_id IN ({placeholders})
+               AND (rrule IS NOT NULL OR rdate_json != '[]')
+               AND recurrence_id IS NULL"
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(calendar_ids))?;
+        while let Some(row) = rows.next()? {
+            if let Some(zone) = start_time_zone(&row.get::<_, String>(1)?) {
+                time_zones.insert(row.get(0)?, zone);
+            }
+        }
+
         // ── All RECURRENCE-ID overrides ─────────────────────────
         let overrides_sql = format!(
             "SELECT {EVENT_COLUMNS}
@@ -726,6 +746,7 @@ impl Cache {
             singletons,
             masters,
             overrides,
+            time_zones,
         })
     }
 
@@ -1044,6 +1065,19 @@ fn event_row_id(calendar_id: &str, uid: &str, recurrence_id: Option<DateTime<Utc
 const EVENT_COLUMNS: &str = "id, calendar_id, summary, description, start_utc, end_utc, \
      location, rrule, rdate_json, exdate_json, recurrence_id, \
      url, transparency, attendees_json, reminders_json, latitude, longitude";
+
+/// The `TZID` of the first event in an iCalendar text.
+fn start_time_zone(ics: &str) -> Option<String> {
+    let (_, event) = ics.split_once("BEGIN:VEVENT")?;
+    let start = event
+        .lines()
+        .find_map(|line| line.strip_prefix("DTSTART"))?;
+    let params = start.split(':').next()?;
+    params
+        .split(';')
+        .find_map(|param| param.strip_prefix("TZID="))
+        .map(|zone| zone.trim_matches('"').to_string())
+}
 
 /// `?1, ?2, ?N` placeholder list for binding a slice of calendar ids
 /// into an `IN (…)` clause. `n` is the number of calendar ids the

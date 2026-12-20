@@ -17,27 +17,6 @@ pub struct CompleteMessage {
 }
 
 impl Cache {
-    /// How far the import into or out of this archive got.  `None` if
-    /// there is none.
-    pub fn import_state(&self) -> Result<Option<String>, CacheError> {
-        Ok(self
-            .conn()?
-            .query_row("SELECT state FROM import_state", [], |r| r.get(0))
-            .optional()?)
-    }
-
-    pub fn set_import_state(&self, state: Option<&str>) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        match state {
-            Some(state) => conn.execute(
-                "INSERT OR REPLACE INTO import_state (id, state) VALUES (1, ?1)",
-                [state],
-            )?,
-            None => conn.execute("DELETE FROM import_state", [])?,
-        };
-        Ok(())
-    }
-
     /// Add complete messages, all or none.
     ///
     /// Made for bulk imports: one transaction per call, and every table
