@@ -18,9 +18,10 @@ export function hasEnded(job: MailImportJob): boolean {
   return job.state === 'done' || job.state === 'failed'
 }
 
-/** What happened to the mail, contacts and events that were uploaded. */
-function uploads({ upload, contacts, events }: MailImportReport): ImportUploadReport[] {
-  return [upload, contacts, events].filter((u) => u !== null)
+/** What happened to everything that went to an account. */
+function uploads(report: MailImportReport): ImportUploadReport[] {
+  const { upload, contacts, events, tasks, notes } = report
+  return [upload, contacts, events, tasks, notes].filter((u) => u !== null)
 }
 
 /** Did everything that was asked for arrive? */

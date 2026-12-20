@@ -855,7 +855,7 @@ pub async fn create_contact(
     Ok(row_to_contact(&nc_id, &addressbook_name, &row))
 }
 
-/// What became of an imported contact or event.
+/// What became of an imported contact, event, task or note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Written {
     New,

@@ -1,9 +1,9 @@
 //! Read mail archives from files, independent of their format (#658).
 //!
 //! [`open`] detects the format and returns an [`ArchiveReader`].  Every
-//! reader hands out mail as RFC 822 bytes, contacts as vCards and
-//! appointments as iCalendar objects, the forms the rest of Unkai already
-//! stores, parses and uploads.  To support a new format, add an
+//! reader hands out mail as RFC 822 bytes, contacts as vCards,
+//! appointments and tasks as iCalendar objects, and notes as plain text,
+//! the forms the rest of Unkai already stores, parses and uploads.  To support a new format, add an
 //! [`ArchiveFormat`] variant and a module implementing the trait;
 //! callers don't change.
 //!
@@ -124,6 +124,16 @@ pub struct ArchivedMail {
     pub missing_attachments: Vec<String>,
 }
 
+/// A short note in plain text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchivedNote {
+    /// Usually the first line of the content.  Can be empty.
+    pub title: String,
+    pub content: String,
+    pub category: Option<String>,
+    pub modified: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveItem {
     Mail(Box<ArchivedMail>),
@@ -134,6 +144,10 @@ pub enum ArchiveItem {
     /// An iCalendar object with one event.  If it recurs, its changed
     /// occurrences are included.  It has no participants.
     Event(String),
+    /// An iCalendar object with one task.  It never recurs: of a series
+    /// it is the task that is due next.
+    Task(String),
+    Note(ArchivedNote),
     /// Recognised, but not converted yet.
     Unconverted(ItemKind),
 }
@@ -144,6 +158,8 @@ impl ArchiveItem {
             Self::Mail(_) => ItemKind::Mail,
             Self::Contact(_) | Self::ContactGroup(_) => ItemKind::Contact,
             Self::Event(_) => ItemKind::Event,
+            Self::Task(_) => ItemKind::Task,
+            Self::Note(_) => ItemKind::Note,
             Self::Unconverted(kind) => *kind,
         }
     }

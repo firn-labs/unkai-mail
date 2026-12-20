@@ -12,8 +12,12 @@ pub enum ImportItemKind {
     Contact,
     /// A vCard for a group of contacts.
     ContactGroup,
-    /// An iCalendar object.
+    /// An iCalendar object with an event.
     Event,
+    /// An iCalendar object with a task.
+    Task,
+    /// JSON, in the form the import chose.
+    Note,
 }
 
 impl ImportItemKind {
@@ -22,12 +26,14 @@ impl ImportItemKind {
             Self::Contact => "contact",
             Self::ContactGroup => "contact-group",
             Self::Event => "event",
+            Self::Task => "task",
+            Self::Note => "note",
         }
     }
 }
 
-/// An item that was read from the file, but isn't in its address book or
-/// calendar yet.
+/// An item that was read from the file, but isn't in its address book,
+/// calendar, task list or notes yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportItem {
     pub id: i64,

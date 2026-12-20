@@ -2,7 +2,7 @@
 //!
 //! Mirrors `ui/src/lib/api/archives.ts`.  Nothing here knows a file
 //! format: `unkai_archive` recognises the file and hands out standard
-//! mail, contacts and events, so a new format needs no change in this module.
+//! mail, contacts, events, tasks and notes, so a new format needs no change in this module.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,11 +25,13 @@ use unkai_store::{ArchiveStore, Cache, CompleteMessage, NewArchive, account_stor
 
 use crate::calendar::EventWriter;
 use crate::contacts::ContactWriter;
-use crate::dav_upload;
+use crate::dav_upload::{self, ItemWriter, Section};
 use crate::mail_upload::{self, Connect, Source, Target, UploadReport};
+use crate::notes::NoteWriter;
 use crate::notify::{MailImportProgress, MailImportStage, UiNotifier};
 use crate::state::AppContext;
 use crate::support::load_account;
+use crate::tasks::TaskWriter;
 
 /// Separates the levels of a folder path, like on most IMAP servers.
 pub(crate) const DELIMITER: &str = "/";
@@ -144,6 +146,12 @@ pub struct MailImportRequest {
     /// Add the appointments to this calendar.
     #[serde(default)]
     pub calendar_id: Option<String>,
+    /// Add the tasks to this list.
+    #[serde(default)]
+    pub task_list_id: Option<String>,
+    /// Add the notes to this Nextcloud account.
+    #[serde(default)]
+    pub notes_account_id: Option<String>,
 }
 
 impl MailImportRequest {
@@ -153,7 +161,9 @@ impl MailImportRequest {
             ItemKind::Mail => self.archive_name.is_some() || self.account.is_some(),
             ItemKind::Contact => self.contacts.is_some(),
             ItemKind::Event => self.calendar_id.is_some(),
-            _ => false,
+            ItemKind::Task => self.task_list_id.is_some(),
+            ItemKind::Note => self.notes_account_id.is_some(),
+            ItemKind::Other => false,
         }
     }
 }
@@ -189,6 +199,12 @@ pub struct MailImportReport {
     /// What happened to the appointments, if they were wanted.
     #[serde(default)]
     pub events: Option<UploadReport>,
+    /// What happened to the tasks, if they were wanted.
+    #[serde(default)]
+    pub tasks: Option<UploadReport>,
+    /// What happened to the notes, if they were wanted.
+    #[serde(default)]
+    pub notes: Option<UploadReport>,
     /// Messages read from the file.
     pub imported: u32,
     /// Items that don't belong in their folder, such as a deleted
@@ -238,10 +254,14 @@ pub enum MailImportStatus {
 impl MailImportReport {
     /// Did something end early that can go on later?
     fn is_incomplete(&self) -> bool {
-        [&self.upload, &self.contacts, &self.events]
-            .into_iter()
-            .flatten()
-            .any(|upload| !upload.complete)
+        let uploads = [
+            &self.upload,
+            &self.contacts,
+            &self.events,
+            &self.tasks,
+            &self.notes,
+        ];
+        uploads.into_iter().flatten().any(|u| !u.complete)
     }
 }
 
@@ -511,8 +531,8 @@ impl SavedImport {
 }
 
 /// Copy folders of a mail file: the mail into a new archive, an account,
-/// or both, contacts into an address book and appointments into a
-/// calendar.
+/// or both, contacts into an address book, appointments into a calendar,
+/// tasks into a task list and notes into a Nextcloud account.
 ///
 /// Returns as soon as the import is accepted; it goes on in the
 /// background, and after a restart of Unkai too.
@@ -526,7 +546,13 @@ pub async fn start_mail_import(
     request: MailImportRequest,
     ctx: &AppContext,
 ) -> Result<(), UnkaiError> {
-    let kinds = [ItemKind::Mail, ItemKind::Contact, ItemKind::Event];
+    let kinds = [
+        ItemKind::Mail,
+        ItemKind::Contact,
+        ItemKind::Event,
+        ItemKind::Task,
+        ItemKind::Note,
+    ];
     if !kinds.into_iter().any(|kind| request.wants(kind)) {
         return Err(UnkaiError::Other("The import needs a destination".into()));
     }
@@ -536,6 +562,12 @@ pub async fn start_mail_import(
     }
     if let Some(id) = &request.calendar_id {
         EventWriter::new(id, &ctx.cache, ctx.ui.as_ref())?;
+    }
+    if let Some(id) = &request.task_list_id {
+        TaskWriter::new(id, &ctx.cache)?;
+    }
+    if let Some(id) = &request.notes_account_id {
+        NoteWriter::new(id, &ctx.cache)?;
     }
     let account = match &request.account {
         Some(target) => {
@@ -797,30 +829,31 @@ async fn import_steps(
         ui.mail_imports_changed();
     }
     // First, because they are few and the mail can take hours.
-    let progress = |section: &dav_upload::Section, stage, before: &Option<UploadReport>| {
-        let done = before
-            .as_ref()
-            .map_or(0, |report| report.uploaded + report.already_there);
-        let total = done + section.waiting(&cache)?;
-        Ok::<_, UnkaiError>(Progress::new(&request, stage, total, job, ui.as_ref()))
-    };
-    if let Some(book) = &request.contacts
-        && !is_complete(&report.contacts)
-    {
-        let section = &dav_upload::CONTACTS;
-        let mut progress = progress(section, MailImportStage::Contacts, &report.contacts)?;
-        let writer = contact_writer(book, main);
-        let done = dav_upload::upload(section, &cache, writer, saved, job, &mut progress).await;
-        report.contacts = Some(done);
+    let (to, ui_ref) = (&mut report, ui.as_ref());
+    if let Some(book) = &request.contacts {
+        let writer = || contact_writer(book, main);
+        add_items(
+            &dav_upload::CONTACTS,
+            writer,
+            to,
+            saved,
+            &cache,
+            job,
+            ui_ref,
+        )
+        .await?;
     }
-    if let Some(calendar) = &request.calendar_id
-        && !is_complete(&report.events)
-    {
-        let section = &dav_upload::EVENTS;
-        let mut progress = progress(section, MailImportStage::Events, &report.events)?;
-        let writer = EventWriter::new(calendar, main, ui.as_ref());
-        let done = dav_upload::upload(section, &cache, writer, saved, job, &mut progress).await;
-        report.events = Some(done);
+    if let Some(id) = &request.calendar_id {
+        let writer = || EventWriter::new(id, main, ui_ref);
+        add_items(&dav_upload::EVENTS, writer, to, saved, &cache, job, ui_ref).await?;
+    }
+    if let Some(id) = &request.task_list_id {
+        let writer = || TaskWriter::new(id, main);
+        add_items(&dav_upload::TASKS, writer, to, saved, &cache, job, ui_ref).await?;
+    }
+    if let Some(id) = &request.notes_account_id {
+        let writer = || NoteWriter::new(id, main);
+        add_items(&dav_upload::NOTES, writer, to, saved, &cache, job, ui_ref).await?;
     }
     if let Some(target) = &request.account
         && !is_complete(&report.upload)
@@ -852,6 +885,30 @@ async fn import_steps(
     Ok(report)
 }
 
+/// Write what waits for one place, unless an earlier attempt did.
+async fn add_items<W: ItemWriter>(
+    section: &Section,
+    writer: impl FnOnce() -> Result<W, UnkaiError>,
+    report: &mut MailImportReport,
+    saved: &mut SavedImport,
+    archive: &Cache,
+    job: &ImportJob,
+    ui: &dyn UiNotifier,
+) -> Result<(), UnkaiError> {
+    let before = (section.report)(report);
+    if is_complete(before) {
+        return Ok(());
+    }
+    let done = before
+        .as_ref()
+        .map_or(0, |report| report.uploaded + report.already_there);
+    let total = done + section.waiting(archive)?;
+    let mut progress = Progress::new(&saved.request, section.stage, total, job, ui);
+    let upload = dav_upload::upload(section, archive, writer(), saved, job, &mut progress);
+    *before = Some(upload.await);
+    Ok(())
+}
+
 fn is_complete(upload: &Option<UploadReport>) -> bool {
     upload.as_ref().is_some_and(|upload| upload.complete)
 }
@@ -860,7 +917,7 @@ fn is_complete(upload: &Option<UploadReport>) -> bool {
 #[derive(Default)]
 struct Batch {
     mails: Vec<CompleteMessage>,
-    /// Contacts and appointments.
+    /// Everything but mail.
     items: Vec<(ImportItemKind, String)>,
     bytes: usize,
 }
@@ -877,10 +934,14 @@ impl Batch {
         *self = Self::default();
         Ok(())
     }
+
+    fn add(&mut self, kind: ImportItemKind, data: String) {
+        self.bytes += data.len();
+        self.items.push((kind, data));
+    }
 }
 
-/// Mail is stored in the archive.  Contacts and appointments only wait
-/// there.
+/// Mail is stored in the archive.  Everything else only waits there.
 fn copy_items(
     reader: &dyn ArchiveReader,
     request: &MailImportRequest,
@@ -947,17 +1008,14 @@ fn copy_items(
                         }
                     }
                 }
-                Ok(ArchiveItem::Contact(data)) => {
-                    batch.bytes += data.len();
-                    batch.items.push((ImportItemKind::Contact, data));
-                }
+                Ok(ArchiveItem::Contact(data)) => batch.add(ImportItemKind::Contact, data),
                 Ok(ArchiveItem::ContactGroup(data)) => {
-                    batch.bytes += data.len();
-                    batch.items.push((ImportItemKind::ContactGroup, data));
+                    batch.add(ImportItemKind::ContactGroup, data);
                 }
-                Ok(ArchiveItem::Event(data)) => {
-                    batch.bytes += data.len();
-                    batch.items.push((ImportItemKind::Event, data));
+                Ok(ArchiveItem::Event(data)) => batch.add(ImportItemKind::Event, data),
+                Ok(ArchiveItem::Task(data)) => batch.add(ImportItemKind::Task, data),
+                Ok(ArchiveItem::Note(note)) => {
+                    batch.add(ImportItemKind::Note, dav_upload::note_data(&note)?);
                 }
                 Ok(ArchiveItem::Unconverted(_)) => report.skipped += 1,
                 Err(e) => {
@@ -1168,6 +1226,8 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    use unkai_archive::ArchivedNote;
 
     fn at(secs: i64) -> Option<DateTime<Utc>> {
         DateTime::from_timestamp(secs, 0)
@@ -1399,6 +1459,8 @@ pub(crate) mod tests {
                 account,
                 contacts: None,
                 calendar_id: None,
+                task_list_id: None,
+                notes_account_id: None,
             };
             self.run(move |_| Ok(reader as _), &request, connect).await
         }
@@ -1619,6 +1681,8 @@ pub(crate) mod tests {
             account: None,
             contacts: None,
             calendar_id: None,
+            task_list_id: None,
+            notes_account_id: None,
         });
         let (_, archive) = in_new_archive(saved, &setup.archives).await.unwrap();
         // As if the app ended in the middle of it.
@@ -1644,16 +1708,21 @@ pub(crate) mod tests {
         assert!(setup.archives.interrupted().unwrap().is_empty());
     }
 
-    /// A mail, a contact, and an appointment folder, with everything in
-    /// each of them.
+    /// One folder of each kind, with everything in each of them.
     struct GroupwareReader(Vec<ArchiveFolder>);
 
     impl GroupwareReader {
         fn new() -> Self {
-            let kinds = [ItemKind::Mail, ItemKind::Contact, ItemKind::Event];
+            let kinds = [
+                ItemKind::Mail,
+                ItemKind::Contact,
+                ItemKind::Event,
+                ItemKind::Task,
+                ItemKind::Note,
+            ];
             let folders = (0..).zip(kinds).map(|(id, kind)| ArchiveFolder {
                 kind,
-                item_count: 7,
+                item_count: 9,
                 ..folder(id, None, &format!("Folder {id}"))
             });
             Self(folders.collect())
@@ -1703,7 +1772,12 @@ pub(crate) mod tests {
                         is_draft: false,
                         missing_attachments: Vec::new(),
                     })),
-                    ArchiveItem::Unconverted(ItemKind::Task),
+                    ArchiveItem::Task("a task".into()),
+                    ArchiveItem::Note(ArchivedNote {
+                        content: "Milk".into(),
+                        ..Default::default()
+                    }),
+                    ArchiveItem::Unconverted(ItemKind::Other),
                 ]
                 .into_iter()
                 .map(Ok),
@@ -1729,6 +1803,8 @@ pub(crate) mod tests {
                 name: "local".into(),
             }),
             calendar_id: Some(calendar.clone()),
+            task_list_id: None,
+            notes_account_id: None,
         };
         let connect = || unreachable!("no account");
         let counts = |upload: Option<UploadReport>| {
@@ -1738,7 +1814,7 @@ pub(crate) mod tests {
         };
         let open = |_: &Path| Ok(Box::new(GroupwareReader::new()) as _);
         let report = setup.run(open, &request, &connect).await.unwrap();
-        assert_eq!((report.imported, report.skipped, report.failed), (0, 9, 0));
+        assert_eq!((report.imported, report.skipped, report.failed), (0, 13, 0));
         assert_eq!(counts(report.contacts), (3, 1));
         assert_eq!(counts(report.events), (1, 0));
         assert!(report.archive.is_none());
@@ -1772,7 +1848,7 @@ pub(crate) mod tests {
         request.contacts = None;
         request.archive_name = Some("Mail".into());
         let report = setup.run(open, &request, &connect).await.unwrap();
-        assert_eq!((report.imported, report.skipped), (1, 12));
+        assert_eq!((report.imported, report.skipped), (1, 16));
         assert!(report.contacts.is_none());
         assert_eq!(counts(report.events), (0, 1));
         let archive = setup.archives.open(&report.archive.unwrap().id).unwrap();
@@ -1780,12 +1856,48 @@ pub(crate) mod tests {
         assert_eq!(folders.unwrap().len(), 1, "only the one with mail");
     }
 
+    #[tokio::test]
+    async fn tasks_and_notes_wait_until_their_place_is_back() {
+        let setup = Setup::new(u32::MAX);
+        let request = MailImportRequest {
+            import_id: "one".into(),
+            path: PathBuf::new(),
+            folders: (0..5).map(FolderId).collect(),
+            archive_name: None,
+            account: None,
+            contacts: None,
+            calendar_id: None,
+            task_list_id: Some("gone".into()),
+            notes_account_id: Some("gone".into()),
+        };
+        let connect = || unreachable!("no account");
+        let open = |_: &Path| Ok(Box::new(GroupwareReader::new()) as _);
+        let report = setup.run(open, &request, &connect).await.unwrap();
+        assert_eq!((report.skipped, report.failed), (16, 0));
+        assert!(report.is_incomplete());
+        for upload in [report.tasks.unwrap(), report.notes.unwrap()] {
+            assert!(!upload.complete && upload.error.is_some());
+        }
+
+        let (id, json) = setup.archives.interrupted().unwrap().remove(0);
+        let saved = serde_json::from_str(&json).unwrap();
+        let (saved, archive) = reopen(id, saved, &setup.archives).await.unwrap();
+        assert_eq!(saved.request.task_list_id.as_deref(), Some("gone"));
+        let waiting = |kind| {
+            assert_eq!(archive.cache().count_import_items(kind).unwrap(), 1);
+            let item = archive.cache().next_import_item(kind, 0).unwrap();
+            item.unwrap().data
+        };
+        assert_eq!(waiting(ImportItemKind::Task), "a task");
+        assert!(waiting(ImportItemKind::Note).contains("Milk"));
+    }
+
     /// Imports a real file into a real server, and compares what another
     /// computer gets from there with what this one shows.
     #[tokio::test]
     #[ignore = "needs UNKAI_TEST_PST and UNKAI_TEST_NEXTCLOUD (URL), _USER, _PASSWORD"]
-    async fn a_server_keeps_contacts_and_appointments() {
-        use crate::{calendar, contacts};
+    async fn a_server_keeps_everything() {
+        use crate::{calendar, contacts, notes, tasks};
         use unkai_store::credentials;
         let env = |name: &str| std::env::var(format!("UNKAI_TEST_{name}")).unwrap();
         let account = unkai_core::models::NextcloudAccount {
@@ -1829,11 +1941,18 @@ pub(crate) mod tests {
             assert!(synced.unwrap().errors.is_empty());
             let target = main.list_calendars(&nc_id).unwrap();
             let target = target.into_iter().find(|c| !c.read_only).unwrap().id;
+            let lists = tasks::sync_nextcloud_task_lists(nc_id.clone(), main).await;
+            let lists = lists.unwrap();
+            let list = lists.into_iter().find(|l| !l.read_only).unwrap().id;
             // Without the sync in the second attempt, so that only the
             // server can tell what is there already.
             if attempt == 2 {
                 let synced = contacts::sync_nextcloud_contacts(nc_id.clone(), main).await;
                 assert!(synced.unwrap().errors.is_empty());
+                let synced = tasks::sync_nextcloud_tasks(nc_id.clone(), list, main).await;
+                synced.unwrap();
+                let synced = notes::sync_nextcloud_notes(nc_id.clone(), main).await;
+                synced.unwrap();
             } else {
                 let request = MailImportRequest {
                     import_id: "one".into(),
@@ -1847,12 +1966,15 @@ pub(crate) mod tests {
                         name: book.name,
                     }),
                     calendar_id: Some(target.clone()),
+                    task_list_id: Some(list),
+                    notes_account_id: Some(nc_id.clone()),
                 };
                 let started = Instant::now();
                 let report = setup.run(unkai_archive::open, &request, &connect).await;
                 let report = report.unwrap();
                 println!("attempt {attempt}: {:.1?} {report:#?}", started.elapsed());
-                for upload in [report.contacts.unwrap(), report.events.unwrap()] {
+                for upload in [report.contacts, report.events, report.tasks, report.notes] {
+                    let upload = upload.unwrap();
                     assert!(upload.complete && upload.refused == 0);
                     assert!(attempt == 0 || upload.uploaded == 0);
                 }
@@ -1879,6 +2001,14 @@ pub(crate) mod tests {
             for event in events.unwrap() {
                 lines.push(format!("{event:?}"));
             }
+            for mut task in main.list_tasks_for_account(&nc_id).unwrap() {
+                // Servers may write it differently.
+                task.ics_raw.clear();
+                lines.push(format!("{task:?}"));
+            }
+            for note in main.list_notes(&nc_id).unwrap() {
+                lines.push(format!("{note:?}"));
+            }
             lines.sort();
             shown.push(lines);
         }
@@ -1903,6 +2033,8 @@ pub(crate) mod tests {
                 }),
                 contacts: None,
                 calendar_id: None,
+                task_list_id: None,
+                notes_account_id: None,
             })
         };
         let (one, two, three) = (
@@ -1961,6 +2093,8 @@ pub(crate) mod tests {
             account: None,
             contacts: None,
             calendar_id: None,
+            task_list_id: None,
+            notes_account_id: None,
         };
         let connect = || unreachable!("no account");
         let report = setup

@@ -30,7 +30,7 @@ use crate::{
     outlook::{
         Address, Attachment, Content, OutlookMessage, RecipientKind, contact, event,
         item::{Item, Prop, Set},
-        subject,
+        note, subject, task,
     },
     rtf::{self, RtfBody},
 };
@@ -228,10 +228,8 @@ impl PstReader {
         let kind = item_kind(&p.string(tag::MESSAGE_CLASS).unwrap_or_default());
         match kind {
             ItemKind::Mail => {}
-            ItemKind::Contact | ItemKind::Event => {
-                return self.contact_or_event(&message, &p, kind);
-            }
-            kind => return Ok(ArchiveItem::Unconverted(kind)),
+            ItemKind::Other => return Ok(ArchiveItem::Unconverted(kind)),
+            kind => return self.groupware_item(&message, &p, kind),
         }
         let flags = p.integer(tag::MESSAGE_FLAGS).unwrap_or(0);
         let mail = read_message(&message, 0);
@@ -250,7 +248,8 @@ impl PstReader {
         })))
     }
 
-    fn contact_or_event(
+    /// Anything but mail.
+    fn groupware_item(
         &self,
         message: &Rc<dyn Message>,
         p: &Properties<'_>,
@@ -262,8 +261,11 @@ impl PstReader {
         };
         let (text, html) = p.body();
         let body = text.or_else(|| Some(html_to_text(&html?)));
-        if kind == ItemKind::Event {
-            return event::event_to_ics(&item, body).map(ArchiveItem::Event);
+        match kind {
+            ItemKind::Event => return event::event_to_ics(&item, body).map(ArchiveItem::Event),
+            ItemKind::Task => return Ok(ArchiveItem::Task(task::task_to_ics(&item, body))),
+            ItemKind::Note => return Ok(ArchiveItem::Note(note::read_note(&item, body))),
+            _ => {}
         }
         let class = p.string(tag::MESSAGE_CLASS).unwrap_or_default();
         if class.to_ascii_lowercase().starts_with("ipm.distlist") {
@@ -290,6 +292,7 @@ fn read_names(store: &dyn Store) -> Result<Names, ArchiveError> {
             let guid = guids.get(usize::from(index))?;
             match (guid.data1(), guid.data4()[0]) {
                 (0x0006_2002, 0xC0) => Some(Set::Appointment),
+                (0x0006_2003, 0xC0) => Some(Set::Task),
                 (0x0006_2004, 0xC0) => Some(Set::Address),
                 (0x0006_2008, 0xC0) => Some(Set::Common),
                 (0x6ED8_DA90, 0x98) => Some(Set::Meeting),
@@ -627,6 +630,13 @@ impl Item for NamedProperties<'_> {
         self.get(prop).and_then(integer)
     }
 
+    fn float(&self, prop: Prop) -> Option<f64> {
+        match self.get(prop)? {
+            PropertyValue::Floating64(n) => Some(*n),
+            _ => None,
+        }
+    }
+
     fn boolean(&self, prop: Prop) -> Option<bool> {
         match self.get(prop)? {
             PropertyValue::Boolean(value) => Some(*value),
@@ -739,7 +749,7 @@ fn folder_kind(class: &str) -> ItemKind {
         ItemKind::Contact
     } else if class == "ipf.appointment" {
         ItemKind::Event
-    } else if is("ipf.task") {
+    } else if class == "ipf.task" {
         ItemKind::Task
     } else if is("ipf.stickynote") {
         ItemKind::Note
@@ -756,6 +766,8 @@ fn item_kind(class: &str) -> ItemKind {
         || is("ipm.note")
         || is("ipm.post")
         || is("ipm.schedule")
+        // Mail that asks someone to take on a task.
+        || is("ipm.taskrequest")
         || is("report.")
     {
         ItemKind::Mail
@@ -821,12 +833,19 @@ mod tests {
         assert_eq!(folder_kind("IPF.Appointment.Birthday"), ItemKind::Other);
     }
 
-    /// Prints contacts and appointments of a file made with Outlook.
+    #[test]
+    fn a_request_to_do_a_task_is_a_mail() {
+        assert_eq!(item_kind("IPM.Task"), ItemKind::Task);
+        assert_eq!(item_kind("IPM.TaskRequest.Accept"), ItemKind::Mail);
+        assert_eq!(item_kind("IPM.StickyNote"), ItemKind::Note);
+    }
+
+    /// Prints contacts, appointments, tasks and notes of a file made with Outlook.
     /// Such files hold the address of whoever made them, so there is none
     /// in the repository.
     #[test]
     #[ignore = "needs UNKAI_TEST_PST"]
-    fn prints_contacts_and_events() {
+    fn prints_everything_but_mail() {
         let path = std::env::var("UNKAI_TEST_PST").unwrap();
         let reader = crate::open(Path::new(&path)).unwrap();
         for folder in reader.folders() {
@@ -835,8 +854,10 @@ mod tests {
                     Ok(
                         ArchiveItem::Contact(text)
                         | ArchiveItem::ContactGroup(text)
-                        | ArchiveItem::Event(text),
+                        | ArchiveItem::Event(text)
+                        | ArchiveItem::Task(text),
                     ) => println!("{text}"),
+                    Ok(ArchiveItem::Note(note)) => println!("{note:#?}"),
                     Ok(other) => println!("{:?}", other.kind()),
                     Err(e) => println!("ERROR {e}"),
                 }

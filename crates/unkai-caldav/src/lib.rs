@@ -41,7 +41,7 @@ pub use freebusy::{BusyKind, BusyPeriod, nc_principal_home, query_free_busy};
 pub use ical::{build_ics, parse_ics};
 pub use sync::{CalendarSyncDelta, RawEvent, sync_calendar};
 pub use tasks::{
-    RawTask, TaskSyncDelta, TaskWriteOutcome, build_vtodo_ics, create_task, delete_task,
-    list_task_lists, parse_vtodo_ics, sync_tasks, update_task,
+    RawTask, TaskSyncDelta, TaskWriteOutcome, VtodoOptions, build_vtodo_ics, build_vtodo_ics_with,
+    create_task, delete_task, list_task_lists, parse_vtodo_ics, sync_tasks, update_task,
 };
 pub use write::{WriteOutcome, create_event, delete_event, delete_event_silent, update_event};

@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
-   * MailImport — the wizard that brings mail, contacts and events from a
-   * file into Unkai (#658): pick the file, choose folders, choose where
-   * they go, copy.  The mail becomes an archive in Unkai, goes into an
-   * account, or both.  Contacts go into an address book and events into
-   * a calendar.
+   * MailImport — the wizard that brings mail, contacts, events, tasks
+   * and notes from a file into Unkai (#658): pick the file, choose
+   * folders, choose where they go, copy.  The mail becomes an archive in
+   * Unkai, goes into an account, or both.  Everything else goes into an
+   * address book, a calendar, a task list, or the notes of an account.
    * The copy runs in the backend, so closing the wizard doesn't stop it.
    *
    * It knows no file format.  The backend recognises the file and
@@ -21,6 +21,7 @@
     MailFileFolder,
     MailImportRequest,
     NextcloudAccount,
+    TaskList,
   } from './api'
   import {
     archiveNameFromPath,
@@ -101,8 +102,13 @@
     return items
   })
   const hasMail = $derived(chosenItems.mail !== undefined)
-  const hasContacts = $derived(chosenItems.contact !== undefined)
-  const hasEvents = $derived(chosenItems.event !== undefined)
+  const itemNames: Partial<Record<MailFileFolder['kind'], () => string>> = {
+    mail: () => m.mail_import_summary_mails(),
+    contact: () => m.mail_import_contacts(),
+    event: () => m.mail_import_events(),
+    task: () => m.mail_import_tasks(),
+    note: () => m.mail_import_notes(),
+  }
 
   function toggle(id: number, on: boolean) {
     chosen = toggleFolder(contents?.folders ?? [], chosen, id, on)
@@ -137,11 +143,19 @@
     }
   })
 
-  /** Address books and calendars of all accounts. */
-  let books = $state.raw<{ label: string; target: NonNullable<MailImportRequest['contacts']> }[]>([])
-  let bookIndex = $state(0)
-  let calendars = $state.raw<{ value: string; label: string }[]>([])
+  interface Place {
+    value: string
+    label: string
+  }
+  /** What all accounts have for things that aren't mail. */
+  let books = $state.raw<(Place & { target: NonNullable<MailImportRequest['contacts']> })[]>([])
+  let bookId = $state('')
+  let calendars = $state.raw<Place[]>([])
   let calendarId = $state('')
+  let taskLists = $state.raw<Place[]>([])
+  let taskListId = $state('')
+  let notesAccounts = $state.raw<Place[]>([])
+  let notesAccountId = $state('')
   let loadingPlaces = $state(false)
 
   /** One server that doesn't answer must not hide the others. */
@@ -159,40 +173,70 @@
     return lists.flat()
   }
 
-  /** Only what the file needs, because address books are looked up on
-   *  the server. */
+  /** The cached lists are empty until the tasks were opened once. */
+  async function loadTaskLists(ncId: string): Promise<TaskList[]> {
+    try {
+      return await api.tasks.syncNextcloudTaskLists({ ncId })
+    } catch (e) {
+      console.warn('import: task lists not refreshed:', e)
+      return api.tasks.listNextcloudTaskLists({ ncId })
+    }
+  }
+
+  /** Only what the file needs, because most of it is looked up on the
+   *  server. */
   async function loadPlaces({ folders }: MailFileContents) {
-    const contacts = folders.some((f) => f.kind === 'contact')
-    const events = folders.some((f) => f.kind === 'event')
-    if (!contacts && !events) return
+    const has = (kind: MailFileFolder['kind']) => folders.some((f) => f.kind === kind)
+    if (!folders.some((f) => isImportable(f) && f.kind !== 'mail')) return
     loadingPlaces = true
     try {
       const sources: NextcloudAccount[] = await api.nextcloud.getNextcloudAccounts()
+      const account = (source: NextcloudAccount): string => source.display_name ?? source.username
       const label = (name: string, source: NextcloudAccount) =>
-        sources.length > 1 ? `${name} (${source.display_name ?? source.username})` : name
-      const [foundBooks, foundCalendars] = await Promise.all([
-        fromAll<AddressbookSummary>(contacts ? sources : [], (ncId) =>
+        sources.length > 1 ? `${name} (${account(source)})` : name
+      const usable = (item: { read_only: boolean; hidden: boolean }) =>
+        !item.read_only && !item.hidden
+      const loadBooks = async () => {
+        const found = await fromAll<AddressbookSummary>(sources, (ncId) =>
           api.contacts.listNextcloudAddressbooks({ ncId }),
-        ),
-        fromAll<CalendarSummary>(events ? sources : [], (ncId) =>
-          api.calendar.getCachedCalendars({ ncId }),
-        ),
-      ])
-      if (contacts) {
-        books = foundBooks.map(({ item, source }) => ({
+        )
+        books = found.map(({ item, source }) => ({
+          value: `${source.id} ${item.path}`,
           label: label(item.display_name ?? item.name, source),
           target: { ncId: source.id, url: item.path, name: item.name },
         }))
-        bookIndex = 0
+        bookId = books[0]?.value ?? ''
       }
-      if (events) {
-        calendars = foundCalendars
-          .filter(({ item }) => !item.read_only && !item.hidden)
+      const loadCalendars = async () => {
+        const found = await fromAll<CalendarSummary>(sources, (ncId) =>
+          api.calendar.getCachedCalendars({ ncId }),
+        )
+        calendars = found
+          .filter(({ item }) => usable(item))
           .map(({ item, source }) => ({ value: item.id, label: label(item.display_name, source) }))
         calendarId = calendars[0]?.value ?? ''
       }
+      const loadTasks = async () => {
+        const found = await fromAll<TaskList>(
+          sources.filter((s) => s.capabilities?.tasks && s.capabilities.caldav),
+          loadTaskLists,
+        )
+        taskLists = found
+          .filter(({ item }) => usable(item))
+          .map(({ item, source }) => ({ value: item.id, label: label(item.display_name, source) }))
+        taskListId = taskLists[0]?.value ?? ''
+      }
+      notesAccounts = sources
+        .filter((s) => s.capabilities?.notes)
+        .map((s) => ({ value: s.id, label: account(s) }))
+      notesAccountId = notesAccounts[0]?.value ?? ''
+      await Promise.all([
+        has('contact') && loadBooks(),
+        has('event') && loadCalendars(),
+        has('task') && loadTasks(),
+      ])
     } catch (e) {
-      console.warn('import: address books and calendars not loaded:', e)
+      console.warn('import: places for contacts and the like not loaded:', e)
     } finally {
       loadingPlaces = false
     }
@@ -236,8 +280,13 @@
           account: toAccount
             ? { accountId, folder: placement === 'folder' ? folderName.trim() : null }
             : null,
-          contacts: hasContacts ? books[bookIndex].target : null,
-          calendarId: hasEvents ? calendarId : null,
+          contacts:
+            chosenItems.contact !== undefined
+              ? (books.find((b) => b.value === bookId)?.target ?? null)
+              : null,
+          calendarId: chosenItems.event !== undefined ? calendarId : null,
+          taskListId: chosenItems.task !== undefined ? taskListId : null,
+          notesAccountId: chosenItems.note !== undefined ? notesAccountId : null,
         },
       })
       await mailImportsStore.load()
@@ -269,8 +318,10 @@
         ? chosen.size > 0
         : (!toArchive || name.trim() !== '') &&
           (!toAccount || (!!accountId && (placement === 'merge' || folderName.trim() !== ''))) &&
-          (!hasContacts || !!books[bookIndex]) &&
-          (!hasEvents || !!calendarId),
+          (chosenItems.contact === undefined || !!bookId) &&
+          (chosenItems.event === undefined || !!calendarId) &&
+          (chosenItems.task === undefined || !!taskListId) &&
+          (chosenItems.note === undefined || !!notesAccountId),
   )
   function next() {
     if (!canContinue || starting) return
@@ -300,6 +351,34 @@
   <div class="flex justify-between gap-4 py-1.5">
     <dt class="text-surface-500 shrink-0">{label}</dt>
     <dd class="truncate" title={value}>{value}</dd>
+  </div>
+{/snippet}
+
+<!-- Where one kind of item goes. -->
+{#snippet place(p: {
+  label: string
+  hint: string
+  /** Shown if there is nothing to choose. */
+  missing: string
+  options: Place[]
+  get: () => string
+  set: (value: string) => void
+})}
+  <div class="mb-4">
+    <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+      {p.label}
+    </span>
+    {#if p.options.length > 0 || loadingPlaces}
+      <Select
+        bind:value={p.get, p.set}
+        options={p.options}
+        ariaLabel={p.label}
+        disabled={loadingPlaces}
+      />
+      <span class="block text-xs text-surface-500 mt-1">{p.hint}</span>
+    {:else}
+      <Notice tone="warning" text={p.missing} />
+    {/if}
   </div>
 {/snippet}
 
@@ -493,54 +572,55 @@
         </label>
       {/if}
     {/if}
-    {#if hasContacts}
-      <div class="mb-4">
-        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-          {m.mail_import_addressbook_label()}
-        </span>
-        {#if books.length > 0 || loadingPlaces}
-          <Select
-            bind:value={bookIndex}
-            options={books.map((book, i) => ({ value: i, label: book.label }))}
-            ariaLabel={m.mail_import_addressbook_label()}
-            disabled={loadingPlaces}
-          />
-          <span class="block text-xs text-surface-500 mt-1">{m.mail_import_addressbook_hint()}</span>
-        {:else}
-          <Notice tone="warning" text={m.mail_import_no_addressbook()} />
-        {/if}
-      </div>
+    {#if chosenItems.contact !== undefined}
+      {@render place({
+        label: m.mail_import_addressbook_label(),
+        hint: m.mail_import_addressbook_hint(),
+        missing: m.mail_import_no_addressbook(),
+        options: books,
+        get: () => bookId,
+        set: (id) => (bookId = id),
+      })}
     {/if}
-    {#if hasEvents}
-      <div class="mb-4">
-        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-          {m.mail_import_calendar_label()}
-        </span>
-        {#if calendars.length > 0 || loadingPlaces}
-          <Select
-            bind:value={calendarId}
-            options={calendars}
-            ariaLabel={m.mail_import_calendar_label()}
-            disabled={loadingPlaces}
-          />
-          <span class="block text-xs text-surface-500 mt-1">{m.mail_import_calendar_hint()}</span>
-        {:else}
-          <Notice tone="warning" text={m.mail_import_no_calendar()} />
-        {/if}
-      </div>
+    {#if chosenItems.event !== undefined}
+      {@render place({
+        label: m.mail_import_calendar_label(),
+        hint: m.mail_import_calendar_hint(),
+        missing: m.mail_import_no_calendar(),
+        options: calendars,
+        get: () => calendarId,
+        set: (id) => (calendarId = id),
+      })}
+    {/if}
+    {#if chosenItems.task !== undefined}
+      {@render place({
+        label: m.mail_import_task_list_label(),
+        hint: m.mail_import_task_list_hint(),
+        missing: m.mail_import_no_task_list(),
+        options: taskLists,
+        get: () => taskListId,
+        set: (id) => (taskListId = id),
+      })}
+    {/if}
+    {#if chosenItems.note !== undefined}
+      {@render place({
+        label: m.mail_import_notes_label(),
+        hint: m.mail_import_notes_hint(),
+        missing: m.mail_import_no_notes(),
+        options: notesAccounts,
+        get: () => notesAccountId,
+        set: (id) => (notesAccountId = id),
+      })}
     {/if}
     <dl class="mb-4 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40 text-sm">
       {@render fact(m.mail_import_summary_file(), path.split(/[\\/]/).pop() ?? path)}
       {@render fact(m.mail_import_summary_folders(), count(chosen.size))}
-      {#if hasMail}
-        {@render fact(m.mail_import_summary_mails(), count(chosenItems.mail ?? 0))}
-      {/if}
-      {#if hasContacts}
-        {@render fact(m.mail_import_contacts(), count(chosenItems.contact ?? 0))}
-      {/if}
-      {#if hasEvents}
-        {@render fact(m.mail_import_events(), count(chosenItems.event ?? 0))}
-      {/if}
+      {#each Object.entries(itemNames) as [kind, label] (kind)}
+        {@const items = chosenItems[kind as MailFileFolder['kind']]}
+        {#if items !== undefined}
+          {@render fact(label(), count(items))}
+        {/if}
+      {/each}
     </dl>
     {#if toArchive}
       <Notice text={m.mail_import_space_hint()} />

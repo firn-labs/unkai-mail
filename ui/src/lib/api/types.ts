@@ -87,6 +87,10 @@ export interface MailImportRequest {
   } | null
   /** Add the events to this calendar. */
   calendarId: string | null
+  /** Add the tasks to this list. */
+  taskListId: string | null
+  /** Add the notes to this Nextcloud account. */
+  notesAccountId: string | null
 }
 export interface MailImportReport {
   archive: Account | null
@@ -94,6 +98,8 @@ export interface MailImportReport {
   upload: ImportUploadReport | null
   contacts: ImportUploadReport | null
   events: ImportUploadReport | null
+  tasks: ImportUploadReport | null
+  notes: ImportUploadReport | null
   /** Messages read from the file. */
   imported: number
   /** Items that don't belong in their folder, such as deleted contacts
@@ -115,7 +121,7 @@ export interface ImportUploadReport {
 /** `done` and `total` start over with each stage. */
 export interface MailImportProgress {
   importId: string
-  stage: 'read' | 'contacts' | 'events' | 'upload'
+  stage: 'read' | 'contacts' | 'events' | 'tasks' | 'notes' | 'upload'
   /** Name of the folder being copied. */
   folder: string
   done: number

@@ -2,10 +2,14 @@
 //!
 //! Mirrors `ui/src/lib/api/notes.ts`.
 
+use std::collections::HashSet;
+
 use unkai_core::UnkaiError;
+use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::credentials;
 
+use crate::contacts::Written;
 use crate::support::load_nextcloud_account;
 
 // ── Nextcloud Notes (issue #67) ────────────────────────────────
@@ -121,6 +125,7 @@ pub async fn create_nextcloud_note(
             title: &title,
             content: &content,
             category: &category,
+            modified: None,
         },
         &account.trusted_certs,
     )
@@ -188,4 +193,79 @@ pub async fn delete_nextcloud_note(
     .await?;
     cache.delete_note(&nc_id, note_id)?;
     Ok(())
+}
+
+/// Puts imported notes into one account.
+///
+/// The server gives notes a new ID each time, so a note is a duplicate
+/// if there is one with the same text.
+pub(crate) struct NoteWriter<'a> {
+    cache: &'a Cache,
+    account: NextcloudAccount,
+    app_password: String,
+    /// The texts on the server.  `None` if they have to be looked up.
+    known: Option<HashSet<String>>,
+}
+
+impl<'a> NoteWriter<'a> {
+    pub(crate) fn new(nc_id: &str, cache: &'a Cache) -> Result<Self, UnkaiError> {
+        let account = load_nextcloud_account(cache, nc_id)?;
+        if !account.is_nextcloud() {
+            return Err(UnkaiError::Other("this account has no notes".into()));
+        }
+        Ok(Self {
+            cache,
+            app_password: credentials::get_nextcloud_password(nc_id)?,
+            account,
+            known: None,
+        })
+    }
+
+    /// Add a note, unless there is one with the same text.
+    pub(crate) async fn write(
+        &mut self,
+        note: &unkai_nextcloud::NewNote<'_>,
+    ) -> Result<Written, UnkaiError> {
+        let (server, user) = (&self.account.server_url, &self.account.username);
+        let certs = &self.account.trusted_certs;
+        let mut known = match self.known.take() {
+            Some(known) => known,
+            None => unkai_nextcloud::list_notes(server, user, &self.app_password, certs)
+                .await?
+                .iter()
+                .map(|note| text_key(&note.content))
+                .collect(),
+        };
+        let key = text_key(note.content);
+        if known.contains(&key) {
+            self.known = Some(known);
+            return Ok(Written::AlreadyThere);
+        }
+        // If the connection breaks, the note may have arrived anyway.
+        // `known` stays empty then, so the next attempt looks again.
+        let created =
+            unkai_nextcloud::create_note(server, user, &self.app_password, note, certs).await?;
+        known.insert(key);
+        self.known = Some(known);
+        self.cache
+            .upsert_note(&nc_note_to_core(&self.account.id, created))?;
+        Ok(Written::New)
+    }
+}
+
+/// Programs differ in how they end lines and texts.
+fn text_key(content: &str) -> String {
+    let lines: Vec<&str> = content.lines().map(str::trim_end).collect();
+    lines.join("\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_text_is_the_same_note() {
+        assert_eq!(text_key("Milk \r\nEggs\r\n"), text_key("Milk\nEggs"));
+        assert_ne!(text_key("Milk\nEggs"), text_key("Milk Eggs"));
+    }
 }

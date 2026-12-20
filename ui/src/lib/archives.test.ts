@@ -14,14 +14,14 @@ const folder = (
   kind: MailFileFolder['kind'] = 'mail',
 ): MailFileFolder => ({ id, parent, name: `F${id}`, kind, itemCount: 1 })
 
-/** 1 ─ 2 ─ 3, then tasks 4 ─ contacts 5, and tasks 6 alone. */
+/** 1 ─ 2 ─ 3, then other 4 ─ tasks 5, and other 6 alone. */
 const tree = [
   folder(1, null),
   folder(2, 1),
   folder(3, 2),
-  folder(4, null, 'task'),
-  folder(5, 4, 'contact'),
-  folder(6, null, 'task'),
+  folder(4, null, 'other'),
+  folder(5, 4, 'task'),
+  folder(6, null, 'other'),
 ]
 
 describe('archives', () => {

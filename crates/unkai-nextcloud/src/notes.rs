@@ -76,11 +76,15 @@ pub struct Note {
 /// don't have to invent an `id` / `etag` / `modified` for a note
 /// that doesn't exist yet — the server fills those in on the
 /// response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct NewNote<'a> {
     pub title: &'a str,
     pub content: &'a str,
     pub category: &'a str,
+    /// Unix epoch seconds.  The server takes the current time if it
+    /// is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<i64>,
 }
 
 /// Body of an `update_note` PUT. Each field is optional — the

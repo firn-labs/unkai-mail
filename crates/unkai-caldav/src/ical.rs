@@ -1254,25 +1254,18 @@ fn escape_text(s: &str) -> String {
 /// ASCII string — our writer never produces multi-byte UTF-8 inside a
 /// single property value because the only user-supplied text is escaped
 /// before this point and `escape_text` doesn't introduce non-ASCII.
-fn fold_line(line: &str) -> String {
-    if line.len() <= 75 {
-        return line.to_string();
-    }
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len() + line.len() / 75);
-    let mut i = 0;
-    while i < bytes.len() {
-        let chunk = if i == 0 { 75 } else { 74 };
-        let end = (i + chunk).min(bytes.len());
-        if i > 0 {
+pub(crate) fn fold_line(line: &str) -> String {
+    const MAX: usize = 75;
+    let mut out = String::with_capacity(line.len() + line.len() / 24);
+    let mut len = 0;
+    for c in line.chars() {
+        // Never inside a character: half of one isn't valid text.
+        if len + c.len_utf8() > MAX {
             out.push_str("\r\n ");
+            len = 1;
         }
-        // Safe: input is checked-ASCII for any escape outputs; for
-        // user text we accept that a fold mid-multi-byte is rare and
-        // benign for current servers. Future hardening could split on
-        // char boundaries instead.
-        out.push_str(std::str::from_utf8(&bytes[i..end]).unwrap_or(""));
-        i = end;
+        out.push(c);
+        len += c.len_utf8();
     }
     out
 }
@@ -1280,6 +1273,17 @@ fn fold_line(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folding_keeps_every_character() {
+        for start in 0..8 {
+            let line = format!("SUMMARY:{}{}", "a".repeat(start), "ä€😀".repeat(40));
+            let folded = fold_line(&line);
+            assert!(folded.split("\r\n").all(|part| part.len() <= 75));
+            assert_eq!(folded.replace("\r\n ", ""), line);
+        }
+        assert_eq!(fold_line(&"a".repeat(75)).len(), 75);
+    }
 
     const SIMPLE_UTC: &str = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\

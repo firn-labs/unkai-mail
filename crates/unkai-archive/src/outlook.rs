@@ -1,15 +1,17 @@
 //! An Outlook message and its conversion to RFC 822.
 //!
 //! Independent of the file it came from, so other Outlook formats can
-//! reuse it.  The same goes for the conversion of contacts and
-//! appointments in the submodules.
+//! reuse it.  The same goes for the conversion of contacts,
+//! appointments, tasks and notes in the submodules.
 
 use std::collections::HashSet;
 
 pub mod contact;
 pub mod event;
 pub mod item;
+pub mod note;
 mod recurrence;
+pub mod task;
 mod time_zone;
 
 use chrono::{DateTime, Utc};
