@@ -159,8 +159,8 @@ pub async fn create_nextcloud_task(
     let now = chrono::Utc::now();
     let due = due_unix.and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0));
     let task = Task {
-        uid: uid.clone(),
-        task_list_id: list_id.clone(),
+        uid,
+        task_list_id: list_id,
         href: String::new(),
         etag: String::new(),
         summary,
@@ -176,23 +176,37 @@ pub async fn create_nextcloud_task(
         ics_raw: String::new(),
     };
     let ics = caldav_build_vtodo_ics(&task, due_tz.as_deref());
+    store_new_task(cache, &account, &app_password, &cached_list.list, task, ics).await
+}
+
+/// Put a task on the server, then into the cache.  Every new task goes
+/// through here.  `AlreadyExists` if the list has one with this UID.
+async fn store_new_task(
+    cache: &Cache,
+    account: &NextcloudAccount,
+    app_password: &str,
+    list: &TaskList,
+    task: Task,
+    ics: String,
+) -> Result<Task, UnkaiError> {
     let outcome = caldav_create_task(
         &account.server_url,
-        &cached_list.list.path,
+        &list.path,
         &account.username,
-        &app_password,
-        &uid,
+        app_password,
+        &task.uid,
         &ics,
         &account.trusted_certs,
     )
     .await?;
     let stored = Task {
+        task_list_id: list.id.clone(),
         href: outcome.href,
         etag: outcome.etag,
         ics_raw: ics,
         ..task
     };
-    cache.upsert_task(&list_id, &stored)?;
+    cache.upsert_task(&list.id, &stored)?;
     Ok(stored)
 }
 
@@ -347,54 +361,19 @@ pub async fn create_nextcloud_task_from_mail(
         Some(format!("From: {from}"))
     };
 
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let cached_list = cache
-        .get_task_list(&list_id)?
-        .ok_or_else(|| UnkaiError::Other(format!("no cached task list with id '{list_id}'")))?;
-    let task_uid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
-    let now = chrono::Utc::now();
-    let task = Task {
-        uid: task_uid.clone(),
-        task_list_id: list_id.clone(),
-        href: String::new(),
-        etag: String::new(),
+    // No due date: the user can add a reminder later.
+    create_nextcloud_task(
+        nc_id,
+        list_id,
         summary,
         description,
-        status: "NEEDS-ACTION".to_string(),
-        priority: 0,
-        due: None,
-        completed: None,
-        created: Some(now),
-        last_modified: Some(now),
-        url: Some(source_url),
-        categories: Vec::new(),
-        ics_raw: String::new(),
-    };
-    // No DUE on a from-mail task — the TZID parameter is a no-op
-    // here, so we pass None and the builder's UTC-Z fallback path
-    // is irrelevant.  When the user adds a reminder later, the
-    // editor's save sends the user's IANA zone and the rebuild
-    // picks up the TZID-anchored form.
-    let ics = caldav_build_vtodo_ics(&task, None);
-    let outcome = caldav_create_task(
-        &account.server_url,
-        &cached_list.list.path,
-        &account.username,
-        &app_password,
-        &task_uid,
-        &ics,
-        &account.trusted_certs,
+        None,
+        None,
+        None,
+        Some(source_url),
+        cache,
     )
-    .await?;
-    let stored = Task {
-        href: outcome.href,
-        etag: outcome.etag,
-        ics_raw: ics,
-        ..task
-    };
-    cache.upsert_task(&list_id, &stored)?;
-    Ok(stored)
+    .await
 }
 
 /// Flip a Nextcloud Tasks task list's sidebar visibility (#92).
@@ -471,29 +450,11 @@ impl<'a> TaskWriter<'a> {
         if self.uids.contains(&task.uid) {
             return Ok(Written::AlreadyThere);
         }
-        let result = caldav_create_task(
-            &self.account.server_url,
-            &self.list.path,
-            &self.account.username,
-            &self.app_password,
-            &task.uid,
-            &ics,
-            &self.account.trusted_certs,
-        )
-        .await;
         let uid = task.uid.clone();
+        let (account, list) = (&self.account, &self.list);
+        let result = store_new_task(self.cache, account, &self.app_password, list, task, ics).await;
         let written = match result {
-            Ok(outcome) => {
-                let stored = Task {
-                    task_list_id: self.list.id.clone(),
-                    href: outcome.href,
-                    etag: outcome.etag,
-                    ics_raw: ics,
-                    ..task
-                };
-                self.cache.upsert_task(&self.list.id, &stored)?;
-                Written::New
-            }
+            Ok(_) => Written::New,
             // Not synced yet.
             Err(UnkaiError::AlreadyExists(_)) => Written::AlreadyThere,
             Err(e) => return Err(e),

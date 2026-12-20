@@ -117,20 +117,32 @@ pub async fn create_nextcloud_note(
 ) -> Result<unkai_core::models::Note, UnkaiError> {
     let account = load_nextcloud_account(cache, &nc_id)?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let note = unkai_nextcloud::NewNote {
+        title: &title,
+        content: &content,
+        category: &category,
+        modified: None,
+    };
+    store_new_note(cache, &account, &app_password, &note).await
+}
+
+/// Put a note on the server, then into the cache.  Every new note goes
+/// through here.
+async fn store_new_note(
+    cache: &Cache,
+    account: &NextcloudAccount,
+    app_password: &str,
+    note: &unkai_nextcloud::NewNote<'_>,
+) -> Result<unkai_core::models::Note, UnkaiError> {
     let server = unkai_nextcloud::create_note(
         &account.server_url,
         &account.username,
-        &app_password,
-        &unkai_nextcloud::NewNote {
-            title: &title,
-            content: &content,
-            category: &category,
-            modified: None,
-        },
+        app_password,
+        note,
         &account.trusted_certs,
     )
     .await?;
-    let note = nc_note_to_core(&nc_id, server);
+    let note = nc_note_to_core(&account.id, server);
     cache.upsert_note(&note)?;
     Ok(note)
 }
@@ -226,15 +238,19 @@ impl<'a> NoteWriter<'a> {
         &mut self,
         note: &unkai_nextcloud::NewNote<'_>,
     ) -> Result<Written, UnkaiError> {
-        let (server, user) = (&self.account.server_url, &self.account.username);
-        let certs = &self.account.trusted_certs;
+        let account = &self.account;
         let mut known = match self.known.take() {
             Some(known) => known,
-            None => unkai_nextcloud::list_notes(server, user, &self.app_password, certs)
-                .await?
-                .iter()
-                .map(|note| text_key(&note.content))
-                .collect(),
+            None => unkai_nextcloud::list_notes(
+                &account.server_url,
+                &account.username,
+                &self.app_password,
+                &account.trusted_certs,
+            )
+            .await?
+            .iter()
+            .map(|note| text_key(&note.content))
+            .collect(),
         };
         let key = text_key(note.content);
         if known.contains(&key) {
@@ -243,12 +259,9 @@ impl<'a> NoteWriter<'a> {
         }
         // If the connection breaks, the note may have arrived anyway.
         // `known` stays empty then, so the next attempt looks again.
-        let created =
-            unkai_nextcloud::create_note(server, user, &self.app_password, note, certs).await?;
+        store_new_note(self.cache, account, &self.app_password, note).await?;
         known.insert(key);
         self.known = Some(known);
-        self.cache
-            .upsert_note(&nc_note_to_core(&self.account.id, created))?;
         Ok(Written::New)
     }
 }
