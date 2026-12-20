@@ -1339,10 +1339,20 @@ pub(crate) mod tests {
     }
 
     pub(crate) struct Setup {
-        dir: PathBuf,
         pub(crate) main: Cache,
         pub(crate) archives: ArchiveStore,
         pub(crate) ui: Arc<Watcher>,
+        /// Comes last: Windows only deletes the databases once the
+        /// fields above have closed them.
+        dir: TestDir,
+    }
+
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     impl Setup {
@@ -1353,7 +1363,7 @@ pub(crate) mod tests {
             let main =
                 unkai_store::Cache::open_with_key(&dir.join("cache.db"), "ab".repeat(32)).unwrap();
             Self {
-                dir,
+                dir: TestDir(dir),
                 archives: ArchiveStore::new(main.clone()),
                 main,
                 ui: Arc::new(Watcher {
@@ -1424,15 +1434,9 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn files_left(&self) -> usize {
-            std::fs::read_dir(self.dir.join("archives"))
+            std::fs::read_dir(self.dir.0.join("archives"))
                 .unwrap()
                 .count()
-        }
-    }
-
-    impl Drop for Setup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -1760,6 +1764,114 @@ pub(crate) mod tests {
         let archive = setup.archives.open(&report.archive.unwrap().id).unwrap();
         let folders = archive.get_folders(&setup.archives.list().unwrap()[0].id);
         assert_eq!(folders.unwrap().len(), 1, "only the one with mail");
+    }
+
+    /// Imports a real file into a real server, and compares what another
+    /// computer gets from there with what this one shows.
+    #[tokio::test]
+    #[ignore = "needs UNKAI_TEST_PST and UNKAI_TEST_NEXTCLOUD (URL), _USER, _PASSWORD"]
+    async fn a_server_keeps_contacts_and_appointments() {
+        use crate::{calendar, contacts};
+        use unkai_store::credentials;
+        let env = |name: &str| std::env::var(format!("UNKAI_TEST_{name}")).unwrap();
+        let account = unkai_core::models::NextcloudAccount {
+            id: format!("test-{}", uuid::Uuid::new_v4()),
+            server_url: env("NEXTCLOUD"),
+            username: env("NEXTCLOUD_USER"),
+            display_name: None,
+            capabilities: None,
+            trusted_certs: Vec::new(),
+            kind: Default::default(),
+            carddav_home: None,
+            caldav_home: None,
+        };
+        let nc_id = account.id.clone();
+        /// Takes the password out of the keychain again.
+        struct Password(String);
+        impl Drop for Password {
+            fn drop(&mut self) {
+                credentials::delete_nextcloud_password(&self.0).unwrap();
+            }
+        }
+        credentials::store_nextcloud_password(&nc_id, &env("NEXTCLOUD_PASSWORD")).unwrap();
+        let _password = Password(nc_id.clone());
+
+        let path = PathBuf::from(env("PST"));
+        let folders = unkai_archive::open(&path).unwrap().folders().to_vec();
+        let connect = || unreachable!("no account");
+        let mut shown = Vec::new();
+        for attempt in 0..3 {
+            // Each time a new computer that knows nothing.
+            let setup = Setup::new(u32::MAX);
+            let main = &setup.main;
+            unkai_store::nextcloud_store::upsert_account(main, account.clone()).unwrap();
+            let book = contacts::list_nextcloud_addressbooks(nc_id.clone(), main)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|book| book.name == "contacts")
+                .unwrap();
+            let synced = calendar::sync_nextcloud_calendars(nc_id.clone(), main).await;
+            assert!(synced.unwrap().errors.is_empty());
+            let target = main.list_calendars(&nc_id).unwrap();
+            let target = target.into_iter().find(|c| !c.read_only).unwrap().id;
+            // Without the sync in the second attempt, so that only the
+            // server can tell what is there already.
+            if attempt == 2 {
+                let synced = contacts::sync_nextcloud_contacts(nc_id.clone(), main).await;
+                assert!(synced.unwrap().errors.is_empty());
+            } else {
+                let request = MailImportRequest {
+                    import_id: "one".into(),
+                    path: path.clone(),
+                    folders: folders.iter().map(|f| f.id).collect(),
+                    archive_name: None,
+                    account: None,
+                    contacts: Some(MailImportAddressbook {
+                        nc_id: nc_id.clone(),
+                        url: book.path,
+                        name: book.name,
+                    }),
+                    calendar_id: Some(target.clone()),
+                };
+                let started = Instant::now();
+                let report = setup.run(unkai_archive::open, &request, &connect).await;
+                let report = report.unwrap();
+                println!("attempt {attempt}: {:.1?} {report:#?}", started.elapsed());
+                for upload in [report.contacts.unwrap(), report.events.unwrap()] {
+                    assert!(upload.complete && upload.refused == 0);
+                    assert!(attempt == 0 || upload.uploaded == 0);
+                }
+                if attempt == 1 {
+                    continue;
+                }
+            }
+
+            let mut lines = Vec::new();
+            for c in contacts::get_contacts(Some(nc_id.clone()), main).unwrap() {
+                lines.push(format!("{c:?}"));
+            }
+            for group in main.list_contact_groups().unwrap() {
+                let members = main.resolve_group_members(&nc_id, &group.member_uids);
+                lines.push(format!("{group:?} {:?}", members.unwrap()));
+            }
+            let range = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+            let events = calendar::get_cached_events(
+                vec![target],
+                range("2020-01-01T00:00:00Z"),
+                range("2025-03-01T00:00:00Z"),
+                main,
+            );
+            for event in events.unwrap() {
+                lines.push(format!("{event:?}"));
+            }
+            lines.sort();
+            shown.push(lines);
+        }
+        // The server may have had other things before.
+        let changed: Vec<_> = shown[0].iter().filter(|l| !shown[1].contains(l)).collect();
+        println!("{} of {} differ", changed.len(), shown[0].len());
+        assert!(changed.is_empty(), "{changed:#?}\n{:#?}", shown[1]);
     }
 
     #[tokio::test]
