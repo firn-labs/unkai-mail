@@ -29,6 +29,8 @@ const done = (report: Partial<MailImportReport> = {}): MailImportJob => ({
     upload: null,
     contacts: null,
     events: null,
+    tasks: null,
+    notes: null,
     imported: 1,
     skipped: 0,
     failed: 0,
@@ -94,8 +96,9 @@ describe('mailImportsStore', () => {
     expect(canResume(early)).toBe(true)
     expect(canResume({ ...early, cancelled: true })).toBe(false)
     expect(canResume(done({ upload }))).toBe(false)
-    const contacts = { ...upload, complete: false }
-    expect(canResume(done({ upload, contacts }))).toBe(true)
+    for (const part of ['contacts', 'events', 'tasks', 'notes']) {
+      expect(canResume(done({ upload, [part]: { ...upload, complete: false } }))).toBe(true)
+    }
     expect(hasProblem(done({ events: { ...upload, refused: 1 } }))).toBe(true)
     expect(canResume(done())).toBe(false)
   })

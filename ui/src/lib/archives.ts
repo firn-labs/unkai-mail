@@ -35,6 +35,8 @@ const importable: Partial<Record<MailFileFolder['kind'], IconName>> = {
   mail: 'files',
   contact: 'contacts',
   event: 'calendar',
+  task: 'tasks',
+  note: 'notes',
 }
 
 export function isImportable(folder: MailFileFolder): boolean {
@@ -46,7 +48,7 @@ export function importFolderIcon(folder: MailFileFolder): IconName {
 }
 
 /** Where an import put its mail, the archive first.  Empty if it had
- *  only contacts and events. */
+ *  no mail. */
 export function importTarget(job: MailImportJob): { archiveId?: string; accountId?: string } {
   if (job.state !== 'done') return {}
   if (job.report.archive) return { archiveId: job.report.archive.id }

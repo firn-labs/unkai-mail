@@ -5,11 +5,10 @@ use unkai_carddav::vcard::{
     ParsedVcard, VcardAddress, VcardEmail, VcardImpp, VcardPhone, VcardStructuredName, build_vcard,
 };
 
-use super::item::{Bytes, Item, Prop, Set, stable_uuid};
+use super::item::{Bytes, Item, KEYWORDS, Prop, Set, stable_uuid};
 
 const DISPLAY_NAME: Prop = Prop::Tag(0x3001);
 const COMPANY: Prop = Prop::Tag(0x3A16);
-const KEYWORDS: Prop = Prop::Text(Set::PublicStrings, "Keywords");
 
 const PHONES: &[(u16, &str)] = &[
     (0x3A1C, "cell"),

@@ -6,14 +6,12 @@ use unkai_caldav::ical::{Series, build_ics_series};
 use unkai_core::models::{CalendarEvent, EventReminder};
 
 use super::contact::{clean_text, nearest_day};
-use super::item::{Item, Prop, Set, stable_uuid};
+use super::item::{CREATED, Item, Prop, Set, is_private, stable_uuid};
 use super::recurrence::Recurrence;
 use super::{subject, time_zone};
 use crate::ArchiveError;
 
 const SUBJECT: Prop = Prop::Tag(0x0037);
-const SENSITIVITY: Prop = Prop::Tag(0x0036);
-const CREATED: Prop = Prop::Tag(0x3007);
 const BUSY_STATUS: Prop = appointment(0x8205);
 const LOCATION: Prop = appointment(0x8208);
 const START: Prop = appointment(0x820D);
@@ -81,7 +79,7 @@ pub fn event_to_ics(item: &dyn Item, body: Option<String>) -> Result<String, Arc
     Ok(build_ics_series(&Series {
         events: &events,
         zone,
-        private: matches!(item.integer(SENSITIVITY), Some(1..=3)),
+        private: is_private(item),
     }))
 }
 
@@ -205,7 +203,7 @@ mod tests {
         let item = FakeItem::new(&[
             (SUBJECT, Value::Text("\u{1}\u{1}Dentist")),
             (START, Value::Time("2024-07-01T08:00:00Z")),
-            (SENSITIVITY, Value::Number(2)),
+            (Prop::Tag(0x0036), Value::Number(2)),
             (BUSY_STATUS, Value::Number(0)),
         ]);
         let ics = event_to_ics(&item, None).unwrap();

@@ -48,9 +48,8 @@ pub struct Calendar {
     /// for shared calendars where the owner granted view-only
     /// access.  Derived from the CalDAV
     /// `current-user-privilege-set` PROPFIND prop (RFC 3744 §5.4):
-    /// no `write` / `write-content` / `write-properties` privilege
-    /// in the set means the user can't add events or change
-    /// existing ones.  Servers that don't advertise the prop
+    /// no `write` / `write-content` privilege in the set means the
+    /// user can't add events or change existing ones.  Servers that don't advertise the prop
     /// default to writable so the existing happy path is
     /// preserved (#236).
     #[serde(default)]
@@ -384,9 +383,11 @@ fn parse_response(
                 "current-user-privilege-set" => {
                     // RFC 3744 §5.4 — list of <privilege> entries the
                     // current user has on this resource.  We treat
-                    // the calendar as writable if any of `write`,
-                    // `write-content`, or `write-properties` is
-                    // present; absent means read-only.  We don't
+                    // the calendar as writable if `write` or
+                    // `write-content` is present; absent means
+                    // read-only.  `write-properties` only allows a new
+                    // name or colour, and servers grant it on calendars
+                    // they fill themselves.  We don't
                     // parse the per-privilege content since CalDAV
                     // only nests one privilege element per
                     // `<privilege>` and the local name is enough.
@@ -395,10 +396,7 @@ fn parse_response(
                         match reader.read_event()? {
                             Event::Empty(e) | Event::Start(e) => {
                                 let n = local_name(&e);
-                                if matches!(
-                                    n.as_str(),
-                                    "write" | "write-content" | "write-properties" | "all"
-                                ) {
+                                if matches!(n.as_str(), "write" | "write-content" | "all") {
                                     has_write = true;
                                 }
                             }
@@ -535,6 +533,7 @@ mod tests {
         <d:displayname>Shared (read-only)</d:displayname>
         <d:current-user-privilege-set>
           <d:privilege><d:read/></d:privilege>
+          <d:privilege><d:write-properties/></d:privilege>
         </d:current-user-privilege-set>
       </d:prop>
       <d:status>HTTP/1.1 200 OK</d:status>

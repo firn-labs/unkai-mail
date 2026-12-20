@@ -9,9 +9,17 @@ pub enum Set {
     Appointment,
     Common,
     Meeting,
+    Task,
     /// Properties with a text instead of a number, e.g. `Keywords`.
     PublicStrings,
 }
+
+/// The categories of an item.
+pub const KEYWORDS: Prop = Prop::Text(Set::PublicStrings, "Keywords");
+pub const CREATED: Prop = Prop::Tag(0x3007);
+pub const MODIFIED: Prop = Prop::Tag(0x3008);
+/// Anything but 0 is private in some way.
+const SENSITIVITY: Prop = Prop::Tag(0x0036);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Prop {
@@ -27,10 +35,16 @@ pub trait Item {
     fn string(&self, prop: Prop) -> Option<String>;
     fn strings(&self, prop: Prop) -> Vec<String>;
     fn integer(&self, prop: Prop) -> Option<i32>;
+    fn float(&self, prop: Prop) -> Option<f64>;
     fn boolean(&self, prop: Prop) -> Option<bool>;
     fn time(&self, prop: Prop) -> Option<DateTime<Utc>>;
     fn binary(&self, prop: Prop) -> Option<&[u8]>;
     fn binaries(&self, prop: Prop) -> Vec<&[u8]>;
+}
+
+/// Others who can see the calendar or list shouldn't see the details.
+pub fn is_private(item: &dyn Item) -> bool {
+    matches!(item.integer(SENSITIVITY), Some(1..=3))
 }
 
 /// An ID that stays the same when the file is read again.  Outlook gives
@@ -93,6 +107,7 @@ pub mod tests {
     pub enum Value {
         Text(&'static str),
         Number(i32),
+        Float(f64),
         Flag(bool),
         Time(&'static str),
         Data(Vec<u8>),
@@ -121,6 +136,12 @@ pub mod tests {
         fn integer(&self, prop: Prop) -> Option<i32> {
             match self.0.get(&prop)? {
                 Value::Number(n) => Some(*n),
+                _ => None,
+            }
+        }
+        fn float(&self, prop: Prop) -> Option<f64> {
+            match self.0.get(&prop)? {
+                Value::Float(n) => Some(*n),
                 _ => None,
             }
         }

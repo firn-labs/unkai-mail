@@ -2,6 +2,8 @@
 //!
 //! Mirrors `ui/src/lib/api/tasks.ts`.
 
+use std::collections::HashSet;
+
 use unkai_caldav::build_vtodo_ics as caldav_build_vtodo_ics;
 use unkai_caldav::create_task as caldav_create_task;
 use unkai_caldav::delete_task as caldav_delete_task;
@@ -9,11 +11,13 @@ use unkai_caldav::list_task_lists as caldav_list_task_lists;
 use unkai_caldav::sync_tasks as caldav_sync_tasks;
 use unkai_caldav::update_task as caldav_update_task;
 use unkai_core::UnkaiError;
+use unkai_core::models::NextcloudAccount;
 use unkai_core::models::Task;
 use unkai_core::models::TaskList;
 use unkai_store::Cache;
 use unkai_store::credentials;
 
+use crate::contacts::Written;
 use crate::support::{SyncStatus, load_nextcloud_account};
 
 // ── Nextcloud Tasks (#92) ────────────────────────────────────────
@@ -434,4 +438,67 @@ pub fn get_tasks_sync_status(nc_id: String, cache: &Cache) -> Result<SyncStatus,
         count: count.max(0) as u32,
         last_synced_at: last_synced_iso,
     })
+}
+
+/// Puts imported tasks into one task list.
+pub(crate) struct TaskWriter<'a> {
+    cache: &'a Cache,
+    account: NextcloudAccount,
+    app_password: String,
+    list: TaskList,
+    uids: HashSet<String>,
+}
+
+impl<'a> TaskWriter<'a> {
+    pub(crate) fn new(list_id: &str, cache: &'a Cache) -> Result<Self, UnkaiError> {
+        let list = cache
+            .get_task_list(list_id)?
+            .ok_or_else(|| UnkaiError::Other(format!("no cached task list with id '{list_id}'")))?
+            .list;
+        let nc_id = &list.nextcloud_account_id;
+        let uids = cache.list_tasks_for_account(nc_id)?;
+        Ok(Self {
+            cache,
+            account: load_nextcloud_account(cache, nc_id)?,
+            app_password: credentials::get_nextcloud_password(nc_id)?,
+            uids: uids.into_iter().map(|task| task.uid).collect(),
+            list,
+        })
+    }
+
+    /// Add a task, unless a list of the account has one with this UID.
+    pub(crate) async fn write(&mut self, task: Task, ics: String) -> Result<Written, UnkaiError> {
+        if self.uids.contains(&task.uid) {
+            return Ok(Written::AlreadyThere);
+        }
+        let result = caldav_create_task(
+            &self.account.server_url,
+            &self.list.path,
+            &self.account.username,
+            &self.app_password,
+            &task.uid,
+            &ics,
+            &self.account.trusted_certs,
+        )
+        .await;
+        let uid = task.uid.clone();
+        let written = match result {
+            Ok(outcome) => {
+                let stored = Task {
+                    task_list_id: self.list.id.clone(),
+                    href: outcome.href,
+                    etag: outcome.etag,
+                    ics_raw: ics,
+                    ..task
+                };
+                self.cache.upsert_task(&self.list.id, &stored)?;
+                Written::New
+            }
+            // Not synced yet.
+            Err(UnkaiError::AlreadyExists(_)) => Written::AlreadyThere,
+            Err(e) => return Err(e),
+        };
+        self.uids.insert(uid);
+        Ok(written)
+    }
 }

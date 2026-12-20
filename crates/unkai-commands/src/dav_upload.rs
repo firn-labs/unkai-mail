@@ -1,12 +1,14 @@
-//! Putting the contacts and appointments of an import into an address
-//! book and a calendar (#658).
+//! Putting the contacts, appointments, tasks and notes of an import into
+//! their places in an account (#658).
 //!
 //! They wait in the archive the import works on.  An item leaves it once
 //! it is written, so an import that was interrupted goes on with the
 //! rest, and refused items get another chance then.
 
 use futures::future::BoxFuture;
+use unkai_archive::ArchivedNote;
 use unkai_core::UnkaiError;
+use unkai_nextcloud::NewNote;
 use unkai_store::Cache;
 use unkai_store::cache::ImportItemKind;
 
@@ -16,6 +18,9 @@ use crate::contacts::{ContactWriter, Written};
 use crate::mail_upload::{
     COMMAND_TIMEOUT, MAX_REFUSED_IN_A_ROW, RECONNECT_DELAYS, UploadReport, limited,
 };
+use crate::notes::NoteWriter;
+use crate::notify::MailImportStage;
+use crate::tasks::TaskWriter;
 
 /// Writes one waiting item.
 pub(crate) trait ItemWriter: Send {
@@ -52,20 +57,70 @@ impl ItemWriter for EventWriter<'_> {
     }
 }
 
+impl ItemWriter for TaskWriter<'_> {
+    fn write_item<'a>(&'a mut self, data: &'a str) -> BoxFuture<'a, Result<Written, UnkaiError>> {
+        Box::pin(async move {
+            let task = unkai_caldav::parse_vtodo_ics(data, "", "", "")?
+                .pop()
+                .ok_or_else(|| UnkaiError::Protocol("there is no task in it".into()))?;
+            self.write(task, data.to_string()).await
+        })
+    }
+}
+
+impl ItemWriter for NoteWriter<'_> {
+    fn write_item<'a>(&'a mut self, data: &'a str) -> BoxFuture<'a, Result<Written, UnkaiError>> {
+        Box::pin(async move {
+            let note = read_note(data)?;
+            // A slash would make a folder in a folder.
+            let category = note.category.unwrap_or_default().replace('/', "-");
+            self.write(&NewNote {
+                title: &note.title,
+                content: &note.content,
+                category: &category,
+                modified: note.modified.map(|time| time.timestamp()),
+            })
+            .await
+        })
+    }
+}
+
+/// A waiting note.
+pub(crate) fn note_data(note: &ArchivedNote) -> Result<String, UnkaiError> {
+    serde_json::to_string(note).map_err(|e| UnkaiError::Storage(format!("save a note: {e}")))
+}
+
+fn read_note(data: &str) -> Result<ArchivedNote, UnkaiError> {
+    serde_json::from_str(data).map_err(|e| UnkaiError::Storage(format!("read a note: {e}")))
+}
+
 /// Which items to write, and where the import keeps the result.
 pub(crate) struct Section {
+    pub stage: MailImportStage,
     pub kinds: &'static [ImportItemKind],
     pub report: fn(&mut MailImportReport) -> &mut Option<UploadReport>,
 }
 
 pub(crate) const CONTACTS: Section = Section {
+    stage: MailImportStage::Contacts,
     // Groups come last, so their members are known.
     kinds: &[ImportItemKind::Contact, ImportItemKind::ContactGroup],
     report: |report| &mut report.contacts,
 };
 pub(crate) const EVENTS: Section = Section {
+    stage: MailImportStage::Events,
     kinds: &[ImportItemKind::Event],
     report: |report| &mut report.events,
+};
+pub(crate) const TASKS: Section = Section {
+    stage: MailImportStage::Tasks,
+    kinds: &[ImportItemKind::Task],
+    report: |report| &mut report.tasks,
+};
+pub(crate) const NOTES: Section = Section {
+    stage: MailImportStage::Notes,
+    kinds: &[ImportItemKind::Note],
+    report: |report| &mut report.notes,
 };
 
 impl Section {
@@ -152,7 +207,7 @@ async fn write_all(
                     saved.save(archive)?;
                 }
                 Err(e) => {
-                    tracing::warn!("import: a contact or event was refused: {e}");
+                    tracing::warn!("import: an item was refused: {e}");
                     report.refused += 1;
                     report.error = Some(e.to_string());
                     refused_in_a_row += 1;
@@ -199,7 +254,6 @@ mod tests {
     use super::*;
     use crate::archives::tests::Setup;
     use crate::archives::{MailImportReport, MailImportRequest};
-    use crate::notify::MailImportStage;
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
 
@@ -249,6 +303,8 @@ mod tests {
             account: None,
             contacts: None,
             calendar_id: Some("calendar".into()),
+            task_list_id: None,
+            notes_account_id: None,
         }
     }
 

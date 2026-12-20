@@ -16,7 +16,7 @@
   const count = (n: number) => n.toLocaleString()
 </script>
 
-<!-- Contacts or events; `what` is the plural. -->
+<!-- Anything but mail; `what` is the plural. -->
 {#snippet added(upload: ImportUploadReport, what: string)}
   {#if upload.complete}
     <Notice tone="success" text={m.mail_import_added({ what, items: count(upload.uploaded) })} />
@@ -64,6 +64,10 @@
           {m.mail_import_stage_contacts()}
         {:else if progress.stage === 'events'}
           {m.mail_import_stage_events()}
+        {:else if progress.stage === 'tasks'}
+          {m.mail_import_stage_tasks()}
+        {:else if progress.stage === 'notes'}
+          {m.mail_import_stage_notes()}
         {:else if progress.folder}
           {progress.stage === 'upload'
             ? m.mail_import_stage_upload({ folder: progress.folder })
@@ -89,6 +93,12 @@
   {/if}
   {#if report.events}
     {@render added(report.events, m.mail_import_events())}
+  {/if}
+  {#if report.tasks}
+    {@render added(report.tasks, m.mail_import_tasks())}
+  {/if}
+  {#if report.notes}
+    {@render added(report.notes, m.mail_import_notes())}
   {/if}
   {#if report.upload}
     {@const upload = report.upload}

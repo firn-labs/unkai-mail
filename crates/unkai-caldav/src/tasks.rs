@@ -153,7 +153,8 @@ fn parse_task_list_response(
     let mut display_name: Option<String> = None;
     let mut color: Option<String> = None;
     let mut is_calendar = false;
-    let mut supports_vtodo = false;
+    // Servers that don't say what a collection accepts take everything.
+    let mut supports_vtodo = true;
     // Pre-#236 happy path: collections without `current-user-privilege-set`
     // are assumed writable so existing behaviour holds when a server
     // doesn't advertise the prop.
@@ -181,6 +182,7 @@ fn parse_task_list_response(
                     // light up `supports_vtodo` whenever one of them
                     // names VTODO (case-insensitive — Nextcloud emits
                     // `VTODO`, some servers emit lowercase).
+                    supports_vtodo = false;
                     loop {
                         match reader.read_event()? {
                             Event::Empty(e) | Event::Start(e) if local_name(&e) == "comp" => {
@@ -210,10 +212,9 @@ fn parse_task_list_response(
                         match reader.read_event()? {
                             Event::Empty(e) | Event::Start(e) => {
                                 let n = local_name(&e);
-                                if matches!(
-                                    n.as_str(),
-                                    "write" | "write-content" | "write-properties" | "all"
-                                ) {
+                                // Not `write-properties`: that only
+                                // allows a new name or colour.
+                                if matches!(n.as_str(), "write" | "write-content" | "all") {
                                     has_write = true;
                                 }
                             }
@@ -237,26 +238,16 @@ fn parse_task_list_response(
     }
 
     let Some(href) = href else { return Ok(None) };
-    if !is_calendar {
+    if !is_calendar || !supports_vtodo {
         return Ok(None);
     }
     // The home collection has `<resourcetype>` without `<calendar/>`
     // — the `is_calendar` guard above already filters it.  We
-    // additionally require VTODO support so a server with VTODO
-    // disabled on a calendar (rare but allowed) doesn't show up as
-    // a task list with no acceptable component.
+    // additionally require VTODO support: the calendars Nextcloud
+    // creates take only events, and refuse tasks.
     //
-    // RFC 4791 §4.2: when the `supported-calendar-component-set`
-    // prop is absent, the calendar "MUST be assumed to accept all
-    // component types".  Nextcloud always advertises the prop, but
-    // a third-party server may not — treat absence as "supports
-    // everything", which means `supports_vtodo` defaults to true
-    // in that case.  We can't tell "prop absent" from "prop present
-    // with no VTODO" with our streaming parser without a flag, so
-    // we use the simpler heuristic: every NC server we target sets
-    // the prop, and a non-NC server that omits it almost always
-    // accepts VTODO.
-    let _ = supports_vtodo; // see comment above
+    // RFC 4791 §5.2.3: when the `supported-calendar-component-set`
+    // prop is absent, all component types are accepted.
 
     let path = absolute_url(server_url, &href);
     let trimmed = path.trim_end_matches('/');
@@ -754,8 +745,23 @@ fn unescape_text(s: &str) -> String {
 
 // ── Builder ────────────────────────────────────────────────────────
 
-/// Render a `Task` as a complete iCalendar VTODO body suitable for PUT
-/// to a CalDAV server.
+/// What a VTODO can say that `Task` has no field for.
+#[derive(Debug, Clone, Default)]
+pub struct VtodoOptions<'a> {
+    /// See [`build_vtodo_ics`].
+    pub due_tz_iana: Option<&'a str>,
+    /// The due date is a day, without a time.  `Task::due` is midnight
+    /// UTC of that day, as `parse_vtodo_ics` returns it.
+    pub due_is_day: bool,
+    /// The day work begins.  Only together with `due_is_day`, because
+    /// both must have the same form.
+    pub start: Option<NaiveDate>,
+    /// 1..=100.
+    pub percent_complete: Option<u8>,
+    /// Hide the details from others who can see the list.
+    pub private: bool,
+}
+
 /// Render a `Task` as a complete iCalendar VTODO body suitable
 /// for PUT to a CalDAV server.
 ///
@@ -776,6 +782,17 @@ fn unescape_text(s: &str) -> String {
 /// not wall-clock-in-some-zone, so TZID-anchoring would be
 /// wrong.
 pub fn build_vtodo_ics(task: &Task, due_tz_iana: Option<&str>) -> String {
+    build_vtodo_ics_with(
+        task,
+        &VtodoOptions {
+            due_tz_iana,
+            ..Default::default()
+        },
+    )
+}
+
+/// [`build_vtodo_ics`] with everything a VTODO can say.
+pub fn build_vtodo_ics_with(task: &Task, options: &VtodoOptions<'_>) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push("BEGIN:VCALENDAR".into());
     lines.push("VERSION:2.0".into());
@@ -809,8 +826,22 @@ pub fn build_vtodo_ics(task: &Task, due_tz_iana: Option<&str>) -> String {
     if task.priority > 0 {
         lines.push(format!("PRIORITY:{}", task.priority));
     }
-    if let Some(due) = task.due {
-        let resolved_tz: Option<Tz> = due_tz_iana
+    if let Some(percent) = options.percent_complete {
+        lines.push(format!("PERCENT-COMPLETE:{percent}"));
+    }
+    if options.private {
+        lines.push("CLASS:PRIVATE".into());
+    }
+    if options.due_is_day {
+        if let Some(start) = options.start {
+            lines.push(format!("DTSTART;VALUE=DATE:{}", start.format("%Y%m%d")));
+        }
+        if let Some(due) = task.due {
+            lines.push(format!("DUE;VALUE=DATE:{}", due.format("%Y%m%d")));
+        }
+    } else if let Some(due) = task.due {
+        let resolved_tz: Option<Tz> = options
+            .due_tz_iana
             .filter(|s| !s.is_empty())
             .and_then(|name| name.parse::<Tz>().ok());
         if let Some(tz) = resolved_tz {
@@ -849,7 +880,7 @@ pub fn build_vtodo_ics(task: &Task, due_tz_iana: Option<&str>) -> String {
     lines.push("END:VTODO".into());
     lines.push("END:VCALENDAR".into());
 
-    let folded: Vec<String> = lines.iter().map(|l| fold_line(l)).collect();
+    let folded: Vec<String> = lines.iter().map(|l| crate::ical::fold_line(l)).collect();
     folded.join("\r\n") + "\r\n"
 }
 
@@ -868,25 +899,6 @@ fn escape_text(s: &str) -> String {
             '\r' => {}
             _ => out.push(c),
         }
-    }
-    out
-}
-
-fn fold_line(line: &str) -> String {
-    if line.len() <= 75 {
-        return line.to_string();
-    }
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len() + line.len() / 75);
-    let mut i = 0;
-    while i < bytes.len() {
-        let chunk = if i == 0 { 75 } else { 74 };
-        let end = (i + chunk).min(bytes.len());
-        if i > 0 {
-            out.push_str("\r\n ");
-        }
-        out.push_str(std::str::from_utf8(&bytes[i..end]).unwrap_or(""));
-        i = end;
     }
     out
 }
@@ -918,9 +930,7 @@ pub async fn create_task(
     let resp = put_ics(&http, &href, username, app_password, ics, None, true).await?;
     let status = resp.status();
     if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::Nextcloud(format!(
-            "task with UID {uid} already exists on the server"
-        )));
+        return Err(UnkaiError::AlreadyExists(format!("task with UID {uid}")));
     }
     if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
         return Err(UnkaiError::CalDavWriteForbidden(format!(
@@ -1224,6 +1234,43 @@ END:VCALENDAR\r\n";
         let body = build_vtodo_ics(&task, Some("Mars/Olympus"));
         assert!(body.contains("DUE:20260501T120000Z"));
         assert!(!body.contains("TZID="));
+    }
+
+    #[test]
+    fn only_collections_that_take_tasks_are_lists() {
+        let collection = |name: &str, props: &str| {
+            format!(
+                r#"<d:response><d:href>/cal/{name}/</d:href><d:propstat><d:prop>
+                <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>{props}
+                </d:prop></d:propstat></d:response>"#
+            )
+        };
+        let accepts = |kind: &str| {
+            format!(
+                r#"<c:supported-calendar-component-set><c:comp name="{kind}"/></c:supported-calendar-component-set>"#
+            )
+        };
+        let may = |what: &str| {
+            format!(
+                "<d:current-user-privilege-set><d:privilege><d:{what}/></d:privilege></d:current-user-privilege-set>"
+            )
+        };
+        let xml = format!(
+            r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{}{}{}{}</d:multistatus>"#,
+            collection("events", &accepts("VEVENT")),
+            collection("tasks", &(accepts("VTODO") + &may("write-content"))),
+            collection("shared", &(accepts("VTODO") + &may("write-properties"))),
+            collection("unknown", ""),
+        );
+        let lists = parse_task_list_propfind(&xml, "https://x", "nc1").unwrap();
+        let found: Vec<_> = lists
+            .iter()
+            .map(|l| (l.name.as_str(), l.read_only))
+            .collect();
+        assert_eq!(
+            found,
+            [("tasks", false), ("shared", true), ("unknown", false)]
+        );
     }
 
     #[test]

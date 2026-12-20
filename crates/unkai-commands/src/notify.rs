@@ -113,6 +113,8 @@ pub enum MailImportStage {
     Read,
     Contacts,
     Events,
+    Tasks,
+    Notes,
     /// Copying mail into the account.
     Upload,
 }
