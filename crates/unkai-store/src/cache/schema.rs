@@ -1590,6 +1590,19 @@ const MIGRATIONS: &[&str] = &[
             ON DELETE CASCADE
     );
     "#,
+    // ─────────────────────────────────────────────────────────────
+    // v47 → v48: how far a mail import got (#658).
+    //
+    // Lives in the archive the import fills or uploads from, so it
+    // disappears together with it.  One row of JSON, owned by
+    // `unkai-commands`; none if no import is going on.
+    // ─────────────────────────────────────────────────────────────
+    r#"
+    CREATE TABLE import_state (
+        id     INTEGER PRIMARY KEY CHECK (id = 1),
+        state  TEXT NOT NULL
+    );
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

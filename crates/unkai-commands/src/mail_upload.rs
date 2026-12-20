@@ -5,8 +5,9 @@
 //! matters: the server numbers messages as they arrive, and the mail
 //! list pages through a folder by those numbers.
 //!
-//! Running the same import again is safe.  Messages whose Message-ID is
-//! already in the target folder are skipped.
+//! After every message the archive notes how far the upload got, so it
+//! can go on there.  Running the same import again is safe as well:
+//! messages whose Message-ID is already in the target folder are skipped.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -14,13 +15,13 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use unkai_backend::MailBackend;
 use unkai_core::UnkaiError;
 use unkai_core::models::{EmailEnvelope, Folder};
 use unkai_store::Cache;
 
-use crate::archives::{DELIMITER, ImportJob, Progress, STANDARD_FOLDERS};
+use crate::archives::{DELIMITER, ImportJob, Progress, STANDARD_FOLDERS, SavedImport};
 
 /// Messages looked up in the archive at once.
 const CHUNK: usize = 200;
@@ -47,7 +48,7 @@ const MIN_UPLOAD_RATE: u64 = 10 * 1024;
 pub(crate) type Connect =
     dyn Fn() -> BoxFuture<'static, Result<Box<dyn MailBackend>, UnkaiError>> + Send + Sync;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailUploadReport {
     pub uploaded: u32,
@@ -75,13 +76,20 @@ pub(crate) struct Target<'a> {
     pub folder: Option<&'a str>,
 }
 
-/// Upload everything in an archive.
+/// Upload everything in an archive that `saved` doesn't list as done.
 pub(crate) async fn upload(
     source: Source<'_>,
     target: Target<'_>,
+    saved: &mut SavedImport,
     job: &ImportJob,
     progress: &mut Progress<'_>,
 ) -> MailUploadReport {
+    let before = saved.report.as_ref().and_then(|r| r.upload.clone());
+    let report = MailUploadReport {
+        error: None,
+        ..before.unwrap_or_default()
+    };
+    progress.skip(report.uploaded + report.already_there + report.refused);
     let mut upload = Upload {
         source,
         server: Server {
@@ -89,8 +97,9 @@ pub(crate) async fn upload(
             open: None,
             job,
         },
+        saved,
         progress,
-        report: MailUploadReport::default(),
+        report,
         refused_in_a_row: 0,
     };
     let result = upload.run(target.folder).await;
@@ -109,6 +118,7 @@ pub(crate) async fn upload(
 struct Upload<'a, 'p> {
     source: Source<'a>,
     server: Server<'a>,
+    saved: &'a mut SavedImport,
     progress: &'a mut Progress<'p>,
     report: MailUploadReport,
     refused_in_a_row: u32,
@@ -161,6 +171,8 @@ impl Upload<'_, '_> {
     ) -> Result<(), UnkaiError> {
         let (cache, id) = (self.source.cache, self.source.account_id);
         let mut uids = cache.list_envelope_uids(id, from)?;
+        let done = self.saved.uploaded.get(from).copied().unwrap_or(0);
+        uids.retain(|uid| *uid > done);
         if uids.is_empty() {
             return Ok(());
         }
@@ -188,14 +200,29 @@ impl Upload<'_, '_> {
                     .is_some_and(|id| there.contains(id))
                 {
                     self.report.already_there += 1;
+                    self.note_done(from, mail.uid)?;
                 } else if let Some(raw) = cache.get_raw_message(id, from, mail.uid)? {
                     let result = self.server.store(to, &raw, &mail, drafts).await?;
+                    let stored = matches!(result, Stored::Yes);
                     self.count(result)?;
+                    if stored {
+                        self.note_done(from, mail.uid)?;
+                    }
                 }
                 self.progress.step();
             }
         }
         Ok(())
+    }
+
+    /// Not called for refused messages.  If everything after this one is
+    /// refused too, because the mailbox is full, it gets another chance.
+    fn note_done(&mut self, folder: &str, uid: u32) -> Result<(), UnkaiError> {
+        self.saved.uploaded.insert(folder.to_string(), uid);
+        if let Some(report) = &mut self.saved.report {
+            report.upload = Some(self.report.clone());
+        }
+        self.saved.save(self.source.cache)
     }
 
     fn count(&mut self, result: Stored) -> Result<(), UnkaiError> {
@@ -710,8 +737,22 @@ mod tests {
         counts: &[u32],
         archive: Option<&str>,
     ) -> MailImportReport {
+        let account = MailImportAccount {
+            account_id: "account".into(),
+            folder: Some("Old".into()),
+        };
+        let reader = Box::new(FakeReader::new(counts, 100));
+        setup
+            .import_to(reader, archive, Some(account), &connect_to(server))
+            .await
+            .unwrap()
+    }
+
+    fn connect_to(
+        server: &Arc<FakeServer>,
+    ) -> impl Fn() -> BoxFuture<'static, Result<Box<dyn MailBackend>, UnkaiError>> + use<> {
         let server = server.clone();
-        let connect = move || {
+        move || {
             let server = server.clone();
             Box::pin(async move {
                 let mut connects = server.connects.lock().unwrap();
@@ -722,16 +763,7 @@ mod tests {
                 drop(connects);
                 Ok(Box::new(Client(server)) as Box<dyn MailBackend>)
             }) as BoxFuture<'static, _>
-        };
-        let account = MailImportAccount {
-            account_id: "account".into(),
-            folder: Some("Old".into()),
-        };
-        let reader = Box::new(FakeReader::new(counts, 100));
-        setup
-            .import_to(reader, archive, Some(account), &connect)
-            .await
-            .unwrap()
+        }
     }
 
     #[tokio::test]
@@ -827,21 +859,63 @@ mod tests {
         assert!(report.archive.is_some());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_upload_goes_on_where_it_stopped() {
+        for archive in [None, Some("Kept")] {
+            let setup = Setup::new(u32::MAX);
+            let offline = Arc::new(FakeServer {
+                offline_after: Some(1),
+                ..FakeServer::new(&[(10, Trouble::Refused)])
+            });
+            let report = import(&setup, &offline, &[10, 10], archive).await;
+            assert_eq!(report.upload.unwrap().uploaded, 9);
+            assert_eq!(setup.archives.list().unwrap().len(), archive.iter().len());
+
+            // The same mailbox, reachable again.
+            let server = Arc::new(FakeServer::new(&[]));
+            *server.folders.lock().unwrap() = offline.folders.lock().unwrap().clone();
+            let report = setup.resume(None, &connect_to(&server)).await;
+            let upload = report.upload.unwrap();
+            assert!(upload.complete && upload.error.is_none());
+            assert_eq!((upload.uploaded, upload.already_there), (16, 0));
+            assert_eq!(*server.appends.lock().unwrap(), 7);
+            assert_eq!(server.mails("Old/Folder 0").len(), 8);
+            assert_eq!(server.mails("Old/Folder 1").len(), 8);
+            assert!(setup.archives.interrupted().unwrap().is_empty());
+            assert_eq!(setup.archives.list().unwrap().len(), archive.iter().len());
+            if archive.is_none() {
+                assert_eq!(setup.files_left(), 0);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn cancelling_interrupts_a_hanging_upload() {
         let setup = Setup::new(u32::MAX);
         let server = Arc::new(FakeServer::new(&[(3, Trouble::Hangs)]));
-        let running = import(&setup, &server, &[10], None);
+        let running = import(&setup, &server, &[10], Some("Kept"));
         let cancel = async {
             while *server.appends.lock().unwrap() < 3 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            // Its mail can be read by now, but the archive has to stay.
+            let archive = &setup.archives.list().unwrap()[0].id;
+            assert!(
+                setup
+                    .archives
+                    .open(archive)
+                    .unwrap()
+                    .import_state()
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(setup.archives.remove(archive).is_err());
             assert!(setup.ui.jobs.cancel("one"));
         };
         let (report, ()) = tokio::join!(running, cancel);
         let upload = report.upload.unwrap();
         assert!(!upload.complete && upload.error.unwrap().contains("cancelled"));
         assert_eq!(upload.uploaded, 2);
-        assert_eq!(setup.files_left(), 0);
+        setup.archives.remove(&report.archive.unwrap().id).unwrap();
     }
 }

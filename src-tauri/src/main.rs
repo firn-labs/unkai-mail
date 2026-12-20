@@ -2020,13 +2020,42 @@ fn list_import_accounts(
 }
 
 #[tauri::command]
-async fn import_mail_file(
+async fn start_mail_import(
     request: cmds::archives::MailImportRequest,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<cmds::archives::MailImportReport, UnkaiError> {
+) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::archives::import_mail_file(request, &h.ctx).await
+    cmds::archives::start_mail_import(request, &h.ctx).await
+}
+
+#[tauri::command]
+fn list_mail_imports(
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<Vec<cmds::archives::MailImportJob>, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    Ok(cmds::archives::list_mail_imports(&h.ctx.imports))
+}
+
+#[tauri::command]
+async fn resume_mail_import(
+    import_id: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<(), UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::resume_mail_import(import_id, &h.ctx).await
+}
+
+#[tauri::command]
+async fn dismiss_mail_import(
+    import_id: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<(), UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::archives::dismiss_mail_import(import_id, &h.ctx).await
 }
 
 #[tauri::command]
@@ -2036,10 +2065,7 @@ fn cancel_mail_import(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<bool, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    Ok(cmds::archives::cancel_mail_import(
-        &import_id,
-        &h.ctx.imports,
-    ))
+    Ok(cmds::archives::cancel_mail_import(&import_id, &h.ctx))
 }
 
 #[tauri::command]
@@ -3064,7 +3090,7 @@ fn remove_account(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::accounts::remove_account(id, &h.ctx.cache, &h.sync_notify)
+    cmds::accounts::remove_account(id, &h.ctx.cache, &h.ctx.imports, &h.sync_notify)
 }
 
 #[tauri::command]
@@ -4613,7 +4639,10 @@ fn main() {
             pick_mail_file,
             inspect_mail_file,
             list_import_accounts,
-            import_mail_file,
+            start_mail_import,
+            list_mail_imports,
+            resume_mail_import,
+            dismiss_mail_import,
             cancel_mail_import,
             get_accounts,
             add_account,

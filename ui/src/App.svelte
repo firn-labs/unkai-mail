@@ -43,6 +43,8 @@
   import { archivesStore } from './lib/archivesStore.svelte'
   import { firstArchiveFolder, isArchive } from './lib/archives'
   import MailImport from './lib/MailImport.svelte'
+  import MailImportsDialog from './lib/MailImportsDialog.svelte'
+  import { hasProblem, mailImportsStore } from './lib/mailImportsStore.svelte'
   import { profileStore } from './lib/profileStore.svelte'
   import CalendarView from './lib/CalendarView.svelte'
   import { openReminderInStandaloneWindow } from './lib/reminderPopupWindow'
@@ -1144,6 +1146,8 @@
     let unlistenEventReminder: UnlistenFn | null = null
     let unlistenReminderShowEvent: UnlistenFn | null = null
     let unlistenCustomThemes: UnlistenFn | null = null
+    let unlistenImportsChanged: UnlistenFn | null = null
+    let unlistenImportProgress: UnlistenFn | null = null
     let unlistenCompose: UnlistenFn | null = null
     let unlistenComposeFromMail: UnlistenFn | null = null
     let unlistenEditDraftFromMail: UnlistenFn | null = null
@@ -1248,6 +1252,13 @@
       // both refresh without a full reload.
       unlistenCustomThemes = await api.onAppEvent('custom-themes-changed', () =>
         loadAppPrefs(),
+      )
+      // #658: mail imports run in the background.
+      unlistenImportsChanged = await api.onAppEvent('mail-imports-changed', () =>
+        onMailImportsChanged(),
+      )
+      unlistenImportProgress = await api.onAppEvent('mail-import-progress', (e) =>
+        mailImportsStore.applyProgress(e.payload),
       )
       unlistenCompose = await api.onAppEvent('open-compose', () => openCompose({}))
       // Standalone-mail windows (#104) emit these when the user
@@ -1481,6 +1492,8 @@
       unlistenEventReminder?.()
       unlistenReminderShowEvent?.()
       unlistenCustomThemes?.()
+      unlistenImportsChanged?.()
+      unlistenImportProgress?.()
       unlistenCompose?.()
       unlistenComposeFromMail?.()
       unlistenEditDraftFromMail?.()
@@ -1546,6 +1559,7 @@
           searchScope = {}
           searchFilters = {}
         }
+        void mailImportsStore.load()
         await archivesStore.load()
         // A removed archive can't stay on screen.
         if (activeArchiveId && !archivesStore.list.some((a) => a.id === activeArchiveId)) {
@@ -1678,19 +1692,40 @@
   }
 
   /** The import wizard (#658).  Not a `currentView`: a clicked
-   *  notification or mailto link changes that, and would abort a
-   *  running import. */
+   *  notification or mailto link changes that, and the choices made so
+   *  far would be lost. */
   let mailImportOpen = $state(false)
+  let mailImportsDialogOpen = $state(false)
 
   async function onMailImported(target: { archiveId?: string; accountId?: string }) {
     mailImportOpen = false
+    mailImportsDialogOpen = false
     await archivesStore.load()
-    if (target.archiveId) await selectArchive(target.archiveId)
-    else if (target.accountId) selectAccount(target.accountId)
+    // It may have been removed since the import.
+    if (archivesStore.list.some((a) => a.id === target.archiveId)) {
+      await selectArchive(target.archiveId!)
+    } else if (accounts.some((a) => a.id === target.accountId)) {
+      selectAccount(target.accountId!)
+    }
+  }
+
+  function onMailImportsChanged() {
+    void mailImportsStore.load()
+    void archivesStore.load()
+  }
+  mailImportsStore.onEnded = (job) => {
+    // New mail in an open account shows up right away.
+    refreshToken++
+    const watching = document.hasFocus() && (mailImportOpen || mailImportsDialogOpen)
+    if (watching || job.cancelled || !shouldNotify()) return
+    void fireToast(
+      hasProblem(job) ? m.mail_import_ended_problem() : m.mail_import_ended_well(),
+      job.fileName,
+    )
   }
 
   function openArchiveSettings() {
-    settingsCategory = 'mail'
+    settingsCategory = 'archives'
     currentView = 'settings'
   }
 
@@ -1778,6 +1813,8 @@
       activeAccountId = null
       activeArchiveId = null
       archivesStore.list = []
+      mailImportsStore.reset()
+      mailImportsDialogOpen = false
       selectedFolder = 'INBOX'
       selectedUid = null
       selectedMessageAccountId = null
@@ -3967,11 +4004,6 @@
     canCancel={accounts.length > 0}
     oncancel={goToInbox}
   />
-{:else if mailImportOpen}
-  <MailImport
-    ondone={(target) => void onMailImported(target)}
-    oncancel={() => (mailImportOpen = false)}
-  />
 {:else}
   <!-- Post-setup shell: IconRail is mounted *once* outside the
        currentView branches, so switching between Mail, Contacts,
@@ -3983,7 +4015,7 @@
        Compose is also mounted here — it's an overlay modal, so it
        stacks on top of whichever view the user came from without
        the view needing to know about it. -->
-  <div class="h-full flex">
+  <div class="h-full flex" inert={mailImportOpen}>
     <!-- Keyed on the switch epoch (#535): a switch-in-place
          remounts the rail so its per-profile subscriptions
          (unread-by-account, Talk poll) re-seed against the new
@@ -3998,6 +4030,7 @@
         onselectarchive={(id) => void selectArchive(id)}
         onaddarchive={() => (mailImportOpen = true)}
         onmanagearchives={openArchiveSettings}
+        onopenimports={() => (mailImportsDialogOpen = true)}
         unified={unifiedMode}
         currentView={currentView}
         mailRefreshing={mailRefreshing}
@@ -4020,6 +4053,7 @@
           onclose={goToInbox}
           onaddaccount={goToSetup}
           onaddarchive={() => (mailImportOpen = true)}
+          onopenimported={(target) => void onMailImported(target)}
           onarchiveschanged={() => checkAccounts({ keepView: true })}
           onaccountschanged={() => void checkAccounts({ keepView: true })}
           onappprefschanged={(p) => (appPrefs = p)}
@@ -4258,7 +4292,25 @@
     {#if showTour}
       <WelcomeTour onclose={closeTour} />
     {/if}
+
+    {#if mailImportsDialogOpen}
+      <MailImportsDialog
+        onopen={(target) => void onMailImported(target)}
+        onclose={() => (mailImportsDialogOpen = false)}
+      />
+    {/if}
   </div>
+
+  <!-- On top of the shell and not instead of it, so minimised drafts
+       survive. -->
+  {#if mailImportOpen}
+    <div class="fixed inset-0 z-50">
+      <MailImport
+        ondone={(target) => void onMailImported(target)}
+        oncancel={() => (mailImportOpen = false)}
+      />
+    </div>
+  {/if}
 {/if}
 
 <!-- Forward-with-attachments confirm modal (#329).  Driven

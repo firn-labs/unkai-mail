@@ -6,7 +6,7 @@
  */
 
 import { call } from './core'
-import type { Account, MailFileContents, MailImportReport, MailImportRequest } from './types'
+import type { Account, MailFileContents, MailImportJob, MailImportRequest } from './types'
 
 export function listArchives(): Promise<Account[]> {
   return call('list_archives')
@@ -35,10 +35,26 @@ export function listImportAccounts(): Promise<Account[]> {
   return call('list_import_accounts')
 }
 
-/** Runs until everything is copied.  Progress arrives as
- *  `mail-import-progress` events carrying the same `importId`. */
-export function importMailFile(args: { request: MailImportRequest }): Promise<MailImportReport> {
-  return call('import_mail_file', args)
+/** Resolves once the import is accepted; it then runs in the
+ *  background, also after a restart.  Components follow it through `mailImportsStore`. */
+export function startMailImport(args: { request: MailImportRequest }): Promise<void> {
+  return call('start_mail_import', args)
+}
+
+/** Oldest first. */
+export function listMailImports(): Promise<MailImportJob[]> {
+  return call('list_mail_imports')
+}
+
+/** Continue an import whose upload ended early. */
+export function resumeMailImport(args: { importId: string }): Promise<void> {
+  return call('resume_mail_import', args)
+}
+
+/** Take an import that has ended off the list.  It can't be continued
+ *  after this. */
+export function dismissMailImport(args: { importId: string }): Promise<void> {
+  return call('dismiss_mail_import', args)
 }
 
 export function cancelMailImport(args: { importId: string }): Promise<boolean> {

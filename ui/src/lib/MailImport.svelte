@@ -3,17 +3,21 @@
    * MailImport — the wizard that brings mail from a file into Unkai
    * (#658): pick the file, choose folders, choose where it goes, copy.
    * The mail becomes an archive in Unkai, goes into an account, or both.
+   * The copy runs in the backend, so closing the wizard doesn't stop it.
    *
    * It knows no file format.  The backend recognises the file and
    * answers with a folder list, whatever the format is.
    */
 
-  import { onDestroy, onMount } from 'svelte'
+  import { onMount } from 'svelte'
   import * as api from './api'
-  import type { Account, MailFileContents, MailImportProgress, MailImportReport } from './api'
-  import { archiveNameFromPath, mailFolderRows, toggleFolder } from './archives'
+  import type { Account, MailFileContents } from './api'
+  import { archiveNameFromPath, importTarget, mailFolderRows, toggleFolder } from './archives'
   import { formatError } from './errors'
-  import Icon, { type IconName } from './Icon.svelte'
+  import Icon from './Icon.svelte'
+  import { hasEnded, mailImportsStore } from './mailImportsStore.svelte'
+  import MailImportStatus from './MailImportStatus.svelte'
+  import Notice from './Notice.svelte'
   import Select from './Select.svelte'
   import WizardShell, { type WizardStep } from './WizardShell.svelte'
   import { m } from '../paraglide/messages'
@@ -29,7 +33,7 @@
     { title: () => m.mail_import_step_file(), icon: 'files' },
     { title: () => m.mail_import_step_contents(), icon: 'bullet-list' },
     { title: () => m.mail_import_step_destination(), icon: 'move-to-folder' },
-    { title: () => m.mail_import_step_copy(), icon: 'download' },
+    { title: () => m.mail_import_step_copy(), icon: 'import-mail' },
   ]
   let step = $state(0)
   let error = $state('')
@@ -126,31 +130,19 @@
   ] as const
 
   // ── Copy ────────────────────────────────────────────────────
-  let importId = ''
-  let running = $state(false)
-  let cancelling = $state(false)
-  let progress = $state<MailImportProgress | null>(null)
-  let report = $state<MailImportReport | null>(null)
-  const percent = $derived(
-    progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0,
-  )
+  /** Set once the backend has accepted the import. */
+  let importId = $state('')
+  let starting = $state(false)
+  const job = $derived(mailImportsStore.list.find((j) => j.importId === importId))
 
   async function startImport() {
     error = ''
-    importId = crypto.randomUUID()
-    progress = null
-    report = null
-    running = true
-    cancelling = false
-    step = 3
-    let unlisten: (() => void) | undefined
+    starting = true
+    const id = crypto.randomUUID()
     try {
-      unlisten = await api.onAppEvent('mail-import-progress', (e) => {
-        if (e.payload.importId === importId) progress = e.payload
-      })
-      report = await api.archives.importMailFile({
+      await api.archives.startMailImport({
         request: {
-          importId,
+          importId: id,
           path,
           folders: [...chosen],
           archiveName: toArchive ? name.trim() : null,
@@ -159,25 +151,26 @@
             : null,
         },
       })
+      await mailImportsStore.load()
+      importId = id
+      step = 3
     } catch (e) {
-      // Nothing was kept, so go back to where it can be started again.
-      step = 2
-      if (!cancelling) error = formatError(e) || m.mail_import_failed()
+      error = formatError(e) || m.mail_import_failed()
     } finally {
-      unlisten?.()
-      running = false
+      starting = false
     }
   }
 
-  function cancelImport() {
-    cancelling = true
-    void api.archives
-      .cancelMailImport({ importId })
-      .catch((e) => console.warn('cancel_mail_import failed:', e))
-  }
-  // Nobody would see the result any more.
-  onDestroy(() => {
-    if (running) cancelImport()
+  // Cancelled or failed before anything was kept: back to where it can
+  // be started again.
+  $effect(() => {
+    if (!importId || (job && job.state !== 'failed')) return
+    if (job?.state === 'failed') {
+      error = job.error || m.mail_import_failed()
+      void mailImportsStore.dismiss(importId)
+    }
+    importId = ''
+    step = 2
   })
 
   const canContinue = $derived(
@@ -189,7 +182,7 @@
           (!toAccount || (!!accountId && (placement === 'merge' || folderName.trim() !== ''))),
   )
   function next() {
-    if (!canContinue) return
+    if (!canContinue || starting) return
     if (step === 2) void startImport()
     else step++
   }
@@ -198,9 +191,9 @@
     step--
   }
   function close() {
-    if (report?.archive) ondone({ archiveId: report.archive.id })
-    else if (report?.upload) ondone({ accountId })
-    else oncancel()
+    if (job?.state !== 'done') return oncancel()
+    void mailImportsStore.seen(job)
+    ondone(importTarget(job))
   }
 
   const count = (n: number) => n.toLocaleString()
@@ -211,27 +204,6 @@
       : `${mb.toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`
   }
 </script>
-
-{#snippet notice(icon: IconName, text: string, tone: 'neutral' | 'warning' = 'neutral')}
-  <div
-    class="mb-4 p-3 rounded-lg border text-xs text-surface-600 dark:text-surface-400 flex items-start gap-2 {tone ===
-    'warning'
-      ? 'border-warning-500/40 bg-warning-500/5'
-      : 'border-surface-300 dark:border-surface-600'}"
-  >
-    <span class="mt-0.5"><Icon name={icon} size={14} /></span>
-    <span>{text}</span>
-  </div>
-{/snippet}
-
-{#snippet done(text: string)}
-  <div
-    class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-sm text-surface-700 dark:text-surface-300 flex items-start gap-2"
-  >
-    <span class="text-success-500 mt-0.5"><Icon name="success" size={16} /></span>
-    <span>{text}</span>
-  </div>
-{/snippet}
 
 {#snippet fact(label: string, value: string)}
   <div class="flex justify-between gap-4 py-1.5">
@@ -245,7 +217,7 @@
   subtitle={m.mail_import_subtitle()}
   {steps}
   {step}
-  oncancel={running ? undefined : close}
+  oncancel={close}
 >
   {#if step === 0}
     <p class="text-sm text-surface-500 mb-4">{m.mail_import_file_explainer()}</p>
@@ -278,9 +250,9 @@
       </button>
     </div>
     {#if contents && mailFolders.length === 0}
-      {@render notice('warning', m.mail_import_no_mail(), 'warning')}
+      <Notice tone="warning" text={m.mail_import_no_mail()} />
     {/if}
-    {@render notice('lock', m.mail_import_file_untouched())}
+    <Notice icon="lock" text={m.mail_import_file_untouched()} />
   {:else if step === 1}
     <p class="text-sm text-surface-500 mb-4">{m.mail_import_contents_explainer()}</p>
     <div class="flex items-center justify-between mb-2 text-xs text-surface-500">
@@ -320,14 +292,10 @@
       {/each}
     </div>
     {#if otherFolders.length > 0}
-      {@render notice('info', m.mail_import_other_folders({ folders: count(otherFolders.length) }))}
+      <Notice text={m.mail_import_other_folders({ folders: count(otherFolders.length) })} />
     {/if}
     {#if contents && contents.unreadableFolders > 0}
-      {@render notice(
-        'warning',
-        m.mail_import_unreadable_folders({ folders: count(contents.unreadableFolders) }),
-        'warning',
-      )}
+      <Notice tone="warning" text={m.mail_import_unreadable_folders({ folders: count(contents.unreadableFolders) })} />
     {/if}
   {:else if step === 2}
     <p class="text-sm text-surface-500 mb-4">{m.mail_import_destination_explainer()}</p>
@@ -359,7 +327,7 @@
       {/each}
     </div>
     {#if accounts.length === 0}
-      {@render notice('info', m.mail_import_no_accounts())}
+      <Notice text={m.mail_import_no_accounts()} />
     {/if}
 
     {#if toArchive}
@@ -438,81 +406,16 @@
       {@render fact(m.mail_import_summary_mails(), count(chosenMails))}
     </dl>
     {#if toArchive}
-      {@render notice('info', m.mail_import_space_hint())}
+      <Notice text={m.mail_import_space_hint()} />
     {/if}
     {#if toAccount}
-      {@render notice('info', m.mail_import_upload_hint())}
+      <Notice text={m.mail_import_upload_hint()} />
     {/if}
-  {:else if !report}
-    <p class="text-sm text-surface-500 mb-4">{m.mail_import_copy_explainer()}</p>
-    <div class="mb-4">
-      <div class="h-1.5 rounded-full bg-surface-200 dark:bg-surface-700 overflow-hidden">
-        <div
-          class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out"
-          style="width: {percent}%"
-        ></div>
-      </div>
-      <div class="flex justify-between gap-4 text-xs text-surface-500 mt-1 tabular-nums">
-        <span class="truncate">
-          {#if progress}
-            {progress.stage === 'upload'
-              ? m.mail_import_stage_upload({ folder: progress.folder })
-              : m.mail_import_stage_read({ folder: progress.folder })}
-          {/if}
-        </span>
-        {#if progress}
-          <span class="shrink-0">
-            {m.mail_import_progress({ done: count(progress.done), total: count(progress.total) })}
-          </span>
-        {/if}
-      </div>
-    </div>
-  {:else}
-    {#if report.archive}
-      {@render done(m.mail_import_done({ mails: count(report.imported) }))}
+  {:else if job}
+    {#if !hasEnded(job)}
+      <p class="text-sm text-surface-500 mb-4">{m.mail_import_copy_explainer()}</p>
     {/if}
-    {#if report.upload}
-      {@const upload = report.upload}
-      {#if upload.complete}
-        {@render done(m.mail_import_uploaded({ mails: count(upload.uploaded) }))}
-      {:else}
-        {@render notice(
-          'warning',
-          cancelling
-            ? m.mail_import_upload_stopped({ mails: count(upload.uploaded) })
-            : m.mail_import_upload_failed({
-                mails: count(upload.uploaded),
-                error: upload.error ?? '',
-              }),
-          'warning',
-        )}
-      {/if}
-      {#if upload.alreadyThere > 0}
-        {@render notice(
-          'info',
-          m.mail_import_already_there({ mails: count(upload.alreadyThere) }),
-        )}
-      {/if}
-      {#if upload.complete && upload.refused > 0}
-        {@render notice(
-          'warning',
-          m.mail_import_refused({ mails: count(upload.refused), error: upload.error ?? '' }),
-          'warning',
-        )}
-      {/if}
-    {/if}
-    {#if report.failed > 0}
-      {@render notice('warning', m.mail_import_done_failed({ items: count(report.failed) }), 'warning')}
-    {/if}
-    {#if report.skipped > 0}
-      {@render notice('info', m.mail_import_done_skipped({ items: count(report.skipped) }))}
-    {/if}
-    {#if report.missingAttachments > 0}
-      {@render notice(
-        'info',
-        m.mail_import_done_missing_attachments({ items: count(report.missingAttachments) }),
-      )}
-    {/if}
+    <MailImportStatus {job} />
   {/if}
 
   {#if error}
@@ -543,26 +446,30 @@
     {:else if step === 2}
       <button
         class="btn preset-filled-primary-500 flex items-center gap-1"
-        disabled={!canContinue}
+        disabled={!canContinue || starting}
         onclick={next}
       >
-        <Icon name="download" size={14} />
+        <Icon name={starting ? 'loading' : 'import-mail'} size={14} />
         {m.mail_import_start()}
       </button>
-    {:else if !report}
-      <button
-        class="btn preset-outlined-surface-500 flex items-center gap-1"
-        disabled={cancelling}
-        onclick={cancelImport}
-      >
-        <Icon name={cancelling ? 'loading' : 'close'} size={14} />
-        {m.mail_import_cancel()}
-      </button>
-    {:else}
+    {:else if job?.state === 'done'}
       <button class="btn preset-filled-primary-500 flex items-center gap-1" onclick={close}>
-        <Icon name={report.archive ? 'archive' : 'email-envelope'} size={14} />
-        {report.archive ? m.mail_import_open_archive() : m.mail_import_open_account()}
+        <Icon name={job.report.archive ? 'archive' : 'email-envelope'} size={14} />
+        {job.report.archive ? m.mail_import_open_archive() : m.mail_import_open_account()}
       </button>
+    {:else if job}
+      <div class="flex gap-2">
+        <button
+          class="btn preset-outlined-surface-500"
+          disabled={job.cancelled}
+          onclick={() => mailImportsStore.cancel(importId)}
+        >
+          {m.mail_import_cancel()}
+        </button>
+        <button class="btn preset-filled-primary-500" onclick={close}>
+          {m.mail_import_background()}
+        </button>
+      </div>
     {/if}
   </div>
 </WizardShell>

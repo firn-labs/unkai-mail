@@ -108,6 +108,20 @@ export interface MailImportProgress {
   done: number
   total: number
 }
+/** An import in the background.  Ended ones stay listed until they are
+ *  dismissed; one cancelled before it kept anything disappears. */
+export type MailImportJob = {
+  importId: string
+  fileName: string
+  /** The account that gets the mail, if any. */
+  accountId: string | null
+  cancelled: boolean
+} & (
+  | { state: 'waiting' }
+  | { state: 'running'; progress: MailImportProgress }
+  | { state: 'done'; report: MailImportReport }
+  | { state: 'failed'; error: string }
+)
 /** One entry of `Account.folder_icons`. */
 export interface FolderIconRule {
   keyword: string

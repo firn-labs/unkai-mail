@@ -35,6 +35,7 @@
   import type { Profile } from './api'
   import { onDestroy } from 'svelte'
   import Icon, { type IconName } from './Icon.svelte'
+  import { hasEnded, hasProblem, mailImportsStore, percentDone } from './mailImportsStore.svelte'
   import ProfileGlyph from './ProfileGlyph.svelte'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { profileStore } from './profileStore.svelte'
@@ -84,6 +85,8 @@
     onselectarchive?: (id: string) => void
     onaddarchive?: () => void
     onmanagearchives?: () => void
+    /** Show the mail imports. */
+    onopenimports?: () => void
     /** Unified-inbox mode. When true the "All" bubble wears the
      *  active ring instead of any individual avatar. */
     unified: boolean
@@ -135,6 +138,7 @@
     onselectarchive,
     onaddarchive,
     onmanagearchives,
+    onopenimports,
     unified,
     currentView,
     onselectaccount,
@@ -214,6 +218,18 @@
     e.preventDefault()
     profileMenu = clampToViewport(cursorAnchor(e), PROFILE_MENU_WIDTH, profileMenuHeight)
   }
+  /** The import the rail button stands for: one that runs, otherwise
+   *  one that ended, problems first. */
+  const importShown = $derived.by(() => {
+    const jobs = mailImportsStore.list
+    return (
+      jobs.find((j) => j.state === 'running') ??
+      jobs.find((j) => !hasEnded(j)) ??
+      jobs.find(hasProblem) ??
+      jobs[0]
+    )
+  })
+
   // ── Archive menu (#658) ─────────────────────────────────────
   let archiveMenu = $state<{ x: number; y: number } | null>(null)
   $effect(() => {
@@ -582,6 +598,34 @@
        as a different kind of thing than accounts).  Click or
        right-click opens the switcher popover. -->
   <div class="mt-auto shrink-0 flex flex-col items-center gap-3">
+    <!-- Mail imports in the background (#658).  Stays until the user
+         has seen how they went. -->
+    {#if importShown}
+      {@const ended = hasEnded(importShown)}
+      {@const problem = hasProblem(importShown)}
+      {@const label = !ended
+        ? m.rail_import_running({ percent: percentDone(importShown) })
+        : problem
+          ? m.mail_import_ended_problem()
+          : m.mail_import_ended_well()}
+      <button
+        class="w-9 h-9 shrink-0 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors duration-150 ease-out hover:bg-primary-500/10
+               {!ended ? 'text-primary-500' : problem ? 'text-warning-500' : 'text-success-500'}"
+        title={label}
+        aria-label={label}
+        onclick={() => onopenimports?.()}
+      >
+        <Icon name={!ended ? 'import-mail' : problem ? 'warning' : 'success'} size={18} />
+        {#if !ended}
+          <span class="w-6 h-1 rounded-full bg-surface-300 dark:bg-surface-600 overflow-hidden">
+            <span
+              class="block h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out"
+              style="width: {percentDone(importShown)}%"
+            ></span>
+          </span>
+        {/if}
+      </button>
+    {/if}
     <button
       class="relative w-9 h-9 shrink-0 rounded-full flex items-center justify-center
              transition-colors bg-primary-500/15 text-primary-600 dark:text-primary-300
@@ -673,7 +717,7 @@
         onaddarchive?.()
       }}
     >
-      <Icon name="add-folder" size={16} />
+      <Icon name="import-mail" size={16} />
       <span>{m.archives_add()}</span>
     </button>
   </div>

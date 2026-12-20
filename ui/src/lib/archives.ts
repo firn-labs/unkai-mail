@@ -7,7 +7,7 @@
  * archive.  Components ask `isArchive` before offering anything else.
  */
 
-import type { MailFileFolder } from './api'
+import type { MailFileFolder, MailImportJob } from './api'
 
 /** Same prefix as `unkai_core::archive_id`. */
 export function isArchive(accountId: string | null | undefined): boolean {
@@ -27,6 +27,13 @@ export function firstArchiveFolder(
 export function archiveNameFromPath(path: string): string {
   const file = path.split(/[\\/]/).pop() ?? ''
   return file.replace(/\.[^.]+$/, '').trim() || file
+}
+
+/** Where an import put its mail, the archive first. */
+export function importTarget(job: MailImportJob): { archiveId?: string; accountId?: string } {
+  if (job.state !== 'done') return {}
+  if (job.report.archive) return { archiveId: job.report.archive.id }
+  return job.accountId ? { accountId: job.accountId } : {}
 }
 
 /** Mail folders of a file with their indentation, parents first.

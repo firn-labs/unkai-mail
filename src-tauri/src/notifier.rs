@@ -179,6 +179,10 @@ impl UiNotifier for TauriNotifier {
         self.push("mail-import-progress", payload);
     }
 
+    fn mail_imports_changed(&self) {
+        self.push("mail-imports-changed", ());
+    }
+
     /// Deliberately a broadcast (`emit`, not `emit_to`): the
     /// profile registry is machine-global state, so every window of
     /// every profile repaints its profile list — see the trait doc.
