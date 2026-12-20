@@ -2,7 +2,7 @@
 //!
 //! Mirrors `ui/src/lib/api/crypto.ts`.
 
-use unkai_backend::connect;
+use unkai_backend::{BackendKind, connect};
 use unkai_core::UnkaiError;
 use unkai_core::models::Email;
 use unkai_store::Cache;
@@ -14,7 +14,7 @@ use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
 use zeroize::Zeroizing;
 
-use crate::crypto_bridge::AppCryptoBridge;
+use crate::crypto_bridge::{AppCryptoBridge, KeySource};
 use crate::state::SettingsSyncNotify;
 use crate::support::load_account;
 
@@ -47,6 +47,7 @@ pub async fn decrypt_message(
     uid: u32,
     pgp_passphrase: String,
     cache: &Cache,
+    keys: &KeySource,
 ) -> Result<Email, UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
@@ -58,8 +59,7 @@ pub async fn decrypt_message(
     // the per-stack decrypt surfaces a clean `Auth` error below, routing
     // the user back to the Decrypt input or the Encryption Settings
     // opt-in just as the pre-resolve check used to.
-    let bridge =
-        AppCryptoBridge::for_account_receive(&account_id, &pgp_passphrase, (*cache).clone());
+    let bridge = AppCryptoBridge::for_receive(keys, &pgp_passphrase);
 
     let id = format!("{folder}:{uid}");
 
@@ -169,11 +169,13 @@ pub async fn decrypt_message(
     // only exercised by `decrypt_message` / encrypted-attachment
     // downloads.  The parser stamps `protection` to one of the
     // encryption labels exactly when a PGP/MIME envelope was
-    // detected and processed.
-    if matches!(
-        decrypted.protection.as_deref(),
-        Some("encrypted" | "signed-and-encrypted")
-    ) && let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw)
+    // detected and processed.  An archive has the raw bytes anyway.
+    if !BackendKind::of(&account).is_local()
+        && matches!(
+            decrypted.protection.as_deref(),
+            Some("encrypted" | "signed-and-encrypted")
+        )
+        && let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw)
     {
         tracing::warn!("cache.put_encrypted_raw_eml after decrypt failed: {e}");
     }
@@ -205,8 +207,9 @@ pub async fn try_auto_decrypt_message(
     folder: String,
     uid: u32,
     cache: &Cache,
+    keys: &KeySource,
 ) -> Result<Option<Email>, UnkaiError> {
-    if !credentials::has_pgp_passphrase(&account_id)? {
+    if !keys.unlocks_automatically()? {
         return Ok(None);
     }
     let email = decrypt_message(
@@ -217,6 +220,7 @@ pub async fn try_auto_decrypt_message(
         // → keychain — exactly the path the user opted into.
         String::new(),
         cache,
+        keys,
     )
     .await?;
     Ok(Some(email))
@@ -245,6 +249,7 @@ pub async fn download_decrypted_attachment(
     part_id: u32,
     pgp_passphrase: String,
     cache: &Cache,
+    keys: &KeySource,
 ) -> Result<Vec<u8>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
     // #338 — same dual-stack receive bridge as `decrypt_message`: the
@@ -252,8 +257,7 @@ pub async fn download_decrypted_attachment(
     // message, and `extract_decrypted_attachment` picks the right stack.
     // Empty passphrase falls back to each stack's keychain
     // "Unlock automatically" entry.
-    let bridge =
-        AppCryptoBridge::for_account_receive(&account_id, &pgp_passphrase, (*cache).clone());
+    let bridge = AppCryptoBridge::for_receive(keys, &pgp_passphrase);
 
     // #341 ciphertext cache — try the local copy first so a second
     // attachment open / Forward of the same encrypted message
@@ -289,7 +293,9 @@ pub async fn download_decrypted_attachment(
             // the next attachment download pays the network cost
             // again.  Logged at debug because the user's request
             // succeeded.
-            if let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw) {
+            if !BackendKind::of(&account).is_local()
+                && let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw)
+            {
                 tracing::debug!("put_encrypted_raw_eml after attachment fetch failed: {e}");
             }
             Ok(data)

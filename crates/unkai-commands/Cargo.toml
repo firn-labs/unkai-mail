@@ -45,4 +45,5 @@ open.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+openssl.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

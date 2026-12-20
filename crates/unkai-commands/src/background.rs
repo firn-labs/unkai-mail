@@ -476,7 +476,8 @@ pub async fn prerender_inboxes_on_launch(ctx: &AppContext) {
                 account.id,
             );
             for uid in uids {
-                if let Err(e) = fetch_message_inner(&account.id, "INBOX", uid, &cache).await {
+                if let Err(e) = fetch_message_inner(&account.id, "INBOX", uid, &cache, &cache).await
+                {
                     tracing::debug!(
                         "prerender: fetch_message_inner({}, INBOX, {uid}) failed: {e}",
                         account.id,

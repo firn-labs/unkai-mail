@@ -2143,6 +2143,9 @@ mod tests {
         fn encrypt_smime(&self, _: &[u8], _: &[String]) -> Result<Vec<u8>, UnkaiError> {
             unreachable!()
         }
+        fn open_smime_signed(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
+            unreachable!()
+        }
         fn sign_smime(&self, signed_payload: &[u8]) -> Result<Vec<u8>, UnkaiError> {
             // Same recording shape as `sign`, but returns a DER-ish marker
             // (the S/MIME wrap base64-encodes it) instead of PGP armor.
@@ -2375,6 +2378,9 @@ mod tests {
             let idx = guard.len();
             guard.push(recipients.to_vec());
             Ok(format!("UNKAI-TEST-CMS-ENVELOPED-{idx}").into_bytes())
+        }
+        fn open_smime_signed(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
+            unreachable!()
         }
         fn sign_smime(&self, _: &[u8]) -> Result<Vec<u8>, UnkaiError> {
             unreachable!()

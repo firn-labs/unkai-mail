@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
-use unkai_core::crypto::CryptoBridge;
+use unkai_core::crypto::{CryptoBridge, DecryptedPayload};
 use unkai_core::error::UnkaiError;
 use unkai_core::models::{
     Email, EmailAttachment, EmailEnvelope, Folder, TrustedCert, priority_from_headers,
@@ -364,6 +364,47 @@ fn detect_pgp_mime_envelope(raw: &[u8]) -> Result<Option<PgpMimeEnvelope>, Unkai
     Ok(None)
 }
 
+/// Parse what was inside an encrypted or signed envelope.
+///
+/// The sender's program decides which headers it repeats in there.
+/// Unkai repeats the important ones, Outlook none, so anything missing
+/// comes from the message around it.
+fn parse_inner_message(
+    inner: &[u8],
+    raw: &[u8],
+    id: &str,
+    account_id: &str,
+    folder: &str,
+) -> Result<Email, UnkaiError> {
+    let mut email = parse_plaintext_eml_bytes(inner, id, account_id, folder)?;
+    let outer = parse_plaintext_eml_bytes(raw, id, account_id, folder)?;
+    let headers = MessageParser::default().parse_headers(inner);
+    let missing = |name: &str| headers.as_ref().is_none_or(|h| h.header(name).is_none());
+    if missing("From") {
+        email.from = outer.from;
+    }
+    if missing("To") {
+        email.to = outer.to;
+    }
+    if missing("Cc") {
+        email.cc = outer.cc;
+    }
+    if missing("Subject") {
+        email.subject = outer.subject;
+    }
+    if missing("Date") {
+        email.date = outer.date;
+    }
+    email.message_id = email.message_id.or(outer.message_id);
+    email.in_reply_to = email.in_reply_to.or(outer.in_reply_to);
+    if email.references_ids.is_empty() {
+        email.references_ids = outer.references_ids;
+    }
+    email.priority = email.priority.or(outer.priority);
+    email.mdn_requested_to = email.mdn_requested_to.or(outer.mdn_requested_to);
+    Ok(email)
+}
+
 /// Apply a detected PGP envelope by calling into the bridge and
 /// (for the encrypted case) re-parsing the recovered plaintext as
 /// a complete MIME message.  The protection / signature / signer
@@ -380,7 +421,7 @@ fn apply_pgp_envelope(
     match envelope {
         PgpMimeEnvelope::Encrypted { ciphertext_armor } => {
             let payload = bridge.decrypt(&ciphertext_armor)?;
-            let mut email = parse_plaintext_eml_bytes(&payload.plaintext, id, account_id, folder)?;
+            let mut email = parse_inner_message(&payload.plaintext, raw, id, account_id, folder)?;
             // If the inner OpenPGP packets carried a one-pass signature
             // the bridge will have surfaced that as `signature_status` —
             // bump the envelope tag accordingly so the UI can render
@@ -437,6 +478,10 @@ enum SmimeEnvelope {
     /// the raw message (via [`extract_signed_part_and_signature`]) and
     /// verifies them through `bridge.verify_smime`.
     Signed,
+    /// `application/pkcs7-mime; smime-type=signed-data` — the opaque
+    /// signed form (RFC 8551 §3.5).  The content sits inside the CMS
+    /// object, so even reading it takes the bridge, but no key.
+    OpaqueSigned { cms_der: Vec<u8> },
 }
 
 /// Look at the top-level Content-Type of `raw` and tell the caller
@@ -448,14 +493,9 @@ enum SmimeEnvelope {
 /// two detectors independent stops one stack's quirks leaking into the
 /// other.
 ///
-/// Returns `Ok(None)` for plain mail and for the S/MIME shapes this
-/// chunk doesn't handle yet — notably the *opaque* signed form
-/// (`application/pkcs7-mime; smime-type=signed-data`), where the body
-/// is wrapped inside the CMS `SignedData` and can't be read without
-/// unwrapping it (a follow-up once the verify path lands).  We only
-/// claim a message we can actually act on, so an unrecognised
-/// `smime-type` falls through to plaintext parsing rather than being
-/// mislabelled.
+/// Returns `Ok(None)` for plain mail and for S/MIME messages without
+/// readable content (`certs-only`, `compressed-data`), which then show
+/// up as an attachment.
 ///
 /// The legacy `x-pkcs7-*` content/protocol spellings (RFC 2633-era
 /// senders) are accepted alongside the modern RFC 5751 forms — some
@@ -472,35 +512,28 @@ fn detect_smime_envelope(raw: &[u8]) -> Result<Option<SmimeEnvelope>, UnkaiError
     let ctype = top_ct.ctype();
     let subtype = top_ct.subtype().unwrap_or("");
 
-    // Encrypted form: `application/pkcs7-mime; smime-type=enveloped-data`.
+    // Encrypted or opaque-signed: `application/pkcs7-mime`.
     // The top-level part is (usually) a bare single part, but some MUAs
     // nest it inside an outer `multipart/mixed` (e.g. to staple a
     // plaintext "this is an encrypted message" note), so we scan every
     // part for the pkcs7-mime body rather than assuming it's at the root
     // — exactly the flattening tolerance the PGP detector applies.
     if is_pkcs7_mime(ctype, subtype) {
-        let smime_type = top_ct.attribute("smime-type").unwrap_or("");
-        if smime_type.eq_ignore_ascii_case("enveloped-data") {
-            let cms_der = (0..).map_while(|i| parsed.part(i)).find_map(|p| {
-                let ct = p.content_type()?;
-                if is_pkcs7_mime(ct.ctype(), ct.subtype().unwrap_or("")) {
-                    Some(p.contents().to_vec())
-                } else {
-                    None
-                }
-            });
-            return match cms_der {
-                Some(der) => Ok(Some(SmimeEnvelope::Enveloped { cms_der: der })),
-                None => Err(UnkaiError::Protocol(
-                    "application/pkcs7-mime enveloped-data envelope carried no CMS body".into(),
-                )),
-            };
-        }
-        // signed-data / certs-only / compressed-data — not handled in
-        // this chunk; fall through so the message still renders (as an
-        // attachment, the historical behaviour) rather than being
-        // mislabelled as something we can decrypt.
-        return Ok(None);
+        let cms_der = (0..).map_while(|i| parsed.part(i)).find_map(|p| {
+            let ct = p.content_type()?;
+            is_pkcs7_mime(ct.ctype(), ct.subtype().unwrap_or("")).then(|| p.contents().to_vec())
+        });
+        let declared = top_ct.attribute("smime-type");
+        let Some(kind) = smime_kind(declared, cms_der.as_deref()) else {
+            return Ok(None);
+        };
+        let cms_der = cms_der.ok_or_else(|| {
+            UnkaiError::Protocol("application/pkcs7-mime message carried no CMS body".into())
+        })?;
+        return Ok(Some(match kind {
+            SmimeKind::Encrypted => SmimeEnvelope::Enveloped { cms_der },
+            SmimeKind::Signed => SmimeEnvelope::OpaqueSigned { cms_der },
+        }));
     }
 
     // Detached signed form: `multipart/signed; protocol="application/pkcs7-signature"`.
@@ -526,18 +559,59 @@ fn is_pkcs7_mime(ctype: &str, subtype: &str) -> bool {
             || subtype.eq_ignore_ascii_case("x-pkcs7-mime"))
 }
 
+/// What an `application/pkcs7-mime` part holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SmimeKind {
+    Encrypted,
+    Signed,
+}
+
+impl SmimeKind {
+    /// The matching value of `Email::protection`.
+    fn protection(self) -> &'static str {
+        match self {
+            Self::Encrypted => "encrypted",
+            Self::Signed => "signed",
+        }
+    }
+}
+
+/// Read the kind from the `smime-type` parameter, or from the CMS object
+/// itself when the sender left the parameter out.
+fn smime_kind(declared: Option<&str>, cms: Option<&[u8]>) -> Option<SmimeKind> {
+    let name = declared.or_else(|| cms.and_then(unkai_core::smime::smime_type))?;
+    match name.to_ascii_lowercase().as_str() {
+        "enveloped-data" | "authenveloped-data" => Some(SmimeKind::Encrypted),
+        "signed-data" => Some(SmimeKind::Signed),
+        _ => None,
+    }
+}
+
+/// Is the content of this message wrapped inside its own signature?
+/// Then it has to go through [`parse_eml_bytes_with_crypto`] to be read,
+/// although that takes no key.
+pub fn is_opaque_signed(raw: &[u8]) -> bool {
+    matches!(
+        detect_smime_envelope(raw),
+        Ok(Some(SmimeEnvelope::OpaqueSigned { .. }))
+    )
+}
+
 /// Is this message signed or encrypted, going by its outermost
-/// Content-Type?  Reads only the headers, so it is cheap enough for
-/// importing whole archives.
+/// Content-Type?  Normally reads only the headers, so it is cheap
+/// enough for importing whole archives.
 pub(crate) fn envelope_protection(raw: &[u8]) -> Option<&'static str> {
     let headers = MessageParser::default().parse_headers(raw)?;
     let ct = headers.content_type()?;
     let (ctype, subtype) = (ct.ctype(), ct.subtype().unwrap_or(""));
     if is_pkcs7_mime(ctype, subtype) {
-        let smime_type = ct.attribute("smime-type").unwrap_or("");
-        return smime_type
-            .eq_ignore_ascii_case("enveloped-data")
-            .then_some("encrypted");
+        if let declared @ Some(_) = ct.attribute("smime-type") {
+            return smime_kind(declared, None).map(SmimeKind::protection);
+        }
+        return match detect_smime_envelope(raw).ok()?? {
+            SmimeEnvelope::Enveloped { .. } => Some("encrypted"),
+            SmimeEnvelope::Signed | SmimeEnvelope::OpaqueSigned { .. } => Some("signed"),
+        };
     }
     if !ctype.eq_ignore_ascii_case("multipart") {
         return None;
@@ -552,6 +626,32 @@ pub(crate) fn envelope_protection(raw: &[u8]) -> Option<&'static str> {
             | "application/x-pkcs7-signature",
         ) => Some("signed"),
         _ => None,
+    }
+}
+
+/// Decrypt an S/MIME message and, if it was signed before encrypting
+/// (RFC 8551 §3.7), open and check that signature too.
+///
+/// The check uses `sender`, the outer `From`, because the signed part
+/// rarely repeats it.
+fn decrypt_smime_envelope(
+    cms_der: &[u8],
+    bridge: &dyn CryptoBridge,
+    sender: &str,
+) -> Result<DecryptedPayload, UnkaiError> {
+    let mut payload = bridge.decrypt_smime(cms_der)?;
+    match detect_smime_envelope(&payload.plaintext) {
+        Ok(Some(SmimeEnvelope::OpaqueSigned { cms_der })) => {
+            bridge.open_smime_signed(&cms_der, sender)
+        }
+        Ok(Some(SmimeEnvelope::Signed)) => {
+            if let Some(outcome) = verify_signed_message(&payload.plaintext, bridge, sender) {
+                payload.signature_status = Some(outcome.status);
+                payload.signer_fingerprint = outcome.signer_fingerprint;
+            }
+            Ok(payload)
+        }
+        _ => Ok(payload),
     }
 }
 
@@ -571,11 +671,9 @@ fn apply_smime_envelope(
 ) -> Result<Email, UnkaiError> {
     match envelope {
         SmimeEnvelope::Enveloped { cms_der } => {
-            let payload = bridge.decrypt_smime(&cms_der)?;
-            let mut email = parse_plaintext_eml_bytes(&payload.plaintext, id, account_id, folder)?;
-            // `signature_status` is `Some` only once the nested
-            // sign-then-encrypt form (RFC 8551 §3.6) is wired through
-            // `decrypt_smime`; until then this is always `"encrypted"`.
+            let sender = parse_plaintext_eml_bytes(raw, id, account_id, folder)?.from;
+            let payload = decrypt_smime_envelope(&cms_der, bridge, &sender)?;
+            let mut email = parse_inner_message(&payload.plaintext, raw, id, account_id, folder)?;
             // Sharing the exact label set with the PGP path means the UI
             // chip code stays protocol-agnostic.
             email.protection = Some(
@@ -586,6 +684,15 @@ fn apply_smime_envelope(
                 }
                 .to_string(),
             );
+            email.signature_status = payload.signature_status;
+            email.signer_fingerprint = payload.signer_fingerprint;
+            Ok(email)
+        }
+        SmimeEnvelope::OpaqueSigned { cms_der } => {
+            let sender = parse_plaintext_eml_bytes(raw, id, account_id, folder)?.from;
+            let payload = bridge.open_smime_signed(&cms_der, &sender)?;
+            let mut email = parse_inner_message(&payload.plaintext, raw, id, account_id, folder)?;
+            email.protection = Some("signed".to_string());
             email.signature_status = payload.signature_status;
             email.signer_fingerprint = payload.signer_fingerprint;
             Ok(email)
@@ -772,9 +879,12 @@ pub fn verify_signed_message(
 /// envelope, S/MIME envelope, or neither — and only differ in what
 /// they do with the plaintext afterwards.
 ///
-/// `Ok(None)` means "not an encrypted envelope": plain mail, or a
-/// clear-signed `multipart/signed` of either stack, whose parts the
-/// caller can already read without a bridge.
+/// Opaque-signed S/MIME mail is unwrapped the same way, as its parts
+/// aren't visible from outside either.
+///
+/// `Ok(None)` means "nothing to unwrap": plain mail, or a clear-signed
+/// `multipart/signed` of either stack, whose parts the caller can
+/// already read without a bridge.
 pub(crate) fn decrypt_envelope_plaintext(
     raw: &[u8],
     bridge: &dyn CryptoBridge,
@@ -789,7 +899,13 @@ pub(crate) fn decrypt_envelope_plaintext(
     }
     if let Some(envelope) = detect_smime_envelope(raw)? {
         return Ok(match envelope {
-            SmimeEnvelope::Enveloped { cms_der } => Some(bridge.decrypt_smime(&cms_der)?.plaintext),
+            // Only the content matters here, so no sender to check.
+            SmimeEnvelope::Enveloped { cms_der } => {
+                Some(decrypt_smime_envelope(&cms_der, bridge, "")?.plaintext)
+            }
+            SmimeEnvelope::OpaqueSigned { cms_der } => {
+                Some(bridge.open_smime_signed(&cms_der, "")?.plaintext)
+            }
             SmimeEnvelope::Signed => None,
         });
     }
@@ -1761,7 +1877,9 @@ impl ImapClient {
             // so opening the message doesn't drop it.  (Encrypted
             // S/MIME stays with the envelope tag until a decrypt runs.)
             None => match detect_smime_envelope(raw)? {
-                Some(SmimeEnvelope::Signed) => Some("signed".to_string()),
+                Some(SmimeEnvelope::Signed | SmimeEnvelope::OpaqueSigned { .. }) => {
+                    Some("signed".to_string())
+                }
                 _ => None,
             },
         };
@@ -3282,16 +3400,10 @@ fn extract_envelope_protection(fetch: &async_imap::types::Fetch) -> Option<Strin
 
     // S/MIME encrypted form is a bare `application/pkcs7-mime` single
     // part (no `multipart` wrapper), so check it before the multipart
-    // gate that the PGP shapes sit behind.  `smime-type=enveloped-data`
-    // is the encrypted form; the opaque signed form and certs-only are
-    // left to the body parser (we only stamp what the chip can mean).
+    // gate that the PGP shapes sit behind.
     if is_pkcs7_mime(ctype, subtype) {
-        let smime_type = ct.attribute("smime-type").unwrap_or("");
-        return if smime_type.eq_ignore_ascii_case("enveloped-data") {
-            Some("encrypted".to_string())
-        } else {
-            None
-        };
+        return smime_kind(ct.attribute("smime-type"), None)
+            .map(|kind| kind.protection().to_string());
     }
 
     if !ctype.eq_ignore_ascii_case("multipart") {
@@ -3597,8 +3709,8 @@ mod tests {
     // ── PGP/MIME receive interceptor (#57) ─────────────────────
 
     use super::{
-        extract_signed_part_and_signature, is_pgp_signature_ct, parse_eml_bytes,
-        parse_eml_bytes_with_crypto, verify_signed_message,
+        envelope_protection, extract_signed_part_and_signature, is_opaque_signed,
+        is_pgp_signature_ct, parse_eml_bytes, parse_eml_bytes_with_crypto, verify_signed_message,
     };
     use unkai_core::UnkaiError;
     use unkai_core::crypto::{CryptoBridge, DecryptedPayload, EncryptedOutput, VerifyOutcome};
@@ -3665,6 +3777,13 @@ mod tests {
             _recipient_emails: &[String],
         ) -> Result<Vec<u8>, UnkaiError> {
             unreachable!("receive-path tests never hit the S/MIME encrypt path")
+        }
+        fn open_smime_signed(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
+            Ok(DecryptedPayload {
+                plaintext: b"Content-Type: text/plain\r\n\r\nsigned text\r\n".to_vec(),
+                signature_status: Some("valid".into()),
+                signer_fingerprint: None,
+            })
         }
         fn sign_smime(&self, _signed_payload: &[u8]) -> Result<Vec<u8>, UnkaiError> {
             unreachable!("receive-path tests never hit the S/MIME sign path")
@@ -3963,6 +4082,9 @@ mod tests {
         fn encrypt_smime(&self, _: &[u8], _: &[String]) -> Result<Vec<u8>, UnkaiError> {
             unreachable!()
         }
+        fn open_smime_signed(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
+            unreachable!()
+        }
         fn sign_smime(&self, _: &[u8]) -> Result<Vec<u8>, UnkaiError> {
             unreachable!()
         }
@@ -4173,37 +4295,100 @@ mod tests {
         assert!(bridge.smime_seen.lock().unwrap().is_none());
     }
 
-    #[test]
-    fn smime_opaque_signed_data_is_not_claimed() {
-        // `smime-type=signed-data` is the opaque form — the content is
-        // wrapped inside the CMS SignedData and we can't read it without
-        // unwrapping (a follow-up).  The detector must NOT claim it as
-        // something it can decrypt; it falls through to plaintext parsing
-        // with `protection = None`.
-        let raw = format!(
-            "From: alice@example.com\r\n\
+    /// The message as Outlook writes it: nothing inside repeats the
+    /// headers, and here the `smime-type` is missing as well.
+    fn smime_without_type(cms: &[u8]) -> Vec<u8> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        format!(
+            "From: Alice <alice@example.com>\r\n\
              To: bob@example.com\r\n\
-             Subject: opaque signed\r\n\
+             Cc: carol@example.com\r\n\
+             Subject: plans\r\n\
+             Date: Mon, 1 Jun 2020 10:00:00 +0000\r\n\
+             Message-ID: <1@example.com>\r\n\
              MIME-Version: 1.0\r\n\
-             Content-Type: application/pkcs7-mime; smime-type=signed-data; \
-                 name=\"smime.p7m\"\r\n\
+             Content-Type: application/pkcs7-mime; name=\"smime.p7m\"\r\n\
              Content-Transfer-Encoding: base64\r\n\
              \r\n\
              {}\r\n",
-            "SGVsbG8gb3BhcXVl"
+            STANDARD.encode(cms)
         )
-        .into_bytes();
-        let bridge = StubBridge {
-            plaintext: b"WOULD-NEVER-BE-CALLED".to_vec(),
+        .into_bytes()
+    }
+
+    const SIGNED_CMS: &[u8] = b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02\xa0\x80";
+    const ENCRYPTED_CMS: &[u8] = b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x03\xa0\x80";
+
+    fn headerless_bridge(decrypted: &[u8]) -> StubBridge {
+        StubBridge {
+            plaintext: decrypted.to_vec(),
             signature_status: None,
             signer_fingerprint: None,
-        };
+        }
+    }
 
+    fn assert_outer_headers(email: &unkai_core::models::Email) {
+        assert_eq!(email.from, "Alice <alice@example.com>");
+        assert_eq!(email.to, ["bob@example.com"]);
+        assert_eq!(email.cc, ["carol@example.com"]);
+        assert_eq!(email.subject, "plans");
+        assert_eq!(email.date.to_rfc3339(), "2020-06-01T10:00:00+00:00");
+        assert_eq!(email.message_id.as_deref(), Some("1@example.com"));
+    }
+
+    #[test]
+    fn decrypted_mail_keeps_the_headers_only_the_envelope_has() {
+        let raw = smime_without_type(ENCRYPTED_CMS);
+        assert_eq!(envelope_protection(&raw), Some("encrypted"));
+        let bridge = headerless_bridge(b"Content-Type: text/plain\r\n\r\nhi\r\n");
         let email =
             parse_eml_bytes_with_crypto(&raw, "INBOX:1", "acc", "INBOX", Some(&bridge)).unwrap();
+        assert_outer_headers(&email);
+        assert_eq!(email.body_text.as_deref(), Some("hi\n"));
+        assert_eq!(email.protection.as_deref(), Some("encrypted"));
+    }
 
-        assert_eq!(email.subject, "opaque signed");
-        assert_eq!(email.protection, None);
+    #[test]
+    fn opaque_signed_mail_is_unwrapped() {
+        let raw = smime_without_type(SIGNED_CMS);
+        assert_eq!(envelope_protection(&raw), Some("signed"));
+        assert!(is_opaque_signed(&raw));
+        let bridge = headerless_bridge(b"");
+        let email =
+            parse_eml_bytes_with_crypto(&raw, "INBOX:1", "acc", "INBOX", Some(&bridge)).unwrap();
+        assert_outer_headers(&email);
+        assert_eq!(email.body_text.as_deref(), Some("signed text\n"));
+        assert_eq!(email.protection.as_deref(), Some("signed"));
+        assert_eq!(email.signature_status.as_deref(), Some("valid"));
+    }
+
+    #[test]
+    fn a_signature_inside_an_encrypted_mail_is_opened_too() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let raw = smime_without_type(ENCRYPTED_CMS);
+        let bridge = headerless_bridge(
+            format!(
+                "Content-Type: application/x-pkcs7-mime; smime-type=signed-data\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+                STANDARD.encode(SIGNED_CMS)
+            )
+            .as_bytes(),
+        );
+        let email =
+            parse_eml_bytes_with_crypto(&raw, "INBOX:1", "acc", "INBOX", Some(&bridge)).unwrap();
+        assert_outer_headers(&email);
+        assert_eq!(email.body_text.as_deref(), Some("signed text\n"));
+        assert_eq!(email.protection.as_deref(), Some("signed-and-encrypted"));
+        assert_eq!(email.signature_status.as_deref(), Some("valid"));
+    }
+
+    #[test]
+    fn certificates_without_content_stay_an_attachment() {
+        let raw = b"From: a@example.com\r\nMIME-Version: 1.0\r\n\
+            Content-Type: application/pkcs7-mime; smime-type=certs-only; name=c.p7c\r\n\
+            Content-Transfer-Encoding: base64\r\n\r\nMIAGCSqGSIb3DQEHAqCA\r\n";
+        assert_eq!(envelope_protection(raw), None);
+        assert!(!is_opaque_signed(raw));
     }
 
     // ── Read receipts / MDN (#416) ─────────────────────────────

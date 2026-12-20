@@ -34,6 +34,12 @@ export function tryAutoDecryptMessage(args: {
   return call('try_auto_decrypt_message', args)
 }
 
+/** Can mail of this account or archive be decrypted without asking for a
+ *  passphrase?  Covers OpenPGP and S/MIME. */
+export function unlocksAutomatically(args: { accountId: string }): Promise<boolean> {
+  return call('unlocks_automatically', args)
+}
+
 export function downloadDecryptedAttachment(args: {
   accountId: string
   folder: string

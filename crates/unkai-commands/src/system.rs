@@ -9,6 +9,7 @@ use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::credentials;
 
+use crate::crypto_bridge::KeySource;
 use crate::state::SystemFontsCache;
 use crate::support::load_nextcloud_account;
 
@@ -38,6 +39,7 @@ pub fn open_url(url: String) -> Result<(), UnkaiError> {
 /// `std::fs::write` truncates any file already at that path — the
 /// native save dialog already asked the user about overwrites, so
 /// we don't need a second confirmation.
+#[allow(clippy::too_many_arguments)] // the command's parameters plus cache and keys
 pub async fn save_attachment_to_path(
     path: &std::path::Path,
     account_id: String,
@@ -46,11 +48,12 @@ pub async fn save_attachment_to_path(
     part_id: u32,
     pgp_passphrase: Option<String>,
     cache: &Cache,
+    keys: &KeySource,
 ) -> Result<(), UnkaiError> {
     let data = match pgp_passphrase {
         Some(passphrase) => {
             crate::crypto::download_decrypted_attachment(
-                account_id, folder, uid, part_id, passphrase, cache,
+                account_id, folder, uid, part_id, passphrase, cache, keys,
             )
             .await?
         }

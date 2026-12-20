@@ -147,10 +147,13 @@ impl MailBackend for ArchiveBackend {
         uid: u32,
         account_id: &str,
     ) -> Result<(Email, Option<Vec<u8>>), UnkaiError> {
-        // The keys a signature is checked against are in the profile's
-        // main cache, out of reach here.  Without the raw bytes the
-        // message keeps its neutral "signed" chip.
-        Ok((self.fetch_message(folder, uid, account_id).await?, None))
+        let email = self.fetch_message(folder, uid, account_id).await?;
+        // Only a signature check needs the original.
+        let raw = match email.protection.as_deref() {
+            Some("signed") => Some(self.fetch_raw_message(folder, uid).await?),
+            _ => None,
+        };
+        Ok((email, raw))
     }
 
     async fn fetch_raw_message(&mut self, folder: &str, uid: u32) -> Result<Vec<u8>, UnkaiError> {

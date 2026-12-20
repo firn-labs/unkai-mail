@@ -105,10 +105,10 @@ pub trait CryptoBridge: Send + Sync {
     /// the receive path, the cache rows, and the IPC payload never have
     /// to know which wire format produced the plaintext (the protocol
     /// distinction lives in the detect/apply code, not the data model).
-    /// `signature_status` is `None` today — the nested
-    /// `SignedData`-inside-`EnvelopedData` form (RFC 8551 §3.6) is a
-    /// later sub-chunk — so an S/MIME enveloped message stamps
-    /// `protection = "encrypted"` for now.
+    /// `signature_status` stays `None`: a signature inside an S/MIME
+    /// message is a MIME part of the plaintext, so the receive path
+    /// finds it there and calls [`Self::open_smime_signed`] or
+    /// [`Self::verify_smime`].
     ///
     /// Errors propagate the underlying `UnkaiError::Crypto` (e.g. the
     /// "wasn't encrypted to your certificate" sentinel from
@@ -155,6 +155,19 @@ pub trait CryptoBridge: Send + Sync {
         signature_der: &[u8],
         sender_from: &str,
     ) -> Result<VerifyOutcome, crate::UnkaiError>;
+
+    /// Read an opaque-signed S/MIME message (#658): CMS `SignedData`
+    /// with the signed MIME part inside it, the form Outlook uses when
+    /// it signs and encrypts.
+    ///
+    /// Returns the signed part as `plaintext`, with the same graded
+    /// status as [`Self::verify_smime`].  A wrong signature still
+    /// returns the content; an `Err` means it can't be read at all.
+    fn open_smime_signed(
+        &self,
+        cms_der: &[u8],
+        sender_from: &str,
+    ) -> Result<DecryptedPayload, crate::UnkaiError>;
 
     /// Encrypt an outbound mail body to one or more recipients,
     /// optionally signing with the active account's private key.

@@ -49,6 +49,6 @@ pub use ops::{
 pub use smime::{
     Certificate, CertificateWithKey, DecryptedSmimeMessage, SmimeVerifyOutcome,
     build_mozilla_trust_store, parse_der_cert, parse_pem_cert, parse_pkcs12, smime_decrypt,
-    smime_encrypt, smime_sign, smime_verify,
+    smime_encrypt, smime_sign, smime_signed_content, smime_verify,
 };
 pub use types::{Protection, SignatureStatus};

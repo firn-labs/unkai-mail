@@ -373,7 +373,7 @@
     return text.length === 0 && html.length === 0
   }
 
-  /** #341 — mirrors `pgp_has_unlock_automatically` for the currently
+  /** #341 — mirrors `unlocks_automatically` for the currently
    *  open account.  Refreshed alongside the message load below.
    *  Drives two things:
    *    - the attachment-fetch gate (`fetchAttachmentBytes` can let
@@ -729,7 +729,7 @@
     // account this message belongs to.  Done in parallel with the
     // cache + IMAP fetches below so the auto-decrypt attempt that
     // depends on it doesn't have to wait on an extra round-trip.
-    void api.crypto.pgpHasUnlockAutomatically({ accountId: id })
+    void api.crypto.unlocksAutomatically({ accountId: id })
       .then((on) => {
         if (id === accountId && f === folder && u === uid) {
           autoUnlockForAccount = on
@@ -828,8 +828,7 @@
       id === accountId &&
       f === folder &&
       u === uid &&
-      emailBodyLooksEncrypted(email) &&
-      !archived
+      emailBodyLooksEncrypted(email)
     ) {
       try {
         const auto = await api.crypto.tryAutoDecryptMessage({
@@ -2587,11 +2586,7 @@
            render next to the subject above (#644).  Renders nothing
            for plaintext mail. -->
       <CryptoChips part="banner" protection={email.protection} />
-      {#if archived && emailBodyLooksEncrypted(email)}
-        <p class="mt-2 text-sm text-surface-600 dark:text-surface-400">
-          {m.archives_encrypted_hint()}
-        </p>
-      {:else if (email.protection === 'encrypted' || email.protection === 'signed-and-encrypted')
+      {#if (email.protection === 'encrypted' || email.protection === 'signed-and-encrypted')
         && !email.body_text && !email.body_html}
         <!-- #57 — Decrypt prompt.  Appears when the receive path
              marked the message encrypted but body is empty (no
@@ -2608,14 +2603,13 @@
                *secondary information* rather than competing with
                the subject for attention. -->
           <p class="text-sm text-surface-600 dark:text-surface-400">
-            This message is encrypted with your OpenPGP key.  Enter your
-            passphrase to decrypt and view it.
+            {archived ? m.mail_view_decrypt_hint_archive() : m.mail_view_decrypt_hint()}
           </p>
           <div class="flex items-center gap-2">
             <PasswordInput
               class="flex-1"
               inputClass="text-sm px-2 py-1.5 rounded-lg"
-              placeholder="PGP passphrase"
+              placeholder={m.mail_view_decrypt_passphrase()}
               bind:value={decryptPassphrase}
               disabled={decrypting}
               onkeydown={(e) => {
@@ -2636,9 +2630,9 @@
               class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center gap-1.5 hover:border-surface-50 shrink-0"
               disabled={decrypting || !decryptPassphrase}
               onclick={() => void runDecrypt()}
-              title="Decrypt this message"
+              title={m.mail_view_decrypt_tooltip()}
             >
-              {decrypting ? 'Decrypting…' : 'Decrypt'}
+              {decrypting ? m.mail_view_decrypting() : m.mail_view_decrypt()}
             </button>
           </div>
         </div>
