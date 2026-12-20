@@ -40,6 +40,19 @@ impl ArchiveBackend {
     }
 }
 
+/// An upload goes through the archive folder by folder and would miss
+/// mail that changes places.
+fn check_not_importing(cache: &Cache) -> Result<(), UnkaiError> {
+    if cache.import_state()?.is_some() {
+        return Err(UnkaiError::Other(
+            "This archive is being copied into an account. \
+             Its mail and folders can be moved again when that import is done or dismissed."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Separates the levels of a path if no folder says otherwise.
 const DELIMITER: &str = "/";
 
@@ -223,6 +236,7 @@ impl MailBackend for ArchiveBackend {
         let (from, to) = (from_folder.to_string(), to_folder.to_string());
         let uids = uids.to_vec();
         self.write(move |cache, id| {
+            check_not_importing(cache)?;
             require_folder(&cache.get_folders(id)?, &to)?;
             if cache.move_local_messages(id, &from, &uids, &to)? {
                 Ok(())
@@ -274,6 +288,7 @@ impl MailBackend for ArchiveBackend {
     async fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), UnkaiError> {
         let (from, to) = (from.to_string(), to.to_string());
         self.write(move |cache, id| {
+            check_not_importing(cache)?;
             let folders = cache.get_folders(id)?;
             require_folder(&folders, &from)?;
             check_new_name(&folders, &to)?;
@@ -350,5 +365,16 @@ mod tests {
         assert!(archive.move_messages("Work", &[1], "Nope").await.is_err());
         archive.delete_folder("Work").await.unwrap();
         assert_eq!(names(&mut archive).await, ["Home"]);
+    }
+
+    #[tokio::test]
+    async fn nothing_moves_while_the_archive_is_copied() {
+        let mut archive = archive(&["Work", "Home"]);
+        archive.cache.set_import_state(Some("{}")).unwrap();
+        assert!(archive.rename_folder("Work", "Job").await.is_err());
+        let moved = archive.move_messages("Work", &[1], "Home").await;
+        assert!(moved.unwrap_err().to_string().contains("being copied"));
+        archive.cache.set_import_state(None).unwrap();
+        archive.rename_folder("Work", "Job").await.unwrap();
     }
 }

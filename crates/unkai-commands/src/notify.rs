@@ -83,6 +83,10 @@ pub trait UiNotifier: Send + Sync + 'static {
     /// A mail file import moved on (#658).
     fn mail_import_progress(&self, payload: &MailImportProgress);
 
+    /// The list of mail imports changed: one was started, cancelled or
+    /// dismissed, has ended, or its archive can be opened now.
+    fn mail_imports_changed(&self);
+
     /// The profile registry changed (#534): a profile was created,
     /// renamed, re-iconed, or deleted, or the startup mode moved.
     /// The registry is machine-global, so unlike the other push

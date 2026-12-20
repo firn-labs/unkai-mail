@@ -7,7 +7,8 @@
 //!
 //! The archive's `Account` row lives inside its own database.  It is
 //! written last, so a database without one is a copy that was never
-//! finished and can be deleted.
+//! finished.  It can be deleted, unless it holds the state of an import
+//! that goes on later.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -55,6 +56,7 @@ impl ArchiveStore {
             }
             match self.load(&mut state, &id) {
                 Ok(Some(account)) => found.push(account),
+                Ok(None) if !matches!(state.open[&id].import_state(), Ok(None)) => {}
                 Ok(None) => {
                     tracing::info!("deleting unfinished archive '{id}'");
                     self.delete_files(&mut state, &id);
@@ -89,7 +91,7 @@ impl ArchiveStore {
                     store: self.clone(),
                     id,
                     cache,
-                    finished: false,
+                    keep: false,
                 })
             }
             Err(e) => {
@@ -97,6 +99,48 @@ impl ArchiveStore {
                 Err(e.into())
             }
         }
+    }
+
+    /// Archives with an import that was interrupted: ID and the state
+    /// it saved.
+    pub fn interrupted(&self) -> Result<Vec<(String, String)>, UnkaiError> {
+        let mut state = self.state();
+        let mut found = Vec::new();
+        for id in self.ids_on_disk()? {
+            if state.importing.contains(&id) {
+                continue;
+            }
+            if let Err(e) = self.load(&mut state, &id) {
+                tracing::error!("archive '{id}' can't be opened: {e}");
+            } else if let Some(saved) = state.open[&id].import_state()? {
+                found.push((id, saved));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Go on with an archive from [`ArchiveStore::interrupted`].
+    pub fn reopen(&self, id: &str) -> Result<NewArchive, UnkaiError> {
+        let mut state = self.state();
+        let finished = self.load(&mut state, id)?.is_some();
+        let Some(cache) = state.open.get(id).cloned() else {
+            return Err(UnkaiError::Other("This archive no longer exists".into()));
+        };
+        if !finished {
+            state.importing.insert(id.to_string());
+        }
+        Ok(NewArchive {
+            store: self.clone(),
+            id: id.to_string(),
+            cache,
+            keep: finished,
+        })
+    }
+
+    /// Forget an interrupted import.  A finished archive stays.
+    pub fn discard_import(&self, id: &str) -> Result<(), UnkaiError> {
+        let archive = self.reopen(id)?;
+        Ok(archive.cache.set_import_state(None)?)
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<(), UnkaiError> {
@@ -115,6 +159,13 @@ impl ArchiveStore {
     /// Delete an archive and all mail in it.
     pub fn remove(&self, id: &str) -> Result<(), UnkaiError> {
         let cache = self.open(id)?;
+        if cache.import_state()?.is_some() {
+            return Err(UnkaiError::Other(
+                "This archive is still being copied into an account. \
+                 Cancel or dismiss the import first."
+                    .into(),
+            ));
+        }
         // Without its account row it stays gone, even if a command that
         // is still reading keeps the file from being deleted right now.
         account_store::remove_account(&cache, id)?;
@@ -185,15 +236,16 @@ impl ArchiveStore {
     }
 }
 
-/// An archive that is being filled.  Dropping it before [`finish`]
-/// deletes it again.
+/// An archive that an import works on.  Dropping it before [`finish`]
+/// or [`park`] deletes it.
 ///
 /// [`finish`]: NewArchive::finish
+/// [`park`]: NewArchive::park
 pub struct NewArchive {
     store: ArchiveStore,
     id: String,
     cache: Cache,
-    finished: bool,
+    keep: bool,
 }
 
 impl NewArchive {
@@ -205,7 +257,17 @@ impl NewArchive {
         &self.cache
     }
 
-    pub fn finish(mut self, name: &str) -> Result<Account, UnkaiError> {
+    /// Leave it on disk for [`ArchiveStore::interrupted`] to find.
+    pub fn park(mut self) {
+        self.keep = true;
+    }
+
+    /// Make it an archive the user can open.  Does nothing if it
+    /// already is one.
+    pub fn finish(&mut self, name: &str) -> Result<Account, UnkaiError> {
+        if let Some(account) = archive_account(&self.cache)? {
+            return Ok(account);
+        }
         let account = Account {
             id: self.id.clone(),
             display_name: checked_name(name)?,
@@ -227,7 +289,8 @@ impl NewArchive {
             smime_cert_fingerprint: None,
         };
         account_store::add_account(&self.cache, account.clone())?;
-        self.finished = true;
+        self.keep = true;
+        self.store.state().importing.remove(&self.id);
         Ok(account)
     }
 }
@@ -235,7 +298,7 @@ impl NewArchive {
 impl Drop for NewArchive {
     fn drop(&mut self) {
         let mut state = self.store.state();
-        if !self.finished {
+        if !self.keep {
             self.store.delete_files(&mut state, &self.id);
         }
         state.importing.remove(&self.id);
@@ -353,7 +416,7 @@ mod tests {
     }
 
     fn filled(store: &ArchiveStore, name: &str) -> Account {
-        let new = store.create().unwrap();
+        let mut new = store.create().unwrap();
         let folder = Folder {
             name: "Old/2019".into(),
             delimiter: Some("/".into()),
@@ -424,6 +487,42 @@ mod tests {
         let profile = Profile::new();
         std::mem::forget(profile.store.create().unwrap());
         assert!(profile.restarted().list().unwrap().is_empty());
+        assert_eq!(profile.files(), 0);
+    }
+
+    #[test]
+    fn an_interrupted_import_is_kept_until_it_is_discarded() {
+        let profile = Profile::new();
+        let new = profile.store.create().unwrap();
+        new.cache().set_import_state(Some("one")).unwrap();
+        new.cache().set_import_state(Some("two")).unwrap();
+        assert!(profile.store.interrupted().unwrap().is_empty(), "it runs");
+        let id = new.id().to_string();
+        std::mem::forget(new);
+
+        let store = profile.restarted();
+        assert!(store.list().unwrap().is_empty());
+        let expected = [(id.clone(), "two".to_string())];
+        assert_eq!(store.interrupted().unwrap(), expected);
+        store.reopen(&id).unwrap().park();
+        assert_eq!(store.interrupted().unwrap(), expected);
+
+        // A finished one can be read, but not removed.
+        let mut archive = store.reopen(&id).unwrap();
+        let account = archive.finish("Old").unwrap();
+        assert_eq!(archive.finish("Again").unwrap().display_name, "Old");
+        drop(archive);
+        assert_eq!(store.list().unwrap()[0].id, account.id);
+        assert!(store.remove(&id).is_err());
+        store.discard_import(&id).unwrap();
+        assert!(store.interrupted().unwrap().is_empty());
+        store.remove(&id).unwrap();
+
+        let stopover = store.create().unwrap();
+        stopover.cache().set_import_state(Some("x")).unwrap();
+        let id = stopover.id().to_string();
+        stopover.park();
+        store.discard_import(&id).unwrap();
         assert_eq!(profile.files(), 0);
     }
 

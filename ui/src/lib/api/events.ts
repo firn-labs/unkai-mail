@@ -50,6 +50,9 @@ export interface AppEventPayloads {
   'update-download-progress': { downloaded: number; total: number | null }
   /* #658 — a mail file import moved on. */
   'mail-import-progress': MailImportProgress
+  /* #658 — the list of imports changed; listeners re-read it.  Also
+     sent when an import's archive can be opened. */
+  'mail-imports-changed': null
   /* ── popout window → main window handoffs ───────────────────── */
   'compose-from-mail': any
   'respond-with-meeting-from-mail': any

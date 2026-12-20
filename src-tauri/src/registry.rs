@@ -447,6 +447,13 @@ pub fn build_profile_handle(
     // started.
     let mut tasks = Vec::new();
 
+    // Mail imports that were running when the app was closed (#658).
+    // First, so the sync loop knows which mail is old.
+    let import_ctx = ctx.clone();
+    tasks.push(tauri::async_runtime::spawn(async move {
+        unkai_commands::archives::resume_imports_on_launch(&import_ctx).await;
+    }));
+
     let bg_ctx = ctx.clone();
     tasks.push(tauri::async_runtime::spawn(async move {
         background_sync_loop(bg_ctx).await;
@@ -537,6 +544,7 @@ mod tests {
         fn unread_by_account_changed(&self, _: &HashMap<String, u32>) {}
         fn custom_themes_changed(&self) {}
         fn mail_import_progress(&self, _: &unkai_commands::notify::MailImportProgress) {}
+        fn mail_imports_changed(&self) {}
         fn profiles_changed(&self) {}
         fn apply_logo_style(&self, _: &str) -> Result<(), unkai_core::UnkaiError> {
             Ok(())

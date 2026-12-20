@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -121,7 +121,7 @@ pub async fn inspect_mail_file(path: String) -> Result<MailFileContents, UnkaiEr
 
 // ── Importing ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailImportRequest {
     /// Chosen by the caller, so it can match progress events and cancel.
@@ -136,7 +136,7 @@ pub struct MailImportRequest {
     pub account: Option<MailImportAccount>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailImportAccount {
     pub account_id: String,
@@ -145,7 +145,7 @@ pub struct MailImportAccount {
     pub folder: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailImportReport {
     /// The finished archive, if one was wanted.
@@ -162,22 +162,108 @@ pub struct MailImportReport {
     pub missing_attachments: u32,
 }
 
-/// Running imports, so they can be cancelled.
+/// One import, as the UI sees it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailImportJob {
+    pub import_id: String,
+    /// Name of the file, without its path.
+    pub file_name: String,
+    /// The account that gets the mail, if any.
+    pub account_id: Option<String>,
+    /// The user asked to stop it.
+    pub cancelled: bool,
+    #[serde(flatten)]
+    pub status: MailImportStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MailImportStatus {
+    /// Another import has to end first.
+    Waiting,
+    Running {
+        progress: MailImportProgress,
+    },
+    Done {
+        report: Box<MailImportReport>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+impl MailImportJob {
+    fn has_ended(&self) -> bool {
+        matches!(
+            self.status,
+            MailImportStatus::Done { .. } | MailImportStatus::Failed { .. }
+        )
+    }
+}
+
+/// The imports of a profile.  They belong to the profile and not to a
+/// window, so they go on while the user does something else.  Ended ones
+/// stay listed until the user has seen the result.
 #[derive(Default)]
 pub struct ImportJobs {
-    running: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// In the order they were started.
+    jobs: Mutex<Vec<(MailImportJob, Arc<AtomicBool>)>>,
+    /// Held by the import that runs.  One at a time: two of them could
+    /// put the same message into an account twice.
+    turn: tokio::sync::Mutex<()>,
     /// Accounts that got old mail since the app started, and when.
     uploads: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
 impl ImportJobs {
-    /// `false` if no such import is running.
+    fn jobs(&self) -> MutexGuard<'_, Vec<(MailImportJob, Arc<AtomicBool>)>> {
+        self.jobs.lock().expect("import jobs lock poisoned")
+    }
+
+    pub fn list(&self) -> Vec<MailImportJob> {
+        self.jobs().iter().map(|(job, _)| job.clone()).collect()
+    }
+
+    /// `false` if no such import is waiting or running.
     pub fn cancel(&self, import_id: &str) -> bool {
-        let running = self.running.lock().expect("import jobs lock poisoned");
-        running
-            .get(import_id)
-            .map(|c| c.store(true, Ordering::Relaxed))
-            .is_some()
+        let mut jobs = self.jobs();
+        let job = jobs
+            .iter_mut()
+            .find(|(job, _)| job.import_id == import_id && !job.has_ended());
+        job.map(|(job, cancelled)| {
+            job.cancelled = true;
+            cancelled.store(true, Ordering::Relaxed);
+        })
+        .is_some()
+    }
+
+    /// Forget an import that has ended.
+    pub fn dismiss(&self, import_id: &str) {
+        self.jobs()
+            .retain(|(job, _)| job.import_id != import_id || !job.has_ended());
+    }
+
+    /// Is any import waiting or running?
+    fn is_active(&self) -> bool {
+        self.jobs().iter().any(|(job, _)| !job.has_ended())
+    }
+
+    fn is_running(&self, import_id: &str) -> bool {
+        self.jobs()
+            .iter()
+            .any(|(job, _)| job.import_id == import_id && !job.has_ended())
+    }
+
+    /// Does an import that hasn't ended copy into this account?
+    pub fn is_target(&self, account_id: &str) -> bool {
+        self.jobs()
+            .iter()
+            .any(|(job, _)| !job.has_ended() && job.account_id.as_deref() == Some(account_id))
     }
 
     fn mark_upload(&self, account_id: &str) {
@@ -197,36 +283,47 @@ impl ImportJobs {
     /// Stop everything and wait until the files are closed.
     pub async fn shutdown(&self) {
         for _ in 0..200 {
-            {
-                let running = self.running.lock().expect("import jobs lock poisoned");
-                if running.is_empty() {
-                    return;
-                }
-                running
-                    .values()
-                    .for_each(|c| c.store(true, Ordering::Relaxed));
+            if !self.is_active() {
+                return;
+            }
+            for (_, cancelled) in self.jobs().iter() {
+                cancelled.store(true, Ordering::Relaxed);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         tracing::warn!("an import didn't stop in time");
     }
 
-    fn start(self: &Arc<Self>, id: &str) -> Result<ImportJob, UnkaiError> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let mut running = self.running.lock().expect("import jobs lock poisoned");
-        if running.contains_key(id) {
+    fn start(self: &Arc<Self>, request: &MailImportRequest) -> Result<ImportJob, UnkaiError> {
+        let mut jobs = self.jobs();
+        let same = |job: &MailImportJob| job.import_id == request.import_id;
+        if jobs.iter().any(|(job, _)| same(job) && !job.has_ended()) {
             return Err(UnkaiError::Other("This import is already running".into()));
         }
-        running.insert(id.to_string(), cancelled.clone());
+        // The result of the attempt that is continued now.
+        jobs.retain(|(job, _)| !same(job));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let info = MailImportJob {
+            import_id: request.import_id.clone(),
+            file_name: request
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            account_id: request.account.as_ref().map(|a| a.account_id.clone()),
+            cancelled: false,
+            status: MailImportStatus::Waiting,
+        };
+        jobs.push((info, cancelled.clone()));
         Ok(ImportJob {
             jobs: self.clone(),
-            id: id.to_string(),
+            id: request.import_id.clone(),
             cancelled,
         })
     }
 }
 
-/// Keeps an import listed while it runs.
+/// The import's own handle on its entry in [`ImportJobs`].
 pub(crate) struct ImportJob {
     jobs: Arc<ImportJobs>,
     id: String,
@@ -251,18 +348,74 @@ impl ImportJob {
     pub(crate) fn cancelled_error() -> UnkaiError {
         UnkaiError::Other("The import was cancelled".into())
     }
-}
 
-impl Drop for ImportJob {
-    fn drop(&mut self) {
-        if let Ok(mut running) = self.jobs.running.lock() {
-            running.remove(&self.id);
+    /// Wait until no other import runs.
+    async fn turn(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, UnkaiError> {
+        tokio::select! {
+            turn = self.jobs.turn.lock() => Ok(turn),
+            () = self.cancelled() => Err(Self::cancelled_error()),
+        }
+    }
+
+    fn set_status(&self, status: MailImportStatus) {
+        let mut jobs = self.jobs.jobs();
+        if let Some((job, _)) = jobs.iter_mut().find(|(job, _)| job.import_id == self.id) {
+            job.status = status;
+        }
+    }
+
+    fn end(&self, result: Result<MailImportReport, UnkaiError>) {
+        match result {
+            Ok(report) => self.set_status(MailImportStatus::Done {
+                report: Box::new(report),
+            }),
+            // Nothing was kept and the user knows why.
+            Err(_) if self.cancelled.load(Ordering::Relaxed) => {
+                let mut jobs = self.jobs.jobs();
+                jobs.retain(|(job, _)| job.import_id != self.id);
+            }
+            Err(e) => self.set_status(MailImportStatus::Failed {
+                error: e.to_string(),
+            }),
         }
     }
 }
 
-pub fn cancel_mail_import(import_id: &str, jobs: &ImportJobs) -> bool {
-    jobs.cancel(import_id)
+impl Drop for ImportJob {
+    /// An import that crashed must not look like it's still running.
+    fn drop(&mut self) {
+        let Ok(mut jobs) = self.jobs.jobs.lock() else {
+            return;
+        };
+        let job = jobs.iter_mut().find(|(job, _)| job.import_id == self.id);
+        if let Some((job, _)) = job.filter(|(job, _)| !job.has_ended()) {
+            job.status = MailImportStatus::Failed {
+                error: "The import stopped unexpectedly".into(),
+            };
+        }
+    }
+}
+
+pub fn list_mail_imports(jobs: &ImportJobs) -> Vec<MailImportJob> {
+    jobs.list()
+}
+
+pub fn cancel_mail_import(import_id: &str, ctx: &AppContext) -> bool {
+    let found = ctx.imports.cancel(import_id);
+    ctx.ui.mail_imports_changed();
+    found
+}
+
+/// Take an import that has ended off the list.  If its upload ended
+/// early, it can't be continued after this.
+pub async fn dismiss_mail_import(import_id: String, ctx: &AppContext) -> Result<(), UnkaiError> {
+    if let Some((id, _)) = interrupted_import(&import_id, ctx).await? {
+        let archives = ctx.archives.clone();
+        blocking(move || archives.discard_import(&id)).await?;
+    }
+    ctx.imports.dismiss(&import_id);
+    ctx.ui.mail_imports_changed();
+    Ok(())
 }
 
 /// The accounts an import can copy mail into.
@@ -278,15 +431,51 @@ fn can_import_into(account: &Account) -> bool {
     kind.supports(Operation::Append) && kind.supports(Operation::CreateFolder)
 }
 
+/// What an import needs to go on after Unkai was closed.  Kept in the
+/// archive it works on.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SavedImport {
+    request: MailImportRequest,
+    /// Set once the file is read completely.  Reading starts over if it
+    /// was interrupted; an upload goes on.
+    pub(crate) report: Option<MailImportReport>,
+    /// Archive folder → UID of the last message the account got from it.
+    pub(crate) uploaded: HashMap<String, u32>,
+}
+
+impl SavedImport {
+    fn new(request: MailImportRequest) -> Self {
+        Self {
+            request,
+            report: None,
+            uploaded: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn save(&self, archive: &Cache) -> Result<(), UnkaiError> {
+        let json = serde_json::to_string(self)
+            .map_err(|e| UnkaiError::Storage(format!("save the import: {e}")))?;
+        Ok(archive.set_import_state(Some(&json))?)
+    }
+}
+
 /// Copy folders of a mail file into a new archive, an account, or both.
+///
+/// Returns as soon as the import is accepted; it goes on in the
+/// background, and after a restart of Unkai too.
+/// `mail_imports_changed` tells when to look at [`list_mail_imports`]
+/// again.
 ///
 /// The file itself is only read.  If reading fails or is cancelled,
 /// nothing is left behind.  An upload that ends early is no error: the
-/// report says how far it got, and a finished archive stays.
-pub async fn import_mail_file(
+/// report says how far it got, and [`resume_mail_import`] continues it.
+pub async fn start_mail_import(
     request: MailImportRequest,
     ctx: &AppContext,
-) -> Result<MailImportReport, UnkaiError> {
+) -> Result<(), UnkaiError> {
+    if request.archive_name.is_none() && request.account.is_none() {
+        return Err(UnkaiError::Other("The import needs a destination".into()));
+    }
     // Everything that can be wrong with the account comes first.
     let account = match &request.account {
         Some(target) => {
@@ -299,6 +488,143 @@ pub async fn import_mail_file(
         }
         None => None,
     };
+    let (saved, archive) = in_new_archive(SavedImport::new(request), &ctx.archives).await?;
+    launch(saved, archive, account, ctx)
+}
+
+/// Continue an import whose upload ended early.
+pub async fn resume_mail_import(import_id: String, ctx: &AppContext) -> Result<(), UnkaiError> {
+    let (id, saved) = interrupted_import(&import_id, ctx)
+        .await?
+        .ok_or_else(|| UnkaiError::Other("This import no longer exists".into()))?;
+    resume(id, saved, ctx).await
+}
+
+/// Go on with the imports that were running when Unkai was closed.
+pub async fn resume_imports_on_launch(ctx: &AppContext) {
+    while ctx.cache.is_locked() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let found = interrupted_imports(ctx).await.unwrap_or_else(|e| {
+        tracing::warn!("import: can't look for interrupted ones: {e}");
+        Vec::new()
+    });
+    for (id, saved) in found {
+        if let Err(e) = resume(id, saved, ctx).await {
+            tracing::warn!("import: can't go on after the restart: {e}");
+        }
+    }
+}
+
+/// Imports that neither run nor are complete, with their archive's ID.
+async fn interrupted_imports(ctx: &AppContext) -> Result<Vec<(String, SavedImport)>, UnkaiError> {
+    let (archives, jobs) = (ctx.archives.clone(), ctx.imports.clone());
+    blocking(move || {
+        let mut found = Vec::new();
+        for (id, json) in archives.interrupted()? {
+            match serde_json::from_str::<SavedImport>(&json) {
+                Ok(saved) if jobs.is_running(&saved.request.import_id) => {}
+                Ok(saved) => found.push((id, saved)),
+                Err(e) => {
+                    tracing::warn!("import: the saved state can't be read: {e}");
+                    archives.discard_import(&id)?;
+                }
+            }
+        }
+        Ok(found)
+    })
+    .await
+}
+
+async fn interrupted_import(
+    import_id: &str,
+    ctx: &AppContext,
+) -> Result<Option<(String, SavedImport)>, UnkaiError> {
+    let mut found = interrupted_imports(ctx).await?.into_iter();
+    Ok(found.find(|(_, saved)| saved.request.import_id == import_id))
+}
+
+async fn resume(id: String, saved: SavedImport, ctx: &AppContext) -> Result<(), UnkaiError> {
+    let account = match &saved.request.account {
+        Some(target) => match load_account(&ctx.cache, &target.account_id) {
+            Ok(account) => Some(account),
+            Err(e) => {
+                // The account is gone, so this can never be completed.
+                let archives = ctx.archives.clone();
+                blocking(move || archives.discard_import(&id)).await?;
+                return Err(e);
+            }
+        },
+        None => None,
+    };
+    let (saved, archive) = reopen(id, saved, &ctx.archives).await?;
+    launch(saved, archive, account, ctx)
+}
+
+async fn in_new_archive(
+    saved: SavedImport,
+    archives: &ArchiveStore,
+) -> Result<(SavedImport, NewArchive), UnkaiError> {
+    let archives = archives.clone();
+    blocking(move || {
+        let archive = archives.create()?;
+        saved.save(archive.cache())?;
+        Ok((saved, archive))
+    })
+    .await
+}
+
+/// The archive of an interrupted import, or an empty one if the file
+/// wasn't read completely.
+async fn reopen(
+    id: String,
+    saved: SavedImport,
+    archives: &ArchiveStore,
+) -> Result<(SavedImport, NewArchive), UnkaiError> {
+    let store = archives.clone();
+    if saved.report.is_some() {
+        return blocking(move || Ok((saved, store.reopen(&id)?))).await;
+    }
+    blocking(move || store.discard_import(&id)).await?;
+    in_new_archive(saved, archives).await
+}
+
+/// Run an import in the background.
+fn launch(
+    saved: SavedImport,
+    archive: NewArchive,
+    account: Option<Account>,
+    ctx: &AppContext,
+) -> Result<(), UnkaiError> {
+    let job = Arc::new(ctx.imports.start(&saved.request)?);
+    if let (Some(account), Some(_)) = (&account, &saved.report) {
+        // Mail from before the restart may not have been noticed yet.
+        ctx.imports.mark_upload(&account.id);
+    }
+    ctx.ui.mail_imports_changed();
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        let result = import_mail(saved, archive, account, &job, &ctx).await;
+        if let Err(e) = &result {
+            tracing::warn!("import: ended without a result: {e}");
+        }
+        // `shutdown` waits for the end of the job and then expects the
+        // databases to be closed.
+        let ui = ctx.ui.clone();
+        drop(ctx);
+        job.end(result);
+        ui.mail_imports_changed();
+    });
+    Ok(())
+}
+
+async fn import_mail(
+    saved: SavedImport,
+    archive: NewArchive,
+    account: Option<Account>,
+    job: &Arc<ImportJob>,
+    ctx: &AppContext,
+) -> Result<MailImportReport, UnkaiError> {
     let connect = {
         let (account, cache) = (account.clone(), ctx.cache.clone());
         move || {
@@ -309,9 +635,8 @@ pub async fn import_mail_file(
             }) as BoxFuture<'static, _>
         }
     };
-    let job = Arc::new(ctx.imports.start(&request.import_id)?);
     let open = unkai_archive::open;
-    let report = run_import(open, &request, &ctx.archives, &connect, &job, &ctx.ui).await?;
+    let report = run_import(open, saved, archive, &connect, job, &ctx.ui).await?;
 
     if let (Some(account), Some(upload)) = (&account, &report.upload)
         && upload.uploaded > 0
@@ -330,51 +655,85 @@ pub async fn import_mail_file(
 /// the thread that opened them.
 async fn run_import(
     open: impl FnOnce(&Path) -> Result<Box<dyn ArchiveReader>, ArchiveError> + Send + 'static,
-    request: &MailImportRequest,
-    archives: &ArchiveStore,
+    mut saved: SavedImport,
+    mut archive: NewArchive,
     connect: &Connect,
     job: &Arc<ImportJob>,
     ui: &Arc<dyn UiNotifier>,
 ) -> Result<MailImportReport, UnkaiError> {
-    if request.archive_name.is_none() && request.account.is_none() {
-        return Err(UnkaiError::Other("The import needs a destination".into()));
-    }
-    let started = Instant::now();
-    let (archive, mut report) = {
-        let (request, archives) = (request.clone(), archives.clone());
-        let (job, ui) = (job.clone(), ui.clone());
-        blocking(move || {
-            let reader = open(&request.path).map_err(file_error)?;
-            let target = archives.create()?;
-            let report = copy_mail(reader.as_ref(), &request, &target, &job, ui.as_ref())?;
-            target.cache().recount_unread(target.id())?;
-            Ok((target, report))
-        })
-        .await?
-    };
-    tracing::info!(
-        "read {} message(s) in {:.1?}, {} skipped, {} failed",
-        report.imported,
-        started.elapsed(),
-        report.skipped,
-        report.failed
-    );
-
-    let (id, cache) = (archive.id().to_string(), archive.cache().clone());
-    // Without a name the archive was only a stopover, deleted at the end.
-    let stopover = match &request.archive_name {
-        Some(name) => {
-            report.archive = Some(archive.finish(name)?);
-            None
+    let result = import_steps(open, &mut saved, &mut archive, connect, job, ui).await;
+    let upload = result.as_ref().ok().and_then(|r| r.upload.as_ref());
+    let to_be_continued = upload.is_some_and(|u| !u.complete) && job.check().is_ok();
+    // Deleting a big file can take a moment.
+    blocking(move || {
+        if to_be_continued {
+            archive.park();
+            return Ok(());
         }
-        None => Some(archive),
+        // Without a name the archive was only a stopover and goes now.
+        Ok(archive.cache().set_import_state(None)?)
+    })
+    .await?;
+    result
+}
+
+async fn import_steps(
+    open: impl FnOnce(&Path) -> Result<Box<dyn ArchiveReader>, ArchiveError> + Send + 'static,
+    saved: &mut SavedImport,
+    archive: &mut NewArchive,
+    connect: &Connect,
+    job: &Arc<ImportJob>,
+    ui: &Arc<dyn UiNotifier>,
+) -> Result<MailImportReport, UnkaiError> {
+    let _turn = job.turn().await?;
+    let request = saved.request.clone();
+    job.set_status(MailImportStatus::Running {
+        progress: MailImportProgress {
+            import_id: request.import_id.clone(),
+            ..Default::default()
+        },
+    });
+    ui.mail_imports_changed();
+    let (id, cache) = (archive.id().to_string(), archive.cache().clone());
+
+    let mut report = match saved.report.clone() {
+        Some(report) => report,
+        None => {
+            let started = Instant::now();
+            let (request, id, cache) = (request.clone(), id.clone(), cache.clone());
+            let (job, ui) = (job.clone(), ui.clone());
+            let report = blocking(move || {
+                let reader = open(&request.path).map_err(file_error)?;
+                let report = copy_mail(reader.as_ref(), &request, &id, &cache, &job, ui.as_ref())?;
+                cache.recount_unread(&id)?;
+                Ok(report)
+            })
+            .await?;
+            tracing::info!(
+                "read {} message(s) in {:.1?}, {} skipped, {} failed",
+                report.imported,
+                started.elapsed(),
+                report.skipped,
+                report.failed
+            );
+            saved.report = Some(report.clone());
+            saved.save(archive.cache())?;
+            report
+        }
     };
+
+    if let Some(name) = &request.archive_name {
+        report.archive = Some(archive.finish(name)?);
+        // It can be opened right away, even if an upload follows.
+        ui.mail_imports_changed();
+    }
     if let Some(target) = &request.account {
         job.jobs.mark_upload(&target.account_id);
         let mut progress = Progress::new(
-            request,
+            &request,
             MailImportStage::Upload,
             report.imported,
+            job,
             ui.as_ref(),
         );
         let source = Source {
@@ -385,22 +744,16 @@ async fn run_import(
             connect,
             folder: target.folder.as_deref(),
         };
-        report.upload = Some(mail_upload::upload(source, to, job, &mut progress).await);
+        report.upload = Some(mail_upload::upload(source, to, saved, job, &mut progress).await);
     }
-    drop(cache);
-    // Deleting a big file can take a moment.
-    blocking(move || {
-        drop(stopover);
-        Ok(())
-    })
-    .await?;
     Ok(report)
 }
 
 fn copy_mail(
     reader: &dyn ArchiveReader,
     request: &MailImportRequest,
-    target: &NewArchive,
+    account_id: &str,
+    cache: &Cache,
     job: &ImportJob,
     ui: &dyn UiNotifier,
 ) -> Result<MailImportReport, UnkaiError> {
@@ -419,7 +772,7 @@ fn copy_mail(
             unread_count: Some(0),
         })
         .collect();
-    target.cache().upsert_folders(target.id(), &folders)?;
+    cache.upsert_folders(account_id, &folders)?;
 
     let chosen = || {
         reader
@@ -428,7 +781,7 @@ fn copy_mail(
             .filter(|f| request.folders.contains(&f.id))
     };
     let total = chosen().map(|f| f.item_count).sum();
-    let mut progress = Progress::new(request, MailImportStage::Read, total, ui);
+    let mut progress = Progress::new(request, MailImportStage::Read, total, job, ui);
     let mut report = MailImportReport::default();
     for folder in chosen() {
         progress.folder(&folder.name);
@@ -448,7 +801,7 @@ fn copy_mail(
             match item {
                 Ok(ArchiveItem::Mail(mail)) => {
                     report.missing_attachments += mail.missing_attachments.len() as u32;
-                    match complete_message(*mail, target.id(), &paths[&folder.id], &mut uids) {
+                    match complete_message(*mail, account_id, &paths[&folder.id], &mut uids) {
                         Ok(message) => {
                             batch_bytes += message.raw.len();
                             batch.push(message);
@@ -466,14 +819,14 @@ fn copy_mail(
                 }
             }
             if batch.len() >= BATCH_MESSAGES || batch_bytes >= BATCH_BYTES {
-                target.cache().insert_complete_messages(&batch)?;
+                cache.insert_complete_messages(&batch)?;
                 report.imported += batch.len() as u32;
                 batch.clear();
                 batch_bytes = 0;
             }
             progress.step();
         }
-        target.cache().insert_complete_messages(&batch)?;
+        cache.insert_complete_messages(&batch)?;
         report.imported += batch.len() as u32;
     }
     job.check()?;
@@ -483,6 +836,7 @@ fn copy_mail(
 pub(crate) struct Progress<'a> {
     payload: MailImportProgress,
     shown: Option<Instant>,
+    job: &'a ImportJob,
     ui: &'a dyn UiNotifier,
 }
 
@@ -491,6 +845,7 @@ impl<'a> Progress<'a> {
         request: &MailImportRequest,
         stage: MailImportStage,
         total: u32,
+        job: &'a ImportJob,
         ui: &'a dyn UiNotifier,
     ) -> Self {
         Self {
@@ -502,12 +857,18 @@ impl<'a> Progress<'a> {
                 total,
             },
             shown: None,
+            job,
             ui,
         }
     }
 
     pub(crate) fn folder(&mut self, name: &str) {
         self.payload.folder = name.to_string();
+    }
+
+    /// Start with this many done.
+    pub(crate) fn skip(&mut self, done: u32) {
+        self.payload.done = done;
     }
 
     pub(crate) fn step(&mut self) {
@@ -518,6 +879,9 @@ impl<'a> Progress<'a> {
             .shown
             .is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL)
         {
+            self.job.set_status(MailImportStatus::Running {
+                progress: self.payload.clone(),
+            });
             self.ui.mail_import_progress(&self.payload);
             self.shown = Some(Instant::now());
         }
@@ -807,6 +1171,7 @@ pub(crate) mod tests {
             }
             *self.last.lock().unwrap() = payload.clone();
         }
+        fn mail_imports_changed(&self) {}
         fn folder_counts_changed(&self, _: &str) {}
         fn new_mail(&self, _: &crate::notify::NewMailPayload) {}
         fn mail_flags_updated(&self, _: &crate::notify::MailFlagsUpdatedPayload) {}
@@ -887,9 +1252,28 @@ pub(crate) mod tests {
             request: &MailImportRequest,
             connect: &Connect,
         ) -> Result<MailImportReport, UnkaiError> {
-            let job = Arc::new(self.ui.jobs.start(&request.import_id)?);
+            let saved = SavedImport::new(request.clone());
+            let (saved, archive) = in_new_archive(saved, &self.archives).await?;
+            let job = Arc::new(self.ui.jobs.start(request)?);
             let ui: Arc<dyn UiNotifier> = self.ui.clone();
-            run_import(open, request, &self.archives, connect, &job, &ui).await
+            run_import(open, saved, archive, connect, &job, &ui).await
+        }
+
+        /// Go on with the one import that was interrupted.
+        pub(crate) async fn resume(
+            &self,
+            reader: Option<FakeReader>,
+            connect: &Connect,
+        ) -> MailImportReport {
+            let (id, json) = self.archives.interrupted().unwrap().remove(0);
+            let saved = serde_json::from_str(&json).unwrap();
+            let (saved, archive) = reopen(id, saved, &self.archives).await.unwrap();
+            let job = Arc::new(self.ui.jobs.start(&saved.request).unwrap());
+            let ui: Arc<dyn UiNotifier> = self.ui.clone();
+            let open = move |_: &Path| Ok(Box::new(reader.expect("already read")) as _);
+            run_import(open, saved, archive, connect, &job, &ui)
+                .await
+                .unwrap()
         }
 
         pub(crate) fn files_left(&self) -> usize {
@@ -1057,6 +1441,88 @@ pub(crate) mod tests {
         assert!(setup.archives.list().unwrap().is_empty());
         assert_eq!(setup.files_left(), 0);
         assert!(!setup.ui.jobs.cancel("one"), "the job must be gone");
+    }
+
+    #[tokio::test]
+    async fn reading_starts_over_after_a_restart() {
+        let setup = Setup::new(u32::MAX);
+        let saved = SavedImport::new(MailImportRequest {
+            import_id: "one".into(),
+            path: PathBuf::new(),
+            folders: HashSet::from([FolderId(0)]),
+            archive_name: Some("Old mail".into()),
+            account: None,
+        });
+        let (_, archive) = in_new_archive(saved, &setup.archives).await.unwrap();
+        // As if the app ended in the middle of it.
+        let half = Folder {
+            name: "Half".into(),
+            delimiter: None,
+            attributes: vec![],
+            unread_count: None,
+        };
+        let cache = archive.cache().clone();
+        cache.upsert_folders(archive.id(), &[half]).unwrap();
+        archive.park();
+        assert!(setup.archives.list().unwrap().is_empty());
+
+        let connect = || unreachable!("no account");
+        let reader = FakeReader::new(&[10], 100);
+        let report = setup.resume(Some(reader), &connect).await;
+        assert_eq!(report.imported, 8);
+        let archives = setup.archives.list().unwrap();
+        assert_eq!(archives.len(), 1);
+        let cache = setup.archives.open(&archives[0].id).unwrap();
+        assert_eq!(cache.get_folders(&archives[0].id).unwrap().len(), 1);
+        assert!(setup.archives.interrupted().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn imports_wait_for_each_other_and_stay_listed() {
+        let jobs = Arc::new(ImportJobs::default());
+        let start = |id: &str| {
+            jobs.start(&MailImportRequest {
+                import_id: id.into(),
+                path: PathBuf::from("mails").join(format!("{id}.pst")),
+                folders: HashSet::new(),
+                archive_name: None,
+                account: Some(MailImportAccount {
+                    account_id: format!("account-{id}"),
+                    folder: None,
+                }),
+            })
+        };
+        let (one, two, three) = (
+            start("1").unwrap(),
+            start("2").unwrap(),
+            start("3").unwrap(),
+        );
+        assert!(start("1").is_err());
+        assert_eq!(jobs.list()[0].file_name, "1.pst");
+
+        let turn = one.turn().await.unwrap();
+        // Cancelling works while waiting, and then nothing is left to show.
+        assert!(jobs.cancel("2"));
+        let err = two.turn().await.unwrap_err();
+        two.end(Err(err));
+        assert_eq!(jobs.list().len(), 2);
+        assert!(!jobs.is_target("account-2"));
+
+        jobs.dismiss("1");
+        assert!(jobs.is_target("account-1"), "still running");
+        one.end(Ok(MailImportReport::default()));
+        drop(turn);
+        drop(three.turn().await.unwrap());
+        assert!(!jobs.is_target("account-1") && !jobs.cancel("1"));
+        jobs.dismiss("1");
+
+        // As if it had crashed.
+        drop(three);
+        assert!(!jobs.is_active());
+        let left = serde_json::to_value(jobs.list()).unwrap();
+        assert_eq!(left[0]["importId"], "3");
+        assert_eq!(left[0]["state"], "failed");
+        assert!(left[0]["error"].is_string());
     }
 
     #[tokio::test]

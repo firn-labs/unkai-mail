@@ -82,6 +82,9 @@
     // v15 — Nextcloud Forms (#572): a sheet with short field
     // rows; the rail entry and Compose's "Form" insert button.
     | 'forms'
+    // v16 — importing mail from a file (#658): the envelope of
+    // `email-envelope`, open at the top, with an arrow going in.
+    | 'import-mail'
 </script>
 
 <script lang="ts">
@@ -227,6 +230,7 @@
   import CaretDown from './icons/CaretDown.svelte'
   import Minimize from './icons/Minimize.svelte'
   import Forms from './icons/Forms.svelte'
+  import ImportMail from './icons/ImportMail.svelte'
   import type { Component } from 'svelte'
 
   interface Props {
@@ -372,6 +376,7 @@
     'caret-down': CaretDown,
     'minimize': Minimize,
     'forms': Forms,
+    'import-mail': ImportMail,
   }
   const Cmp = $derived(map[name])
 </script>

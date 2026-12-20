@@ -102,6 +102,7 @@
     | 'profiles'
     | 'design'
     | 'mail'
+    | 'archives'
     | 'calendar'
     | 'nextcloud'
     | 'security'
@@ -115,6 +116,8 @@
     onaddaccount: () => void    // Switch to the setup wizard to add another account
     /** Open the mail import wizard (#658). */
     onaddarchive: () => void
+    /** Show the mail an import brought in. */
+    onopenimported: (target: { archiveId?: string; accountId?: string }) => void
     /** An archive was renamed or removed. */
     onarchiveschanged: () => void | Promise<void>
     /** Notify the parent (App.svelte) whenever app-wide preferences
@@ -149,6 +152,7 @@
     onclose,
     onaddaccount,
     onaddarchive,
+    onopenimported,
     onarchiveschanged,
     onaccountschanged,
     onappprefschanged,
@@ -174,6 +178,8 @@
     { id: 'profiles', label: m.settings_profiles_category(), icon: 'group' },
     { id: 'design', label: 'Design', icon: 'design-palette' },
     { id: 'mail', label: 'E-Mail', icon: 'email-envelope' },
+    // #658 — importing mail files and the archives made from them.
+    { id: 'archives', label: m.settings_archives_title(), icon: 'import-mail' },
     { id: 'calendar', label: 'Calendar', icon: 'calendar' },
     { id: 'nextcloud', label: 'Nextcloud', icon: 'cloud' },
     { id: 'security', label: 'Security', icon: 'lock' },
@@ -2349,7 +2355,14 @@
         </button>
       </div>
     {/if}
-    <ArchivesSettings onadd={onaddarchive} onchanged={onarchiveschanged} />
+    {/if}
+
+    {#if activeCategory === 'archives'}
+    <ArchivesSettings
+      onadd={onaddarchive}
+      onopen={onopenimported}
+      onchanged={onarchiveschanged}
+    />
     {/if}
 
     {#if activeCategory === 'nextcloud'}

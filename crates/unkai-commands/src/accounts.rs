@@ -12,6 +12,7 @@ use unkai_store::Cache;
 use unkai_store::account_store;
 use unkai_store::credentials;
 
+use crate::archives::ImportJobs;
 use crate::state::SettingsSyncNotify;
 
 // ── Tauri commands ──────────────────────────────────────────────
@@ -56,8 +57,14 @@ pub fn add_account(
 pub fn remove_account(
     id: String,
     cache: &Cache,
+    imports: &ImportJobs,
     notify: &SettingsSyncNotify,
 ) -> Result<(), UnkaiError> {
+    if imports.is_target(&id) {
+        return Err(UnkaiError::Other(
+            "Mail is still being imported into this account. Cancel the import first.".into(),
+        ));
+    }
     credentials::delete_imap_password(&id)?;
     // Best-effort: PGP key + passphrase belong to this account too
     // (#57).  No-op when no key was imported — we still call the
