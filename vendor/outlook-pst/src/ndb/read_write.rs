@@ -14,8 +14,9 @@ use super::{
 use crate::{
     crc::compute_crc,
     encode::{cyclic, permute},
-    PstFile, PstReader,
+    Layout, PstFile, PstReader,
 };
+use flate2::bufread::ZlibDecoder;
 
 pub trait NodeIdReadWrite: Copy + Sized {
     fn new(id_type: NodeIdType, index: u32) -> NdbResult<Self>;
@@ -268,6 +269,11 @@ pub trait BTreePageKeyReadWrite: BTreeEntryKey + TryFrom<u64> {
 pub trait BTreeEntryReadWrite: BTreeEntry + Copy + Sized + Default {
     const ENTRY_SIZE: usize;
 
+    /// Read an entry of a page in [`Layout::Ost4k`].
+    fn read_4k(f: &mut dyn Read) -> io::Result<Self> {
+        Self::read(f)
+    }
+
     fn read(f: &mut dyn Read) -> io::Result<Self>;
     fn write(&self, f: &mut dyn Write) -> io::Result<()>;
 }
@@ -317,6 +323,62 @@ pub trait UnicodeBTreePageReadWrite<Entry>:
 where
     Entry: BTreeEntryReadWrite,
 {
+    fn read_page<R: PstReader>(f: &mut R) -> io::Result<Self> {
+        match f.layout() {
+            Layout::Pst => <Self as UnicodeBTreePageReadWrite<Entry>>::read(f),
+            Layout::Ost4k => <Self as UnicodeBTreePageReadWrite<Entry>>::read_4k(f),
+        }
+    }
+
+    /// Read a page in [`Layout::Ost4k`].
+    fn read_4k(f: &mut dyn Read) -> io::Result<Self> {
+        const ENTRIES_SIZE: usize = 4056;
+
+        let mut buffer = vec![0_u8; 4072];
+        f.read_exact(&mut buffer)?;
+        let trailer = UnicodePageTrailer::read(f)?;
+        let crc = compute_crc(0, &buffer);
+        if crc != trailer.crc() {
+            return Err(NdbError::InvalidPageCrc(crc).into());
+        }
+
+        let mut cursor = Cursor::new(&buffer[ENTRIES_SIZE..]);
+        // The counts have two bytes here, but the page has no room for more than 255 entries.
+        let entry_count = usize::from(cursor.read_u16::<LittleEndian>()?);
+        let max_entries = cursor.read_u16::<LittleEndian>()?;
+        let entry_size = cursor.read_u8()?;
+        let level = cursor.read_u8()?;
+
+        let max_entries =
+            u8::try_from(max_entries).map_err(|_| NdbError::InvalidBTreeEntryCount(entry_count))?;
+        if entry_count > usize::from(max_entries) {
+            return Err(NdbError::InvalidBTreeEntryCount(entry_count).into());
+        }
+        if usize::from(entry_size) < Entry::ENTRY_SIZE {
+            return Err(NdbError::InvalidBTreeEntrySize(entry_size).into());
+        }
+        if usize::from(max_entries) > ENTRIES_SIZE / usize::from(entry_size) {
+            return Err(NdbError::InvalidBTreeEntryMaxCount(max_entries).into());
+        }
+        if level > 8 {
+            return Err(NdbError::InvalidBTreePageLevel(level).into());
+        }
+
+        let entries = buffer
+            .chunks_exact(usize::from(entry_size))
+            .take(entry_count)
+            .map(|mut entry| Entry::read_4k(&mut entry))
+            .collect::<io::Result<Vec<_>>>()?;
+
+        Ok(<Self as BTreePageReadWrite>::new(
+            level,
+            max_entries,
+            entry_size,
+            &entries,
+            trailer,
+        )?)
+    }
+
     fn read(f: &mut dyn Read) -> io::Result<Self> {
         let mut buffer = [0_u8; 496];
         f.read_exact(&mut buffer)?;
@@ -558,7 +620,52 @@ pub trait BlockTrailerReadWrite: BlockTrailer + Copy + Sized {
 
     fn new(size: u16, signature: u16, crc: u32, block_id: Self::BlockId) -> NdbResult<Self>;
     fn read(f: &mut dyn Read) -> io::Result<Self>;
+    /// Read the trailer of a block in [`Layout::Ost4k`], and the size of its data after
+    /// decompression.
+    fn read_4k(_f: &mut dyn Read) -> io::Result<(Self, u16)> {
+        Err(NdbError::Not4kLayout.into())
+    }
     fn write(&self, f: &mut dyn Write) -> io::Result<()>;
+}
+
+/// Read the block in [`Layout::Ost4k`] at the current position, with `size` bytes of stored data.
+/// The returned data is decompressed, but still encoded.
+pub fn read_4k_block<R: PstReader, Trailer: BlockTrailerReadWrite>(
+    f: &mut R,
+    size: u16,
+    is_internal: bool,
+) -> io::Result<(Vec<u8>, Trailer)> {
+    const TRAILER_SIZE: usize = 24;
+
+    let stored_size = usize::from(size);
+    let mut data = vec![0; (stored_size + TRAILER_SIZE).next_multiple_of(512)];
+    f.read_exact(&mut data)?;
+
+    let mut trailer = &data[data.len() - TRAILER_SIZE..];
+    let (trailer, inflated_size) = Trailer::read_4k(&mut trailer)?;
+    if trailer.size() != size {
+        return Err(NdbError::InvalidBlockSize(trailer.size()).into());
+    }
+    trailer.verify_block_id(is_internal)?;
+
+    data.truncate(stored_size);
+    let crc = compute_crc(0, &data);
+    if crc != trailer.crc() {
+        return Err(NdbError::InvalidBlockCrc(crc).into());
+    }
+
+    if inflated_size != size {
+        let mut inflated = Vec::with_capacity(inflated_size.into());
+        ZlibDecoder::new(data.as_slice())
+            .take(inflated_size.into())
+            .read_to_end(&mut inflated)?;
+        if inflated.len() != usize::from(inflated_size) {
+            return Err(NdbError::InvalidCompressedBlock(inflated_size).into());
+        }
+        data = inflated;
+    }
+
+    Ok((data, trailer))
 }
 
 pub trait BlockReadWrite: Block + Sized
@@ -568,6 +675,11 @@ where
     fn new(encoding: NdbCryptMethod, data: Vec<u8>, trailer: Self::Trailer) -> NdbResult<Self>;
 
     fn read<R: PstReader>(f: &mut R, size: u16, encoding: NdbCryptMethod) -> io::Result<Self> {
+        if f.layout() == Layout::Ost4k {
+            let (data, trailer) = read_4k_block(f, size, false)?;
+            return Self::decode(encoding, data, trailer);
+        }
+
         let mut data = vec![0; size as usize];
         f.read_exact(&mut data)?;
 
@@ -587,6 +699,14 @@ where
             return Err(NdbError::InvalidBlockCrc(crc).into());
         }
 
+        Self::decode(encoding, data, trailer)
+    }
+
+    fn decode(
+        encoding: NdbCryptMethod,
+        mut data: Vec<u8>,
+        trailer: Self::Trailer,
+    ) -> io::Result<Self> {
         match encoding {
             NdbCryptMethod::Cyclic => {
                 let key = trailer.cyclic_key();
@@ -666,6 +786,22 @@ where
         entries: Vec<Self::Entry>,
         trailer: Self::Trailer,
     ) -> NdbResult<Self>;
+
+    /// Read a block in [`Layout::Ost4k`].
+    fn from_4k(data: &[u8], trailer: Self::Trailer) -> io::Result<Self> {
+        let mut cursor = Cursor::new(data);
+        let header = Self::Header::read(&mut cursor)?;
+        let entry_count = header.entry_count();
+        if usize::from(entry_count) * usize::from(Self::Entry::ENTRY_SIZE)
+            > data.len() - usize::from(Self::Header::HEADER_SIZE)
+        {
+            return Err(NdbError::InvalidInternalBlockEntryCount(entry_count).into());
+        }
+        let entries = (0..entry_count)
+            .map(|_| Self::Entry::read(&mut cursor))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Self::new(header, entries, trailer)?)
+    }
 
     fn read<R: PstReader>(f: &mut R, header: Self::Header, size: u16) -> io::Result<Self> {
         let mut data = vec![0; size as usize];

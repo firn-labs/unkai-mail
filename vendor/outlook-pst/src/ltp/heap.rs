@@ -13,7 +13,7 @@ use crate::{
         page::{AnsiBlockBTree, RootBTree, UnicodeBlockBTree},
         read_write::*,
     },
-    AnsiPstFile, PstFile, PstFileReadWriteBlockBTree, PstReader, UnicodePstFile,
+    AnsiPstFile, Layout, PstFile, PstFileReadWriteBlockBTree, PstReader, UnicodePstFile,
 };
 
 pub const HEAP_INDEX_MASK: u32 = (1_u16.rotate_right(5) - 1) as u32;
@@ -44,6 +44,21 @@ impl HeapId {
 
     pub fn block_index(&self) -> u16 {
         (self.0.index() >> 11) as u16
+    }
+
+    /// `hidBlockIndex` and the zero-based `hidIndex`. Larger blocks hold more items, so in
+    /// [`Layout::Ost4k`] the index has 14 bits instead of 11.
+    fn position(&self, layout: Layout) -> LtpResult<(u16, u16)> {
+        match layout {
+            Layout::Pst => Ok((self.block_index(), self.index()?)),
+            Layout::Ost4k => {
+                let index = (self.0.index() & 0x3FFF) as u16;
+                let index = index
+                    .checked_sub(1)
+                    .ok_or(LtpError::InvalidHeapIndex(index))?;
+                Ok(((self.0.index() >> 14) as u16, index))
+            }
+        }
     }
 }
 
@@ -513,6 +528,7 @@ where
     Pst: PstFile,
 {
     data: Vec<<Pst as PstFile>::DataBlock>,
+    layout: Layout,
 }
 
 impl<Pst> HeapNodeInner<Pst>
@@ -558,7 +574,10 @@ where
             )?
             .collect();
 
-        Ok(Self { data })
+        Ok(Self {
+            data,
+            layout: f.layout(),
+        })
     }
 
     fn header(&self) -> io::Result<HeapNodeHeader> {
@@ -572,7 +591,7 @@ where
     where
         <Pst as PstFile>::DataBlock: 'a,
     {
-        let block_index = heap_id.block_index();
+        let (block_index, index) = heap_id.position(self.layout)?;
         let block = self
             .data
             .get(block_index as usize)
@@ -600,7 +619,6 @@ where
         let page_map = HeapNodePageMap::read(&mut cursor)?;
         let allocations = page_map.allocations();
 
-        let index = heap_id.index()?;
         if index as usize >= allocations.len() {
             return Err(LtpError::HeapAllocIndexNotFound(index).into());
         }
@@ -663,5 +681,26 @@ impl HeapNodeReadWrite<AnsiPstFile> for AnsiHeapNode {
     ) -> io::Result<Self> {
         let inner = HeapNodeInner::read(f, block_btree, page_cache, encoding, key)?;
         Ok(Self { inner })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_heap_ids_by_layout() {
+        // `hidIndex` 3 in the first block is the same in both.
+        let id = HeapId::from(3 << 5);
+        assert_eq!(id.position(Layout::Pst).unwrap(), (0, 2));
+        assert_eq!(id.position(Layout::Ost4k).unwrap(), (0, 2));
+
+        let id = HeapId::from((2 << 16) | (3 << 5));
+        assert_eq!(id.position(Layout::Pst).unwrap(), (2, 2));
+        let id = HeapId::from((2 << 19) | (3000 << 5));
+        assert_eq!(id.position(Layout::Ost4k).unwrap(), (2, 2999));
+
+        let id = HeapId::from(2 << 19);
+        assert!(id.position(Layout::Ost4k).is_err());
     }
 }

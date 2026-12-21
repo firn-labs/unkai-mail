@@ -4,7 +4,7 @@ use std::{
     cell::RefMut,
     fmt::Debug,
     fs::{File, OpenOptions},
-    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write},
     mem,
     path::Path,
     rc::Rc,
@@ -20,6 +20,8 @@ pub mod ndb;
 mod block_sig;
 mod crc;
 mod encode;
+#[cfg(test)]
+mod ost_4k_tests;
 
 use ltp::{heap::*, prop_context::*, table_context::*, tree::*};
 use messaging::{folder::*, message::*, named_prop::*, search::*, store::*};
@@ -144,9 +146,52 @@ where
     }
 }
 
-pub trait PstReader: Read + Seek {}
+/// How pages and blocks are laid out in the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// 512 byte pages and blocks of up to 8 KB, as described in MS-PST.
+    #[default]
+    Pst,
+    /// 4 KB pages and blocks of up to 64 KB, which can be compressed.
+    /// Used by `.ost` files since Outlook 2013 and not part of MS-PST.
+    Ost4k,
+}
 
-impl<T> PstReader for T where T: Read + Seek {}
+pub trait PstReader: Read + Seek {
+    fn layout(&self) -> Layout {
+        Layout::Pst
+    }
+}
+
+impl PstReader for File {}
+impl<T> PstReader for BufReader<T> where T: Read + Seek {}
+impl<T> PstReader for Cursor<T> where Cursor<T>: Read + Seek {}
+
+impl PstReader for Box<dyn PstReader> {
+    fn layout(&self) -> Layout {
+        self.as_ref().layout()
+    }
+}
+
+struct Ost4kReader<R>(R);
+
+impl<R: Read> Read for Ost4kReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Ost4kReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl<R: Read + Seek> PstReader for Ost4kReader<R> {
+    fn layout(&self) -> Layout {
+        Layout::Ost4k
+    }
+}
 
 /// [PST File](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/6b57253b-0853-47bb-99bb-d4b8f78105f0)
 pub trait PstFile: Sized {
@@ -516,8 +561,11 @@ where
         let header = <<Pst as PstFile>::Header as HeaderReadWrite<Pst>>::read(&mut reader)?;
         let density_list =
             <<Pst as PstFile>::DensityListPage as DensityListPageReadWrite<Pst>>::read(&mut reader);
+        if header.version() == NdbVersion::Unicode4k {
+            reader = Box::new(Ost4kReader(reader));
+        }
         Ok(Self {
-            reader: Mutex::new(Box::new(reader)),
+            reader: Mutex::new(reader),
             writer: Err(PstError::OpenedReadOnly),
             header,
             density_list,
@@ -527,17 +575,17 @@ where
     }
 
     fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let reader = Box::new(File::open(&path)?);
+        let inner = Self::read_from(Box::new(File::open(&path)?))?;
+        if inner.header.is_ost() {
+            return Ok(inner);
+        }
         let writer = OpenOptions::new()
             .write(true)
             .open(&path)
             .map(BufWriter::new)
             .map(Mutex::new)
             .map_err(|_| PstError::NoWriteAccess(path.as_ref().display().to_string()));
-        Ok(Self {
-            writer,
-            ..Self::read_from(reader)?
-        })
+        Ok(Self { writer, ..inner })
     }
 
     /// Begin a transaction by rebuilding the allocation map if needed and initializing the density

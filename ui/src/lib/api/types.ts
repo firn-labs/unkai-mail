@@ -48,7 +48,7 @@ export interface Account {
 }
 /** What a mail file holds (#658). */
 export interface MailFileContents {
-  format: 'pst'
+  format: 'pst' | 'ost'
   /** Name stored inside the file, if any. */
   title: string | null
   size: number

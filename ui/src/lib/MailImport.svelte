@@ -58,6 +58,7 @@
 
   const formatNames: Record<MailFileContents['format'], () => string> = {
     pst: () => m.mail_import_format_pst(),
+    ost: () => m.mail_import_format_ost(),
   }
 
   // ── File ────────────────────────────────────────────────────
@@ -421,6 +422,9 @@
     </div>
     {#if contents && folders.length === 0}
       <Notice tone="warning" text={m.mail_import_no_mail()} />
+    {/if}
+    {#if contents?.format === 'ost'}
+      <Notice text={m.mail_import_offline_copy()} />
     {/if}
     <Notice icon="lock" text={m.mail_import_file_untouched()} />
   {:else if step === 1}

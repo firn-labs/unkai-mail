@@ -4271,6 +4271,7 @@ name = "outlook-pst"
 version = "1.2.0"
 dependencies = [
  "byteorder",
+ "flate2",
  "thiserror 2.0.21",
  "tracing",
 ]
