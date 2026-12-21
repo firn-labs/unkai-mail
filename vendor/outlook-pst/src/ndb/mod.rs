@@ -33,6 +33,10 @@ pub enum NdbError {
     InvalidAmapStatus(u8),
     #[error("Invalid HEADER wVer: 0x{0:04X}")]
     InvalidNdbVersion(u16),
+    #[error("Not a 4k block or page")]
+    Not4kLayout,
+    #[error("Invalid compressed block: expected {0} bytes")]
+    InvalidCompressedBlock(u16),
     #[error("Invalid HEADER bCryptMethod: 0x{0:02X}")]
     InvalidNdbCryptMethod(u8),
     #[error("Invalid HEADER dwMagic: 0x{0:08X}")]

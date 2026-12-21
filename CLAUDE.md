@@ -30,7 +30,7 @@ unkai-mail/
 │   ├── unkai-smtp/        # SMTP mail sending
 │   ├── unkai-jmap/        # JMAP modern mail access
 │   ├── unkai-backend/     # `MailBackend` trait: one interface over IMAP / JMAP (#658)
-│   ├── unkai-archive/     # Readers for mail archive files such as .pst: mail, contacts, events (#658)
+│   ├── unkai-archive/     # Readers for mail archive files such as .pst and .ost: mail, contacts, events (#658)
 │   ├── unkai-caldav/      # CalDAV calendar sync
 │   ├── unkai-carddav/     # CardDAV contact sync
 │   ├── unkai-nextcloud/   # Nextcloud API (Talk, Files, Forms, OCS)

@@ -29,6 +29,8 @@ pub enum ArchiveError {
     InUse,
     #[error("This file format isn't supported: {0}")]
     Unsupported(String),
+    #[error("Outlook downloaded only the header of this mail")]
+    HeaderOnly,
     #[error("The file is damaged or incomplete: {0}")]
     Damaged(String),
     #[error("The file can't be read: {0}")]
@@ -57,15 +59,18 @@ impl From<io::Error> for ArchiveError {
 pub enum ArchiveFormat {
     /// Outlook data file.
     Pst,
+    /// Offline copy of a mailbox, kept by Outlook.
+    Ost,
 }
 
 impl ArchiveFormat {
-    pub const ALL: &[Self] = &[Self::Pst];
+    pub const ALL: &[Self] = &[Self::Pst, Self::Ost];
 
     /// File extensions, for the "open file" dialog.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             Self::Pst => &["pst"],
+            Self::Ost => &["ost"],
         }
     }
 
@@ -73,12 +78,9 @@ impl ArchiveFormat {
     pub fn detect(path: &Path) -> Result<Self, ArchiveError> {
         let mut head = Vec::new();
         File::open(path)?.take(64).read_to_end(&mut head)?;
-        if pst::is_pst(&head)? {
-            return Ok(Self::Pst);
-        }
-        Err(ArchiveError::Unsupported(
-            "it is not an Outlook data file (.pst)".into(),
-        ))
+        pst::detect(&head)?.ok_or_else(|| {
+            ArchiveError::Unsupported("it is not an Outlook data file (.pst or .ost)".into())
+        })
     }
 }
 
@@ -188,6 +190,8 @@ pub trait ArchiveReader {
 /// Open an archive, whatever its format.
 pub fn open(path: &Path) -> Result<Box<dyn ArchiveReader>, ArchiveError> {
     match ArchiveFormat::detect(path)? {
-        ArchiveFormat::Pst => Ok(Box::new(pst::PstReader::open(path)?)),
+        format @ (ArchiveFormat::Pst | ArchiveFormat::Ost) => {
+            Ok(Box::new(pst::PstReader::open(path, format)?))
+        }
     }
 }

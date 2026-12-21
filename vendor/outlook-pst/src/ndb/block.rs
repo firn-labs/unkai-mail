@@ -9,7 +9,7 @@ use std::{
 use tracing::error;
 
 use super::{block_id::*, block_ref::*, byte_index::*, node_id::*, page::*, read_write::*, *};
-use crate::{AnsiPstFile, PstFile, PstFileReadWriteBlockBTree, PstReader, UnicodePstFile};
+use crate::{AnsiPstFile, Layout, PstFile, PstFileReadWriteBlockBTree, PstReader, UnicodePstFile};
 
 pub const MAX_BLOCK_SIZE: u16 = 8192;
 
@@ -92,6 +92,24 @@ impl BlockTrailerReadWrite for UnicodeBlockTrailer {
 
     fn new(size: u16, signature: u16, crc: u32, block_id: UnicodeBlockId) -> NdbResult<Self> {
         Self::new(size, signature, crc, block_id)
+    }
+
+    fn read_4k(f: &mut dyn Read) -> io::Result<(Self, u16)> {
+        let size = f.read_u16::<LittleEndian>()?;
+        let signature = f.read_u16::<LittleEndian>()?;
+        let crc = f.read_u32::<LittleEndian>()?;
+        let block_id = UnicodeBlockId::read(f)?;
+        // Unknown, always 2 in the files we saw.
+        let _ = f.read_u16::<LittleEndian>()?;
+        let inflated_size = f.read_u16::<LittleEndian>()?;
+
+        let trailer = Self {
+            size,
+            signature,
+            crc,
+            block_id,
+        };
+        Ok((trailer, inflated_size))
     }
 
     fn read(f: &mut dyn Read) -> io::Result<Self> {
@@ -610,6 +628,24 @@ where
         R: PstReader,
     {
         f.seek(SeekFrom::Start(block.block().index().index().into()))?;
+
+        if f.layout() == Layout::Ost4k {
+            return if block.block().block().is_internal() {
+                let (data, trailer) = read_4k_block(f, block.size(), true)?;
+                let block =
+                    <<Pst as PstFile>::DataTreeBlock as IntermediateTreeBlockReadWrite>::from_4k(
+                        &data, trailer,
+                    )?;
+                Ok(Self::Intermediate(Box::new(block)))
+            } else {
+                let block = <<Pst as PstFile>::DataBlock as BlockReadWrite>::read(
+                    f,
+                    block.size(),
+                    encoding,
+                )?;
+                Ok(Self::Leaf(Box::new(block)))
+            };
+        }
 
         let block_size = block_size(
             block.size() + <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
@@ -1356,6 +1392,23 @@ where
         block: &<Pst as PstFile>::BlockBTreeEntry,
     ) -> io::Result<Self> {
         f.seek(SeekFrom::Start(block.block().index().index().into()))?;
+
+        if f.layout() == Layout::Ost4k {
+            let (data, trailer) = read_4k_block(f, block.size(), true)?;
+            // cLevel
+            return if data.get(1).is_some_and(|level| *level > 0) {
+                let block = <<Pst as PstFile>::SubNodeTreeBlock as IntermediateTreeBlockReadWrite>::from_4k(
+                    &data, trailer,
+                )?;
+                Ok(Self::Intermediate(Box::new(block)))
+            } else {
+                let block =
+                    <<Pst as PstFile>::SubNodeBlock as IntermediateTreeBlockReadWrite>::from_4k(
+                        &data, trailer,
+                    )?;
+                Ok(Self::Leaf(Box::new(block)))
+            };
+        }
 
         let block_size = block_size(
             block.size() + <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,

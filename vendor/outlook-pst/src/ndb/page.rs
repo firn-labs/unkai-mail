@@ -11,7 +11,8 @@ use std::{
 
 use super::{block_id::*, block_ref::*, byte_index::*, node_id::*, read_write::*, *};
 use crate::{
-    block_sig::compute_sig, crc::compute_crc, AnsiPstFile, PstFile, PstReader, UnicodePstFile,
+    block_sig::compute_sig, crc::compute_crc, AnsiPstFile, Layout, Ost4kReader, PstFile, PstReader,
+    UnicodePstFile,
 };
 
 /// `ptype`
@@ -69,6 +70,11 @@ impl PageType {
 }
 
 pub const PAGE_SIZE: usize = 512;
+
+/// The size of a page in [`Layout::Ost4k`].
+const OST_4K_PAGE_SIZE: usize = 4096;
+/// `cLevel` in a BTree page in [`Layout::Ost4k`].
+const OST_4K_BTREE_LEVEL_OFFSET: usize = 4061;
 
 /// [PAGETRAILER](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/f4ccb38a-930a-4db4-98df-a69c195926ba)
 pub trait PageTrailer {
@@ -1375,6 +1381,22 @@ impl BTreeEntry for UnicodeBlockBTreeEntry {
 impl BTreeEntryReadWrite for UnicodeBlockBTreeEntry {
     const ENTRY_SIZE: usize = 24;
 
+    fn read_4k(f: &mut dyn Read) -> io::Result<Self> {
+        let block = UnicodeBlockRef::read(f)?;
+        let size = f.read_u16::<LittleEndian>()?;
+        // Size after decompression. The block trailer has it, too.
+        let _ = f.read_u16::<LittleEndian>()?;
+        let ref_count = f.read_u16::<LittleEndian>()?;
+        let padding = f.read_u16::<LittleEndian>()?;
+
+        Ok(Self {
+            block,
+            size,
+            ref_count,
+            padding: padding.into(),
+        })
+    }
+
     fn read(f: &mut dyn Read) -> io::Result<Self> {
         let block = UnicodeBlockRef::read(f)?;
         let size = f.read_u16::<LittleEndian>()?;
@@ -2075,7 +2097,7 @@ where
         + RootBTreeLeafPageReadWrite<UnicodePstFile>,
 {
     fn read<R: PstReader>(f: &mut R) -> io::Result<Self> {
-        <Self as UnicodeBTreePageReadWrite<UnicodeBTreePageEntry>>::read(f)
+        <Self as UnicodeBTreePageReadWrite<UnicodeBTreePageEntry>>::read_page(f)
     }
 
     fn write<W: Write + Seek>(&self, f: &mut W) -> io::Result<()> {
@@ -2127,7 +2149,7 @@ impl RootBTreeLeafPageReadWrite<UnicodePstFile> for UnicodeBlockBTreePage {
     const BTREE_ENTRIES_SIZE: usize = UNICODE_BTREE_ENTRIES_SIZE;
 
     fn read<R: PstReader>(f: &mut R) -> io::Result<Self> {
-        <Self as UnicodeBTreePageReadWrite<UnicodeBlockBTreeEntry>>::read(f)
+        <Self as UnicodeBTreePageReadWrite<UnicodeBlockBTreeEntry>>::read_page(f)
     }
 
     fn write<W: Write + Seek>(&self, f: &mut W) -> io::Result<()> {
@@ -2159,7 +2181,7 @@ impl RootBTreeLeafPageReadWrite<UnicodePstFile> for UnicodeNodeBTreePage {
     const BTREE_ENTRIES_SIZE: usize = UNICODE_BTREE_ENTRIES_SIZE;
 
     fn read<R: PstReader>(f: &mut R) -> io::Result<Self> {
-        <Self as UnicodeBTreePageReadWrite<UnicodeNodeBTreeEntry>>::read(f)
+        <Self as UnicodeBTreePageReadWrite<UnicodeNodeBTreeEntry>>::read_page(f)
     }
 
     fn write<W: Write + Seek>(&self, f: &mut W) -> io::Result<()> {
@@ -2234,6 +2256,18 @@ where
 {
     fn read<R: PstReader>(f: &mut R, block: <Pst as PstFile>::PageRef) -> io::Result<Self> {
         f.seek(SeekFrom::Start(block.index().index().into()))?;
+
+        if f.layout() == Layout::Ost4k {
+            let mut buffer = vec![0_u8; OST_4K_PAGE_SIZE];
+            f.read_exact(&mut buffer)?;
+            let level = buffer[OST_4K_BTREE_LEVEL_OFFSET];
+            let mut cursor = Ost4kReader(Cursor::new(buffer));
+            return Ok(if level == 0 {
+                Self::Leaf(Box::new(LeafPage::read(&mut cursor)?))
+            } else {
+                Self::Intermediate(Box::new(IntermediatePage::read(&mut cursor)?), PhantomData)
+            });
+        }
 
         let mut buffer = [0_u8; PAGE_SIZE];
         f.read_exact(&mut buffer)?;

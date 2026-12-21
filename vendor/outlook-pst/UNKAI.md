@@ -15,6 +15,14 @@ crates.io release once it contains the changes below.
    knowing if the file is ANSI or Unicode.
 3. Examples and their dependencies removed. The two `.pst` files in
    `examples/` are upstream's and serve as test data.
+4. Unicode `.ost` files, read-only. Files from before Outlook 2013 only differ
+   in the header. Later ones (`Layout::Ost4k`) have 4 KB pages, larger
+   and optionally compressed blocks, and heap IDs with a 14-bit index.
+   MS-PST doesn't cover this, the layout comes from libpff's
+   documentation and was checked against a file made by Outlook. Blocks
+   that are both compressed and encoded are decompressed first, as in
+   libpff, but we had no such file to test with. Adds the dependency
+   `flate2`.
 
 Open files with `UnicodePstFile::read_from` or `AnsiPstFile::read_from`.
 `open` and `open_store` also request write access to the user's file.

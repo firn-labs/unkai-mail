@@ -14,6 +14,9 @@ const HEADER_MAGIC: u32 = u32::from_be_bytes(*b"NDB!");
 
 const HEADER_MAGIC_CLIENT: u16 = u16::from_be_bytes(*b"MS");
 
+/// `wMagicClient` of an `.ost` file.
+const HEADER_MAGIC_CLIENT_OST: u16 = u16::from_be_bytes(*b"OS");
+
 /// `wVer`
 ///
 /// ### See also
@@ -24,6 +27,8 @@ pub enum NdbVersion {
     Ansi = 15,
     #[default]
     Unicode = 23,
+    /// Outlook 2013 and later, `.ost` files only. Not part of MS-PST.
+    Unicode4k = 36,
 }
 
 impl TryFrom<u16> for NdbVersion {
@@ -33,6 +38,7 @@ impl TryFrom<u16> for NdbVersion {
         match value {
             14..=15 => Ok(NdbVersion::Ansi),
             23 => Ok(NdbVersion::Unicode),
+            36 => Ok(NdbVersion::Unicode4k),
             _ => Err(NdbError::InvalidNdbVersion(value)),
         }
     }
@@ -82,6 +88,10 @@ where
     Pst: PstFile,
 {
     fn version(&self) -> NdbVersion;
+    /// An offline copy of a mailbox. These can only be read.
+    fn is_ost(&self) -> bool {
+        false
+    }
     fn crypt_method(&self) -> NdbCryptMethod;
     fn next_block(&self) -> <Pst as PstFile>::BlockId;
     fn next_page(&self) -> <Pst as PstFile>::PageId;
@@ -92,6 +102,8 @@ where
 
 #[derive(Clone, Debug)]
 pub struct UnicodeHeader {
+    version: NdbVersion,
+    is_ost: bool,
     next_page: UnicodePageId,
     unique: u32,
     nids: [u32; 32],
@@ -111,6 +123,8 @@ pub struct UnicodeHeader {
 impl UnicodeHeader {
     pub fn new(root: UnicodeRoot, crypt_method: NdbCryptMethod) -> Self {
         Self {
+            version: NdbVersion::Unicode,
+            is_ost: false,
             next_page: UnicodePageId::from(1),
             unique: 0,
             nids: NDB_DEFAULT_NIDS,
@@ -130,7 +144,11 @@ impl UnicodeHeader {
 
 impl Header<UnicodePstFile> for UnicodeHeader {
     fn version(&self) -> NdbVersion {
-        NdbVersion::Unicode
+        self.version
+    }
+
+    fn is_ost(&self) -> bool {
+        self.is_ost
     }
 
     fn crypt_method(&self) -> NdbCryptMethod {
@@ -179,14 +197,15 @@ impl HeaderReadWrite<UnicodePstFile> for UnicodeHeader {
 
         // wMagicClient
         let magic = cursor.read_u16::<LittleEndian>()?;
-        if magic != HEADER_MAGIC_CLIENT {
+        let is_ost = magic == HEADER_MAGIC_CLIENT_OST;
+        if !is_ost && magic != HEADER_MAGIC_CLIENT {
             return Err(NdbError::InvalidNdbHeaderMagicClientValue(magic).into());
         }
 
         // wVer
-        let version = NdbVersion::try_from(cursor.read_u16::<LittleEndian>()?)?;
-        if version != NdbVersion::Unicode {
-            return Err(NdbError::AnsiPstVersion(version as u16).into());
+        let ndb_version = NdbVersion::try_from(cursor.read_u16::<LittleEndian>()?)?;
+        if ndb_version == NdbVersion::Ansi {
+            return Err(NdbError::AnsiPstVersion(ndb_version as u16).into());
         }
 
         let mut crc_data = cursor.into_inner();
@@ -203,7 +222,8 @@ impl HeaderReadWrite<UnicodePstFile> for UnicodeHeader {
 
         // wVerClient
         let version = cursor.read_u16::<LittleEndian>()?;
-        if version != NDB_CLIENT_VERSION {
+        // An `.ost` file has another value here, 12 as far as we know.
+        if !is_ost && version != NDB_CLIENT_VERSION {
             return Err(NdbError::InvalidNdbHeaderClientVersion(version).into());
         }
 
@@ -283,6 +303,8 @@ impl HeaderReadWrite<UnicodePstFile> for UnicodeHeader {
         f.read_exact(&mut reserved3)?;
 
         Ok(Self {
+            version: ndb_version,
+            is_ost,
             next_page,
             unique,
             nids,
@@ -636,5 +658,6 @@ mod tests {
     fn test_magic_values() {
         assert_eq!(HEADER_MAGIC, 0x4E444221);
         assert_eq!(HEADER_MAGIC_CLIENT, 0x4D53);
+        assert_eq!(HEADER_MAGIC_CLIENT_OST.to_le_bytes(), *b"SO");
     }
 }

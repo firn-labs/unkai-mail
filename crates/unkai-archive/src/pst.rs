@@ -1,5 +1,6 @@
 //! Outlook data files (`.pst`), both the Unicode format and the ANSI
-//! format from before Outlook 2003.
+//! format from before Outlook 2003, and the offline copies Outlook keeps
+//! of a mailbox on a server (`.ost`).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -38,6 +39,8 @@ use crate::{
 /// Mails attached to mails attached to mails …
 const MAX_NESTING: usize = 8;
 const MAX_FOLDER_DEPTH: usize = 64;
+/// `NID_ROOT_FOLDER`, the same in every file.
+const ROOT_FOLDER: u32 = 0x122;
 
 /// MAPI property IDs.
 mod tag {
@@ -67,6 +70,7 @@ mod tag {
     pub const EMAIL: u16 = 0x3003;
     pub const CREATION_TIME: u16 = 0x3007;
     pub const CONTENT_COUNT: u16 = 0x3602;
+    pub const SUBFOLDERS: u16 = 0x360A;
     pub const CONTAINER_CLASS: u16 = 0x3613;
     pub const ATTACH_SHORT_NAME: u16 = 0x3704;
     pub const ATTACH_LONG_NAME: u16 = 0x3707;
@@ -80,19 +84,15 @@ mod tag {
     pub const FROM_SMTP: u16 = 0x5D02;
 }
 
-/// Is this the start of an Outlook data file?  An error means it is one
-/// that can't be read.
-pub fn is_pst(head: &[u8]) -> Result<bool, ArchiveError> {
+/// Is this the start of an Outlook file, and of which kind?  An error
+/// means it is one that can't be read.
+pub fn detect(head: &[u8]) -> Result<Option<ArchiveFormat>, ArchiveError> {
     if !head.starts_with(b"!BDN") {
-        return Ok(false);
+        return Ok(None);
     }
     match head.get(8..10) {
-        Some(b"SM") => Ok(true),
-        Some(b"SO") => Err(ArchiveError::Unsupported(
-            "Outlook offline files (.ost) can't be opened yet. \
-             Export the mailbox as .pst in Outlook instead"
-                .into(),
-        )),
+        Some(b"SM") => Ok(Some(ArchiveFormat::Pst)),
+        Some(b"SO") => Ok(Some(ArchiveFormat::Ost)),
         _ => Err(ArchiveError::Damaged(
             "the file header is incomplete".into(),
         )),
@@ -100,6 +100,7 @@ pub fn is_pst(head: &[u8]) -> Result<bool, ArchiveError> {
 }
 
 pub struct PstReader {
+    format: ArchiveFormat,
     store: Rc<dyn Store>,
     title: Option<String>,
     folders: Vec<ArchiveFolder>,
@@ -113,7 +114,7 @@ pub struct PstReader {
 type Names = HashMap<Prop, u16>;
 
 impl PstReader {
-    pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+    pub fn open(path: &Path, format: ArchiveFormat) -> Result<Self, ArchiveError> {
         let mut head = [0; 12];
         File::open(path)?.read_exact(&mut head)?;
         let version = u16::from_le_bytes([head[10], head[11]]);
@@ -125,23 +126,23 @@ impl PstReader {
                 14 | 15 => AnsiStore::read(Rc::new(AnsiPstFile::read_from(file)?))?,
                 _ => UnicodeStore::read(Rc::new(UnicodePstFile::read_from(file)?))?,
             };
-            Self::read_folders(store)
+            Self::read_folders(store, format)
         })
     }
 
-    fn read_folders(store: Rc<dyn Store>) -> Result<Self, ArchiveError> {
+    fn read_folders(store: Rc<dyn Store>, format: ArchiveFormat) -> Result<Self, ArchiveError> {
         let title = store
             .properties()
             .get(tag::DISPLAY_NAME)
             .and_then(|v| string(v, codepage::DEFAULT))
             .filter(|title| !title.trim().is_empty());
-        let root = store.properties().ipm_sub_tree_entry_id()?.node_id();
         // Mail needs none of them, so it can be read in any case.
         let names = guarded(|| read_names(store.as_ref())).unwrap_or_else(|e| {
             tracing::warn!("The names of properties can't be read: {e}");
             Names::new()
         });
         let mut reader = Self {
+            format,
             store,
             names,
             title,
@@ -149,17 +150,64 @@ impl PstReader {
             nodes: Vec::new(),
             unreadable_folders: 0,
         };
-        let mut seen = HashSet::from([u32::from(root)]);
-        for node in reader.subfolders(root)? {
-            reader.add_folder(node, None, 0, &mut seen);
+        let roots = reader.mail_roots()?;
+        let mut seen: HashSet<u32> = roots.iter().copied().map(u32::from).collect();
+        let mut failed = None;
+        for root in roots {
+            match guarded(|| reader.subfolders(root)) {
+                Ok(nodes) => {
+                    for node in nodes {
+                        reader.add_folder(node, None, 0, &mut seen);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("Can't list the main folders: {e}");
+                    reader.unreadable_folders += 1;
+                    failed = Some(e);
+                }
+            }
         }
-        Ok(reader)
+        match failed {
+            Some(e) if reader.folders.is_empty() => Err(e),
+            _ => Ok(reader),
+        }
+    }
+
+    /// The folders whose subfolders the user sees in Outlook.
+    fn mail_roots(&self) -> Result<Vec<NodeId>, ArchiveError> {
+        if let Ok(id) = self.store.properties().ipm_sub_tree_entry_id() {
+            return Ok(vec![id.node_id()]);
+        }
+        if self.format == ArchiveFormat::Pst {
+            return Err(ArchiveError::Damaged("the main folder is missing".into()));
+        }
+        // An offline file has one branch for the mailbox and one for
+        // public folders.  The names of the branches are translated, the
+        // name of the folder inside them is not.
+        let mut roots = Vec::new();
+        for branch in self.subfolders(NodeId::from(ROOT_FOLDER))? {
+            // Some of them are searches and have no subfolders.
+            for node in guarded(|| self.subfolders(branch)).unwrap_or_default() {
+                let folder = guarded(|| self.describe(node, FolderId(0), None));
+                if folder.is_ok_and(|f| f.name == "IPM_SUBTREE") {
+                    roots.push(node);
+                }
+            }
+        }
+        if roots.is_empty() {
+            return Err(ArchiveError::Damaged("the main folder is missing".into()));
+        }
+        Ok(roots)
     }
 
     fn subfolders(&self, node: NodeId) -> Result<Vec<NodeId>, ArchiveError> {
         let id = self.store.properties().make_entry_id(node)?;
         let folder = self.store.open_folder(&id)?;
-        Ok(row_ids(folder.hierarchy_table()))
+        let has_subfolders = matches!(
+            folder.properties().get(tag::SUBFOLDERS),
+            Some(PropertyValue::Boolean(true))
+        );
+        folder_rows(folder.hierarchy_table(), has_subfolders)
     }
 
     fn add_folder(
@@ -233,6 +281,9 @@ impl PstReader {
         }
         let flags = p.integer(tag::MESSAGE_FLAGS).unwrap_or(0);
         let mail = read_message(&message, 0);
+        if self.is_header_only(&p, &mail) {
+            return Err(ArchiveError::HeaderOnly);
+        }
         Ok(ArchiveItem::Mail(Box::new(ArchivedMail {
             raw: mail.to_rfc822(),
             date: p
@@ -246,6 +297,23 @@ impl PstReader {
             is_answered: matches!(p.integer(tag::LAST_VERB), Some(102 | 103)),
             missing_attachments: mail.missing_attachments,
         })))
+    }
+
+    /// Outlook can be set to download only the headers of new mail.  The
+    /// mark alone is no reason to leave out a mail that has content.
+    fn is_header_only(&self, p: &Properties<'_>, mail: &OutlookMessage) -> bool {
+        const HEADER_ITEM: Prop = Prop::Named(Set::Common, 0x8578);
+        let marked = NamedProperties {
+            p,
+            names: &self.names,
+        }
+        .integer(HEADER_ITEM)
+        .is_some_and(|n| n != 0);
+        marked
+            && mail.text.is_none()
+            && mail.html.is_none()
+            && mail.attachments.is_empty()
+            && mail.missing_attachments.is_empty()
     }
 
     /// Anything but mail.
@@ -339,7 +407,7 @@ fn contact_photo(message: &Rc<dyn Message>) -> Option<Vec<u8>> {
 
 impl ArchiveReader for PstReader {
     fn format(&self) -> ArchiveFormat {
-        ArchiveFormat::Pst
+        self.format
     }
 
     fn title(&self) -> Option<&str> {
@@ -361,7 +429,10 @@ impl ArchiveReader for PstReader {
             .ok_or_else(|| ArchiveError::Damaged("unknown folder".into()))?;
         let rows = guarded(|| {
             let id = self.store.properties().make_entry_id(node)?;
-            Ok(row_ids(self.store.open_folder(&id)?.contents_table()))
+            let folder = self.store.open_folder(&id)?;
+            let count = folder.properties().get(tag::CONTENT_COUNT);
+            let has_items = count.and_then(integer).is_some_and(|n| n > 0);
+            folder_rows(folder.contents_table(), has_items)
         })?;
         Ok(Box::new(
             rows.into_iter().map(|node| guarded(|| self.item(node))),
@@ -374,6 +445,20 @@ impl ArchiveReader for PstReader {
 fn guarded<T>(read: impl FnOnce() -> Result<T, ArchiveError>) -> Result<T, ArchiveError> {
     catch_unwind(AssertUnwindSafe(read))
         .unwrap_or_else(|_| Err(ArchiveError::Damaged("unexpected content".into())))
+}
+
+/// The parser returns no table if it can't read it.  Without this check
+/// a damaged folder would look like an empty one.
+fn folder_rows(
+    table: Option<&Rc<dyn TableContext>>,
+    has_rows: bool,
+) -> Result<Vec<NodeId>, ArchiveError> {
+    if table.is_none() && has_rows {
+        return Err(ArchiveError::Damaged(
+            "the list of a folder's content is unreadable".into(),
+        ));
+    }
+    Ok(row_ids(table))
 }
 
 fn row_ids(table: Option<&Rc<dyn TableContext>>) -> Vec<NodeId> {
@@ -865,15 +950,57 @@ mod tests {
         }
     }
 
+    /// Reads a whole file, but prints numbers only.
+    #[test]
+    #[ignore = "needs UNKAI_TEST_PST"]
+    fn counts_everything() {
+        let path = std::env::var("UNKAI_TEST_PST").unwrap();
+        let reader = crate::open(Path::new(&path)).unwrap();
+        println!(
+            "{:?}, {} named properties, {} unreadable folder(s)",
+            reader.format(),
+            PstReader::open(Path::new(&path), reader.format())
+                .unwrap()
+                .names
+                .len(),
+            reader.unreadable_folders()
+        );
+        for folder in reader.folders() {
+            let mut kinds = HashMap::<String, usize>::new();
+            let (mut bytes, mut missing) = (0, 0);
+            for item in reader.items(folder.id).unwrap() {
+                let kind = match &item {
+                    Ok(item) => format!("{:?}", item.kind()),
+                    Err(e) => format!("ERROR {e}"),
+                };
+                if let Ok(ArchiveItem::Mail(mail)) = item {
+                    bytes += mail.raw.len();
+                    missing += mail.missing_attachments.len();
+                }
+                *kinds.entry(kind).or_default() += 1;
+            }
+            println!(
+                "{:?} in {:?}, {:?}: expected {}, got {kinds:?}, {bytes} bytes, {missing} missing",
+                folder.id, folder.parent, folder.kind, folder.item_count
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_list_is_not_an_empty_folder() {
+        assert!(folder_rows(None, true).is_err());
+        assert!(folder_rows(None, false).unwrap().is_empty());
+    }
+
     #[test]
     fn recognises_files_by_content() {
         let mut pst = b"!BDN\0\0\0\0SM".to_vec();
-        assert!(is_pst(&pst).unwrap());
+        assert_eq!(detect(&pst).unwrap(), Some(ArchiveFormat::Pst));
         pst[9] = b'O';
-        assert!(matches!(is_pst(&pst), Err(ArchiveError::Unsupported(_))));
-        assert!(matches!(is_pst(b"!BDN"), Err(ArchiveError::Damaged(_))));
-        assert!(!is_pst(b"From x").unwrap());
-        assert!(!is_pst(b"").unwrap());
+        assert_eq!(detect(&pst).unwrap(), Some(ArchiveFormat::Ost));
+        assert!(matches!(detect(b"!BDN"), Err(ArchiveError::Damaged(_))));
+        assert_eq!(detect(b"From x").unwrap(), None);
+        assert_eq!(detect(b"").unwrap(), None);
     }
 
     #[test]
