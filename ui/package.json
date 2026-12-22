@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@inlang/paraglide-js": "^2.24.1",
+    "@inlang/paraglide-js": "^3.5.0",
     "@skeletonlabs/skeleton": "^5.0.0",
     "@skeletonlabs/skeleton-svelte": "^5.0.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
