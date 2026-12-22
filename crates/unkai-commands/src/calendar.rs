@@ -32,11 +32,13 @@ use unkai_store::account_store;
 use unkai_store::cache::CalendarEventRow;
 use unkai_store::cache::CalendarEventServerHandle;
 use unkai_store::cache::CalendarRow;
+use unkai_store::cache::ServerQuestion;
 use unkai_store::credentials;
 
 use crate::contacts::Written;
 use crate::notify::CalendarsUpdatedPayload;
 use crate::notify::UiNotifier;
+use crate::server_answers;
 use crate::state::{EventReminderState, SharedSettings};
 use crate::support::{
     SyncStatus, dav_create_event_for, dav_update_event_for, load_account, load_dav_account,
@@ -213,8 +215,12 @@ pub async fn list_nextcloud_calendars(
 ///
 /// Each calendar's delta is committed in its own transaction, so
 /// a partial run leaves earlier calendars fully up-to-date.
+///
+/// `ask_again` is for a refresh by hand: it repeats what the server
+/// refused lately, see `server_answers` (#683).
 pub async fn sync_nextcloud_calendars(
     nc_id: String,
+    ask_again: bool,
     cache: &Cache,
 ) -> Result<SyncCalendarsReport, UnkaiError> {
     let account = load_dav_account(cache, &nc_id).await?;
@@ -231,6 +237,17 @@ pub async fn sync_nextcloud_calendars(
         });
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    server_answers::forget_if(ask_again, cache, &nc_id);
+    sync_calendars_of(&account, &app_password, cache).await
+}
+
+/// [`sync_nextcloud_calendars`] for an account that has a server.
+pub async fn sync_calendars_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    cache: &Cache,
+) -> Result<SyncCalendarsReport, UnkaiError> {
+    let nc_id = account.id.clone();
 
     // ── Phase 1: discovery + reconcile the calendar list ────────
     // Generic DAV sources carry an explicit (RFC 6764-resolved)
@@ -238,7 +255,7 @@ pub async fn sync_nextcloud_calendars(
     let mut server_calendars = caldav_list_calendars(
         &account.caldav_home_url(),
         &account.username,
-        &app_password,
+        app_password,
         &account.trusted_certs,
     )
     .await?;
@@ -248,67 +265,8 @@ pub async fn sync_nextcloud_calendars(
         nc_id
     );
 
-    // #236 follow-up — privilege-set parsing alone misses a few
-    // Sabre/DAV variants (notably some shared-calendar configs
-    // that omit `current-user-privilege-set` entirely or
-    // advertise write privileges that the actual PUT then
-    // refuses with 404).  OPTIONS is similarly unreliable —
-    // some configs return the resource type's full method list
-    // regardless of ACL.  The only signal that reliably matches
-    // what the user hits at save time is an actual PUT, so we
-    // do exactly that: drop a placeholder VEVENT in 1970 (so it
-    // never collides with real data), DELETE it on the way out,
-    // and treat the PUT verdict as canonical.  The probe fires
-    // once per calendar per sync — the cost is one extra
-    // request pair on top of the existing PROPFIND/REPORT
-    // traffic.
-    //
-    // We OR with the privilege-set verdict so a writable
-    // discovery only stands when both signals agree; any
-    // probe failure (network, 5xx) leaves the privilege-set
-    // verdict alone rather than misclassify on a transient
-    // blip.
     for cal in &mut server_calendars {
-        match caldav_probe_writable(
-            &cal.path,
-            &account.username,
-            &app_password,
-            &account.trusted_certs,
-        )
-        .await
-        {
-            Ok(true) => {
-                // PUT succeeded → calendar accepts writes. The
-                // privilege-set may still have flagged it
-                // read-only (rare); we trust the PUT result and
-                // *clear* the flag so a re-shared calendar that
-                // gets write access back also resurfaces in the
-                // editor.
-                if cal.read_only {
-                    tracing::info!(
-                        "CalDAV: write-probe overrides privilege-set on '{}' \
-                         (PUT succeeded → marking writable)",
-                        cal.path
-                    );
-                }
-                cal.read_only = false;
-            }
-            Ok(false) => {
-                if !cal.read_only {
-                    tracing::info!(
-                        "CalDAV: write-probe marks calendar '{}' read-only (PUT 403/404)",
-                        cal.path
-                    );
-                }
-                cal.read_only = true;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "CalDAV: write-probe for '{}' failed, keeping privilege-set verdict: {e}",
-                    cal.path
-                );
-            }
-        }
+        cal.read_only = is_calendar_read_only(account, app_password, cache, cal).await;
     }
 
     let rows: Vec<CalendarRow> = server_calendars
@@ -323,11 +281,8 @@ pub async fn sync_nextcloud_calendars(
             // updates so existing local toggles survive re-sync.
             hidden: false,
             muted: false,
-            // #236 — server-side privilege-set + OPTIONS probe agree
-            // on whether the editor lets the user write events here.
-            // The upsert refreshes this on every discovery so a calendar
-            // that gets re-shared as read-only between syncs flips
-            // promptly.
+            // Whether the editor lets the user write events here,
+            // see `is_calendar_read_only`.
             read_only: c.read_only,
         })
         .collect();
@@ -354,10 +309,15 @@ pub async fn sync_nextcloud_calendars(
             .flatten()
             .and_then(|s| s.sync_token);
 
+        if server_answers::sync_unsupported(cache, &nc_id, &cal.path) {
+            report.calendars_synced += 1;
+            continue;
+        }
+
         let delta = match caldav_sync_calendar(
             &cal.path,
             &account.username,
-            &app_password,
+            app_password,
             prev_token.as_deref(),
             &account.trusted_certs,
         )
@@ -370,6 +330,7 @@ pub async fn sync_nextcloud_calendars(
                 continue;
             }
         };
+        server_answers::note_sync(cache, &nc_id, &cal.path, delta.unsupported);
 
         // One `RawEvent` can carry several VEVENTs (master + overrides
         // at the same href). Flatten into one store row per VEVENT so
@@ -398,6 +359,59 @@ pub async fn sync_nextcloud_calendars(
     }
 
     Ok(report)
+}
+
+/// Can the user add events to this calendar?
+///
+/// What the server claims isn't reliable (#236): some shared calendars
+/// come without a privilege set, or with one that promises more than a
+/// PUT is allowed to do. So we try it with a placeholder event, see
+/// `probe_calendar_writable`, and that result wins. As it creates an
+/// event or an error on the server, it is remembered (#683). It is
+/// repeated early when the server's claim changes, when saving an event
+/// is refused, and when the user refreshes by hand.
+async fn is_calendar_read_only(
+    account: &NextcloudAccount,
+    app_password: &str,
+    cache: &Cache,
+    cal: &CaldavCalendar,
+) -> bool {
+    // A task list, for example. No need to try.
+    if !cal.accepts_events {
+        return true;
+    }
+    let question = ServerQuestion::WriteEvents;
+    let claim = if cal.read_only { "read" } else { "write" };
+    if let Some(writable) = server_answers::known(cache, &account.id, question, &cal.path, claim) {
+        return !writable;
+    }
+    match caldav_probe_writable(
+        &cal.path,
+        &account.username,
+        app_password,
+        &account.trusted_certs,
+    )
+    .await
+    {
+        Ok(writable) => {
+            if writable == cal.read_only {
+                tracing::info!(
+                    "CalDAV: '{}' claims {claim} access, but the write check says writable={writable}",
+                    cal.path
+                );
+            }
+            server_answers::remember(cache, &account.id, question, &cal.path, claim, writable);
+            !writable
+        }
+        // A network problem says nothing about permissions.
+        Err(e) => {
+            tracing::warn!(
+                "CalDAV: write check for '{}' failed, keeping the server's claim: {e}",
+                cal.path
+            );
+            cal.read_only
+        }
+    }
 }
 
 /// Single-calendar sync by app-side `calendar_id`.  Used by the
@@ -2118,6 +2132,9 @@ pub async fn refresh_calendar_cache(
                 "calendar '{calendar_path}' is not in the local cache"
             ))
         })?;
+    if server_answers::sync_unsupported(cache, nc_id, &cal.path) {
+        return Ok(());
+    }
     let prev_token = cache
         .get_calendar_sync_state(&cal.id)
         .ok()
@@ -2131,6 +2148,7 @@ pub async fn refresh_calendar_cache(
         &account.trusted_certs,
     )
     .await?;
+    server_answers::note_sync(cache, nc_id, &cal.path, delta.unsupported);
     let upserts: Vec<CalendarEventRow> = delta.upserts.iter().flat_map(raw_event_to_rows).collect();
     cache.apply_event_delta(
         &cal.id,

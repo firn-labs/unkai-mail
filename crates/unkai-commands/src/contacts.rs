@@ -25,6 +25,7 @@ use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
 
 use crate::nextcloud::list_nextcloud_groups;
+use crate::server_answers;
 use crate::support::{
     LOCAL_ADDRESSBOOK_NAME, SyncStatus, dav_create_contact_for, dav_delete_contact_for,
     dav_update_contact_for, load_dav_account, load_nextcloud_account,
@@ -65,8 +66,13 @@ pub struct SyncContactsReport {
 /// transaction, so a failure on book N+1 doesn't roll back book N.
 /// Per-book errors are logged and accumulated into the report rather
 /// than aborting the whole run.
+///
+/// `ask_again` is for a refresh by hand: it repeats what the server
+/// refused lately, see `server_answers` (#683). That includes the
+/// members of groups, which the UI loads after this sync.
 pub async fn sync_nextcloud_contacts(
     nc_id: String,
+    ask_again: bool,
     cache: &Cache,
 ) -> Result<SyncContactsReport, UnkaiError> {
     let account = load_dav_account(cache, &nc_id).await?;
@@ -85,6 +91,7 @@ pub async fn sync_nextcloud_contacts(
         return Ok(report);
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    server_answers::forget_if(ask_again, cache, &nc_id);
 
     let books = list_addressbooks(
         &account.carddav_home_url(),
@@ -100,6 +107,10 @@ pub async fn sync_nextcloud_contacts(
     );
 
     for book in books {
+        if server_answers::sync_unsupported(cache, &nc_id, &book.path) {
+            report.books_synced += 1;
+            continue;
+        }
         // Prior token (if any) makes the REPORT incremental; missing
         // state means first sync and the CardDAV layer handles that.
         let mut prev_token = cache
@@ -146,6 +157,7 @@ pub async fn sync_nextcloud_contacts(
                 continue;
             }
         };
+        server_answers::note_sync(cache, &nc_id, &book.path, delta.unsupported);
 
         let upserts: Vec<ContactRow> = delta.upserts.iter().map(raw_contact_to_row).collect();
 

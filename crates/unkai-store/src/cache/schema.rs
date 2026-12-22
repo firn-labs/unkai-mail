@@ -1628,6 +1628,23 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE nextcloud_accounts
         ADD COLUMN user_id TEXT;
     "#,
+    // ─────────────────────────────────────────────────────────────
+    // v50 → v51: what the server allowed or refused (#683).
+    //
+    // See `cache/server_answers.rs`.  `basis` is what the server
+    // claimed about the resource when we asked.
+    // ─────────────────────────────────────────────────────────────
+    r#"
+    CREATE TABLE server_answers (
+        nextcloud_account_id  TEXT NOT NULL,
+        question              TEXT NOT NULL,
+        resource              TEXT NOT NULL,
+        basis                 TEXT NOT NULL,
+        allowed               INTEGER NOT NULL,
+        asked_at              INTEGER NOT NULL,
+        PRIMARY KEY (nextcloud_account_id, question, resource)
+    );
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

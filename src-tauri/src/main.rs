@@ -3740,21 +3740,23 @@ async fn sync_calendar_by_id(
 #[tauri::command]
 async fn sync_nextcloud_calendars(
     nc_id: String,
+    ask_again: Option<bool>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<SyncCalendarsReport, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::calendar::sync_nextcloud_calendars(nc_id, &h.ctx.cache).await
+    cmds::calendar::sync_nextcloud_calendars(nc_id, ask_again.unwrap_or(false), &h.ctx.cache).await
 }
 
 #[tauri::command]
 async fn sync_nextcloud_contacts(
     nc_id: String,
+    ask_again: Option<bool>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<SyncContactsReport, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::contacts::sync_nextcloud_contacts(nc_id, &h.ctx.cache).await
+    cmds::contacts::sync_nextcloud_contacts(nc_id, ask_again.unwrap_or(false), &h.ctx.cache).await
 }
 
 #[tauri::command]
@@ -3770,11 +3772,12 @@ async fn sync_nextcloud_notes(
 #[tauri::command]
 async fn sync_nextcloud_task_lists(
     nc_id: String,
+    ask_again: Option<bool>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<TaskList>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::tasks::sync_nextcloud_task_lists(nc_id, &h.ctx.cache).await
+    cmds::tasks::sync_nextcloud_task_lists(nc_id, ask_again.unwrap_or(false), &h.ctx.cache).await
 }
 
 #[tauri::command]

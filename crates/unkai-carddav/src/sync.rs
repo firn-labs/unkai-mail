@@ -79,6 +79,9 @@ pub struct SyncDelta {
     pub upserts: Vec<RawContact>,
     pub deleted_hrefs: Vec<String>,
     pub new_sync_token: Option<String>,
+    /// See `unkai_dav::sync::CollectionChanges::unsupported`.
+    #[serde(default)]
+    pub unsupported: bool,
 }
 
 /// Sync a single addressbook.
@@ -106,6 +109,7 @@ pub async fn sync_addressbook(
         upserts: changes.changed.into_iter().filter_map(to_contact).collect(),
         deleted_hrefs: changes.deleted_hrefs,
         new_sync_token: changes.new_sync_token,
+        unsupported: changes.unsupported,
     })
 }
 

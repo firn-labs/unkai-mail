@@ -331,6 +331,7 @@
     try {
       const report = await api.contacts.syncNextcloudContacts({
         ncId: acct.id,
+        askAgain: true,
       })
       if (report.errors.length > 0) {
         state.error = report.errors.join('; ')
@@ -351,7 +352,10 @@
     state.syncing = true
     state.error = ''
     try {
-      const report = await api.calendar.syncNextcloudCalendars({ ncId: acct.id })
+      const report = await api.calendar.syncNextcloudCalendars({
+        ncId: acct.id,
+        askAgain: true,
+      })
       if (report.errors.length > 0) {
         state.error = report.errors.join('; ')
       }
@@ -379,7 +383,10 @@
     state.syncing = true
     state.error = ''
     try {
-      const lists = await api.tasks.syncNextcloudTaskLists({ ncId: acct.id })
+      const lists = await api.tasks.syncNextcloudTaskLists({
+        ncId: acct.id,
+        askAgain: true,
+      })
       // Pull the latest tasks for every discovered list so the
       // virtual-bucket badges in TasksView reflect the current
       // server contents.  Failures on one list don't block the

@@ -53,6 +53,9 @@ pub struct CalendarSyncDelta {
     pub upserts: Vec<RawEvent>,
     pub deleted_hrefs: Vec<String>,
     pub new_sync_token: Option<String>,
+    /// See `unkai_dav::sync::CollectionChanges::unsupported`.
+    #[serde(default)]
+    pub unsupported: bool,
 }
 
 /// Sync a single calendar.
@@ -80,6 +83,7 @@ pub async fn sync_calendar(
         upserts: changes.changed.into_iter().filter_map(to_event).collect(),
         deleted_hrefs: changes.deleted_hrefs,
         new_sync_token: changes.new_sync_token,
+        unsupported: changes.unsupported,
     })
 }
 

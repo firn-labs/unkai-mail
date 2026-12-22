@@ -59,7 +59,12 @@ export function getContactPhoto(args: { contactId: string }): Promise<ContactPho
   return call('get_contact_photo', args)
 }
 
-export function syncNextcloudContacts(args: { ncId: string }): Promise<SyncContactsReport> {
+/** `askAgain`: the user refreshes by hand, so repeat even what the
+ *  server refused lately (#683). */
+export function syncNextcloudContacts(args: {
+  ncId: string
+  askAgain?: boolean
+}): Promise<SyncContactsReport> {
   return call('sync_nextcloud_contacts', args)
 }
 

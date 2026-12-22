@@ -55,7 +55,12 @@ export function getCalendarsSyncStatus(args: { ncId: string }): Promise<SyncStat
   return call('get_calendars_sync_status', args)
 }
 
-export function syncNextcloudCalendars(args: { ncId: string }): Promise<SyncCalendarsReport> {
+/** `askAgain`: the user refreshes by hand, so repeat even what the
+ *  server refused lately (#683). */
+export function syncNextcloudCalendars(args: {
+  ncId: string
+  askAgain?: boolean
+}): Promise<SyncCalendarsReport> {
   return call('sync_nextcloud_calendars', args)
 }
 

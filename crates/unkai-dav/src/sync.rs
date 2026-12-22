@@ -43,6 +43,9 @@ pub struct CollectionChanges {
     pub deleted_hrefs: Vec<String>,
     /// Pass this back next time. `None` if the server sent none.
     pub new_sync_token: Option<String>,
+    /// The server doesn't sync this collection, so there is no point in
+    /// asking on every sync (#683).
+    pub unsupported: bool,
 }
 
 /// Fetch everything that changed in `collection_url` since
@@ -73,7 +76,10 @@ pub async fn sync_collection(
             "sync-collection on {collection_url} returned 415 — skipping (likely a \
              pseudo-collection that doesn't support sync-collection)"
         );
-        return Ok(CollectionChanges::default());
+        return Ok(CollectionChanges {
+            unsupported: true,
+            ..Default::default()
+        });
     }
     if !status.is_success() {
         return Err(UnkaiError::Nextcloud(format!(
@@ -106,6 +112,7 @@ pub async fn sync_collection(
         changed,
         deleted_hrefs: parsed.deleted,
         new_sync_token: parsed.new_sync_token,
+        unsupported: false,
     })
 }
 
