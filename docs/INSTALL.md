@@ -179,8 +179,7 @@ or `Gear Lever`.
 
 ## Flatpak
 
-Any distro with Flatpak, x86_64. Available from the first release after
-v0.6.0.
+Any distro with Flatpak, x86_64.
 
 ### Repository (recommended)
 
