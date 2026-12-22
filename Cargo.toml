@@ -63,7 +63,7 @@ chrono-tz = "0.10"
 # don't want to reimplement.
 rrule = "0.14"
 # App data directories
-dirs = "6"
+dirs = "7"
 # OS keychain access (Credential Manager / Keychain / Secret Service)
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 # SQLite for the local mail cache. `bundled-sqlcipher-vendored-openssl`
