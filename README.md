@@ -75,6 +75,22 @@ re-prompting for encryption passphrases).
   <em>Rich-text compose with a styled meeting-invite card in the body</em>
 </p>
 
+### 📦 Bring your old mail with you
+
+Import Outlook data files (`.pst` and `.ost`) from *Settings → Imports &
+Archives*. You choose the folders and where everything goes:
+
+- **Mail** — into a local archive that sits next to your accounts, or
+  into one of your IMAP accounts. Archives are encrypted like the mail
+  cache and stay on your computer.
+- **Contacts** — into an address book.
+- **Events** — into a calendar.
+- **Tasks and notes** — into Nextcloud Tasks and Notes.
+
+The import runs in the background and continues after a restart. Unkai
+only reads your file and never changes it. An `.ost` file contains only
+what Outlook had downloaded to that computer.
+
 ### 👥 Profiles
 
 Fully separate mail universes — Work, Private, a shared mailbox — each
@@ -298,6 +314,8 @@ unkai-mail/
 │   ├── unkai-imap/        # IMAP mail retrieval
 │   ├── unkai-smtp/        # SMTP mail sending
 │   ├── unkai-jmap/        # JMAP modern mail access
+│   ├── unkai-backend/     # One mail interface over IMAP, JMAP and archives
+│   ├── unkai-archive/     # Readers for .pst and .ost files
 │   ├── unkai-crypto/      # OpenPGP + S/MIME sign/verify/encrypt/decrypt
 │   ├── unkai-dav/         # Shared by CalDAV, CardDAV and WebDAV
 │   ├── unkai-caldav/      # CalDAV calendar + tasks sync
@@ -305,7 +323,9 @@ unkai-mail/
 │   ├── unkai-discovery/   # Mozilla autoconfig + DNS SRV discovery
 │   ├── unkai-nextcloud/   # Nextcloud OCS API (Talk, Files, …)
 │   ├── unkai-mcp/         # Local MCP server for BYO AI agents
-│   └── unkai-store/       # Local cache + encrypted SQLite + keychain
+│   ├── unkai-store/       # Local cache + encrypted SQLite + keychain
+│   └── unkai-commands/    # Application layer behind the Tauri commands
+├── vendor/outlook-pst/     # Patched copy of Microsoft's PST parser
 ├── src-tauri/              # Tauri shell (entry point + capabilities)
 └── ui/                     # Svelte 5 + TypeScript + Vite
     └── src/lib/            # Components
@@ -417,7 +437,9 @@ server URL and click *Connect*:
 1. Unkai opens your system browser at the Nextcloud login page.
 2. You authorise Unkai there. Any IdP / SSO in front of Nextcloud
    (Keycloak, Authelia, Entra ID, …) works because the login happens
-   in the browser, not inside Unkai.
+   in the browser, not inside Unkai. Accounts from LDAP / Active
+   Directory work too, also when the login name differs from the
+   Nextcloud user ID.
 3. Nextcloud generates a **revocable app password** and hands it back;
    Unkai stores it in the OS keychain. You can revoke Unkai at any
    time from Nextcloud → Personal → Security without changing your
@@ -502,6 +524,8 @@ Tracked in [GitHub Issues](https://github.com/firn-labs/unkai-mail/issues).
   caches, settings, and windows ([#530](https://github.com/firn-labs/unkai-mail/issues/530))
 - Unsafe-link checking against the URLhaus feed ([#165](https://github.com/firn-labs/unkai-mail/issues/165))
 - Signed in-app updater + branded installers ([#229](https://github.com/firn-labs/unkai-mail/issues/229))
+- Outlook import (`.pst` / `.ost`) for mail, contacts, events, tasks and
+  notes, plus local mail archives ([#658](https://github.com/firn-labs/unkai-mail/issues/658))
 
 **Next up**
 - Code signing for installers — remove the OS publisher warnings ([#558](https://github.com/firn-labs/unkai-mail/issues/558))
