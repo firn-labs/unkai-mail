@@ -1,0 +1,5 @@
+Small fixes after the Outlook import release
+
+Fixed
+- Unkai no longer repeats requests that your Nextcloud server has refused, which security tools could mistake for a scan
+- Mails with Chinese, Japanese or Korean character sets are readable
