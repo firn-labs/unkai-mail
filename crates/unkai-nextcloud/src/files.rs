@@ -42,7 +42,10 @@ use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
-use unkai_core::models::{NextcloudAccount, TrustedCert, encode_path_segment};
+use unkai_core::models::{NextcloudAccount, TrustedCert};
+use unkai_core::url::percent_encode;
+use unkai_dav::client::origin_of;
+use unkai_dav::xml::{local_name, local_name_end, read_scalar_until};
 
 use crate::client;
 
@@ -73,12 +76,12 @@ pub struct FileEntry {
 /// result is still a valid URL path.
 fn encode_path(path: &str) -> String {
     path.split('/')
-        .map(encode_path_segment)
+        .map(percent_encode)
         .collect::<Vec<_>>()
         .join("/")
 }
 
-/// Reverse of `encode_path_segment` — used when we parse an `<href>` out
+/// Reverse of `percent_encode` — used when we parse an `<href>` out
 /// of a multistatus response and want the human-readable name back.
 fn decode_path(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -206,7 +209,11 @@ pub async fn list_directory(
         .await
         .map_err(|e| UnkaiError::Network(format!("PROPFIND body read failed: {e}")))?;
 
-    let entries = parse_multistatus(&body, account.dav_user_id(), &folder_path)
+    // Hrefs in the answer are paths from the server's root. That is not
+    // always `/remote.php/…`: Nextcloud can live in a subfolder.
+    let origin = origin_of(&base)?;
+    let user_prefix = base.strip_prefix(&origin).unwrap_or(&base);
+    let entries = parse_multistatus(&body, user_prefix, &folder_path)
         .map_err(|e| UnkaiError::Protocol(format!("PROPFIND XML parse failed: {e}")))?;
     Ok(entries)
 }
@@ -631,12 +638,12 @@ pub async fn propfind_fileid(
 /// folder itself) so callers only see children.
 ///
 /// Implementation note: we reuse the same "strip namespace prefix,
-/// match local name" approach as the CardDAV crate's `xml_util`. This
+/// match local name" approach as `unkai_dav::xml`. This
 /// crate is small enough that inlining the two helpers we need keeps
 /// `unkai-nextcloud` free of an internal dep on carddav.
 fn parse_multistatus(
     body: &str,
-    user_id: &str,
+    user_prefix: &str,
     request_path: &str,
 ) -> Result<Vec<FileEntry>, quick_xml::Error> {
     use quick_xml::Reader;
@@ -644,10 +651,6 @@ fn parse_multistatus(
 
     let mut reader = Reader::from_str(body);
 
-    // Prefix of the href we should treat as "our path", so we can
-    // strip it and produce user-facing paths relative to the user root.
-    // Nextcloud returns hrefs URL-encoded; we match encoded-to-encoded.
-    let user_prefix = format!("/remote.php/dav/files/{}", encode_path_segment(user_id));
     // Encoded form of the request target under the user root.
     let request_prefix_encoded = encode_path(request_path); // e.g. "/Documents/"
 
@@ -662,23 +665,23 @@ fn parse_multistatus(
                     "response" => current = Some(PartialEntry::default()),
                     "href" => {
                         if let Some(entry) = current.as_mut() {
-                            entry.href = read_text_until(&mut reader, "href")?;
+                            entry.href = read_scalar_until(&mut reader, "href")?;
                         }
                     }
                     "displayname" => {
                         if let Some(entry) = current.as_mut() {
-                            entry.displayname = Some(read_text_until(&mut reader, "displayname")?);
+                            entry.displayname = Some(read_scalar_until(&mut reader, "displayname")?);
                         }
                     }
                     "getcontentlength" => {
                         if let Some(entry) = current.as_mut() {
-                            let raw = read_text_until(&mut reader, "getcontentlength")?;
+                            let raw = read_scalar_until(&mut reader, "getcontentlength")?;
                             entry.size = raw.trim().parse::<u64>().ok();
                         }
                     }
                     "getcontenttype" => {
                         if let Some(entry) = current.as_mut() {
-                            let raw = read_text_until(&mut reader, "getcontenttype")?;
+                            let raw = read_scalar_until(&mut reader, "getcontenttype")?;
                             let trimmed = raw.trim();
                             if !trimmed.is_empty() {
                                 entry.content_type = Some(trimmed.to_string());
@@ -687,7 +690,7 @@ fn parse_multistatus(
                     }
                     "getlastmodified" => {
                         if let Some(entry) = current.as_mut() {
-                            let raw = read_text_until(&mut reader, "getlastmodified")?;
+                            let raw = read_scalar_until(&mut reader, "getlastmodified")?;
                             // RFC 1123 / HTTP-date, e.g.
                             // "Tue, 21 Apr 2026 10:00:00 GMT"
                             entry.modified = DateTime::parse_from_rfc2822(raw.trim())
@@ -720,7 +723,7 @@ fn parse_multistatus(
                 if local_name_end(&e) == "response"
                     && let Some(partial) = current.take()
                     && let Some(entry) =
-                        partial.into_entry(&user_prefix, &request_prefix_encoded)
+                        partial.into_entry(user_prefix, &request_prefix_encoded)
                 {
                     entries.push(entry);
                 }
@@ -805,67 +808,6 @@ fn resourcetype_is_collection(
     }
 }
 
-// ── Small shared xml helpers (lifted from unkai-carddav patterns) ─
-
-fn local_name(start: &quick_xml::events::BytesStart<'_>) -> String {
-    strip_prefix_lowercase(start.name().as_ref())
-}
-
-fn local_name_end(end: &quick_xml::events::BytesEnd<'_>) -> String {
-    strip_prefix_lowercase(end.name().as_ref())
-}
-
-fn strip_prefix_lowercase(bytes: &str) -> String {
-    let local = match bytes.split_once(':') {
-        Some((_, local)) => local,
-        None => bytes,
-    };
-    local.to_ascii_lowercase()
-}
-
-/// Every value read here is a scalar (href, displayname, size, type,
-/// date), so the accumulated text is trimmed on return. The
-/// `GeneralRef` arm matters even for scalars: quick-xml ≥0.37 emits
-/// entity/character references (`&amp;` in a "Tom &amp; Jerry" folder
-/// name) as separate events, and dropping them corrupts the value
-/// (#479).
-fn read_text_until(
-    reader: &mut quick_xml::Reader<&[u8]>,
-    start_local: &str,
-) -> Result<String, quick_xml::Error> {
-    use quick_xml::events::Event;
-    let mut buf = String::new();
-    loop {
-        match reader.read_event()? {
-            Event::Text(t) => buf.push_str(&t.xml10_content()),
-            Event::CData(c) => buf.push_str(&c),
-            Event::GeneralRef(r) => {
-                if let Some(ch) = r.resolve_char_ref()? {
-                    buf.push(ch);
-                } else {
-                    match &*r {
-                        "lt" => buf.push('<'),
-                        "gt" => buf.push('>'),
-                        "amp" => buf.push('&'),
-                        "apos" => buf.push('\''),
-                        "quot" => buf.push('"'),
-                        other => {
-                            buf.push('&');
-                            buf.push_str(other);
-                            buf.push(';');
-                        }
-                    }
-                }
-            }
-            Event::End(e) if strip_prefix_lowercase(e.name().as_ref()) == start_local => {
-                return Ok(buf.trim().to_string());
-            }
-            Event::Eof => return Ok(buf.trim().to_string()),
-            _ => {}
-        }
-    }
-}
-
 // ── Tests ──────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -944,7 +886,12 @@ mod tests {
 
     #[test]
     fn parses_propfind_listing() {
-        let entries = parse_multistatus(PROPFIND_SAMPLE, "alice", "/Documents/").unwrap();
+        let entries = parse_multistatus(
+            PROPFIND_SAMPLE,
+            "/remote.php/dav/files/alice",
+            "/Documents/",
+        )
+        .unwrap();
         // Self-entry is filtered out.
         assert_eq!(entries.len(), 2);
 
@@ -992,7 +939,7 @@ mod tests {
   </D:response>
 </D:multistatus>"#;
 
-        let entries = parse_multistatus(xml, "alice", "/").unwrap();
+        let entries = parse_multistatus(xml, "/remote.php/dav/files/alice", "/").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "Readme.md");
         assert_eq!(entries[0].path, "/Readme.md");
@@ -1015,7 +962,7 @@ mod tests {
     </d:propstat>
   </d:response>
 </d:multistatus>"#;
-        let entries = parse_multistatus(xml, "alice", "/Empty/").unwrap();
+        let entries = parse_multistatus(xml, "/remote.php/dav/files/alice", "/Empty/").unwrap();
         assert!(entries.is_empty());
     }
 }

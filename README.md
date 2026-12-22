@@ -299,6 +299,7 @@ unkai-mail/
 │   ├── unkai-smtp/        # SMTP mail sending
 │   ├── unkai-jmap/        # JMAP modern mail access
 │   ├── unkai-crypto/      # OpenPGP + S/MIME sign/verify/encrypt/decrypt
+│   ├── unkai-dav/         # Shared by CalDAV, CardDAV and WebDAV
 │   ├── unkai-caldav/      # CalDAV calendar + tasks sync
 │   ├── unkai-carddav/     # CardDAV contact sync
 │   ├── unkai-discovery/   # Mozilla autoconfig + DNS SRV discovery

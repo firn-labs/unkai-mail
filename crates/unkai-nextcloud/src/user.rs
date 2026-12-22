@@ -9,7 +9,8 @@
 use serde::Deserialize;
 
 use unkai_core::UnkaiError;
-use unkai_core::models::TrustedCert;
+use unkai_core::models::{NextcloudAccount, TrustedCert};
+use unkai_core::url::percent_encode;
 
 use crate::client;
 
@@ -93,6 +94,44 @@ pub async fn fetch_current_user(
     })
 }
 
+/// `(email, name)` to write into an event's `ORGANIZER`.
+///
+/// Nextcloud sends invitations through the user's own mail account only
+/// if the organizer is exactly the address from their profile, so ask
+/// for that. Without attendees nothing is sent and the lookup is
+/// skipped. If there is no address to get, the event still saves with
+/// [`NextcloudAccount::fallback_organizer`], and the server's system
+/// mailer sends the invitations.
+pub async fn resolve_organizer(
+    account: &NextcloudAccount,
+    app_password: &str,
+    has_attendees: bool,
+) -> (String, Option<String>) {
+    if !has_attendees || !account.is_nextcloud() {
+        return account.fallback_organizer();
+    }
+    match fetch_current_user(
+        &account.server_url,
+        &account.username,
+        app_password,
+        &account.trusted_certs,
+    )
+    .await
+    {
+        Ok(NextcloudUserProfile {
+            email: Some(email),
+            display_name,
+            ..
+        }) => return (email, display_name.or_else(|| account.display_name.clone())),
+        Ok(_) => tracing::warn!(
+            "Nextcloud user has no email set in Personal info — \
+             iMIP will fall back to system mailer"
+        ),
+        Err(e) => tracing::warn!("OCS user lookup failed, using fallback ORGANIZER: {e}"),
+    }
+    account.fallback_organizer()
+}
+
 // ─── Sharees lookup: "is this email a Nextcloud user?" ──────
 
 #[derive(Debug, Deserialize)]
@@ -161,7 +200,7 @@ pub async fn find_user_by_email(
     let url = format!(
         "{server}/ocs/v2.php/apps/files_sharing/api/v1/sharees\
          ?format=json&itemType=calendar&search={}&shareType[]=0",
-        urlencoding(email),
+        percent_encode(email),
     );
     let http = client::build(trusted_certs)?;
     let resp = http
@@ -246,7 +285,7 @@ pub async fn fetch_my_groups(
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/cloud/users/{}/groups?format=json",
-        urlencoding(user_id),
+        percent_encode(user_id),
     );
     let http = client::build(trusted_certs)?;
     let resp = http
@@ -284,7 +323,7 @@ pub async fn fetch_group_member_ids(
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/cloud/groups/{}?format=json",
-        urlencoding(group_id),
+        percent_encode(group_id),
     );
     let http = client::build(trusted_certs)?;
     let resp = http
@@ -341,7 +380,7 @@ pub async fn fetch_user_profile(
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/cloud/users/{}?format=json",
-        urlencoding(target_user_id),
+        percent_encode(target_user_id),
     );
     let http = client::build(trusted_certs)?;
     let resp = http
@@ -482,7 +521,7 @@ pub async fn fetch_circle_member_ids(
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/apps/circles/circles/{}/members?format=json",
-        urlencoding(circle_id),
+        percent_encode(circle_id),
     );
     let http = client::build(trusted_certs)?;
     let resp = http
@@ -513,23 +552,6 @@ pub async fn fetch_circle_member_ids(
         .filter(|m| m.user_type == 1 && !m.user_id.is_empty())
         .map(|m| m.user_id)
         .collect())
-}
-
-/// Minimal percent-encoding for the `search=` query parameter.
-/// We deliberately don't pull in `urlencoding` as a workspace
-/// dep just for one path — emails contain only a small set of
-/// chars that need escaping (`@`, `+`, `.`, `-`).
-fn urlencoding(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for byte in s.as_bytes() {
-        match *byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char)
-            }
-            _ => out.push_str(&format!("%{:02X}", byte)),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

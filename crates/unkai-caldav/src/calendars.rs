@@ -23,7 +23,7 @@ use reqwest::{Method, StatusCode};
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
 
-use crate::client::{build, delete_resource};
+use unkai_dav::client::{build, delete_resource};
 
 /// Create a new calendar collection under the user's calendar home.
 ///

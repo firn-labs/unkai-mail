@@ -50,5 +50,5 @@ pub use talk::{
 pub use user::{
     NextcloudCircle, NextcloudUserMatch, NextcloudUserProfile, NextcloudUserSummary,
     fetch_circle_member_ids, fetch_current_user, fetch_group_member_ids, fetch_my_circles,
-    fetch_my_groups, fetch_user_profile, find_user_by_email,
+    fetch_my_groups, fetch_user_profile, find_user_by_email, resolve_organizer,
 };

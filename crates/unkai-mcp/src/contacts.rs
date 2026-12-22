@@ -162,8 +162,12 @@ async fn create_contact(
     let note = optional_str(&args, "note")?;
 
     let account = resolve_nc_account(&ctx, &args, NextcloudFeature::Contacts)?;
-    let (addressbook_url, addressbook_name) =
-        resolve_addressbook(&account, optional_str(&args, "addressbook_url")?).await?;
+    let (addressbook_url, addressbook_name) = resolve_addressbook(
+        &ctx.cache,
+        &account,
+        optional_str(&args, "addressbook_url")?,
+    )
+    .await?;
 
     let uid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
     let parsed = unkai_carddav::ParsedVcard {
@@ -200,7 +204,6 @@ async fn create_contact(
     } else {
         let app_password = nc_password(&account)?;
         unkai_carddav::create_contact(
-            &account.server_url,
             &addressbook_url,
             &account.username,
             &app_password,
@@ -261,6 +264,7 @@ async fn create_contact(
 /// the source's default — the seeded book for local sources, the
 /// server's `contacts` book (or the first listed) for remote ones.
 async fn resolve_addressbook(
+    cache: &unkai_store::Cache,
     account: &NextcloudAccount,
     explicit_url: Option<String>,
 ) -> Result<(String, String), ErrorData> {
@@ -280,7 +284,9 @@ async fn resolve_addressbook(
             LOCAL_ADDRESSBOOK_NAME.to_string(),
         ));
     }
-    let app_password = nc_password(account)?;
+    let mut account = account.clone();
+    unkai_backend::nextcloud::ensure_user_id(cache, &mut account).await;
+    let app_password = nc_password(&account)?;
     let books = unkai_carddav::list_addressbooks(
         &account.carddav_home_url(),
         &account.username,

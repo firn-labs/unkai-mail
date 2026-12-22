@@ -7,6 +7,7 @@ members = [
     "crates/unkai-jmap",
     "crates/unkai-archive",
     "crates/unkai-backend",
+    "crates/unkai-dav",
     "crates/unkai-caldav",
     "crates/unkai-carddav",
     "crates/unkai-nextcloud",
@@ -224,6 +225,7 @@ unkai-smtp = { path = "crates/unkai-smtp" }
 unkai-jmap = { path = "crates/unkai-jmap" }
 unkai-archive = { path = "crates/unkai-archive" }
 unkai-backend = { path = "crates/unkai-backend" }
+unkai-dav = { path = "crates/unkai-dav" }
 unkai-caldav = { path = "crates/unkai-caldav" }
 unkai-carddav = { path = "crates/unkai-carddav" }
 unkai-nextcloud = { path = "crates/unkai-nextcloud" }

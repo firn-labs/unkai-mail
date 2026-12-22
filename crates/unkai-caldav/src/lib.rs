@@ -23,25 +23,24 @@
 //!   and [`write::create_event`] / [`write::update_event`] PUTs it.
 
 pub mod calendars;
-pub mod client;
 pub mod discovery;
 pub mod expand;
 pub mod freebusy;
 pub mod ical;
+mod probe;
 pub mod sync;
 pub mod tasks;
 pub mod write;
-mod xml_util;
 
 pub use calendars::{create_calendar, delete_calendar, update_calendar};
-pub use client::probe_calendar_writable;
 pub use discovery::{Calendar, list_calendars, resolve_calendar_home};
 pub use expand::{expand_event, expand_events};
 pub use freebusy::{BusyKind, BusyPeriod, nc_principal_home, query_free_busy};
 pub use ical::{build_ics, parse_ics};
+pub use probe::probe_calendar_writable;
 pub use sync::{CalendarSyncDelta, RawEvent, sync_calendar};
 pub use tasks::{
-    RawTask, TaskSyncDelta, TaskWriteOutcome, VtodoOptions, build_vtodo_ics, build_vtodo_ics_with,
-    create_task, delete_task, list_task_lists, parse_vtodo_ics, sync_tasks, update_task,
+    RawTask, TaskSyncDelta, VtodoOptions, build_vtodo_ics, build_vtodo_ics_with, create_task,
+    delete_task, list_task_lists, parse_vtodo_ics, sync_tasks, update_task,
 };
 pub use write::{WriteOutcome, create_event, delete_event, delete_event_silent, update_event};

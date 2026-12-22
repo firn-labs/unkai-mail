@@ -34,9 +34,7 @@ use unkai_core::models::{CalendarEvent, EventAttendee, NextcloudAccount};
 use unkai_store::Cache;
 use unkai_store::cache::CalendarEventRow;
 
-use crate::nc::{
-    account_has_feature, load_nc_accounts, nc_password, resolve_nc_account, resolve_organizer,
-};
+use crate::nc::{account_has_feature, load_nc_accounts, nc_password, resolve_nc_account};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
     internal, invalid, json_result, optional_str, optional_str_list, required_datetime,
@@ -651,10 +649,11 @@ pub(crate) async fn create_event_impl(
     // Local sources can't (and needn't) ask an OCS endpoint who
     // the organizer is — fall back to the account-derived line.
     let (organizer_email, organizer_name) = if account.is_local() {
-        crate::nc::organizer_local(&account)
+        account.fallback_organizer()
     } else {
         let app_password = nc_password(&account)?;
-        resolve_organizer(&account, &app_password, !event.attendees.is_empty()).await
+        unkai_nextcloud::resolve_organizer(&account, &app_password, !event.attendees.is_empty())
+            .await
     };
     let ics = unkai_caldav::build_ics(&event, Some(&organizer_email), organizer_name.as_deref());
 
@@ -666,7 +665,6 @@ pub(crate) async fn create_event_impl(
     } else {
         let app_password = nc_password(&account)?;
         unkai_caldav::create_event(
-            &account.server_url,
             &calendar_path,
             &account.username,
             &app_password,
@@ -838,7 +836,7 @@ async fn rsvp_event(
     for a in crate::util::load_accounts(&ctx)? {
         candidates.push(a.email);
     }
-    candidates.push(crate::nc::organizer_local(&account).0);
+    candidates.push(account.fallback_organizer().0);
     let mut seen = std::collections::HashSet::new();
     let candidates: Vec<String> = candidates
         .into_iter()
@@ -865,7 +863,7 @@ async fn rsvp_event(
             .cloned()
             .or(nc_profile_email)
             .or_else(|| candidates.into_iter().next())
-            .unwrap_or_else(|| crate::nc::organizer_local(&account).0)
+            .unwrap_or_else(|| account.fallback_organizer().0)
     };
 
     // Mirror the change onto the parsed event for the cache row.

@@ -11,6 +11,7 @@ publish.workspace = true
 unkai-core.workspace = true
 unkai-imap.workspace = true
 unkai-jmap.workspace = true
+unkai-nextcloud.workspace = true
 unkai-store.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

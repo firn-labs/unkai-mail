@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 unkai-core.workspace = true
+unkai-dav.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 serde.workspace = true
