@@ -360,7 +360,7 @@ fn copy_headers(headers: &str, out: &mut Vec<u8>, present: &mut HashSet<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mail_parser::{MessageParser, MimeHeaders};
+    use mail_parser::MessageParser;
 
     fn address(name: &str, email: &str) -> Address {
         Address {
@@ -415,15 +415,15 @@ mod tests {
         assert_eq!(bcc.address(), Some("dan@example.com"));
         assert_eq!(p.date().unwrap().to_timestamp(), 1_700_000_000);
         assert_eq!(p.message_id(), Some("a@example.com"));
-        assert_eq!(p.references().as_text_list().unwrap().len(), 3);
+        assert_eq!(p.references().unwrap().len(), 3);
         assert_eq!(p.body_text(0).unwrap(), "Hallo Größe");
         assert!(p.body_html(0).unwrap().contains("cid:logo@1"));
         let files: Vec<_> = p.attachments().collect();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].content_id(), Some("logo@1"));
-        assert_eq!(files[0].contents(), b"\x89PNG");
+        assert_eq!(files[0].decoded(), &b"\x89PNG"[..]);
         assert_eq!(files[1].attachment_name(), Some("Prüfbericht.pdf"));
-        assert_eq!(files[1].contents(), b"%PDF");
+        assert_eq!(files[1].decoded(), &b"%PDF"[..]);
     }
 
     #[test]
@@ -493,7 +493,7 @@ mod tests {
         }];
         let raw = outer.to_rfc822();
         let p = MessageParser::default().parse(&raw).unwrap();
-        let inner = p.attachment(0).unwrap().message().unwrap();
+        let inner = p.attachments().next().unwrap().nested().unwrap();
         assert_eq!(inner.subject(), Some("Grüße aus München"));
     }
 

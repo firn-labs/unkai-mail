@@ -1954,7 +1954,7 @@ mod tests {
     // ── PGP/MIME outer envelope construction (#57) ─────────────
 
     use super::{build_outer_pgp_mime_bytes, envelope_from_email};
-    use mail_parser::{MessageParser, MimeHeaders};
+    use mail_parser::MessageParser;
     use unkai_core::models::OutgoingEmail;
 
     /// Minimal `OutgoingEmail` for the wrapper tests.  Skips
@@ -2022,8 +2022,8 @@ mod tests {
         // because mail-parser's flat index isn't a constant `(1, 2)`
         // — same reason the IMAP receive interceptor scans rather
         // than indexing.
-        let octet = (0..)
-            .map_while(|i| parsed.part(i))
+        let octet = parsed
+            .parts()
             .find(|p| {
                 p.content_type().is_some_and(|c| {
                     c.ctype().eq_ignore_ascii_case("application")
@@ -2032,7 +2032,8 @@ mod tests {
                 })
             })
             .expect("ciphertext part must exist");
-        let body = std::str::from_utf8(octet.contents()).expect("ciphertext bytes are utf-8");
+        let body =
+            String::from_utf8(octet.decoded().into_owned()).expect("ciphertext bytes are utf-8");
         assert!(
             body.contains("-----BEGIN PGP MESSAGE-----"),
             "octet-stream body must carry the armor; got: {body}"
@@ -2053,8 +2054,8 @@ mod tests {
         // with the literal `Version: 1`.  RFC 3156 §4 fixes this
         // order — older PGP-aware clients reject the message if
         // the version part isn't first.
-        let version_part = (0..)
-            .map_while(|i| parsed.part(i))
+        let version_part = parsed
+            .parts()
             .find(|p| {
                 p.content_type().is_some_and(|c| {
                     c.ctype().eq_ignore_ascii_case("application")
@@ -2063,7 +2064,7 @@ mod tests {
                 })
             })
             .expect("version part must exist");
-        let body = std::str::from_utf8(version_part.contents()).expect("utf-8");
+        let body = String::from_utf8(version_part.decoded().into_owned()).expect("utf-8");
         assert!(body.contains("Version: 1"));
     }
 
@@ -2254,8 +2255,8 @@ mod tests {
         let wire = wrap_as_pgp_mime_signed(&email, &bridge).expect("wrap");
 
         let parsed = MessageParser::default().parse(&wire).expect("parse outer");
-        let sig_part = (0..)
-            .map_while(|i| parsed.part(i))
+        let sig_part = parsed
+            .parts()
             .find(|p| {
                 p.content_type().is_some_and(|c| {
                     c.ctype().eq_ignore_ascii_case("application")
@@ -2264,7 +2265,7 @@ mod tests {
                 })
             })
             .expect("application/pgp-signature part must exist");
-        let body = std::str::from_utf8(sig_part.contents()).expect("utf-8");
+        let body = String::from_utf8(sig_part.decoded().into_owned()).expect("utf-8");
         assert!(body.contains("-----BEGIN PGP SIGNATURE-----"));
         assert!(body.contains("FAKE-SIG"));
     }
@@ -2613,8 +2614,8 @@ mod tests {
         // The base64 body decodes back to the raw CMS DER we handed in —
         // mail-parser undoes the `Content-Transfer-Encoding: base64` for
         // us, exactly as the receive path relies on.
-        let body_part = (0..)
-            .map_while(|i| parsed.part(i))
+        let body_part = parsed
+            .parts()
             .find(|p| {
                 p.content_type().is_some_and(|c| {
                     c.ctype().eq_ignore_ascii_case("application")
@@ -2623,7 +2624,7 @@ mod tests {
                 })
             })
             .expect("application/pkcs7-mime part must exist");
-        assert_eq!(body_part.contents(), der.as_slice());
+        assert_eq!(body_part.decoded(), der);
     }
 
     #[test]
@@ -2687,8 +2688,8 @@ mod tests {
         let wire = wrap_as_smime_signed(&email, &bridge).expect("wrap");
 
         let parsed = MessageParser::default().parse(&wire).expect("parse outer");
-        let sig_part = (0..)
-            .map_while(|i| parsed.part(i))
+        let sig_part = parsed
+            .parts()
             .find(|p| {
                 p.content_type().is_some_and(|c| {
                     c.ctype().eq_ignore_ascii_case("application")
@@ -2699,7 +2700,7 @@ mod tests {
             .expect("application/pkcs7-signature part must exist");
         // mail-parser base64-decodes the part → the raw DER the stub
         // "signed with" (the wrap layer base64-wrapped it on the way out).
-        assert_eq!(sig_part.contents(), b"FAKE-CMS-SIGNED-DATA-DER");
+        assert_eq!(sig_part.decoded(), &b"FAKE-CMS-SIGNED-DATA-DER"[..]);
     }
 
     #[test]
@@ -2735,7 +2736,8 @@ mod tests {
         let raw = build_outgoing_message(&email).expect("build").formatted();
         let parsed = MessageParser::default().parse(&raw).expect("parse");
         let dnt = parsed
-            .header("Disposition-Notification-To")
+            .headers()
+            .value("Disposition-Notification-To")
             .and_then(|h| h.as_text())
             .expect("header must be present");
         // Bare address — display name stripped for interop.
@@ -2749,7 +2751,7 @@ mod tests {
 
         let raw = build_outgoing_message(&email).expect("build").formatted();
         let parsed = MessageParser::default().parse(&raw).expect("parse");
-        assert!(parsed.header("Disposition-Notification-To").is_none());
+        assert!(!parsed.headers().contains("Disposition-Notification-To"));
     }
 
     #[test]
@@ -2765,7 +2767,8 @@ mod tests {
         );
         let parsed = MessageParser::default().parse(&wire).expect("parse outer");
         let dnt = parsed
-            .header("Disposition-Notification-To")
+            .headers()
+            .value("Disposition-Notification-To")
             .and_then(|h| h.as_text())
             .expect("outer wrapper must carry the header");
         assert_eq!(dnt.trim(), "alice@example.com");
@@ -2840,7 +2843,8 @@ mod tests {
         // other auto-responders don't answer them.
         assert_eq!(
             parsed
-                .header("Auto-Submitted")
+                .headers()
+                .value("Auto-Submitted")
                 .and_then(|h| h.as_text())
                 .unwrap_or(""),
             "auto-replied"
@@ -2852,8 +2856,8 @@ mod tests {
         let wire = build_mdn_report_bytes(&mdn_reply());
         let parsed = MessageParser::default().parse(&wire).expect("parse MDN");
 
-        let field_part = (0..)
-            .map_while(|i| parsed.part(i))
+        let field_part = parsed
+            .parts()
             .find(|p| {
                 p.content_type().is_some_and(|c| {
                     c.ctype().eq_ignore_ascii_case("message")
@@ -2862,7 +2866,7 @@ mod tests {
                 })
             })
             .expect("message/disposition-notification part must exist");
-        let body = std::str::from_utf8(field_part.contents()).expect("utf-8");
+        let body = String::from_utf8(field_part.decoded().into_owned()).expect("utf-8");
         assert!(body.contains("Final-Recipient: rfc822;alex@example.com"));
         assert!(body.contains("Original-Message-ID: <orig-123@example.org>"));
         assert!(body.contains("Disposition: manual-action/MDN-sent-manually; displayed"));
@@ -2883,7 +2887,8 @@ mod tests {
         let parsed = MessageParser::default().parse(&wire).expect("parse MDN");
         assert_eq!(
             parsed
-                .header("In-Reply-To")
+                .headers()
+                .value("In-Reply-To")
                 .and_then(|h| h.as_text())
                 .unwrap_or(""),
             "orig-123@example.org"
