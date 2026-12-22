@@ -20,7 +20,9 @@ use unkai_store::cache::CalendarRow;
 use unkai_store::credentials;
 use unkai_store::nextcloud_store;
 
-use crate::support::{LOCAL_ADDRESSBOOK_NAME, load_nextcloud_account};
+use crate::support::{
+    LOCAL_ADDRESSBOOK_NAME, ensure_user_id, load_dav_account, load_nextcloud_account,
+};
 
 // ── Nextcloud ───────────────────────────────────────────────────
 //
@@ -100,10 +102,29 @@ pub async fn poll_nextcloud_login(
             }
         };
 
+    // The login name only signs in. URLs need the user ID, which is a
+    // different thing with LDAP (#679). If the lookup fails here,
+    // `load_dav_account` repeats it on first use.
+    let user_id = match unkai_nextcloud::fetch_current_user(
+        &server,
+        &login_name,
+        &app_password,
+        &trust_setup,
+    )
+    .await
+    {
+        Ok(profile) => profile.user_id,
+        Err(e) => {
+            tracing::warn!("user ID lookup failed, will retry later: {e}");
+            None
+        }
+    };
+
     let account = NextcloudAccount {
         id,
         server_url: server,
         username: login_name,
+        user_id,
         display_name: None,
         capabilities,
         // Persist the wizard-time trust list so every subsequent
@@ -345,6 +366,7 @@ pub async fn add_dav_account(
         id,
         server_url: server,
         username,
+        user_id: None,
         display_name: Some(display_name),
         capabilities: Some(dav_capabilities(use_contacts, use_calendars)),
         trusted_certs: trust,
@@ -376,6 +398,7 @@ pub fn add_local_dav_account(
         id: id.clone(),
         server_url: String::new(),
         username: String::new(),
+        user_id: None,
         display_name: Some(display_name),
         capabilities: Some(dav_capabilities(use_contacts, use_calendars)),
         trusted_certs: Vec::new(),
@@ -436,16 +459,9 @@ pub async fn list_nextcloud_files(
     path: String,
     cache: &Cache,
 ) -> Result<Vec<FileEntry>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::list_directory(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &path,
-        &account.trusted_certs,
-    )
-    .await
+    unkai_nextcloud::list_directory(&account, &app_password, &path).await
 }
 
 /// Download a single file from Nextcloud.
@@ -459,16 +475,9 @@ pub async fn download_nextcloud_file(
     path: String,
     cache: &Cache,
 ) -> Result<Vec<u8>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::download_file(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &path,
-        &account.trusted_certs,
-    )
-    .await
+    unkai_nextcloud::download_file(&account, &app_password, &path).await
 }
 
 /// Fetch a server-rendered preview thumbnail for a Nextcloud
@@ -713,16 +722,14 @@ pub async fn upload_to_nextcloud(
     content_type: Option<String>,
     cache: &Cache,
 ) -> Result<String, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
     unkai_nextcloud::upload_file(
-        &account.server_url,
-        &account.username,
+        &account,
         &app_password,
         &path,
         data,
         content_type.as_deref(),
-        &account.trusted_certs,
     )
     .await
 }
@@ -739,16 +746,9 @@ pub async fn create_nextcloud_directory(
     path: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::create_directory(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &path,
-        &account.trusted_certs,
-    )
-    .await
+    unkai_nextcloud::create_directory(&account, &app_password, &path).await
 }
 
 /// Look up a Nextcloud user by email address.  Returns the
@@ -844,7 +844,7 @@ pub fn humanize_nc_group_name(raw: &str) -> String {
 /// (display_name, email) per member.  Soft-fails per group so
 /// one restricted group doesn't block the rest.
 pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupView>, UnkaiError> {
-    let accounts = nextcloud_store::load_accounts(cache).unwrap_or_default();
+    let mut accounts = nextcloud_store::load_accounts(cache).unwrap_or_default();
     let mut out: Vec<NextcloudGroupView> = Vec::new();
     // Build a uid → email fallback map from the local CardDAV
     // cache.  Most NC instances sync the system addressbook into
@@ -873,7 +873,8 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             Some((uid, (c.display_name, email)))
         })
         .collect();
-    for acc in &accounts {
+    for acc in &mut accounts {
+        ensure_user_id(cache, acc).await;
         let app_password = match credentials::get_nextcloud_password(&acc.id) {
             Ok(p) => p,
             Err(e) => {
@@ -886,6 +887,7 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             &acc.server_url,
             &acc.username,
             &app_password,
+            acc.dav_user_id(),
             &acc.trusted_certs,
         )
         .await

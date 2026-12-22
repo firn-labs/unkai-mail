@@ -1904,6 +1904,7 @@ pub(crate) mod tests {
             id: format!("test-{}", uuid::Uuid::new_v4()),
             server_url: env("NEXTCLOUD"),
             username: env("NEXTCLOUD_USER"),
+            user_id: None,
             display_name: None,
             capabilities: None,
             trusted_certs: Vec::new(),

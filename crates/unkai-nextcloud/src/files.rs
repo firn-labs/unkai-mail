@@ -13,7 +13,7 @@
 //! Nextcloud exposes WebDAV at:
 //!
 //! ```text
-//!   {server}/remote.php/dav/files/{username}/{path}
+//!   {server}/remote.php/dav/files/{user_id}/{path}
 //! ```
 //!
 //! `{path}` is the folder or file path relative to the user's root.
@@ -37,14 +37,12 @@
 //! staying hand-rolled keeps the dep graph small and leaves us in full
 //! control of headers (`OCS-APIRequest`, UA).
 
-use std::fmt::Write as _;
-
 use chrono::{DateTime, Utc};
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
-use unkai_core::models::TrustedCert;
+use unkai_core::models::{NextcloudAccount, TrustedCert, encode_path_segment};
 
 use crate::client;
 
@@ -69,40 +67,6 @@ pub struct FileEntry {
     pub content_type: Option<String>,
     /// Last-modified timestamp from `<getlastmodified>` (HTTP-date).
     pub modified: Option<DateTime<Utc>>,
-}
-
-/// Build the per-user WebDAV base URL without a trailing slash:
-/// `https://cloud.example.com/remote.php/dav/files/alice`.
-fn user_dav_base(server_url: &str, username: &str) -> String {
-    let server = client::normalize_server_url(server_url);
-    format!(
-        "{server}/remote.php/dav/files/{}",
-        encode_path_segment(username)
-    )
-}
-
-/// Percent-encode a single path segment.
-///
-/// Nextcloud filenames can contain spaces, `#`, `?`, unicode — anything
-/// not unreserved per RFC 3986 needs escaping. We encode everything
-/// that's not unreserved/sub-delims (minus `/`, since this function
-/// handles a *single* segment). `/` inside a name would be impossible
-/// on most filesystems anyway; if it appears, it'll be escaped as
-/// `%2F` and land as a single segment on the server.
-fn encode_path_segment(seg: &str) -> String {
-    let mut out = String::with_capacity(seg.len());
-    for b in seg.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char)
-            }
-            other => {
-                // Two-hex-digit percent escape.
-                let _ = write!(&mut out, "%{other:02X}");
-            }
-        }
-    }
-    out
 }
 
 /// Encode each segment of a path but preserve the `/` separators so the
@@ -185,13 +149,11 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// - `UnkaiError::Nextcloud` for any other non-2xx response.
 /// - `UnkaiError::Protocol` if the XML doesn't parse.
 pub async fn list_directory(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     path: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<Vec<FileEntry>, UnkaiError> {
-    let base = user_dav_base(server_url, username);
+    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path);
     // For folders we want a trailing slash; Nextcloud redirects
     // collection GET/PROPFIND on a path without it, which wastes a round
@@ -205,7 +167,7 @@ pub async fn list_directory(
 
     tracing::debug!("PROPFIND {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&account.trusted_certs)?;
     let resp = http
         .request(
             reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method"),
@@ -214,7 +176,7 @@ pub async fn list_directory(
         .header("OCS-APIRequest", "true")
         .header(CONTENT_TYPE, "application/xml; charset=utf-8")
         .header("Depth", "1")
-        .basic_auth(username, Some(app_password))
+        .basic_auth(&account.username, Some(app_password))
         .body(PROPFIND_BODY)
         .send()
         .await
@@ -244,7 +206,7 @@ pub async fn list_directory(
         .await
         .map_err(|e| UnkaiError::Network(format!("PROPFIND body read failed: {e}")))?;
 
-    let entries = parse_multistatus(&body, username, &folder_path)
+    let entries = parse_multistatus(&body, account.dav_user_id(), &folder_path)
         .map_err(|e| UnkaiError::Protocol(format!("PROPFIND XML parse failed: {e}")))?;
     Ok(entries)
 }
@@ -255,23 +217,21 @@ pub async fn list_directory(
 /// return a 405/207 depending on the server; callers should only
 /// invoke this on entries with `is_dir: false`.
 pub async fn download_file(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     path: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<Vec<u8>, UnkaiError> {
-    let base = user_dav_base(server_url, username);
+    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path);
     let url = format!("{base}{}", encode_path(&inner));
 
     tracing::debug!("GET {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&account.trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
-        .basic_auth(username, Some(app_password))
+        .basic_auth(&account.username, Some(app_password))
         .send()
         .await
         .map_err(|e| UnkaiError::Network(format!("file GET failed: {e}")))?;
@@ -395,15 +355,13 @@ pub async fn fetch_preview(
 /// - `UnkaiError::Nextcloud` — parent folder missing (409), quota
 ///   exceeded (507), or any other non-2xx response.
 pub async fn upload_file(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     path: &str,
     bytes: Vec<u8>,
     content_type: Option<&str>,
-    trusted_certs: &[TrustedCert],
 ) -> Result<String, UnkaiError> {
-    let base = user_dav_base(server_url, username);
+    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path);
     if inner == "/" {
         return Err(UnkaiError::Nextcloud(
@@ -414,7 +372,7 @@ pub async fn upload_file(
 
     tracing::debug!("PUT {url} ({} bytes)", bytes.len());
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&account.trusted_certs)?;
     let resp = http
         .put(&url)
         .header("OCS-APIRequest", "true")
@@ -422,7 +380,7 @@ pub async fn upload_file(
             CONTENT_TYPE,
             content_type.unwrap_or("application/octet-stream"),
         )
-        .basic_auth(username, Some(app_password))
+        .basic_auth(&account.username, Some(app_password))
         .body(bytes)
         .send()
         .await
@@ -467,13 +425,11 @@ pub async fn upload_file(
 ///   missing (409), or any other non-2xx response. The HTTP status is
 ///   included so the UI can show something specific.
 pub async fn create_directory(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     path: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let base = user_dav_base(server_url, username);
+    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path);
     if inner == "/" {
         // Refuse to MKCOL the user root — Nextcloud already created it
@@ -487,14 +443,14 @@ pub async fn create_directory(
 
     tracing::debug!("MKCOL {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&account.trusted_certs)?;
     let resp = http
         .request(
             reqwest::Method::from_bytes(b"MKCOL").expect("MKCOL is a valid HTTP method"),
             &url,
         )
         .header("OCS-APIRequest", "true")
-        .basic_auth(username, Some(app_password))
+        .basic_auth(&account.username, Some(app_password))
         .send()
         .await
         .map_err(|e| UnkaiError::Network(format!("MKCOL request failed: {e}")))?;
@@ -534,13 +490,11 @@ pub async fn create_directory(
 /// sweeper. Treats 404 as success (already gone), same forgiving
 /// policy `unkai-caldav::delete_calendar` uses.
 pub async fn delete_path(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     path: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let base = user_dav_base(server_url, username);
+    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path);
     if inner == "/" {
         return Err(UnkaiError::Nextcloud(
@@ -550,11 +504,11 @@ pub async fn delete_path(
     let url = format!("{base}{}", encode_path(&inner));
     tracing::debug!("DELETE {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&account.trusted_certs)?;
     let resp = http
         .delete(&url)
         .header("OCS-APIRequest", "true")
-        .basic_auth(username, Some(app_password))
+        .basic_auth(&account.username, Some(app_password))
         .send()
         .await
         .map_err(|e| UnkaiError::Network(format!("DELETE request failed: {e}")))?;
@@ -583,13 +537,11 @@ pub async fn delete_path(
 /// URL after a fresh upload (the new file's fileid isn't returned
 /// by PUT).
 pub async fn propfind_fileid(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     path: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<String, UnkaiError> {
-    let base = user_dav_base(server_url, username);
+    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path);
     let url = format!("{base}{}", encode_path(&inner));
 
@@ -603,7 +555,7 @@ pub async fn propfind_fileid(
   </d:prop>
 </d:propfind>"#;
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&account.trusted_certs)?;
     let resp = http
         .request(
             reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method"),
@@ -612,7 +564,7 @@ pub async fn propfind_fileid(
         .header("OCS-APIRequest", "true")
         .header(CONTENT_TYPE, "application/xml; charset=utf-8")
         .header("Depth", "0")
-        .basic_auth(username, Some(app_password))
+        .basic_auth(&account.username, Some(app_password))
         .body(BODY)
         .send()
         .await
@@ -684,7 +636,7 @@ pub async fn propfind_fileid(
 /// `unkai-nextcloud` free of an internal dep on carddav.
 fn parse_multistatus(
     body: &str,
-    username: &str,
+    user_id: &str,
     request_path: &str,
 ) -> Result<Vec<FileEntry>, quick_xml::Error> {
     use quick_xml::Reader;
@@ -695,7 +647,7 @@ fn parse_multistatus(
     // Prefix of the href we should treat as "our path", so we can
     // strip it and produce user-facing paths relative to the user root.
     // Nextcloud returns hrefs URL-encoded; we match encoded-to-encoded.
-    let user_prefix = format!("/remote.php/dav/files/{}", encode_path_segment(username));
+    let user_prefix = format!("/remote.php/dav/files/{}", encode_path_segment(user_id));
     // Encoded form of the request target under the user root.
     let request_prefix_encoded = encode_path(request_path); // e.g. "/Documents/"
 

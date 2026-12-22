@@ -1205,7 +1205,16 @@ pub struct NextcloudAccount {
     /// Login name. For Nextcloud this is what Login Flow v2 returned
     /// (often differs from the user's email); for generic DAV it's
     /// the HTTP Basic username. Empty for local sources.
+    ///
+    /// Only for signing in: app passwords are tied to this name. URLs
+    /// need [`Self::dav_user_id`] instead.
     pub username: String,
+    /// Nextcloud's internal user ID, as `/ocs/v2.php/cloud/user`
+    /// reports it (#679). Often equal to `username`, but with LDAP it
+    /// can be a UUID, and people may sign in with their email address.
+    /// `None` until it was looked up, and for DAV/local sources.
+    #[serde(default)]
+    pub user_id: Option<String>,
     /// Optional pretty name shown in the UI — pulled from
     /// `/ocs/v2.php/cloud/user` after login when available, or
     /// user-chosen for DAV/local sources.
@@ -1253,6 +1262,112 @@ impl NextcloudAccount {
     /// Talk/Files/Notes endpoints, `/remote.php/dav/...` layout).
     pub fn is_nextcloud(&self) -> bool {
         self.kind == DavSourceKind::Nextcloud
+    }
+
+    /// The user as Nextcloud's URLs name them (#679). Falls back to
+    /// the login name while the real ID is unknown, which is right on
+    /// most servers without LDAP.
+    pub fn dav_user_id(&self) -> &str {
+        self.user_id.as_deref().unwrap_or(&self.username)
+    }
+
+    /// Absolute URL of the user's collection below
+    /// `/remote.php/dav/<root>/`, without a trailing slash. The one
+    /// place that knows Nextcloud's DAV layout for the own user.
+    pub fn nextcloud_dav_url(&self, root: &str) -> String {
+        format!(
+            "{}/remote.php/dav/{root}/{}",
+            self.server_url.trim_end_matches('/'),
+            encode_path_segment(self.dav_user_id())
+        )
+    }
+
+    /// CardDAV addressbook home of any remote source: the discovered
+    /// one for generic DAV (#413), Nextcloud's fixed layout otherwise.
+    /// Local sources have none, so never call it for them.
+    pub fn carddav_home_url(&self) -> String {
+        match &self.carddav_home {
+            Some(home) => home.clone(),
+            None => format!("{}/", self.nextcloud_dav_url("addressbooks/users")),
+        }
+    }
+
+    /// CalDAV twin of [`Self::carddav_home_url`].
+    pub fn caldav_home_url(&self) -> String {
+        match &self.caldav_home {
+            Some(home) => home.clone(),
+            None => format!("{}/", self.nextcloud_dav_url("calendars")),
+        }
+    }
+}
+
+/// Percent-encode a single URL path segment: everything outside
+/// RFC 3986's unreserved characters, so also `/`.
+pub fn encode_path_segment(segment: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(segment.len());
+    for b in segment.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            other => {
+                let _ = write!(&mut out, "%{other:02X}");
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod nextcloud_account_tests {
+    use super::*;
+
+    fn account(user_id: Option<&str>) -> NextcloudAccount {
+        NextcloudAccount {
+            id: "nc1".into(),
+            server_url: "https://cloud.example.com/".into(),
+            username: "jane@example.com".into(),
+            user_id: user_id.map(Into::into),
+            display_name: None,
+            capabilities: None,
+            trusted_certs: Vec::new(),
+            kind: DavSourceKind::Nextcloud,
+            carddav_home: None,
+            caldav_home: None,
+        }
+    }
+
+    #[test]
+    fn dav_urls_use_the_user_id_not_the_login_name() {
+        let a = account(Some("F9F3D124-0000-4000-8000-000000000000"));
+        assert_eq!(
+            a.caldav_home_url(),
+            "https://cloud.example.com/remote.php/dav/calendars/F9F3D124-0000-4000-8000-000000000000/"
+        );
+        assert_eq!(
+            a.carddav_home_url(),
+            "https://cloud.example.com/remote.php/dav/addressbooks/users/F9F3D124-0000-4000-8000-000000000000/"
+        );
+        assert_eq!(
+            a.nextcloud_dav_url("files"),
+            "https://cloud.example.com/remote.php/dav/files/F9F3D124-0000-4000-8000-000000000000"
+        );
+    }
+
+    #[test]
+    fn unknown_user_id_falls_back_to_the_login_name() {
+        assert_eq!(
+            account(None).caldav_home_url(),
+            "https://cloud.example.com/remote.php/dav/calendars/jane%40example.com/"
+        );
+    }
+
+    #[test]
+    fn a_discovered_home_wins() {
+        let mut a = account(Some("jane"));
+        a.caldav_home = Some("https://dav.example.com/cal/jane/".into());
+        assert_eq!(a.caldav_home_url(), "https://dav.example.com/cal/jane/");
     }
 }
 

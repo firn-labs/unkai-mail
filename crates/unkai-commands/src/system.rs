@@ -11,7 +11,7 @@ use unkai_store::credentials;
 
 use crate::crypto_bridge::KeySource;
 use crate::state::SystemFontsCache;
-use crate::support::load_nextcloud_account;
+use crate::support::load_dav_account;
 
 /// Open an arbitrary URL in the system's default browser.
 ///
@@ -119,15 +119,7 @@ pub async fn ensure_temp_dir(
     app_password: &str,
 ) -> Result<(), UnkaiError> {
     for dir in [UNKAI_TEMP_ROOT, UNKAI_TEMP_DIR] {
-        match unkai_nextcloud::create_directory(
-            &account.server_url,
-            &account.username,
-            app_password,
-            dir,
-            &account.trusted_certs,
-        )
-        .await
-        {
+        match unkai_nextcloud::create_directory(account, app_password, dir).await {
             Ok(()) => {}
             Err(UnkaiError::Nextcloud(msg)) if msg.contains("already exists") => {}
             Err(e) => return Err(e),
@@ -147,7 +139,7 @@ pub async fn office_open_attachment(
     content_type: Option<String>,
     cache: &Cache,
 ) -> Result<OfficeOpenResult, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
 
     ensure_temp_dir(&account, &app_password).await?;
@@ -159,13 +151,11 @@ pub async fn office_open_attachment(
     let temp_path = format!("{}/{}-{}", UNKAI_TEMP_DIR, uuid::Uuid::new_v4(), safe_name);
 
     unkai_nextcloud::upload_file(
-        &account.server_url,
-        &account.username,
+        &account,
         &app_password,
         &temp_path,
         data,
         content_type.as_deref(),
-        &account.trusted_certs,
     )
     .await?;
 
@@ -175,14 +165,7 @@ pub async fn office_open_attachment(
     // hands `.docx` etc. to Collabora, `.pdf` to the PDF viewer,
     // so the same code path works for both document types without
     // app-specific URL templating on our side.
-    let file_id = unkai_nextcloud::propfind_fileid(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &temp_path,
-        &account.trusted_certs,
-    )
-    .await?;
+    let file_id = unkai_nextcloud::propfind_fileid(&account, &app_password, &temp_path).await?;
 
     let server = account.server_url.trim_end_matches('/');
     let url = format!("{server}/index.php/f/{file_id}");
@@ -199,16 +182,9 @@ pub async fn office_close_attachment(
     temp_path: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::delete_path(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &temp_path,
-        &account.trusted_certs,
-    )
-    .await
+    unkai_nextcloud::delete_path(&account, &app_password, &temp_path).await
 }
 
 /// Result of `pdf_open_attachment`. Mirrors `OfficeOpenResult` so
@@ -242,7 +218,7 @@ pub async fn pdf_open_attachment(
     content_type: Option<String>,
     cache: &Cache,
 ) -> Result<PdfOpenResult, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
 
     ensure_temp_dir(&account, &app_password).await?;
@@ -251,24 +227,15 @@ pub async fn pdf_open_attachment(
     let temp_path = format!("{}/{}-{}", UNKAI_TEMP_DIR, uuid::Uuid::new_v4(), safe_name);
 
     unkai_nextcloud::upload_file(
-        &account.server_url,
-        &account.username,
+        &account,
         &app_password,
         &temp_path,
         data,
         content_type.as_deref(),
-        &account.trusted_certs,
     )
     .await?;
 
-    let file_id = unkai_nextcloud::propfind_fileid(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &temp_path,
-        &account.trusted_certs,
-    )
-    .await?;
+    let file_id = unkai_nextcloud::propfind_fileid(&account, &app_password, &temp_path).await?;
     let server = account.server_url.trim_end_matches('/');
     let url = format!("{server}/index.php/f/{file_id}");
 
@@ -283,16 +250,9 @@ pub async fn pdf_close_attachment(
     temp_path: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::delete_path(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &temp_path,
-        &account.trusted_certs,
-    )
-    .await
+    unkai_nextcloud::delete_path(&account, &app_password, &temp_path).await
 }
 
 /// Clean up anything stuck in `/Unkai Mail/temp` from a previous
@@ -302,25 +262,18 @@ pub async fn pdf_close_attachment(
 /// so an in-flight viewer window in another Unkai instance doesn't
 /// have its file pulled out from under it.
 pub async fn office_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
 
     // If the temp dir doesn't exist yet (fresh install / first
     // attachment click) treat that as "nothing to sweep". Anything
     // else propagates.
-    let entries = match unkai_nextcloud::list_directory(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        UNKAI_TEMP_DIR,
-        &account.trusted_certs,
-    )
-    .await
-    {
-        Ok(e) => e,
-        Err(UnkaiError::Nextcloud(msg)) if msg.contains("not found") => return Ok(0),
-        Err(e) => return Err(e),
-    };
+    let entries =
+        match unkai_nextcloud::list_directory(&account, &app_password, UNKAI_TEMP_DIR).await {
+            Ok(e) => e,
+            Err(UnkaiError::Nextcloud(msg)) if msg.contains("not found") => return Ok(0),
+            Err(e) => return Err(e),
+        };
 
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
     let mut swept = 0u32;
@@ -330,15 +283,7 @@ pub async fn office_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, Unka
             continue;
         }
         let target = format!("{UNKAI_TEMP_DIR}/{}", entry.name);
-        match unkai_nextcloud::delete_path(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &target,
-            &account.trusted_certs,
-        )
-        .await
-        {
+        match unkai_nextcloud::delete_path(&account, &app_password, &target).await {
             Ok(()) => swept += 1,
             Err(e) => tracing::warn!("office_sweep_temp: failed to delete {target}: {e}"),
         }
@@ -418,16 +363,9 @@ pub async fn open_nextcloud_file_in_desktop_app(
     path: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let bytes = unkai_nextcloud::download_file(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &path,
-        &account.trusted_certs,
-    )
-    .await?;
+    let bytes = unkai_nextcloud::download_file(&account, &app_password, &path).await?;
 
     let file_name = path
         .rsplit('/')

@@ -34,7 +34,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use reqwest::StatusCode;
 
 use unkai_core::UnkaiError;
-use unkai_core::models::TrustedCert;
+use unkai_core::models::{TrustedCert, encode_path_segment};
 
 use crate::client::{build, normalize_server_url, report};
 
@@ -119,8 +119,9 @@ pub async fn query_free_busy(
 /// case where the principal home is well-known.
 pub fn nc_principal_home(server_url: &str, user_id: &str) -> String {
     format!(
-        "{}/remote.php/dav/calendars/{user_id}/",
-        normalize_server_url(server_url)
+        "{}/remote.php/dav/calendars/{}/",
+        normalize_server_url(server_url),
+        encode_path_segment(user_id)
     )
 }
 

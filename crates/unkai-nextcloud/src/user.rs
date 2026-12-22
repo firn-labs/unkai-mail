@@ -25,6 +25,9 @@ struct OcsBody<T> {
 
 #[derive(Debug, Deserialize)]
 struct UserData {
+    /// Internal user ID, the one DAV URLs contain (#679).
+    #[serde(default)]
+    id: Option<String>,
     /// Primary email from Personal settings → Personal info → Email.
     /// Often null on freshly-created accounts; callers must handle
     /// the empty case explicitly.
@@ -39,6 +42,8 @@ struct UserData {
 /// Profile fields we surface to the rest of the app.
 #[derive(Debug, Clone)]
 pub struct NextcloudUserProfile {
+    /// Internal user ID. Can differ from the login name (#679).
+    pub user_id: Option<String>,
     pub email: Option<String>,
     pub display_name: Option<String>,
 }
@@ -82,6 +87,7 @@ pub async fn fetch_current_user(
         .map_err(|e| UnkaiError::Protocol(format!("user info bad JSON: {e}")))?;
 
     Ok(NextcloudUserProfile {
+        user_id: env.ocs.data.id.filter(|s| !s.trim().is_empty()),
         email: env.ocs.data.email.filter(|s| !s.trim().is_empty()),
         display_name: env.ocs.data.displayname.filter(|s| !s.trim().is_empty()),
     })
@@ -228,17 +234,19 @@ struct GroupMembersData {
 /// Identity / access groups the authenticated user belongs to,
 /// fetched from `/ocs/v2.php/cloud/users/<user>/groups`.  This
 /// endpoint is permitted for the user themselves on every NC
-/// instance — no admin needed.
+/// instance — no admin needed. The path needs the user ID, signing
+/// in needs the login name (#679).
 pub async fn fetch_my_groups(
     server_url: &str,
     username: &str,
     app_password: &str,
+    user_id: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<Vec<String>, UnkaiError> {
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/cloud/users/{}/groups?format=json",
-        urlencoding(username),
+        urlencoding(user_id),
     );
     let http = client::build(trusted_certs)?;
     let resp = http
@@ -522,4 +530,19 @@ fn urlencoding(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_user_carries_the_internal_id() {
+        let body = r#"{"ocs":{"meta":{"status":"ok"},"data":{"id":"F9F3D124-0000-4000-8000-000000000000","email":"jane@example.com","displayname":"Jane Smith"}}}"#;
+        let env: OcsEnvelope<UserData> = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            env.ocs.data.id.as_deref(),
+            Some("F9F3D124-0000-4000-8000-000000000000")
+        );
+    }
 }

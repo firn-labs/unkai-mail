@@ -14,7 +14,7 @@ use unkai_caldav::build_ics as caldav_build_ics;
 use unkai_caldav::create_calendar as caldav_create_calendar;
 use unkai_caldav::delete_calendar as caldav_delete_calendar;
 use unkai_caldav::delete_event as caldav_delete_event;
-use unkai_caldav::list_calendars_at as caldav_list_calendars_at;
+use unkai_caldav::list_calendars as caldav_list_calendars;
 use unkai_caldav::nc_principal_home as caldav_nc_principal_home;
 use unkai_caldav::probe_calendar_writable as caldav_probe_writable;
 use unkai_caldav::query_free_busy as caldav_query_free_busy;
@@ -38,7 +38,7 @@ use crate::notify::CalendarsUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::{EventReminderState, SharedSettings};
 use crate::support::{
-    SyncStatus, caldav_home_of, dav_create_event_for, dav_update_event_for, load_account,
+    SyncStatus, dav_create_event_for, dav_update_event_for, load_account, load_dav_account,
     load_nextcloud_account, url_origin,
 };
 
@@ -148,7 +148,7 @@ pub async fn list_nextcloud_calendars(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<CalendarSummary>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     // Local sources: the cache list *is* the calendar list (#413).
     if account.is_local() {
         return Ok(cache
@@ -167,8 +167,8 @@ pub async fn list_nextcloud_calendars(
             .collect());
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let calendars: Vec<CaldavCalendar> = caldav_list_calendars_at(
-        &caldav_home_of(&account),
+    let calendars: Vec<CaldavCalendar> = caldav_list_calendars(
+        &account.caldav_home_url(),
         &account.username,
         &app_password,
         &account.trusted_certs,
@@ -216,7 +216,7 @@ pub async fn sync_nextcloud_calendars(
     nc_id: String,
     cache: &Cache,
 ) -> Result<SyncCalendarsReport, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
 
     // A local-only source has nothing to sync with (#413) — the
     // cache *is* the source of truth. Empty report, no error.
@@ -234,8 +234,8 @@ pub async fn sync_nextcloud_calendars(
     // ── Phase 1: discovery + reconcile the calendar list ────────
     // Generic DAV sources carry an explicit (RFC 6764-resolved)
     // calendar home; Nextcloud derives it from the server layout.
-    let mut server_calendars = caldav_list_calendars_at(
-        &caldav_home_of(&account),
+    let mut server_calendars = caldav_list_calendars(
+        &account.caldav_home_url(),
         &account.username,
         &app_password,
         &account.trusted_certs,
@@ -466,7 +466,7 @@ pub async fn create_nextcloud_calendar(
     color: Option<String>,
     cache: &Cache,
 ) -> Result<CalendarSummary, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
 
     let slug = uuid::Uuid::new_v4().to_string();
     let url = if account.is_local() {
@@ -475,7 +475,7 @@ pub async fn create_nextcloud_calendar(
         format!("local://{slug}/")
     } else {
         let app_password = credentials::get_nextcloud_password(&nc_id)?;
-        let home = caldav_home_of(&account);
+        let home = account.caldav_home_url();
         caldav_create_calendar(
             &home,
             &account.username,

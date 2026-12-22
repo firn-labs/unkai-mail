@@ -10,7 +10,7 @@ use unkai_carddav::Addressbook;
 use unkai_carddav::ParsedVcard;
 use unkai_carddav::RawContact;
 use unkai_carddav::build_vcard;
-use unkai_carddav::list_addressbooks_at;
+use unkai_carddav::list_addressbooks;
 use unkai_carddav::sync_addressbook;
 use unkai_core::UnkaiError;
 use unkai_core::models::Contact;
@@ -23,12 +23,11 @@ use unkai_store::cache::PgpPublicKeyRow;
 use unkai_store::cache::SmimeCertRow;
 use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
-use unkai_store::nextcloud_store;
 
 use crate::nextcloud::list_nextcloud_groups;
 use crate::support::{
-    LOCAL_ADDRESSBOOK_NAME, SyncStatus, carddav_home_of, dav_create_contact_for,
-    dav_delete_contact_for, dav_update_contact_for, load_nextcloud_account, url_origin,
+    LOCAL_ADDRESSBOOK_NAME, SyncStatus, dav_create_contact_for, dav_delete_contact_for,
+    dav_update_contact_for, load_dav_account, load_nextcloud_account, url_origin,
 };
 
 // ── CardDAV contacts ────────────────────────────────────────────
@@ -70,10 +69,7 @@ pub async fn sync_nextcloud_contacts(
     nc_id: String,
     cache: &Cache,
 ) -> Result<SyncContactsReport, UnkaiError> {
-    let account = nextcloud_store::load_accounts(cache)?
-        .into_iter()
-        .find(|a| a.id == nc_id)
-        .ok_or_else(|| UnkaiError::Other(format!("no Nextcloud account with id '{nc_id}'")))?;
+    let account = load_dav_account(cache, &nc_id).await?;
 
     let mut report = SyncContactsReport {
         nc_account_id: nc_id.clone(),
@@ -90,8 +86,8 @@ pub async fn sync_nextcloud_contacts(
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
 
-    let books = list_addressbooks_at(
-        &carddav_home_of(&account),
+    let books = list_addressbooks(
+        &account.carddav_home_url(),
         &account.username,
         &app_password,
         &account.trusted_certs,
@@ -1938,7 +1934,7 @@ pub async fn list_nextcloud_addressbooks(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<AddressbookSummary>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     // A local source has exactly the one addressbook seeded at add
     // time (#413) — nothing to probe.
     if account.is_local() {
@@ -1949,8 +1945,8 @@ pub async fn list_nextcloud_addressbooks(
         }]);
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let books: Vec<Addressbook> = list_addressbooks_at(
-        &carddav_home_of(&account),
+    let books: Vec<Addressbook> = list_addressbooks(
+        &account.carddav_home_url(),
         &account.username,
         &app_password,
         &account.trusted_certs,

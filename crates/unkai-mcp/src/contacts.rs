@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use unkai_core::models::{ContactEmail, ContactPhone, NextcloudAccount};
 use unkai_store::cache::ContactRow;
 
-use crate::nc::{carddav_home_of, nc_password, resolve_nc_account};
+use crate::nc::{nc_password, resolve_nc_account};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
     internal, invalid, json_result, optional_str, optional_str_list, optional_u32, required_str,
@@ -281,8 +281,8 @@ async fn resolve_addressbook(
         ));
     }
     let app_password = nc_password(account)?;
-    let books = unkai_carddav::list_addressbooks_at(
-        &carddav_home_of(account),
+    let books = unkai_carddav::list_addressbooks(
+        &account.carddav_home_url(),
         &account.username,
         &app_password,
         &account.trusted_certs,

@@ -127,21 +127,6 @@ pub(crate) fn nc_password(account: &NextcloudAccount) -> Result<String, ErrorDat
     })
 }
 
-/// Resolved CardDAV addressbook-home URL for any remote source
-/// (#413): generic DAV records store the RFC 6764-resolved home;
-/// Nextcloud derives it from the fixed server layout.  Never
-/// called for local sources (they have no home).
-pub(crate) fn carddav_home_of(account: &NextcloudAccount) -> String {
-    match &account.carddav_home {
-        Some(home) => home.clone(),
-        None => format!(
-            "{}/remote.php/dav/addressbooks/users/{}/",
-            account.server_url.trim_end_matches('/'),
-            account.username
-        ),
-    }
-}
-
 /// Fallback `(email, display_name)` for `ORGANIZER` when the OCS
 /// profile can't be asked: prefer `username` when it's already an
 /// email, else synthesise `username@server-host`.  Unrouteable on
@@ -219,6 +204,7 @@ pub(crate) mod test_support {
             id: id.into(),
             server_url: "https://cloud.example.com".into(),
             username: "jane".into(),
+            user_id: None,
             display_name: Some("Jane Smith".into()),
             capabilities: caps,
             trusted_certs: Vec::new(),

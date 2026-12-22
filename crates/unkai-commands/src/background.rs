@@ -27,6 +27,7 @@ use crate::notify::{EventReminderPayload, MessageReminderPayload};
 use crate::settings::{UNKAI_SETTINGS_DIR, UNKAI_SETTINGS_FILE};
 use crate::state::AppContext;
 use crate::state::{SharedLocalStorage, SharedSettings};
+use crate::support::load_dav_account;
 use crate::system::UNKAI_TEMP_ROOT;
 
 /// Minimum enforced sync interval — guards against a hand-edited
@@ -577,10 +578,7 @@ pub async fn push_settings_to_nc(
     let bundle = settings_bundle::build_bundle(cache, app_settings_file, local_storage)?;
     let json = settings_bundle::serialise(&bundle)?;
 
-    let account = nextcloud_store::load_accounts(cache)?
-        .into_iter()
-        .find(|a| a.id == nc_id)
-        .ok_or_else(|| UnkaiError::Other(format!("Nextcloud account '{nc_id}' not found")))?;
+    let account = load_dav_account(cache, nc_id).await?;
     let app_password = credentials::get_nextcloud_password(nc_id)?;
 
     // Idempotent folder creates.  The Office viewer code already
@@ -589,15 +587,7 @@ pub async fn push_settings_to_nc(
     // that path yet — we make sure both rungs of the hierarchy
     // exist before the PUT.
     for dir in [UNKAI_TEMP_ROOT, UNKAI_SETTINGS_DIR] {
-        if let Err(e) = unkai_nextcloud::create_directory(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            dir,
-            &account.trusted_certs,
-        )
-        .await
-        {
+        if let Err(e) = unkai_nextcloud::create_directory(&account, &app_password, dir).await {
             // 405 / "already exists" is the happy path; only the
             // network/auth/quota classes need to bubble up.
             let msg = e.to_string();
@@ -608,13 +598,11 @@ pub async fn push_settings_to_nc(
     }
 
     unkai_nextcloud::upload_file(
-        &account.server_url,
-        &account.username,
+        &account,
         &app_password,
         UNKAI_SETTINGS_FILE,
         json.into_bytes(),
         Some("application/json"),
-        &account.trusted_certs,
     )
     .await?;
     Ok(())

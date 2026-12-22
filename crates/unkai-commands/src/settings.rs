@@ -17,7 +17,7 @@ use unkai_store::settings_sync;
 
 use crate::notify::UiNotifier;
 use crate::state::{ProfileInfo, SettingsSyncNotify, SharedLocalStorage, SharedSettings};
-use crate::support::load_nextcloud_account;
+use crate::support::load_dav_account;
 
 // ── FIDO unlock (#164, Phase 1A) ──────────────────────────────
 //
@@ -810,17 +810,9 @@ pub async fn nc_probe_settings_bundle(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    match unkai_nextcloud::download_file(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        UNKAI_SETTINGS_FILE,
-        &account.trusted_certs,
-    )
-    .await
-    {
+    match unkai_nextcloud::download_file(&account, &app_password, UNKAI_SETTINGS_FILE).await {
         Ok(bytes) => {
             let json = String::from_utf8(bytes).map_err(|e| {
                 UnkaiError::Storage(format!("settings bundle on NC is not UTF-8: {e}"))
@@ -845,16 +837,10 @@ pub async fn nc_restore_settings_bundle(
     settings: &SharedSettings,
     profile: &ProfileInfo,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let bytes = unkai_nextcloud::download_file(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        UNKAI_SETTINGS_FILE,
-        &account.trusted_certs,
-    )
-    .await?;
+    let bytes =
+        unkai_nextcloud::download_file(&account, &app_password, UNKAI_SETTINGS_FILE).await?;
     let json = String::from_utf8(bytes)
         .map_err(|e| UnkaiError::Storage(format!("settings bundle on NC is not UTF-8: {e}")))?;
     let bundle = settings_bundle::parse(&json)?;
