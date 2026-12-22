@@ -345,20 +345,22 @@ We run a **two-tier CI model** so daily dev stays fast and the heavy security su
 
    If a PR ended up under "🔧 Other changes" that should have been a feature or fix, label it correctly on GitHub *before* tagging — the auto-generator runs at tag time and bakes the result.
 
-4. **Commit the bump and push to main:**
+4. **Write the update notes** in `update-notes/vX.Y.Z.txt`: a few plain-text lines about what changed for the user. Installed apps show them under Settings → Updates, without Markdown. The release workflow adds the link to the full notes and refuses to build without this file, so nobody sees a placeholder. Copy the shape of the previous file.
+
+5. **Commit the bump and push to main:**
 
    ```bash
    git checkout main
    git pull origin main
    # edit Cargo.toml and src-tauri/tauri.conf.json
-   git add Cargo.toml Cargo.lock src-tauri/tauri.conf.json
+   git add Cargo.toml Cargo.lock src-tauri/tauri.conf.json update-notes/
    git commit -m "Bump version to vX.Y.Z"
    git push origin main
    ```
 
    Wait for `smoke.yml` to go green on main. If it fails, fix and re-push the bump commit before tagging — never tag a red main.
 
-5. **Tag and push:**
+6. **Tag and push:**
 
    ```bash
    git tag vX.Y.Z
@@ -367,11 +369,11 @@ We run a **two-tier CI model** so daily dev stays fast and the heavy security su
 
    This kicks off `release.yml`. Phase 1 runs the full quality gate (clippy / tests / audit / deny / codeql / osv / semgrep). Phase 2 only starts if every gate passed; it matrix-builds the 3-OS installers via `tauri-apps/tauri-action` and creates a *draft* GitHub Release.
 
-6. **Watch the run** — on a cold cache it takes ~25 min. Surface any failures to the user immediately rather than leaving them to discover it on their own.
+7. **Watch the run** — on a cold cache it takes ~25 min. Surface any failures to the user immediately rather than leaving them to discover it on their own.
 
-7. **Finalise the Release**:
+8. **Finalise the Release**:
    - Open the draft on the Releases page.
-   - Paste the editorial sections from `RELEASE_NOTES_TEMPLATE.md` *above* the auto-generated changelog (the template comment block explains what goes where).
+   - Replace the update notes at the top with the editorial sections from `RELEASE_NOTES_TEMPLATE.md`, and keep the auto-generated changelog below them (the template comment block explains what goes where).
    - Verify every expected installer is attached. The `productName` is `Unkai-Mail`, so assets are named `Unkai-Mail_*` (note: the bundler builds the names from `productName`, not the crate name). The full set from a green build is:
      - Windows: `Unkai-Mail_X.Y.Z_x64-setup.exe` (NSIS) + `Unkai-Mail_X.Y.Z_x64_en-US.msi` (WiX)
      - macOS (Apple Silicon only — `macos-latest` runners are arm64): `Unkai-Mail_X.Y.Z_aarch64.dmg` + `Unkai-Mail_aarch64.app.tar.gz`. There is **no Intel (x64) `.dmg`** unless we add an x64 macOS matrix entry.
