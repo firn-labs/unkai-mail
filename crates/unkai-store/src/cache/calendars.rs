@@ -33,7 +33,7 @@ use rusqlite::{OptionalExtension, params};
 
 use unkai_core::models::{CalendarEvent, EventAttendee, EventReminder};
 
-use crate::cache::{Cache, CacheError};
+use crate::cache::{Cache, CacheError, ServerQuestion};
 
 /// One discovered calendar ready for upsert.
 ///
@@ -373,6 +373,9 @@ impl Cache {
     /// masking pattern) and stamp the calendar as read-only
     /// locally so the EventEditor stops offering Save / Delete
     /// for this and any other event on it.  Idempotent.
+    ///
+    /// Also forgets the answer to the last write check (#683): it is
+    /// evidently wrong, so the next sync has to ask again.
     pub fn set_calendar_read_only(
         &self,
         calendar_id: &str,
@@ -382,6 +385,12 @@ impl Cache {
         conn.execute(
             "UPDATE calendars SET read_only = ?2 WHERE id = ?1",
             params![calendar_id, read_only as i64],
+        )?;
+        conn.execute(
+            "DELETE FROM server_answers
+             WHERE question = ?2 AND (nextcloud_account_id, resource) IN
+                 (SELECT nextcloud_account_id, path FROM calendars WHERE id = ?1)",
+            params![calendar_id, ServerQuestion::WriteEvents.key()],
         )?;
         Ok(())
     }

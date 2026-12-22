@@ -78,7 +78,13 @@ export function syncNextcloudTasks(args: { ncId: string; listId: string }): Prom
   return call('sync_nextcloud_tasks', args)
 }
 
-export function syncNextcloudTaskLists(args: { ncId: string }): Promise<TaskList[]> {
+/** `askAgain`: the user refreshes by hand, so repeat even what the
+ *  server refused lately (#683). Also
+ *  covers the `syncNextcloudTasks` calls after it. */
+export function syncNextcloudTaskLists(args: {
+  ncId: string
+  askAgain?: boolean
+}): Promise<TaskList[]> {
   return call('sync_nextcloud_task_lists', args)
 }
 

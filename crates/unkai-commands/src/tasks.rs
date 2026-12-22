@@ -18,6 +18,7 @@ use unkai_store::Cache;
 use unkai_store::credentials;
 
 use crate::contacts::Written;
+use crate::server_answers;
 use crate::support::{SyncStatus, load_dav_account, load_nextcloud_account};
 
 // ── Nextcloud Tasks (#92) ────────────────────────────────────────
@@ -55,9 +56,11 @@ pub fn list_nextcloud_task_lists(
 
 /// Re-run PROPFIND for the account's task-supporting calendar
 /// collections and replace the cached `task_lists` rows for that
-/// account.  Mirrors `sync_nextcloud_calendars` for the VEVENT path.
+/// account.  Mirrors `sync_nextcloud_calendars` for the VEVENT path,
+/// including `ask_again`, which also covers the per-list syncs after it.
 pub async fn sync_nextcloud_task_lists(
     nc_id: String,
+    ask_again: bool,
     cache: &Cache,
 ) -> Result<Vec<TaskList>, UnkaiError> {
     let account = load_dav_account(cache, &nc_id).await?;
@@ -68,6 +71,7 @@ pub async fn sync_nextcloud_task_lists(
         return Ok(Vec::new());
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    server_answers::forget_if(ask_again, cache, &nc_id);
     let lists = caldav_list_task_lists(
         &nc_id,
         &account.caldav_home_url(),
@@ -110,27 +114,43 @@ pub async fn sync_nextcloud_tasks(
         return cache.list_tasks_for_account(&nc_id).map_err(Into::into);
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    sync_task_list_of(&account, &app_password, &list_id, cache).await?;
+    cache.list_tasks_for_account(&nc_id).map_err(Into::into)
+}
+
+/// The part of [`sync_nextcloud_tasks`] that talks to the server.
+pub async fn sync_task_list_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    list_id: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
     let cached = cache
-        .get_task_list(&list_id)?
+        .get_task_list(list_id)?
         .ok_or_else(|| UnkaiError::Other(format!("no cached task list with id '{list_id}'")))?;
+    let url = &cached.list.path;
+    if server_answers::sync_unsupported(cache, &account.id, url) {
+        return Ok(());
+    }
     let prev = cached.sync_token.as_deref();
     let delta = caldav_sync_tasks(
-        &list_id,
-        &cached.list.path,
+        list_id,
+        url,
         &account.username,
-        &app_password,
+        app_password,
         prev,
         &account.trusted_certs,
     )
     .await?;
+    server_answers::note_sync(cache, &account.id, url, delta.unsupported);
     let upserts: Vec<Task> = delta.upserts.iter().flat_map(|r| r.tasks.clone()).collect();
     cache.apply_tasks_delta(
-        &list_id,
+        list_id,
         &upserts,
         &delta.deleted_hrefs,
         delta.new_sync_token.as_deref(),
     )?;
-    cache.list_tasks_for_account(&nc_id).map_err(Into::into)
+    Ok(())
 }
 
 /// Create a new task in `list_id`.  Generates a fresh UUID for the

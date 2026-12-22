@@ -44,6 +44,7 @@ use unkai_dav::client::{absolute_url, build, origin_of, propfind};
 use unkai_dav::sync::{Resource, sync_collection};
 use unkai_dav::xml::{local_name, local_name_end, read_scalar_until, skip_subtree};
 
+use crate::collection::{is_pseudo_collection, read_accepts, read_can_write};
 use crate::write::{WriteOutcome, create_object, delete_object, update_object};
 
 // ── Discovery ──────────────────────────────────────────────────────
@@ -136,10 +137,6 @@ fn parse_task_list_propfind(
     Ok(lists)
 }
 
-fn is_pseudo_collection(name: &str) -> bool {
-    matches!(name, "inbox" | "outbox" | "trashbin") || name.starts_with("z-app-generated")
-}
-
 fn parse_task_list_response(
     reader: &mut Reader<&[u8]>,
     server_url: &str,
@@ -172,56 +169,10 @@ fn parse_task_list_response(
                     }
                 },
                 "supported-calendar-component-set" => {
-                    // RFC 4791 §5.2.3 — child `<comp name="VEVENT"/>` /
-                    // `<comp name="VTODO"/>` entries advertise which
-                    // component kinds this collection accepts.  We
-                    // light up `supports_vtodo` whenever one of them
-                    // names VTODO (case-insensitive — Nextcloud emits
-                    // `VTODO`, some servers emit lowercase).
-                    supports_vtodo = false;
-                    loop {
-                        match reader.read_event()? {
-                            Event::Empty(e) | Event::Start(e) if local_name(&e) == "comp" => {
-                                for attr in e.attributes().flatten() {
-                                    let key = attr.key.as_ref();
-                                    if key == "name" || key.ends_with(":name") {
-                                        let v = &attr.value;
-                                        if v.eq_ignore_ascii_case("VTODO") {
-                                            supports_vtodo = true;
-                                        }
-                                    }
-                                }
-                            }
-                            Event::End(e)
-                                if local_name_end(&e) == "supported-calendar-component-set" =>
-                            {
-                                break;
-                            }
-                            Event::Eof => break,
-                            _ => {}
-                        }
-                    }
+                    supports_vtodo = read_accepts(reader, "VTODO")?;
                 }
                 "current-user-privilege-set" => {
-                    let mut has_write = false;
-                    loop {
-                        match reader.read_event()? {
-                            Event::Empty(e) | Event::Start(e) => {
-                                let n = local_name(&e);
-                                // Not `write-properties`: that only
-                                // allows a new name or colour.
-                                if matches!(n.as_str(), "write" | "write-content" | "all") {
-                                    has_write = true;
-                                }
-                            }
-                            Event::End(e) if local_name_end(&e) == "current-user-privilege-set" => {
-                                break;
-                            }
-                            Event::Eof => break,
-                            _ => {}
-                        }
-                    }
-                    read_only = Some(!has_write);
+                    read_only = Some(!read_can_write(reader)?);
                 }
                 "displayname" => display_name = Some(read_scalar_until(reader, "displayname")?),
                 "calendar-color" => color = Some(read_scalar_until(reader, "calendar-color")?),
@@ -284,6 +235,9 @@ pub struct TaskSyncDelta {
     pub upserts: Vec<RawTask>,
     pub deleted_hrefs: Vec<String>,
     pub new_sync_token: Option<String>,
+    /// See `unkai_dav::sync::CollectionChanges::unsupported`.
+    #[serde(default)]
+    pub unsupported: bool,
 }
 
 /// Sync one task list via RFC 6578 sync-collection + calendar-multiget.
@@ -317,6 +271,7 @@ pub async fn sync_tasks(
             .collect(),
         deleted_hrefs: changes.deleted_hrefs,
         new_sync_token: changes.new_sync_token,
+        unsupported: changes.unsupported,
     })
 }
 

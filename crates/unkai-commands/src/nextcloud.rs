@@ -17,9 +17,11 @@ use unkai_nextcloud::poll_login;
 use unkai_nextcloud::start_login;
 use unkai_store::Cache;
 use unkai_store::cache::CalendarRow;
+use unkai_store::cache::ServerQuestion;
 use unkai_store::credentials;
 use unkai_store::nextcloud_store;
 
+use crate::server_answers;
 use crate::support::{
     LOCAL_ADDRESSBOOK_NAME, ensure_user_id, load_dav_account, load_nextcloud_account,
 };
@@ -262,6 +264,9 @@ pub fn remove_nextcloud_account(id: String, cache: &Cache) -> Result<(), UnkaiEr
     }
     if let Err(e) = cache.wipe_notes_for_account(&id) {
         tracing::warn!("failed to wipe notes for NC account '{id}': {e}");
+    }
+    if let Err(e) = cache.forget_server_answers(&id) {
+        tracing::warn!("failed to forget the server's answers for NC account '{id}': {e}");
     }
     nextcloud_store::remove_account(cache, &id)
 }
@@ -899,7 +904,8 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             }
         };
         for gid in group_ids {
-            let members = collect_group_members(acc, &app_password, &gid, &cache_uid_email).await;
+            let members =
+                collect_group_members(cache, acc, &app_password, &gid, &cache_uid_email).await;
             // OCS groups + Circles both surface as "team" so
             // the UI presents a single Teams section.  We keep
             // the raw `gid` in the unified id (`team:<gid>`) so
@@ -961,12 +967,20 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
 /// email) tuple via the OCS user-profile endpoint.  Soft-fails
 /// individual lookups (a deleted user surfaces with their bare
 /// id and an empty email rather than failing the whole call).
+///
+/// Many servers only let admins see the members. Such a group is empty,
+/// and we don't ask again on every load (#683).
 pub async fn collect_group_members(
+    cache: &Cache,
     acc: &NextcloudAccount,
     app_password: &str,
     group_id: &str,
     cache_uid_email: &std::collections::HashMap<String, (String, String)>,
 ) -> Vec<NextcloudGroupMemberView> {
+    let question = ServerQuestion::ListGroupMembers;
+    if server_answers::known(cache, &acc.id, question, group_id, "") == Some(false) {
+        return Vec::new();
+    }
     let ids = match unkai_nextcloud::fetch_group_member_ids(
         &acc.server_url,
         &acc.username,
@@ -976,7 +990,11 @@ pub async fn collect_group_members(
     )
     .await
     {
-        Ok(ids) => ids,
+        Ok(Some(ids)) => ids,
+        Ok(None) => {
+            server_answers::remember(cache, &acc.id, question, group_id, "", false);
+            return Vec::new();
+        }
         Err(e) => {
             tracing::warn!("fetch_group_member_ids({group_id}) failed: {e}");
             return Vec::new();

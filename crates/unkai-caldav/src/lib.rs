@@ -23,6 +23,7 @@
 //!   and [`write::create_event`] / [`write::update_event`] PUTs it.
 
 pub mod calendars;
+mod collection;
 pub mod discovery;
 pub mod expand;
 pub mod freebusy;

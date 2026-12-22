@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
 
+use crate::collection::{is_pseudo_collection, read_accepts, read_can_write};
 use unkai_dav::DavService;
 use unkai_dav::client::{absolute_url, build, origin_of, propfind};
 use unkai_dav::xml::{local_name, local_name_end, read_scalar_until, skip_subtree};
@@ -54,16 +55,20 @@ pub struct Calendar {
     /// preserved (#236).
     #[serde(default)]
     pub read_only: bool,
+    /// False for collections that only take something else, such as
+    /// task lists. They are `read_only` for events.
+    pub accepts_events: bool,
 }
 
 /// PROPFIND body. Only requests the props we consume.
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
-<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" xmlns:apple="http://apple.com/ns/ical/">
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:apple="http://apple.com/ns/ical/">
   <d:prop>
     <d:resourcetype/>
     <d:displayname/>
     <d:sync-token/>
     <d:current-user-privilege-set/>
+    <c:supported-calendar-component-set/>
     <cs:getctag/>
     <apple:calendar-color/>
   </d:prop>
@@ -138,18 +143,10 @@ fn parse_calendar_list(xml: &str, server_url: &str) -> Result<Vec<Calendar>, Unk
         }
     }
 
-    // Drop pseudo-calendars Nextcloud exposes at the same depth:
-    //   - `inbox` / `outbox` — CalDAV scheduling endpoints, not event stores
-    //   - `trashbin` — Nextcloud's server-side trash (415s on sync-collection)
-    //   - `z-app-generated--…` — birthday feeds etc.
-    cals.retain(|c| !is_pseudo_calendar(&c.name));
+    cals.retain(|c| !is_pseudo_collection(&c.name));
 
     tracing::info!("CalDAV: discovered {} calendar(s)", cals.len());
     Ok(cals)
-}
-
-fn is_pseudo_calendar(name: &str) -> bool {
-    matches!(name, "inbox" | "outbox" | "trashbin") || name.starts_with("z-app-generated")
 }
 
 /// Walk a single `<response>` and pull out the bits we need.
@@ -169,6 +166,8 @@ fn parse_response(
     // below treats as "writable" — preserves the existing happy path
     // for servers that don't speak privilege-set.
     let mut read_only: Option<bool> = None;
+    // Servers that don't say what a collection accepts take everything.
+    let mut accepts_events = true;
 
     loop {
         match reader.read_event()? {
@@ -193,33 +192,10 @@ fn parse_response(
                     }
                 }
                 "current-user-privilege-set" => {
-                    // RFC 3744 §5.4 — list of <privilege> entries the
-                    // current user has on this resource.  We treat
-                    // the calendar as writable if `write` or
-                    // `write-content` is present; absent means
-                    // read-only.  `write-properties` only allows a new
-                    // name or colour, and servers grant it on calendars
-                    // they fill themselves.  We don't
-                    // parse the per-privilege content since CalDAV
-                    // only nests one privilege element per
-                    // `<privilege>` and the local name is enough.
-                    let mut has_write = false;
-                    loop {
-                        match reader.read_event()? {
-                            Event::Empty(e) | Event::Start(e) => {
-                                let n = local_name(&e);
-                                if matches!(n.as_str(), "write" | "write-content" | "all") {
-                                    has_write = true;
-                                }
-                            }
-                            Event::End(e) if local_name_end(&e) == "current-user-privilege-set" => {
-                                break;
-                            }
-                            Event::Eof => break,
-                            _ => {}
-                        }
-                    }
-                    read_only = Some(!has_write);
+                    read_only = Some(!read_can_write(reader)?);
+                }
+                "supported-calendar-component-set" => {
+                    accepts_events = read_accepts(reader, "VEVENT")?;
                 }
                 "displayname" => display_name = Some(read_scalar_until(reader, "displayname")?),
                 "calendar-color" => color = Some(read_scalar_until(reader, "calendar-color")?),
@@ -248,7 +224,8 @@ fn parse_response(
         color: color.filter(|s| !s.is_empty()),
         ctag: ctag.filter(|s| !s.is_empty()),
         sync_token: sync_token.filter(|s| !s.is_empty()),
-        read_only: read_only.unwrap_or(false),
+        read_only: read_only.unwrap_or(false) || !accepts_events,
+        accepts_events,
     }))
 }
 
@@ -371,6 +348,30 @@ mod tests {
         // No privilege-set advertised → preserve pre-#236
         // happy path: assume writable.
         assert!(!by_name["no-priv-set"].read_only);
+    }
+
+    /// A task list next to a calendar (#683).
+    #[test]
+    fn a_task_list_does_not_accept_events() {
+        let collection = |name: &str, component: &str| {
+            format!(
+                r#"<d:response><d:href>/dav/{name}/</d:href><d:propstat><d:prop>
+<d:resourcetype><d:collection/><cal:calendar/></d:resourcetype>
+<cal:supported-calendar-component-set><cal:comp name="{component}"/></cal:supported-calendar-component-set>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+            )
+        };
+        let xml = format!(
+            r#"<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">{}{}</d:multistatus>"#,
+            collection("events", "vevent"),
+            collection("tasks", "VTODO"),
+        );
+        let cals = parse_calendar_list(&xml, "https://cloud.example.com").unwrap();
+        let found: Vec<_> = cals
+            .iter()
+            .map(|c| (c.name.as_str(), c.accepts_events, c.read_only))
+            .collect();
+        assert_eq!(found, [("events", true, false), ("tasks", false, true)]);
     }
 
     #[test]

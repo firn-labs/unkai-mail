@@ -309,17 +309,16 @@ pub async fn fetch_my_groups(
     Ok(env.ocs.data.groups)
 }
 
-/// Members of one NC user group.  Some servers restrict this
-/// to admins; we soft-fail (return an empty list) so the rest of
-/// the contacts UI still loads when the user isn't allowed to
-/// enumerate a group's roster.
+/// Members of one NC user group. `None` if the server doesn't tell:
+/// some restrict this to admins. Callers should remember that instead
+/// of asking on every load (#683).
 pub async fn fetch_group_member_ids(
     server_url: &str,
     username: &str,
     app_password: &str,
     group_id: &str,
     trusted_certs: &[TrustedCert],
-) -> Result<Vec<String>, UnkaiError> {
+) -> Result<Option<Vec<String>>, UnkaiError> {
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/cloud/groups/{}?format=json",
@@ -336,9 +335,7 @@ pub async fn fetch_group_member_ids(
         .map_err(|e| UnkaiError::Network(format!("group-members request failed: {e}")))?;
     let status = resp.status();
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
-        // Permission-restricted or missing group — surface as an
-        // empty list, not an error, so the caller can move on.
-        return Ok(Vec::new());
+        return Ok(None);
     }
     if !status.is_success() {
         return Err(UnkaiError::Nextcloud(format!(
@@ -349,7 +346,7 @@ pub async fn fetch_group_member_ids(
         .json()
         .await
         .map_err(|e| UnkaiError::Protocol(format!("group-members bad JSON: {e}")))?;
-    Ok(env.ocs.data.users)
+    Ok(Some(env.ocs.data.users))
 }
 
 #[derive(Debug, Deserialize)]

@@ -866,13 +866,14 @@
     await loadSidebarData()
   }
 
-  async function syncInBackground() {
+  /** `askAgain` is for the sync button, see `api.contacts`. */
+  async function syncInBackground(askAgain = false) {
     if (syncing) return
     syncing = true
     try {
       for (const a of accounts) {
         try {
-          await api.contacts.syncNextcloudContacts({ ncId: a.id })
+          await api.contacts.syncNextcloudContacts({ ncId: a.id, askAgain })
         } catch (e) {
           console.warn('sync_nextcloud_contacts failed for', a.id, e)
         }
@@ -1695,7 +1696,7 @@
       <button
         class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
         disabled={accounts.length === 0 || syncing}
-        onclick={() => void syncInBackground()}
+        onclick={() => void syncInBackground(true)}
         title={syncing ? m.contacts_view_syncing() : m.contacts_view_sync_title()}
         aria-label={syncing ? m.contacts_view_syncing() : m.contacts_view_sync()}
       ><Icon name={syncing ? 'loading' : 'sync'} size={14} /></button>

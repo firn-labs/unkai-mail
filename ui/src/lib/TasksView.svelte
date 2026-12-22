@@ -191,7 +191,7 @@
     if (syncing) return
     syncing = true
     try {
-      await syncNow()
+      await syncNow(true)
     } finally {
       syncing = false
     }
@@ -242,11 +242,12 @@
   /** Discovery + per-list sync, in series.  Network refresh — the
    *  cache read above is what paints the view; this just keeps
    *  things up-to-date in the background. */
-  async function syncNow() {
+  async function syncNow(askAgain = false) {
     if (!accountId) return
     try {
       const tl = await api.tasks.syncNextcloudTaskLists({
         ncId: accountId,
+        askAgain,
       })
       lists = tl
       // Sync each list's contents in series so a slow server

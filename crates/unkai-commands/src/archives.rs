@@ -1938,11 +1938,11 @@ pub(crate) mod tests {
                 .into_iter()
                 .find(|book| book.name == "contacts")
                 .unwrap();
-            let synced = calendar::sync_nextcloud_calendars(nc_id.clone(), main).await;
+            let synced = calendar::sync_nextcloud_calendars(nc_id.clone(), false, main).await;
             assert!(synced.unwrap().errors.is_empty());
             let target = main.list_calendars(&nc_id).unwrap();
             let target = target.into_iter().find(|c| !c.read_only).unwrap().id;
-            let lists = tasks::sync_nextcloud_task_lists(nc_id.clone(), main).await;
+            let lists = tasks::sync_nextcloud_task_lists(nc_id.clone(), false, main).await;
             let lists = lists.unwrap();
             let list = lists.into_iter().find(|l| !l.read_only).unwrap().id;
             // What users create themselves is saved by the same code.
@@ -1969,7 +1969,7 @@ pub(crate) mod tests {
             // Without the sync in the second attempt, so that only the
             // server can tell what is there already.
             if attempt == 2 {
-                let synced = contacts::sync_nextcloud_contacts(nc_id.clone(), main).await;
+                let synced = contacts::sync_nextcloud_contacts(nc_id.clone(), false, main).await;
                 assert!(synced.unwrap().errors.is_empty());
                 let synced = tasks::sync_nextcloud_tasks(nc_id.clone(), list, main).await;
                 synced.unwrap();
