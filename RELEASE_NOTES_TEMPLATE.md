@@ -6,8 +6,10 @@
   every PR merged since the previous tag (categories defined in
   `.github/release.yml`).
 
-  Open the draft, paste this template above the auto-generated
-  changelog, fill in the editorial sections, then publish.
+  Open the draft, replace the short update notes at the top with this
+  template, fill in the editorial sections, then publish.
+
+  The app itself shows `update-notes/vX.Y.Z.txt`, not this text.
 
   Suggested rule of thumb for what goes in each section:
     * Headline — one sentence that someone seeing the release

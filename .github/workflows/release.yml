@@ -70,10 +70,39 @@ jobs:
       security-events: write
       contents: read
 
+  # ── What the app shows as "what's new" ──────────────────────
+  # Settings → Updates displays the `notes` of `latest.json` as plain
+  # text, and tauri-action copies them from `releaseBody`.  They have to
+  # exist before the build, because every platform writes that file.
+  update-notes:
+    name: Update notes
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      text: ${{ steps.read.outputs.text }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          file="update-notes/$TAG.txt"
+          if ! grep -q '[^[:space:]]' "$file"; then
+            echo "::error::$file is missing or empty. Write what's new in $TAG there, then tag again."
+            exit 1
+          fi
+          {
+            echo "text<<END_OF_UPDATE_NOTES"
+            cat "$file"
+            echo
+            echo "Full release notes: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+            echo "END_OF_UPDATE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
   # ── Phase 2: build + publish ────────────────────────────────
   build:
     name: Build (${{ matrix.platform }})
-    needs: [quality-gate, codeql, osv, semgrep]
+    needs: [quality-gate, codeql, osv, semgrep, update-notes]
     # Only build when triggered by a real tag — workflow_dispatch
     # runs are gate-only dry-runs, no Release to attach to.
     if: startsWith(github.ref, 'refs/tags/v')
@@ -167,17 +196,12 @@ jobs:
           # release — drafts are invisible to the updater until the
           # "Publish release" click.
           uploadUpdaterJson: true
-          # `generateReleaseNotes: true` tells the underlying
-          # `softprops/action-gh-release` (which tauri-action wraps)
-          # to call GitHub's auto-notes generator, which honours
-          # `.github/release.yml`.  We also reference the template
-          # at the top so manual editing has a starting point.
-          releaseBody: |
-            See `RELEASE_NOTES_TEMPLATE.md` for the manual editorial
-            section (What's new / Known issues / Install).  The
-            auto-generated changelog from PRs follows below.
-
-            📦 **Install / upgrade instructions for every platform and package manager:** https://github.com/firn-labs/unkai-mail/blob/main/docs/INSTALL.md
+          # The body goes into `latest.json` as it is.  In the draft
+          # release, GitHub's generated changelog (`.github/release.yml`)
+          # follows it; replace the body there with the filled-in
+          # `RELEASE_NOTES_TEMPLATE.md` before publishing.
+          releaseBody: ${{ needs.update-notes.outputs.text }}
+          generateReleaseNotes: true
 
   # ── Phase 3: Flatpak bundle ─────────────────────────────────
   # Repacks the .deb that the build phase just attached to the draft
