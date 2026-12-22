@@ -61,9 +61,9 @@
 //! filenames, so the simpler conversion is sufficient and avoids
 //! pulling in a charset crate.
 //!
-//! [1]: https://docs.rs/mail-parser/0.11.3/mail_parser/trait.MessagePart.html#method.attachment_name
+//! [1]: https://docs.rs/mail-parser/1.0.6/mail_parser/struct.MessagePart.html#method.attachment_name
 
-use mail_parser::{Message, MessagePart, MimeHeaders};
+use mail_parser::MessagePart;
 
 /// Decode the attachment filename for a MIME part, recovering from
 /// mail-parser's lossy UTF-8 fallback when the sender put raw 8-bit
@@ -71,12 +71,12 @@ use mail_parser::{Message, MessagePart, MimeHeaders};
 /// when the part doesn't carry either parameter — same fallback the
 /// previous in-line `.unwrap_or_else(|| "attachment".to_string())`
 /// produced.
-pub fn decode_attachment_filename(parsed: &Message<'_>, part: &MessagePart<'_>) -> String {
+pub fn decode_attachment_filename(part: &MessagePart<'_>) -> String {
     if let Some(name) = part.attachment_name() {
         if !name.contains('\u{FFFD}') {
             return name.to_string();
         }
-        if let Some(recovered) = recover_from_raw_headers(parsed, part) {
+        if let Some(recovered) = recover_from_raw_headers(part) {
             return recovered;
         }
         // No recoverable bytes — either the headers carry the
@@ -92,11 +92,9 @@ pub fn decode_attachment_filename(parsed: &Message<'_>, part: &MessagePart<'_>) 
 }
 
 /// Walk the part's headers, locate Content-Disposition or
-/// Content-Type, pull the raw byte slice for each via the offsets
-/// recorded by mail-parser, and re-parse the filename / name
+/// Content-Type, take the raw bytes of each, and re-parse the filename / name
 /// parameter at byte level so non-UTF-8 senders survive.
-fn recover_from_raw_headers(parsed: &Message<'_>, part: &MessagePart<'_>) -> Option<String> {
-    let raw = parsed.raw_message.as_ref();
+fn recover_from_raw_headers(part: &MessagePart<'_>) -> Option<String> {
     // Content-Disposition's `filename` takes precedence over
     // Content-Type's `name`, same priority order mail-parser uses
     // in its own `attachment_name` impl.
@@ -105,12 +103,8 @@ fn recover_from_raw_headers(parsed: &Message<'_>, part: &MessagePart<'_>) -> Opt
         ("Content-Type", b"name"),
     ];
     for (header_name, param_name) in candidates {
-        for header in &part.headers {
-            if !header.name.as_str().eq_ignore_ascii_case(header_name) {
-                continue;
-            }
-            let bytes = raw.get(header.offset_start as usize..header.offset_end as usize)?;
-            if let Some(value) = extract_param_value_bytes(bytes, param_name) {
+        for header in part.headers().all(*header_name) {
+            if let Some(value) = extract_param_value_bytes(header.raw_value(), param_name) {
                 return Some(decode_value_bytes(&value));
             }
         }
@@ -294,7 +288,7 @@ mod tests {
     fn decoded_attachment_name(eml: &[u8]) -> String {
         let msg = MessageParser::default().parse(eml).expect("parse");
         let part = msg.attachments().next().expect("attachment");
-        decode_attachment_filename(&msg, part)
+        decode_attachment_filename(&part)
     }
 
     #[test]

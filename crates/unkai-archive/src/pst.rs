@@ -12,7 +12,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use mail_parser::decoders::html::html_to_text;
+use mail_parser::html_to_text;
 use outlook_pst::{
     AnsiPstFile, UnicodePstFile,
     ltp::{prop_context::PropertyValue, table_context::TableContext},
@@ -906,7 +906,7 @@ mod tests {
         let parsed = mail_parser::MessageParser::default()
             .parse(&mail.raw)
             .unwrap();
-        assert!(parsed.attachments().any(|a| a.message().is_some()));
+        assert!(parsed.attachments().any(|a| a.nested().is_some()));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 

@@ -1,11 +1,12 @@
 //! Reading parts of a message whose complete bytes are at hand: just
 //! fetched from a server, or stored in a local archive (#658).
 
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 use unkai_core::UnkaiError;
 use unkai_core::models::Email;
 
 use crate::client::{envelope_protection, parse_eml_bytes};
+use crate::mime_parts;
 
 /// Parse a message for storing.  Like [`parse_eml_bytes`], but also
 /// tells whether it is signed or encrypted.
@@ -26,14 +27,8 @@ pub fn attachment(raw: &[u8], part_id: u32) -> Result<Vec<u8>, UnkaiError> {
     let parsed = MessageParser::default()
         .parse(raw)
         .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
-    // `attachments()` matches the listing path's indexing.  The
-    // parts-array fallback rescues metadata cached by earlier builds
-    // whose part_ids referenced that array directly; without it those
-    // entries fail to download and the RSVP card breaks.
-    parsed
-        .attachment(part_id)
-        .or_else(|| parsed.parts.get(part_id as usize))
-        .map(|part| part.contents().to_vec())
+    mime_parts::attachment(&parsed, part_id)
+        .map(|part| part.decoded().into_owned())
         .ok_or_else(|| UnkaiError::Protocol(format!("The message has no part #{part_id}")))
 }
 
@@ -45,17 +40,8 @@ pub fn calendar_payload(raw: &[u8]) -> Result<Option<Vec<u8>>, UnkaiError> {
     let parsed = MessageParser::default()
         .parse(raw)
         .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
-    let calendar = parsed.parts.iter().find(|part| {
-        part.content_type().is_some_and(|ct| {
-            let ctype = ct.ctype().to_ascii_lowercase();
-            let subtype = ct.subtype().unwrap_or_default().to_ascii_lowercase();
-            matches!(
-                (ctype.as_str(), subtype.as_str()),
-                ("text", "calendar") | ("application", "ics" | "ical")
-            )
-        })
-    });
-    Ok(calendar.map(|part| part.contents().to_vec()))
+    let types = ["text/calendar", "application/ics", "application/ical"];
+    Ok(mime_parts::find_by_type(&parsed, &types).map(|part| part.decoded().into_owned()))
 }
 
 #[cfg(test)]
@@ -83,6 +69,16 @@ mod tests {
         let bytes = attachment(INVITE.as_bytes(), pdf.part_id).unwrap();
         assert_eq!(bytes, b"%PDF");
         assert!(attachment(INVITE.as_bytes(), 99).is_err());
+    }
+
+    #[test]
+    fn reads_the_whole_thread_from_references() {
+        let raw = b"Subject: x\r\nMessage-ID: <c@x>\r\nIn-Reply-To: <b@x>\r\n\
+            References: <a@x>\r\n <b@x>\r\n\r\nhi";
+        let email = parse_stored_message(raw, "a", "f", 1).unwrap();
+        assert_eq!(email.message_id.as_deref(), Some("c@x"));
+        assert_eq!(email.in_reply_to.as_deref(), Some("b@x"));
+        assert_eq!(email.references_ids, ["a@x", "b@x"]);
     }
 
     #[test]

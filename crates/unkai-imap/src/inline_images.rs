@@ -16,18 +16,18 @@
 //! every inline part falls out of the same parse.
 //!
 //! Part-id indexing matches [`crate::ImapClient::fetch_attachment`]
-//! exactly (primary: the `attachments()` iterator order; fallback:
-//! the flat `parts` array), so an `InlineImage.part_id` addresses the
+//! exactly, both use [`crate::mime_parts`], so an `InlineImage.part_id` addresses the
 //! same bytes as the equally-indexed `EmailAttachment.part_id` the
 //! listing path stamped.  That keeps a cid image and its attachment
 //! chip pointing at one part.
 
-use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders};
+use mail_parser::{Message, MessageParser, MessagePart};
 use tracing::warn;
 use unkai_core::crypto::CryptoBridge;
 use unkai_core::error::UnkaiError;
 
 use crate::attachment_filename::decode_attachment_filename;
+use crate::mime_parts;
 
 /// Largest single inline image we ship to the renderer.  Anything
 /// bigger is almost certainly a full-size photo the sender attached
@@ -59,7 +59,7 @@ pub struct InlineImage {
     /// type on the renderer side.
     pub content_type: String,
     /// Transfer-decoded bytes (mail-parser has already resolved
-    /// base64 / quoted-printable by the time we read `contents()`).
+    /// base64 / quoted-printable).
     pub bytes: Vec<u8>,
 }
 
@@ -113,11 +113,11 @@ fn collect_from_parsed(parsed: &Message<'_>) -> Vec<InlineImage> {
 
     // Primary pass — the same `attachments()` enumeration the listing
     // path uses to stamp `EmailAttachment.part_id`, so ids line up.
-    for (idx, part) in parsed.attachments().enumerate() {
+    for (idx, part) in mime_parts::attachments(parsed).iter().enumerate() {
         if !is_inline_image(part) {
             continue;
         }
-        push_part(&mut out, &mut budget, parsed, part, idx as u32);
+        push_part(&mut out, &mut budget, part, idx as u32);
     }
 
     // Fallback pass — an image part that mail-parser didn't classify
@@ -128,11 +128,11 @@ fn collect_from_parsed(parsed: &Message<'_>) -> Vec<InlineImage> {
     // Content-ID we haven't already collected qualify, which keeps
     // this from re-adding anything the primary pass took under a
     // second, different part_id.
-    for (idx, part) in parsed.parts.iter().enumerate() {
+    for (idx, part) in mime_parts::parts(parsed).enumerate() {
         let Some(cid) = part.content_id() else {
             continue;
         };
-        if !is_image_part(part) {
+        if !is_image_part(&part) {
             continue;
         }
         if out.iter().any(|i| {
@@ -142,7 +142,7 @@ fn collect_from_parsed(parsed: &Message<'_>) -> Vec<InlineImage> {
         }) {
             continue;
         }
-        push_part(&mut out, &mut budget, parsed, part, idx as u32);
+        push_part(&mut out, &mut budget, &part, idx as u32);
     }
 
     out
@@ -150,14 +150,8 @@ fn collect_from_parsed(parsed: &Message<'_>) -> Vec<InlineImage> {
 
 /// Materialise one part into the result list, honouring the per-image
 /// and whole-message size ceilings.
-fn push_part(
-    out: &mut Vec<InlineImage>,
-    budget: &mut usize,
-    parsed: &Message<'_>,
-    part: &MessagePart<'_>,
-    part_id: u32,
-) {
-    let bytes = part.contents();
+fn push_part(out: &mut Vec<InlineImage>, budget: &mut usize, part: &MessagePart<'_>, part_id: u32) {
+    let bytes = part.decoded();
     if bytes.len() > MAX_IMAGE_BYTES {
         warn!(
             "inline image part #{part_id} is {} bytes — over the {MAX_IMAGE_BYTES} byte \
@@ -177,9 +171,9 @@ fn push_part(
     out.push(InlineImage {
         part_id,
         content_id: part.content_id().map(|s| s.to_string()),
-        filename: decode_attachment_filename(parsed, part),
-        content_type: mime_of(part),
-        bytes: bytes.to_vec(),
+        filename: decode_attachment_filename(part),
+        content_type: mime_parts::mime_type(part),
+        bytes: bytes.into_owned(),
     });
 }
 
@@ -196,16 +190,6 @@ fn is_inline_image(part: &MessagePart<'_>) -> bool {
         return false;
     }
     part.content_id().is_some() || part.content_disposition().is_some_and(|cd| cd.is_inline())
-}
-
-/// Rebuild the `type/subtype` string for the renderer's Blob type.
-fn mime_of(part: &MessagePart<'_>) -> String {
-    part.content_type()
-        .map(|ct| match ct.subtype() {
-            Some(sub) => format!("{}/{}", ct.ctype(), sub),
-            None => ct.ctype().to_string(),
-        })
-        .unwrap_or_else(|| "application/octet-stream".to_string())
 }
 
 #[cfg(test)]
@@ -258,8 +242,8 @@ d29ybGQ=\r\n\
     fn part_id_matches_the_attachment_indexing() {
         let images = collect_inline_images(RELATED_EML).unwrap();
         let parsed = MessageParser::default().parse(RELATED_EML).unwrap();
-        let attachment = parsed.attachment(images[0].part_id).unwrap();
-        assert_eq!(attachment.contents(), b"hello");
+        let attachment = mime_parts::attachment(&parsed, images[0].part_id).unwrap();
+        assert_eq!(attachment.decoded(), &b"hello"[..]);
     }
 
     /// `Content-Disposition: inline` without a Content-ID still

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use async_imap::Session;
 use chrono::{DateTime, Datelike, Utc};
 use futures::TryStreamExt;
-use mail_parser::{MessageParser, MimeHeaders, PartType};
+use mail_parser::{Message, MessageParser, PartKind};
 use rustls_pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -20,6 +20,7 @@ use unkai_core::models::{
 use unkai_core::tls;
 
 use crate::attachment_filename::decode_attachment_filename;
+use crate::mime_parts;
 
 use crate::mutf7;
 
@@ -107,6 +108,18 @@ fn parse_plaintext_eml_bytes(
     account_id: &str,
     folder: &str,
 ) -> Result<Email, UnkaiError> {
+    parse_readable_message(raw, id, account_id, folder, None)
+}
+
+/// Turns the readable parts of a message into an `Email`.  `received` is
+/// used if the message has no valid date itself.
+fn parse_readable_message(
+    raw: &[u8],
+    id: &str,
+    account_id: &str,
+    folder: &str,
+    received: Option<DateTime<Utc>>,
+) -> Result<Email, UnkaiError> {
     let parsed = MessageParser::default()
         .parse(raw)
         .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
@@ -126,72 +139,32 @@ fn parse_plaintext_eml_bytes(
         })
         .unwrap_or_default();
 
-    let to = parsed
-        .to()
-        .map(|list| {
-            list.iter()
-                .filter_map(|a| a.address().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let cc = parsed
-        .cc()
-        .map(|list| {
-            list.iter()
-                .filter_map(|a| a.address().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let body_text = (0..parsed.text_body_count())
-        .filter_map(|i| parsed.body_text(i).map(|s| s.to_string()))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let body_text = if body_text.is_empty() {
-        None
-    } else {
-        Some(body_text.replace("\r\n", "\n").replace('\r', "\n"))
+    let addresses = |list: Option<mail_parser::AddressList<'_>>| -> Vec<String> {
+        list.iter()
+            .flat_map(|list| list.mailboxes())
+            .filter_map(|mailbox| mailbox.address().map(str::to_string))
+            .collect()
     };
+    let to = addresses(parsed.to());
+    let cc = addresses(parsed.cc());
 
-    let body_html = (0..parsed.html_body_count())
-        .filter_map(|i| parsed.body_html(i).map(|s| s.to_string()))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let body_html = if body_html.is_empty() {
-        None
-    } else {
-        Some(body_html)
-    };
+    let body_text = mime_parts::body_text(&parsed);
+    let body_html = mime_parts::body_html(&parsed);
 
-    let has_attachments = parsed.attachment_count() > 0;
-    let attachments: Vec<EmailAttachment> = parsed
-        .attachments()
-        .enumerate()
-        .map(|(idx, part)| {
-            let part_id = idx as u32;
-            let filename = decode_attachment_filename(&parsed, part);
-            let content_type = part
-                .content_type()
-                .map(|ct| {
-                    let ctype = ct.ctype();
-                    match ct.subtype() {
-                        Some(sub) => format!("{ctype}/{sub}"),
-                        None => ctype.to_string(),
-                    }
-                })
-                .unwrap_or_else(|| "application/octet-stream".to_string());
-            let size = Some(part.contents().len() as u64);
-            let content_id = part.content_id().map(|s| s.to_string());
-            EmailAttachment {
-                filename,
-                content_type,
-                size,
-                part_id,
-                content_id,
-            }
+    // Only name, type and size.  The bytes stay on the server until the
+    // user downloads the file, which keeps the cache small.
+    let attachments: Vec<EmailAttachment> = mime_parts::attachments(&parsed)
+        .iter()
+        .zip(0..)
+        .map(|(part, part_id)| EmailAttachment {
+            filename: decode_attachment_filename(part),
+            content_type: mime_parts::mime_type(part),
+            size: Some(part.decoded_len() as u64),
+            part_id,
+            content_id: part.content_id().map(str::to_string),
         })
         .collect();
+    let has_attachments = !attachments.is_empty();
 
     let date = parsed
         .date()
@@ -200,32 +173,23 @@ fn parse_plaintext_eml_bytes(
                 .ok()
                 .map(|dt| dt.with_timezone(&Utc))
         })
+        .or(received)
         .unwrap_or_else(Utc::now);
 
-    // RFC 5322 threading headers (#277).  `mail_parser::Message`
-    // exposes Message-ID and References as `Vec<String>` (the
-    // headers are repeatable in theory).  In practice
-    // `Message-ID:` is unique per message and `In-Reply-To:`
-    // is normally a single ID, while `References:` is the
-    // ancestor chain.  Brackets are stripped at storage time
-    // for consistent comparison.
-    let header_first = |name: &str| {
-        parsed
-            .header(name)
-            .and_then(|h| h.as_text())
-            .map(str::to_string)
-    };
+    // RFC 5322 threading headers (#277), stored without brackets.
+    let header_first = |name: &str| header_text(&parsed, name);
     let message_id = header_first("Message-ID")
-        .or_else(|| header_first("Message-Id"))
         .as_deref()
         .and_then(strip_msgid_brackets);
     let in_reply_to = header_first("In-Reply-To")
         .as_deref()
         .and_then(strip_msgid_brackets);
-    let references_ids = header_first("References")
-        .as_deref()
-        .map(parse_references_header)
-        .unwrap_or_default();
+    let references_ids = parsed
+        .references()
+        .iter()
+        .flat_map(|ids| ids.iter())
+        .filter_map(strip_msgid_brackets)
+        .collect();
 
     // #414: sender-declared priority headers.
     let priority = priority_from_headers(
@@ -327,23 +291,10 @@ fn detect_pgp_mime_envelope(raw: &[u8]) -> Result<Option<PgpMimeEnvelope>, Unkai
         // RFC 3156 §4 fixes the layout: part 1 is `application/pgp-encrypted`
         // (just the `Version: 1` literal), part 2 is the
         // `application/octet-stream` carrying the OpenPGP message.  We
-        // scan for the first part whose content-type matches because
-        // `mail-parser` flattens nested multiparts and the indices
-        // aren't always exactly `(1, 2)` — e.g. when an MUA wraps the
-        // envelope inside an extra `multipart/mixed` for an attached
-        // public key, which Autocrypt allows.
-        let ciphertext = (0..).map_while(|i| parsed.part(i)).find_map(|p| {
-            let ct = p.content_type()?;
-            if ct.ctype().eq_ignore_ascii_case("application")
-                && ct
-                    .subtype()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("octet-stream"))
-            {
-                Some(p.contents().to_vec())
-            } else {
-                None
-            }
-        });
+        // search by type, because some senders wrap the envelope in
+        // another `multipart/mixed`, e.g. for an attached public key.
+        let ciphertext = mime_parts::find_by_type(&parsed, &["application/octet-stream"])
+            .map(|part| part.decoded().into_owned());
         return match ciphertext {
             Some(c) => Ok(Some(PgpMimeEnvelope::Encrypted {
                 ciphertext_armor: c,
@@ -379,7 +330,7 @@ fn parse_inner_message(
     let mut email = parse_plaintext_eml_bytes(inner, id, account_id, folder)?;
     let outer = parse_plaintext_eml_bytes(raw, id, account_id, folder)?;
     let headers = MessageParser::default().parse_headers(inner);
-    let missing = |name: &str| headers.as_ref().is_none_or(|h| h.header(name).is_none());
+    let missing = |name: &str| headers.as_ref().is_none_or(|h| !h.headers().contains(name));
     if missing("From") {
         email.from = outer.from;
     }
@@ -470,7 +421,7 @@ enum SmimeEnvelope {
     /// encrypted form (RFC 8551 §3.2).  The wrapped `Vec<u8>` is the
     /// raw CMS `EnvelopedData` DER, transfer-decoded out of the part by
     /// mail-parser (the part carries `Content-Transfer-Encoding: base64`
-    /// on the wire; `contents()` hands us the decoded binary).
+    /// on the wire; `decoded()` hands us the decoded binary).
     Enveloped { cms_der: Vec<u8> },
     /// `multipart/signed; protocol="application/pkcs7-signature"` — the
     /// detached (clear-signed) form (RFC 8551 §3.4).  A marker variant:
@@ -519,10 +470,12 @@ fn detect_smime_envelope(raw: &[u8]) -> Result<Option<SmimeEnvelope>, UnkaiError
     // part for the pkcs7-mime body rather than assuming it's at the root
     // — exactly the flattening tolerance the PGP detector applies.
     if is_pkcs7_mime(ctype, subtype) {
-        let cms_der = (0..).map_while(|i| parsed.part(i)).find_map(|p| {
-            let ct = p.content_type()?;
-            is_pkcs7_mime(ct.ctype(), ct.subtype().unwrap_or("")).then(|| p.contents().to_vec())
-        });
+        let cms_der = mime_parts::parts(&parsed)
+            .find(|part| {
+                part.content_type()
+                    .is_some_and(|ct| is_pkcs7_mime(ct.ctype(), ct.subtype().unwrap_or("")))
+            })
+            .map(|part| part.decoded().into_owned());
         let declared = top_ct.attribute("smime-type");
         let Some(kind) = smime_kind(declared, cms_der.as_deref()) else {
             return Ok(None);
@@ -728,14 +681,14 @@ struct SignedParts {
     /// The first MIME part's headers+body, sliced verbatim from the raw
     /// message between the multipart boundaries.  This is exactly what
     /// the sender signed: RFC 1847 §2.1 attaches the CRLF preceding the
-    /// boundary to the delimiter, and mail-parser's `offset_end` already
+    /// boundary to the delimiter, and mail-parser's `raw()` already
     /// excludes it, so we hand the verifier the bytes it must re-hash
     /// without re-canonicalising (which could drift on legitimate
     /// trailing whitespace inside the signed content).
     signed_bytes: Vec<u8>,
     /// The detached signature: an armored OpenPGP signature, or binary
     /// CMS `SignedData` DER — mail-parser has already undone the part's
-    /// Content-Transfer-Encoding via `contents()`.
+    /// Content-Transfer-Encoding via `decoded()`.
     signature: Vec<u8>,
 }
 
@@ -771,51 +724,28 @@ fn extract_signed_part_and_signature(
     // The top-level part is the multipart container; its direct children
     // are the signed body and the detached signature (RFC 1847 §2.1
     // mandates exactly these two, in that order).
-    let root = match parsed.parts.first() {
-        Some(p) => p,
-        None => return Ok(None),
-    };
-    let child_ids = match &root.body {
-        PartType::Multipart(ids) => ids.clone(),
-        _ => return Ok(None),
-    };
+    let root = parsed.root_part();
+    if !matches!(root.kind(), PartKind::Multipart) {
+        return Ok(None);
+    }
 
-    let mut signed_id: Option<u32> = None;
+    let mut signed = None;
     let mut signature: Option<Vec<u8>> = None;
-    for id in child_ids {
-        let part = match parsed.part(id) {
-            Some(p) => p,
-            None => continue,
-        };
-        let (ctype, subtype) = part
-            .content_type()
-            .map(|ct| {
-                (
-                    ct.ctype().to_string(),
-                    ct.subtype().unwrap_or("").to_string(),
-                )
-            })
-            .unwrap_or_default();
-        if is_signature_part(&ctype, &subtype) {
-            signature = Some(part.contents().to_vec());
-        } else if signed_id.is_none() {
-            signed_id = Some(id);
+    for part in root.children() {
+        let content_type = part.content_type();
+        let ctype = content_type.map(|ct| ct.ctype()).unwrap_or_default();
+        let subtype = content_type.and_then(|ct| ct.subtype()).unwrap_or_default();
+        if is_signature_part(ctype, subtype) {
+            signature = Some(part.decoded().into_owned());
+        } else if signed.is_none() {
+            signed = Some(part);
         }
     }
 
-    let (Some(signed_id), Some(signature)) = (signed_id, signature) else {
+    let (Some(signed), Some(signature)) = (signed, signature) else {
         return Ok(None);
     };
-    let signed = match parsed.part(signed_id) {
-        Some(p) => p,
-        None => return Ok(None),
-    };
-    let start = signed.offset_header as usize;
-    let end = signed.offset_end as usize;
-    let signed_bytes = match parsed.raw_message.get(start..end) {
-        Some(bytes) => bytes.to_vec(),
-        None => return Ok(None),
-    };
+    let signed_bytes = signed.raw().to_vec();
 
     Ok(Some(SignedParts {
         signed_bytes,
@@ -926,8 +856,8 @@ pub(crate) fn decrypt_envelope_plaintext(
 /// real attachment at inner `part_id = 0` that lookup returns the
 /// outer envelope's `application/pgp-encrypted` "Version: 1" header
 /// instead of the actual file bytes.  This function bridges the gap
-/// by decrypting first and walking the inner tree with the same
-/// `attachments()` / `parts` fallback `fetch_attachment` uses.
+/// by decrypting first and looking the part up in the inner tree, with
+/// the same [`mime_parts::attachment`] `fetch_attachment` uses.
 ///
 /// Handles both the OpenPGP `multipart/encrypted` and the S/MIME
 /// `application/pkcs7-mime; smime-type=enveloped-data` shapes — the
@@ -958,31 +888,15 @@ pub fn extract_decrypted_attachment(
         .parse(plaintext.as_slice())
         .ok_or_else(|| UnkaiError::Protocol("Failed to parse decrypted message".into()))?;
 
-    // Same primary-then-fallback lookup `fetch_attachment` uses so
-    // a part_id assigned during the listing parse always resolves
-    // to the same byte slice during fetch — wherever the index was
-    // first stamped from.
-    let part = parsed
-        .attachment(part_id)
-        .or_else(|| parsed.parts.get(part_id as usize))
-        .ok_or_else(|| {
-            UnkaiError::Protocol(format!("Decrypted inner MIME tree has no part #{part_id}"))
-        })?;
+    let part = mime_parts::attachment(&parsed, part_id).ok_or_else(|| {
+        UnkaiError::Protocol(format!("Decrypted inner MIME tree has no part #{part_id}"))
+    })?;
 
-    let filename = decode_attachment_filename(&parsed, part);
-    let content_type = part
-        .content_type()
-        .map(|ct| {
-            let ctype = ct.ctype();
-            match ct.subtype() {
-                Some(sub) => format!("{ctype}/{sub}"),
-                None => ctype.to_string(),
-            }
-        })
-        .unwrap_or_else(|| "application/octet-stream".to_string());
-    let data = part.contents().to_vec();
+    let filename = decode_attachment_filename(&part);
+    let content_type = mime_parts::mime_type(&part);
+    let data = part.decoded().into_owned();
     let size = Some(data.len() as u64);
-    let content_id = part.content_id().map(|s| s.to_string());
+    let content_id = part.content_id().map(str::to_string);
     Ok(Some((
         EmailAttachment {
             filename,
@@ -1689,127 +1603,13 @@ impl ImapClient {
             .body()
             .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
 
-        // mail-parser does the heavy lifting: MIME tree, charset decoding, etc.
-        let parsed = MessageParser::default()
-            .parse(raw)
-            .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
-
-        let subject = parsed.subject().unwrap_or("").to_string();
-        let from = parsed
-            .from()
-            .and_then(|list| list.first())
-            .map(|addr| {
-                let name = addr.name().unwrap_or("");
-                let email = addr.address().unwrap_or("");
-                if name.is_empty() {
-                    email.to_string()
-                } else {
-                    format!("{name} <{email}>")
-                }
-            })
-            .unwrap_or_default();
-
-        let to = parsed
-            .to()
-            .map(|list| {
-                list.iter()
-                    .filter_map(|a| a.address().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let cc = parsed
-            .cc()
-            .map(|list| {
-                list.iter()
-                    .filter_map(|a| a.address().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // body_text: concatenate all text/plain parts (usually just one).
-        // body_html: same for text/html. Either may be absent.
-        //
-        // mail-parser returns text with CRLF (\r\n) line endings as required
-        // by the MIME RFC. We normalise to LF-only here so the frontend's
-        // `white-space: pre-wrap` renders line breaks correctly — some
-        // WebKit builds treat a bare \r as a carriage-return (cursor-to-BOL)
-        // rather than a newline, collapsing multi-line text onto one line.
-        let body_text = (0..parsed.text_body_count())
-            .filter_map(|i| parsed.body_text(i).map(|s| s.to_string()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let body_text = if body_text.is_empty() {
-            None
-        } else {
-            Some(body_text.replace("\r\n", "\n").replace('\r', "\n"))
-        };
-
-        let body_html = (0..parsed.html_body_count())
-            .filter_map(|i| parsed.body_html(i).map(|s| s.to_string()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let body_html = if body_html.is_empty() {
-            None
-        } else {
-            Some(body_html)
-        };
-
-        let has_attachments = parsed.attachment_count() > 0;
-
-        // Metadata for each attachment. We store only name/type/size
-        // here — the bytes are left on the server and fetched on demand
-        // when the user clicks "Download" or "Save to Nextcloud". This
-        // keeps the message payload (and its cache row) small even for
-        // messages with 20 MB of PDFs.
-        let attachments: Vec<EmailAttachment> = parsed
-            .attachments()
-            .enumerate()
-            .map(|(idx, part)| {
-                let part_id = idx as u32;
-                let filename = decode_attachment_filename(&parsed, part);
-                // `content_type()` returns a structured ContentType;
-                // rebuild the `type/subtype` string for the UI icon lookup.
-                let content_type = part
-                    .content_type()
-                    .map(|ct| {
-                        let ctype = ct.ctype();
-                        match ct.subtype() {
-                            Some(sub) => format!("{ctype}/{sub}"),
-                            None => ctype.to_string(),
-                        }
-                    })
-                    .unwrap_or_else(|| "application/octet-stream".to_string());
-                // Decoded contents length. mail-parser has already
-                // resolved base64/QP by the time we see `contents()`,
-                // so this matches what the user will actually download.
-                let size = Some(part.contents().len() as u64);
-                // RFC 2392 Content-ID, when the part carried one. The
-                // body's `<a href="cid:abc-123">` anchors resolve to
-                // this attachment via case-insensitive equality with
-                // the cid value (no angle brackets — mail-parser
-                // strips them already).
-                let content_id = part.content_id().map(|s| s.to_string());
-                EmailAttachment {
-                    filename,
-                    content_type,
-                    size,
-                    part_id,
-                    content_id,
-                }
-            })
-            .collect();
-
-        let date = parsed
-            .date()
-            .and_then(|d| {
-                // mail_parser::DateTime -> RFC3339 string -> chrono
-                DateTime::parse_from_rfc3339(&d.to_rfc3339())
-                    .ok()
-                    .map(|dt| dt.with_timezone(&Utc))
-            })
-            .or_else(|| fetch.internal_date().map(|dt| dt.with_timezone(&Utc)))
-            .unwrap_or_else(Utc::now);
+        let mut email = parse_readable_message(
+            raw,
+            &format!("{folder}:{uid}"),
+            account_id,
+            folder,
+            fetch.internal_date().map(|dt| dt.with_timezone(&Utc)),
+        )?;
 
         let mut is_read = false;
         let mut is_starred = false;
@@ -1824,42 +1624,8 @@ impl ImapClient {
         info!(
             "Fetched message UID {uid} from '{folder}' ({} bytes, {} attachments)",
             raw.len(),
-            parsed.attachment_count()
+            email.attachments.len()
         );
-
-        // RFC 5322 threading headers — same parse as in
-        // `parse_eml_bytes`.  Mirror that helper inline because
-        // the two paths walk slightly different `parsed` shapes.
-        let header_first = |name: &str| {
-            parsed
-                .header(name)
-                .and_then(|h| h.as_text())
-                .map(str::to_string)
-        };
-        let message_id = header_first("Message-ID")
-            .or_else(|| header_first("Message-Id"))
-            .as_deref()
-            .and_then(strip_msgid_brackets);
-        let in_reply_to = header_first("In-Reply-To")
-            .as_deref()
-            .and_then(strip_msgid_brackets);
-        let references_ids = header_first("References")
-            .as_deref()
-            .map(parse_references_header)
-            .unwrap_or_default();
-
-        // #414: sender-declared priority headers.
-        let priority = priority_from_headers(
-            header_first("X-Priority").as_deref(),
-            header_first("Importance").as_deref(),
-            header_first("X-MSMail-Priority").as_deref(),
-        );
-
-        // #416: read-receipt request, verbatim (same shape as the
-        // plaintext parse path).
-        let mdn_requested_to = header_first("Disposition-Notification-To")
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
 
         // PGP/MIME detection (#57).  Stamping `protection` here even
         // without a bridge lets MailView render a Decrypt affordance
@@ -1869,7 +1635,7 @@ impl ImapClient {
         // ciphertext has no text/plain peer, so `body_text` is
         // `None`).  The Tauri layer's `decrypt_message` command will
         // re-fetch with a bridge to actually populate the body.
-        let protection = match detect_pgp_mime_envelope(raw)? {
+        email.protection = match detect_pgp_mime_envelope(raw)? {
             Some(PgpMimeEnvelope::Encrypted { .. }) => Some("encrypted".to_string()),
             Some(PgpMimeEnvelope::Signed) => Some("signed".to_string()),
             // #644: S/MIME clear-signed mail gets the same "signed" tag
@@ -1884,44 +1650,8 @@ impl ImapClient {
             },
         };
 
-        let email = Email {
-            id: format!("{folder}:{uid}"),
-            account_id: account_id.to_string(),
-            folder: folder.to_string(),
-            from,
-            to,
-            cc,
-            subject,
-            body_text,
-            body_html,
-            date,
-            is_read,
-            is_starred,
-            has_attachments,
-            attachments,
-            message_id,
-            in_reply_to,
-            references_ids,
-            protection,
-            // Inner-signature fields stay None until a bridge is
-            // available — the unauthenticated fetch path can only
-            // tell the user "this is encrypted", not "and signed by
-            // X".  `decrypt_message` overwrites all three once the
-            // passphrase comes in.
-            signature_status: None,
-            signer_fingerprint: None,
-            // #414: pin + override live in the cache only; the Tauri
-            // layer stamps the stored values before handing the
-            // message to the UI.
-            is_pinned: false,
-            reminder_at: None,
-            priority,
-            priority_override: None,
-            mdn_requested_to,
-            // #416: handled-state is local-only; the Tauri layer
-            // overlays the stored value.
-            mdn_handled: None,
-        };
+        email.is_read = is_read;
+        email.is_starred = is_starred;
         Ok((email, raw.to_vec()))
     }
 
@@ -3247,6 +2977,11 @@ impl ImapClient {
 
 // ── Helpers ────────────────────────────────────────────────────
 
+/// The text of a header field, or the last ID if it holds Message-IDs.
+fn header_text(message: &Message<'_>, name: &str) -> Option<String> {
+    Some(message.headers().value(name)?.as_text()?.to_string())
+}
+
 /// Decode a possibly RFC 2047-encoded header value (e.g. `=?UTF-8?B?...?=`).
 fn decode_header(bytes: &[u8]) -> String {
     // We reuse mail-parser's header decoding by wrapping the value in a
@@ -3439,12 +3174,7 @@ fn extract_envelope_protection(fetch: &async_imap::types::Fetch) -> Option<Strin
 fn extract_envelope_priority(fetch: &async_imap::types::Fetch) -> Option<String> {
     let raw = fetch.header()?;
     let parsed = MessageParser::default().parse(raw)?;
-    let header_text = |name: &str| {
-        parsed
-            .header(name)
-            .and_then(|h| h.as_text())
-            .map(str::to_string)
-    };
+    let header_text = |name: &str| header_text(&parsed, name);
     priority_from_headers(
         header_text("X-Priority").as_deref(),
         header_text("Importance").as_deref(),
@@ -3508,25 +3238,14 @@ pub struct MdnReportData {
 /// unfolding rules here (same trick the envelope extractors use).
 pub fn parse_mdn_report(raw: &[u8]) -> Option<MdnReportData> {
     let parsed = MessageParser::default().parse(raw)?;
-    let part = (0..).map_while(|i| parsed.part(i)).find(|p| {
-        p.content_type().is_some_and(|c| {
-            c.ctype().eq_ignore_ascii_case("message")
-                && c.subtype()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("disposition-notification"))
-        })
-    })?;
+    let part = mime_parts::find_by_type(&parsed, &["message/disposition-notification"])?;
 
     // The part body is a bare field block — append a blank line so
     // MessageParser sees a complete headers-only message.
-    let mut field_bytes = part.contents().to_vec();
+    let mut field_bytes = part.decoded().into_owned();
     field_bytes.extend_from_slice(b"\r\n\r\n");
     let fields = MessageParser::default().parse(&field_bytes)?;
-    let field_text = |name: &str| {
-        fields
-            .header(name)
-            .and_then(|h| h.as_text())
-            .map(str::to_string)
-    };
+    let field_text = |name: &str| header_text(&fields, name);
 
     let original_message_id = field_text("Original-Message-ID")
         .as_deref()
