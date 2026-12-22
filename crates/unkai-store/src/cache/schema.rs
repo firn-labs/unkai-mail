@@ -1618,6 +1618,16 @@ const MIGRATIONS: &[&str] = &[
         data  TEXT NOT NULL
     );
     "#,
+    // ─────────────────────────────────────────────────────────────
+    // v49 → v50: Nextcloud's internal user ID (#679).
+    //
+    // DAV URLs contain this ID, not the name the user signs in with.
+    // NULL = not looked up yet; the next sync asks the server.
+    // ─────────────────────────────────────────────────────────────
+    r#"
+    ALTER TABLE nextcloud_accounts
+        ADD COLUMN user_id TEXT;
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

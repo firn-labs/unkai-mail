@@ -3,7 +3,7 @@
 //! Nextcloud puts every user's addressbooks under a stable home URL:
 //!
 //! ```text
-//! /remote.php/dav/addressbooks/users/<username>/
+//! /remote.php/dav/addressbooks/users/<user-id>/
 //! ```
 //!
 //! A PROPFIND with Depth: 1 returns the home plus one `<response>` per
@@ -50,30 +50,14 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
   </d:prop>
 </d:propfind>"#;
 
-/// List all addressbooks owned by `username` on `server_url`.
-///
-/// Returns `Ok(vec)` even if the user has zero addressbooks — that's
-/// a valid state on a fresh Nextcloud install. Network / auth /
-/// parse failures all surface as `Err`.
-pub async fn list_addressbooks(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<Addressbook>, UnkaiError> {
-    let server = normalize_server_url(server_url);
-    let home = format!("{server}/remote.php/dav/addressbooks/users/{username}/");
-    list_addressbooks_at(&home, username, app_password, trusted_certs).await
-}
-
 /// List the addressbooks under an explicit collection-home URL (#413).
 ///
-/// The Nextcloud path above derives the home from the server layout;
-/// generic CardDAV servers store their (RFC 6764-resolved) home on
-/// the account record and pass it here. Hrefs in the response are
+/// The home comes from `NextcloudAccount::carddav_home_url`: the
+/// server layout for Nextcloud, the RFC 6764-resolved home for
+/// generic CardDAV servers. Hrefs in the response are
 /// resolved against the home's origin, since a generic server's base
 /// URL may itself carry a path (e.g. `https://host/dav.php`).
-pub async fn list_addressbooks_at(
+pub async fn list_addressbooks(
     home_url: &str,
     username: &str,
     app_password: &str,

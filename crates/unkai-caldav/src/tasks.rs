@@ -43,6 +43,7 @@ use unkai_core::models::{Task, TaskList, TrustedCert};
 use crate::client::{
     absolute_url, build, delete_resource, normalize_server_url, propfind, put_ics, report,
 };
+use crate::discovery::origin_of;
 use crate::xml_util::{
     local_name, local_name_end, read_scalar_until, read_text_until, skip_subtree,
 };
@@ -69,27 +70,24 @@ const TASK_LIST_PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 
 /// Discover every CalDAV collection on the server that accepts VTODO.
 ///
-/// The path layout mirrors `discovery::list_calendars` — Nextcloud
-/// puts every user's calendars under `/remote.php/dav/calendars/<user>/`,
-/// and a Depth-1 PROPFIND returns the home plus one row per child
+/// `home_url` is the calendar home, the same one
+/// `discovery::list_calendars` takes. A Depth-1 PROPFIND returns the home plus one row per child
 /// collection.  We then drop pseudo-collections (trash, scheduling
 /// inbox / outbox, app-generated feeds) and anything whose component
 /// set doesn't include `VTODO`.
 pub async fn list_task_lists(
     nc_id: &str,
-    server_url: &str,
+    home_url: &str,
     username: &str,
     app_password: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<Vec<TaskList>, UnkaiError> {
-    let server = normalize_server_url(server_url);
-    let home = format!("{server}/remote.php/dav/calendars/{username}/");
-    tracing::info!("CalDAV PROPFIND task-list home: {home}");
+    tracing::info!("CalDAV PROPFIND task-list home: {home_url}");
 
     let http = build(trusted_certs)?;
     let resp = propfind(
         &http,
-        &home,
+        home_url,
         username,
         app_password,
         1,
@@ -109,7 +107,7 @@ pub async fn list_task_lists(
         .await
         .map_err(|e| UnkaiError::Network(format!("reading PROPFIND body: {e}")))?;
 
-    parse_task_list_propfind(&body, &server, nc_id)
+    parse_task_list_propfind(&body, &origin_of(home_url)?, nc_id)
 }
 
 fn parse_task_list_propfind(

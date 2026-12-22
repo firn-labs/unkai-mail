@@ -3,7 +3,7 @@
 //! Nextcloud puts every user's calendars under a stable home URL:
 //!
 //! ```text
-//! /remote.php/dav/calendars/<username>/
+//! /remote.php/dav/calendars/<user-id>/
 //! ```
 //!
 //! A PROPFIND with `Depth: 1` returns the home plus one `<response>`
@@ -69,26 +69,14 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
   </d:prop>
 </d:propfind>"#;
 
-/// List all calendars owned by `username` on `server_url`.
-pub async fn list_calendars(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<Calendar>, UnkaiError> {
-    let server = normalize_server_url(server_url);
-    let home = format!("{server}/remote.php/dav/calendars/{username}/");
-    list_calendars_at(&home, username, app_password, trusted_certs).await
-}
-
 /// List the calendars under an explicit collection-home URL (#413).
 ///
-/// The Nextcloud path above derives the home from the server layout;
-/// generic CalDAV servers store their (RFC 6764-resolved) home on
-/// the account record and pass it here. Hrefs in the response are
+/// The home comes from `NextcloudAccount::caldav_home_url`: the
+/// server layout for Nextcloud, the RFC 6764-resolved home for
+/// generic CalDAV servers. Hrefs in the response are
 /// resolved against the home's origin, since a generic server's base
 /// URL may itself carry a path (e.g. `https://host/dav.php`).
-pub async fn list_calendars_at(
+pub async fn list_calendars(
     home_url: &str,
     username: &str,
     app_password: &str,
@@ -262,7 +250,7 @@ async fn propfind_following_redirects(
 
 /// `scheme://host[:port]` of a URL — the base hrefs get resolved
 /// against, since DAV hrefs are server-absolute paths.
-fn origin_of(url: &str) -> Result<String, UnkaiError> {
+pub(crate) fn origin_of(url: &str) -> Result<String, UnkaiError> {
     let u = reqwest::Url::parse(url)
         .map_err(|e| UnkaiError::Other(format!("invalid URL '{url}': {e}")))?;
     let mut origin = format!(

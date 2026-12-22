@@ -45,7 +45,7 @@ pub fn load_accounts(cache: &Cache) -> Result<Vec<NextcloudAccount>, UnkaiError>
     let mut stmt = conn
         .prepare(
             "SELECT id, server_url, username, display_name, capabilities_json,
-                    trusted_certs_json, kind, carddav_home, caldav_home
+                    trusted_certs_json, kind, carddav_home, caldav_home, user_id
              FROM nextcloud_accounts
              ORDER BY rowid",
         )
@@ -69,6 +69,7 @@ pub fn load_accounts(cache: &Cache) -> Result<Vec<NextcloudAccount>, UnkaiError>
                 kind: kind_from_column(&kind_raw),
                 carddav_home: r.get(7)?,
                 caldav_home: r.get(8)?,
+                user_id: r.get(9)?,
             })
         })
         .map_err(|e| UnkaiError::Storage(format!("query nextcloud_accounts: {e}")))?;
@@ -101,8 +102,8 @@ pub fn upsert_account(cache: &Cache, acct: NextcloudAccount) -> Result<(), Unkai
     conn.execute(
         "INSERT INTO nextcloud_accounts
             (id, server_url, username, display_name, capabilities_json,
-             trusted_certs_json, kind, carddav_home, caldav_home)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             trusted_certs_json, kind, carddav_home, caldav_home, user_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
             server_url         = excluded.server_url,
             username           = excluded.username,
@@ -111,7 +112,8 @@ pub fn upsert_account(cache: &Cache, acct: NextcloudAccount) -> Result<(), Unkai
             trusted_certs_json = excluded.trusted_certs_json,
             kind               = excluded.kind,
             carddav_home       = excluded.carddav_home,
-            caldav_home        = excluded.caldav_home",
+            caldav_home        = excluded.caldav_home,
+            user_id            = COALESCE(excluded.user_id, user_id)",
         params![
             acct.id,
             acct.server_url,
@@ -122,6 +124,7 @@ pub fn upsert_account(cache: &Cache, acct: NextcloudAccount) -> Result<(), Unkai
             kind_to_column(acct.kind),
             acct.carddav_home,
             acct.caldav_home,
+            acct.user_id,
         ],
     )
     .map_err(|e| UnkaiError::Storage(format!("upsert nextcloud_accounts: {e}")))?;
@@ -129,6 +132,21 @@ pub fn upsert_account(cache: &Cache, acct: NextcloudAccount) -> Result<(), Unkai
         "Stored Nextcloud connection '{}' ({}@{})",
         acct.id, acct.username, acct.server_url
     );
+    Ok(())
+}
+
+/// Remember the user ID the server reported for a connection (#679).
+/// Writes only this column, so it can't undo a change somebody else
+/// made to the record while the server was being asked.
+pub fn set_user_id(cache: &Cache, id: &str, user_id: &str) -> Result<(), UnkaiError> {
+    let conn = cache
+        .conn()
+        .map_err(|e| UnkaiError::Storage(format!("nextcloud user id: {e}")))?;
+    conn.execute(
+        "UPDATE nextcloud_accounts SET user_id = ?2 WHERE id = ?1",
+        params![id, user_id],
+    )
+    .map_err(|e| UnkaiError::Storage(format!("update nextcloud_accounts: {e}")))?;
     Ok(())
 }
 
@@ -147,4 +165,34 @@ pub fn remove_account(cache: &Cache, id: &str) -> Result<(), UnkaiError> {
     }
     info!("Removed Nextcloud connection '{id}'");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_known_user_id_survives_saving_an_older_copy() {
+        let cache = Cache::open_in_memory().expect("open in-memory cache");
+        let account = NextcloudAccount {
+            id: "nc1".into(),
+            server_url: "https://cloud.example.com".into(),
+            username: "jane".into(),
+            user_id: None,
+            display_name: None,
+            capabilities: None,
+            trusted_certs: Vec::new(),
+            kind: DavSourceKind::Nextcloud,
+            carddav_home: None,
+            caldav_home: None,
+        };
+        upsert_account(&cache, account.clone()).unwrap();
+        assert_eq!(load_accounts(&cache).unwrap()[0].user_id, None);
+
+        set_user_id(&cache, "nc1", "F9F3D124").unwrap();
+        upsert_account(&cache, account).unwrap();
+        let loaded = load_accounts(&cache).unwrap().remove(0);
+        assert_eq!(loaded.user_id.as_deref(), Some("F9F3D124"));
+        assert_eq!(loaded.username, "jane");
+    }
 }

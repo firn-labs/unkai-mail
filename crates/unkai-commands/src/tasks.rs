@@ -18,7 +18,7 @@ use unkai_store::Cache;
 use unkai_store::credentials;
 
 use crate::contacts::Written;
-use crate::support::{SyncStatus, load_nextcloud_account};
+use crate::support::{SyncStatus, load_dav_account, load_nextcloud_account};
 
 // ── Nextcloud Tasks (#92) ────────────────────────────────────────
 //
@@ -60,7 +60,7 @@ pub async fn sync_nextcloud_task_lists(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<TaskList>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
+    let account = load_dav_account(cache, &nc_id).await?;
     // Task lists are a Nextcloud-app feature (#413) — DAV/local
     // sources never advertise the capability, so return empty
     // rather than probing a layout that doesn't exist.
@@ -70,7 +70,7 @@ pub async fn sync_nextcloud_task_lists(
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
     let lists = caldav_list_task_lists(
         &nc_id,
-        &account.server_url,
+        &account.caldav_home_url(),
         &account.username,
         &app_password,
         &account.trusted_certs,
