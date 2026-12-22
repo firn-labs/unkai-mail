@@ -27,7 +27,7 @@ use unkai_store::credentials;
 use crate::nextcloud::list_nextcloud_groups;
 use crate::support::{
     LOCAL_ADDRESSBOOK_NAME, SyncStatus, dav_create_contact_for, dav_delete_contact_for,
-    dav_update_contact_for, load_dav_account, load_nextcloud_account, url_origin,
+    dav_update_contact_for, load_dav_account, load_nextcloud_account,
 };
 
 // ── CardDAV contacts ────────────────────────────────────────────
@@ -130,12 +130,7 @@ pub async fn sync_nextcloud_contacts(
             prev_token = None;
         }
 
-        // Base for resolving hrefs in the sync response. For a
-        // generic DAV source the typed server URL may carry a path
-        // (e.g. https://host/dav.php), so use the collection's own
-        // origin; for Nextcloud the server URL already is an origin.
         let delta = match sync_addressbook(
-            &url_origin(&book.path),
             &book.path,
             &account.username,
             &app_password,

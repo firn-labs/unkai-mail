@@ -6,6 +6,7 @@
 //! the folder-role pickers compose and mail both need.
 
 use serde::Serialize;
+pub use unkai_backend::nextcloud::{ensure_user_id, load_dav_account, load_nextcloud_account};
 use unkai_caldav::create_event as caldav_create_event;
 use unkai_caldav::update_event as caldav_update_event;
 use unkai_carddav::create_contact as carddav_create_contact;
@@ -17,7 +18,6 @@ use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::account_store;
 use unkai_store::credentials;
-use unkai_store::nextcloud_store;
 
 /// Collection name for the single addressbook a local source gets.
 pub const LOCAL_ADDRESSBOOK_NAME: &str = "local";
@@ -39,52 +39,6 @@ pub struct SyncStatus {
     pub count: u32,
 }
 
-pub fn load_nextcloud_account(cache: &Cache, nc_id: &str) -> Result<NextcloudAccount, UnkaiError> {
-    nextcloud_store::load_accounts(cache)?
-        .into_iter()
-        .find(|a| a.id == nc_id)
-        .ok_or_else(|| UnkaiError::Other(format!("no Nextcloud account with id '{nc_id}'")))
-}
-/// Like [`load_nextcloud_account`], for everything that builds a URL
-/// with the user in it: DAV collections, Files and the user's groups.
-///
-/// Those URLs need Nextcloud's user ID (#679). Connections saved before
-/// it was stored get it here, once. If the server can't be asked, the
-/// login name stands in and the next call tries again.
-pub async fn load_dav_account(cache: &Cache, nc_id: &str) -> Result<NextcloudAccount, UnkaiError> {
-    let mut account = load_nextcloud_account(cache, nc_id)?;
-    ensure_user_id(cache, &mut account).await;
-    Ok(account)
-}
-
-/// The lookup behind [`load_dav_account`], for callers that already
-/// hold the account.
-pub async fn ensure_user_id(cache: &Cache, account: &mut NextcloudAccount) {
-    if !account.is_nextcloud() || account.user_id.is_some() {
-        return;
-    }
-    let looked_up = async {
-        let app_password = credentials::get_nextcloud_password(&account.id)?;
-        let profile = unkai_nextcloud::fetch_current_user(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &account.trusted_certs,
-        )
-        .await?;
-        let user_id = profile
-            .user_id
-            .ok_or_else(|| UnkaiError::Protocol("user info has no id".into()))?;
-        nextcloud_store::set_user_id(cache, &account.id, &user_id)?;
-        Ok::<_, UnkaiError>(user_id)
-    }
-    .await;
-    match looked_up {
-        Ok(user_id) => account.user_id = Some(user_id),
-        Err(e) => tracing::warn!("no user ID for {}, using the login name: {e}", account.id),
-    }
-}
-
 // ── DAV write wrappers with local-store branching (#413) ────────
 //
 // Every contact/event write used to be a bare CardDAV/CalDAV call.
@@ -96,23 +50,6 @@ pub async fn ensure_user_id(cache: &Cache, account: &mut NextcloudAccount) {
 // (Nextcloud and generic DAV alike) go through the original protocol
 // calls; generic DAV works unmodified because collection paths are
 // stored absolute and auth is plain HTTP Basic.
-
-/// `scheme://host[:port]` of an absolute URL — the base DAV hrefs
-/// get resolved against. Falls back to the input (trimmed) when it
-/// doesn't parse, which matches the old pass-the-server-url
-/// behaviour for Nextcloud origins.
-pub fn url_origin(url: &str) -> String {
-    match reqwest::Url::parse(url) {
-        Ok(u) => {
-            let mut origin = format!("{}://{}", u.scheme(), u.host_str().unwrap_or_default());
-            if let Some(port) = u.port() {
-                origin.push_str(&format!(":{port}"));
-            }
-            origin
-        }
-        Err(_) => url.trim_end_matches('/').to_string(),
-    }
-}
 
 pub fn local_vcf_outcome(collection_url: &str, uid: &str) -> unkai_carddav::WriteOutcome {
     unkai_carddav::WriteOutcome {
@@ -139,7 +76,6 @@ pub async fn dav_create_contact_for(
     }
     let app_password = credentials::get_nextcloud_password(&account.id)?;
     carddav_create_contact(
-        &account.server_url,
         addressbook_url,
         &account.username,
         &app_password,
@@ -208,7 +144,6 @@ pub async fn dav_create_event_for(
     }
     let app_password = credentials::get_nextcloud_password(&account.id)?;
     caldav_create_event(
-        &account.server_url,
         calendar_path,
         &account.username,
         &app_password,

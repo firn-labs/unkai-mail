@@ -127,69 +127,6 @@ pub(crate) fn nc_password(account: &NextcloudAccount) -> Result<String, ErrorDat
     })
 }
 
-/// Fallback `(email, display_name)` for `ORGANIZER` when the OCS
-/// profile can't be asked: prefer `username` when it's already an
-/// email, else synthesise `username@server-host`.  Unrouteable on
-/// the public internet but satisfies Sabre's "ATTENDEE without
-/// ORGANIZER is 403" check so the PUT itself succeeds.  Mirrors
-/// the in-app calendar-write flow.
-pub(crate) fn organizer_local(account: &NextcloudAccount) -> (String, Option<String>) {
-    let email = if account.username.contains('@') {
-        account.username.clone()
-    } else {
-        let host = account
-            .server_url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/')
-            .split('/')
-            .next()
-            .unwrap_or("nextcloud.local");
-        format!("{}@{}", account.username, host)
-    };
-    (email, account.display_name.clone())
-}
-
-/// Resolve the `(email, display_name)` to write into `ORGANIZER`
-/// for an outbound VEVENT — same strategy as the in-app flow: with
-/// attendees present, ask `/ocs/v2.php/cloud/user` for the primary
-/// email (what Nextcloud's iMIP Mail Provider keys against) and
-/// fall back to [`organizer_local`] when the lookup fails; without
-/// attendees skip the network round-trip entirely (the scheduling
-/// plugin won't fire, ORGANIZER is just metadata).
-pub(crate) async fn resolve_organizer(
-    account: &NextcloudAccount,
-    app_password: &str,
-    has_attendees: bool,
-) -> (String, Option<String>) {
-    if !has_attendees || !account.is_nextcloud() {
-        return organizer_local(account);
-    }
-    match unkai_nextcloud::fetch_current_user(
-        &account.server_url,
-        &account.username,
-        app_password,
-        &account.trusted_certs,
-    )
-    .await
-    {
-        Ok(profile) => {
-            if let Some(email) = profile.email {
-                let name = profile
-                    .display_name
-                    .or_else(|| account.display_name.clone());
-                return (email, name);
-            }
-            tracing::warn!(
-                "MCP: Nextcloud user has no email set in Personal info — \
-                 iMIP will fall back to the system mailer"
-            );
-        }
-        Err(e) => tracing::warn!("MCP: OCS user lookup failed, using fallback ORGANIZER: {e}"),
-    }
-    organizer_local(account)
-}
-
 /// Test fixtures shared by the groupware tool modules' tests.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -258,14 +195,5 @@ mod tests {
         assert!(!account_has_feature(&a, NextcloudFeature::Talk));
         let bare = nc_account("b", DavSourceKind::Local, None);
         assert!(!account_has_feature(&bare, NextcloudFeature::Calendar));
-    }
-
-    #[test]
-    fn organizer_local_synthesises_from_the_host() {
-        let a = nc_account("a", DavSourceKind::Nextcloud, None);
-        assert_eq!(organizer_local(&a).0, "jane@cloud.example.com");
-        let mut b = nc_account("b", DavSourceKind::Nextcloud, None);
-        b.username = "jane@corp.example".into();
-        assert_eq!(organizer_local(&b).0, "jane@corp.example");
     }
 }

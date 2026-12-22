@@ -24,22 +24,16 @@ use reqwest::StatusCode;
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
 
-use crate::client::{build, delete_resource, normalize_server_url, put_ics};
-
-/// Result of a successful create / update — the canonical href and
-/// the new etag, both ready to drop into the local cache row.
-#[derive(Debug, Clone)]
-pub struct WriteOutcome {
-    pub href: String,
-    pub etag: String,
-}
+use unkai_dav::DavService;
+use unkai_dav::client::{Precondition, build, delete_resource, delete_resource_no_itip, put};
+pub use unkai_dav::write::WriteOutcome;
+use unkai_dav::write::{read_etag, resource_url};
 
 /// Create a new event in `calendar_url`. We pick the href as
 /// `{calendar_url}/{uid}.ics` and PUT with `If-None-Match: *` so a
 /// UID collision becomes a clean 412 instead of a silent overwrite.
 /// The iCalendar body's `UID:` property must match `uid`.
 pub async fn create_event(
-    server_url: &str,
     calendar_url: &str,
     username: &str,
     app_password: &str,
@@ -47,17 +41,48 @@ pub async fn create_event(
     ics: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<WriteOutcome, UnkaiError> {
-    let http = build(trusted_certs)?;
-    let href = build_href(calendar_url, uid);
+    create_object(
+        "event",
+        calendar_url,
+        username,
+        app_password,
+        uid,
+        ics,
+        trusted_certs,
+    )
+    .await
+}
 
-    let resp = put_ics(&http, &href, username, app_password, ics, None, true).await?;
+/// [`create_event`] for any calendar object. `what` names it in errors.
+pub(crate) async fn create_object(
+    what: &str,
+    collection_url: &str,
+    username: &str,
+    app_password: &str,
+    uid: &str,
+    ics: &str,
+    trusted_certs: &[TrustedCert],
+) -> Result<WriteOutcome, UnkaiError> {
+    let http = build(trusted_certs)?;
+    let href = resource_url(DavService::CalDav, collection_url, uid);
+
+    let resp = put(
+        DavService::CalDav,
+        &http,
+        &href,
+        username,
+        app_password,
+        ics,
+        Precondition::Absent,
+    )
+    .await?;
     let status = resp.status();
     if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::AlreadyExists(format!("event with UID {uid}")));
+        return Err(UnkaiError::AlreadyExists(format!("{what} with UID {uid}")));
     }
     if status == StatusCode::UNAUTHORIZED {
         return Err(UnkaiError::Auth(format!(
-            "PUT new event returned HTTP {status}"
+            "PUT new {what} returned HTTP {status}"
         )));
     }
     // 403 / 404 on the create-side PUT is the same permission
@@ -66,20 +91,17 @@ pub async fn create_event(
     // attempt the same write again (#236 follow-up).
     if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
         return Err(UnkaiError::CalDavWriteForbidden(format!(
-            "PUT new event {href} returned HTTP {status}"
+            "PUT new {what} {href} returned HTTP {status}"
         )));
     }
     if !status.is_success() {
         return Err(UnkaiError::Nextcloud(format!(
-            "PUT new event returned HTTP {status}"
+            "PUT new {what} returned HTTP {status}"
         )));
     }
 
     let etag = read_etag(&resp).unwrap_or_default();
-    Ok(WriteOutcome {
-        href: absolute_or_passthrough(server_url, &href),
-        etag,
-    })
+    Ok(WriteOutcome { href, etag })
 }
 
 /// Update an existing event at `href`, gated on `if_match_etag`.
@@ -96,15 +118,37 @@ pub async fn update_event(
     ics: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<WriteOutcome, UnkaiError> {
+    update_object(
+        "event",
+        href,
+        username,
+        app_password,
+        if_match_etag,
+        ics,
+        trusted_certs,
+    )
+    .await
+}
+
+/// [`update_event`] for any calendar object.
+pub(crate) async fn update_object(
+    what: &str,
+    href: &str,
+    username: &str,
+    app_password: &str,
+    if_match_etag: &str,
+    ics: &str,
+    trusted_certs: &[TrustedCert],
+) -> Result<WriteOutcome, UnkaiError> {
     let http = build(trusted_certs)?;
-    let resp = put_ics(
+    let resp = put(
+        DavService::CalDav,
         &http,
         href,
         username,
         app_password,
         ics,
-        Some(if_match_etag),
-        false,
+        Precondition::Unchanged(if_match_etag),
     )
     .await?;
     let status = resp.status();
@@ -132,7 +176,7 @@ pub async fn update_event(
     }
     if !status.is_success() {
         return Err(UnkaiError::Nextcloud(format!(
-            "PUT event returned HTTP {status}"
+            "PUT {what} returned HTTP {status}"
         )));
     }
     let etag = read_etag(&resp).unwrap_or_default();
@@ -150,7 +194,8 @@ pub async fn delete_event(
     if_match_etag: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    delete_event_inner(
+    delete_object(
+        "event",
         href,
         username,
         app_password,
@@ -175,7 +220,8 @@ pub async fn delete_event_silent(
     if_match_etag: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    delete_event_inner(
+    delete_object(
+        "event",
         href,
         username,
         app_password,
@@ -186,7 +232,10 @@ pub async fn delete_event_silent(
     .await
 }
 
-async fn delete_event_inner(
+/// Delete any calendar object. `suppress_itip` keeps the server from
+/// telling the organiser.
+pub(crate) async fn delete_object(
+    what: &str,
     href: &str,
     username: &str,
     app_password: &str,
@@ -196,14 +245,7 @@ async fn delete_event_inner(
 ) -> Result<(), UnkaiError> {
     let http = build(trusted_certs)?;
     let resp = if suppress_itip {
-        crate::client::delete_resource_no_itip(
-            &http,
-            href,
-            username,
-            app_password,
-            Some(if_match_etag),
-        )
-        .await?
+        delete_resource_no_itip(&http, href, username, app_password, Some(if_match_etag)).await?
     } else {
         delete_resource(&http, href, username, app_password, Some(if_match_etag)).await?
     };
@@ -233,68 +275,8 @@ async fn delete_event_inner(
     }
     if !status.is_success() {
         return Err(UnkaiError::Nextcloud(format!(
-            "DELETE event returned HTTP {status}"
+            "DELETE {what} returned HTTP {status}"
         )));
     }
     Ok(())
-}
-
-fn build_href(calendar_url: &str, uid: &str) -> String {
-    let base = calendar_url.trim_end_matches('/');
-    let safe_uid = uid_to_filename(uid);
-    format!("{base}/{safe_uid}.ics")
-}
-
-/// Sanitise a UID for use as a path segment. Real-world VEVENT UIDs
-/// are usually URN/UUID-shaped; this is belt-and-braces for anything
-/// weird (spaces, slashes) so we don't get a 400 back.
-fn uid_to_filename(uid: &str) -> String {
-    uid.chars()
-        .map(|c| match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
-            _ => '_',
-        })
-        .collect()
-}
-
-fn read_etag(resp: &reqwest::Response) -> Option<String> {
-    resp.headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim_matches('"').to_string())
-}
-
-/// If `href` is already absolute, return it. Otherwise prepend the
-/// server origin — same semantics as `client::absolute_url`.
-fn absolute_or_passthrough(server_url: &str, href: &str) -> String {
-    if href.starts_with("http://") || href.starts_with("https://") {
-        href.to_string()
-    } else if href.starts_with('/') {
-        format!("{}{}", normalize_server_url(server_url), href)
-    } else {
-        format!("{}/{}", normalize_server_url(server_url), href)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_href_joins_safely() {
-        assert_eq!(
-            build_href("https://x/dav/cal/", "abc-123"),
-            "https://x/dav/cal/abc-123.ics"
-        );
-        assert_eq!(
-            build_href("https://x/dav/cal", "abc-123"),
-            "https://x/dav/cal/abc-123.ics"
-        );
-    }
-
-    #[test]
-    fn uid_to_filename_strips_path_chars() {
-        assert_eq!(uid_to_filename("a/b c"), "a_b_c");
-        assert_eq!(uid_to_filename("urn:uuid:1234"), "urn_uuid_1234");
-    }
 }

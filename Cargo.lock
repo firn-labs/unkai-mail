@@ -7222,6 +7222,7 @@ dependencies = [
  "unkai-core",
  "unkai-imap",
  "unkai-jmap",
+ "unkai-nextcloud",
  "unkai-store",
 ]
 
@@ -7240,6 +7241,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unkai-core",
+ "unkai-dav",
  "uuid",
 ]
 
@@ -7256,6 +7258,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unkai-core",
+ "unkai-dav",
 ]
 
 [[package]]
@@ -7325,6 +7328,17 @@ dependencies = [
  "unkai-core",
  "webpki-root-certs",
  "zeroize",
+]
+
+[[package]]
+name = "unkai-dav"
+version = "0.6.0"
+dependencies = [
+ "quick-xml",
+ "reqwest 0.12.28",
+ "tokio",
+ "tracing",
+ "unkai-core",
 ]
 
 [[package]]
@@ -7419,6 +7433,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unkai-core",
+ "unkai-dav",
 ]
 
 [[package]]

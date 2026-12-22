@@ -116,7 +116,6 @@ pub async fn sync_nextcloud_tasks(
     let prev = cached.sync_token.as_deref();
     let delta = caldav_sync_tasks(
         &list_id,
-        &account.server_url,
         &cached.list.path,
         &account.username,
         &app_password,
@@ -190,7 +189,6 @@ async fn store_new_task(
     ics: String,
 ) -> Result<Task, UnkaiError> {
     let outcome = caldav_create_task(
-        &account.server_url,
         &list.path,
         &account.username,
         app_password,

@@ -26,6 +26,7 @@ use unkai_core::models::CalendarEvent;
 use unkai_core::models::EventAttendee;
 use unkai_core::models::EventReminder;
 use unkai_core::models::NextcloudAccount;
+use unkai_nextcloud::resolve_organizer;
 use unkai_store::Cache;
 use unkai_store::account_store;
 use unkai_store::cache::CalendarEventRow;
@@ -39,7 +40,7 @@ use crate::notify::UiNotifier;
 use crate::state::{EventReminderState, SharedSettings};
 use crate::support::{
     SyncStatus, dav_create_event_for, dav_update_event_for, load_account, load_dav_account,
-    load_nextcloud_account, url_origin,
+    load_nextcloud_account,
 };
 
 /// Surgical PARTSTAT update for an event already in the user's
@@ -353,11 +354,7 @@ pub async fn sync_nextcloud_calendars(
             .flatten()
             .and_then(|s| s.sync_token);
 
-        // Origin of the collection itself — see the CardDAV twin for
-        // why this isn't `account.server_url` (generic DAV base URLs
-        // can carry a path).
         let delta = match caldav_sync_calendar(
-            &url_origin(&cal.path),
             &cal.path,
             &account.username,
             &app_password,
@@ -778,83 +775,6 @@ pub fn calendar_event_to_row(
     }
 }
 
-/// Resolve the `(email, display_name)` to write into `ORGANIZER`
-/// for an outbound VEVENT.  This drives whether NC's iMIP plugin
-/// can route the invite via the user's real Mail-app SMTP (NC 30+
-/// Mail Provider): the address must match the user's primary
-/// email exactly, otherwise NC falls back to the system mailer
-/// with `From: invitations-noreply@…`.
-///
-/// Strategy:
-/// 1. **When attendees are present**, fetch the user's profile
-///    from `/ocs/v2.php/cloud/user`.  Its `email` field is what
-///    NC's Mail Provider keys against — same source of truth NC
-///    uses internally, so we can't get it wrong.
-/// 2. **When the OCS lookup fails or returns no email**, fall
-///    back to `organizer_local` (username if it parses as an
-///    email, else `username@server-host`) so the PUT still
-///    succeeds.  The fallback may not match a Mail-app account,
-///    in which case NC's system mailer takes over — better than
-///    failing the save.
-/// 3. **When there are no attendees**, skip the network call
-///    entirely and use the local fallback.  NC's scheduling plugin
-///    won't fire without attendees, so `ORGANIZER` here is just
-///    metadata for the calendar copy.
-pub async fn resolve_organizer(
-    account: &NextcloudAccount,
-    app_password: &str,
-    has_attendees: bool,
-) -> (String, Option<String>) {
-    if !has_attendees {
-        return organizer_local(account);
-    }
-    match unkai_nextcloud::user::fetch_current_user(
-        &account.server_url,
-        &account.username,
-        app_password,
-        &account.trusted_certs,
-    )
-    .await
-    {
-        Ok(profile) => {
-            if let Some(email) = profile.email {
-                let name = profile
-                    .display_name
-                    .or_else(|| account.display_name.clone());
-                return (email, name);
-            }
-            tracing::warn!(
-                "Nextcloud user has no email set in Personal info — \
-                 iMIP will fall back to system mailer"
-            );
-        }
-        Err(e) => tracing::warn!("OCS user lookup failed, using fallback ORGANIZER: {e}"),
-    }
-    organizer_local(account)
-}
-
-/// Local-only fallback when we can't reach OCS.  Same shape we used
-/// before: prefer `username` when it's already an email, else
-/// synthesise `username@host`.  This is unrouteable on the public
-/// internet but satisfies Sabre's "ATTENDEE without ORGANIZER is
-/// 403" check so the PUT itself succeeds.
-pub fn organizer_local(account: &NextcloudAccount) -> (String, Option<String>) {
-    let email = if account.username.contains('@') {
-        account.username.clone()
-    } else {
-        let host = account
-            .server_url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/')
-            .split('/')
-            .next()
-            .unwrap_or("nextcloud.local");
-        format!("{}@{}", account.username, host)
-    };
-    (email, account.display_name.clone())
-}
-
 /// Inspect a CalDAV-write error for the 403/404 permission signal
 /// and, if present, mark the affected calendar as `read_only` in
 /// the local cache.  Best-effort: failures here are logged and
@@ -918,7 +838,7 @@ pub async fn create_calendar_event(
     // Local sources can't (and needn't) ask an OCS endpoint who the
     // organizer is (#413) — fall back to the account-derived line.
     let (organizer_email, organizer_name) = if account.is_local() {
-        organizer_local(&account)
+        account.fallback_organizer()
     } else {
         let app_password = credentials::get_nextcloud_password(&nc_id)?;
         resolve_organizer(&account, &app_password, !event.attendees.is_empty()).await
@@ -971,7 +891,7 @@ pub async fn update_calendar_event(
         let app_password = credentials::get_nextcloud_password(&handle.nextcloud_account_id)?;
         resolve_organizer(&account, &app_password, !event.attendees.is_empty()).await
     } else {
-        organizer_local(&account)
+        account.fallback_organizer()
     };
     let ics = caldav_build_ics(&event, Some(&organizer_email), organizer_name.as_deref());
     // Use the etag-aware retry helper so a concurrent edit on
@@ -1705,7 +1625,7 @@ pub async fn respond_to_invite(
             candidates.push(a.email);
         }
     }
-    candidates.push(organizer_local(&account).0);
+    candidates.push(account.fallback_organizer().0);
     // Lower-cased, deduplicated, preserving priority order.
     let mut seen = std::collections::HashSet::new();
     let candidates: Vec<String> = candidates
@@ -1736,7 +1656,7 @@ pub async fn respond_to_invite(
             .cloned()
             .or(nc_profile_email)
             .or_else(|| candidates.into_iter().next())
-            .unwrap_or_else(|| organizer_local(&account).0)
+            .unwrap_or_else(|| account.fallback_organizer().0)
     };
     tracing::info!("RSVP: using attendee identity {attendee_email}");
 
@@ -2204,7 +2124,6 @@ pub async fn refresh_calendar_cache(
         .flatten()
         .and_then(|s| s.sync_token);
     let delta = caldav_sync_calendar(
-        &url_origin(&cal.path),
         &cal.path,
         &account.username,
         &app_password,

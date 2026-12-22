@@ -56,12 +56,10 @@
 //! contact created here is byte-equivalent (after re-parse) to one
 //! synced from elsewhere.
 
-pub mod client;
 pub mod discovery;
 pub mod sync;
 pub mod vcard;
 pub mod write;
-mod xml_util;
 
 pub use discovery::{Addressbook, list_addressbooks, resolve_addressbook_home};
 pub use sync::{RawContact, SyncDelta, sync_addressbook};

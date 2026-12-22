@@ -187,7 +187,7 @@ pub async fn nominatim_search(
     let base = resolve_nominatim_base_url(base_url);
     let url = format!(
         "{base}/search?format=jsonv2&addressdetails=1&limit=8&q={}",
-        urlencoding(q),
+        unkai_core::url::percent_encode(q),
     );
 
     let client = Client::builder()
@@ -247,22 +247,6 @@ pub async fn nominatim_search(
         .collect())
 }
 
-/// Minimal percent-encoding for query-string values.  Mirrors the
-/// helper in `unkai-nextcloud::user` so we don't pull in a fresh
-/// dep just for one path.
-fn urlencoding(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for byte in s.as_bytes() {
-        match *byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char)
-            }
-            _ => out.push_str(&format!("%{:02X}", byte)),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,12 +274,6 @@ mod tests {
             resolve_nominatim_base_url("https://nominatim.example.com////"),
             "https://nominatim.example.com"
         );
-    }
-
-    #[test]
-    fn urlencoding_escapes_spaces_and_diacritics() {
-        assert_eq!(urlencoding("Café Berlin"), "Caf%C3%A9%20Berlin");
-        assert_eq!(urlencoding("a-b_c.d~e"), "a-b_c.d~e");
     }
 
     #[test]

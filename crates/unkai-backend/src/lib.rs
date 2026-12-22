@@ -19,6 +19,9 @@
 //!   connection back for the next command instead of closing it, because
 //!   TCP + TLS + LOGIN costs far more than most commands themselves.
 //!
+//! [`nextcloud`] stands beside that: it loads groupware accounts, which
+//! have no `MailBackend`.
+//!
 //! ```ignore
 //! BackendKind::of(&account).require(Operation::Delete)?;
 //! let mut backend = unkai_backend::connect(&account, &cache).await?;
@@ -31,6 +34,7 @@ mod connect;
 mod imap;
 mod jmap;
 mod kind;
+pub mod nextcloud;
 mod pool;
 
 use std::collections::HashSet;

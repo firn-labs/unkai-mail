@@ -34,9 +34,10 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use reqwest::StatusCode;
 
 use unkai_core::UnkaiError;
-use unkai_core::models::{TrustedCert, encode_path_segment};
+use unkai_core::models::TrustedCert;
+use unkai_core::url::percent_encode;
 
-use crate::client::{build, normalize_server_url, report};
+use unkai_dav::client::{build, normalize_server_url, report};
 
 /// A busy / free period on someone's calendar, derived from a
 /// `FREEBUSY:` line in a VFREEBUSY response.
@@ -121,7 +122,7 @@ pub fn nc_principal_home(server_url: &str, user_id: &str) -> String {
     format!(
         "{}/remote.php/dav/calendars/{}/",
         normalize_server_url(server_url),
-        encode_path_segment(user_id)
+        percent_encode(user_id)
     )
 }
 

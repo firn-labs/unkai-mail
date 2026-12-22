@@ -34,19 +34,17 @@ use chrono_tz::Tz;
 use ical::parser::ical::IcalParser;
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
 use unkai_core::models::{Task, TaskList, TrustedCert};
 
-use crate::client::{
-    absolute_url, build, delete_resource, normalize_server_url, propfind, put_ics, report,
-};
-use crate::discovery::origin_of;
-use crate::xml_util::{
-    local_name, local_name_end, read_scalar_until, read_text_until, skip_subtree,
-};
+use unkai_dav::DavService;
+use unkai_dav::client::{absolute_url, build, origin_of, propfind};
+use unkai_dav::sync::{Resource, sync_collection};
+use unkai_dav::xml::{local_name, local_name_end, read_scalar_until, skip_subtree};
+
+use crate::write::{WriteOutcome, create_object, delete_object, update_object};
 
 // ── Discovery ──────────────────────────────────────────────────────
 
@@ -296,264 +294,53 @@ pub struct TaskSyncDelta {
 /// calls are incremental.
 pub async fn sync_tasks(
     task_list_id: &str,
-    server_url: &str,
     task_list_url: &str,
     username: &str,
     app_password: &str,
     prev_sync_token: Option<&str>,
     trusted_certs: &[TrustedCert],
 ) -> Result<TaskSyncDelta, UnkaiError> {
-    let server = normalize_server_url(server_url);
-    let http = build(trusted_certs)?;
-
-    let body = sync_collection_body(prev_sync_token.unwrap_or(""));
-    tracing::info!(
-        "CalDAV sync-collection (tasks) on {task_list_url} (token={:?})",
-        prev_sync_token
-    );
-    let resp = report(&http, task_list_url, username, app_password, &body).await?;
-    let status = resp.status();
-    if status.as_u16() == 415 {
-        tracing::warn!(
-            "sync-collection on {task_list_url} returned 415 — skipping (collection refuses sync-collection)"
-        );
-        return Ok(TaskSyncDelta::default());
-    }
-    if !status.is_success() && status.as_u16() != 207 {
-        return Err(UnkaiError::Nextcloud(format!(
-            "task-list sync-collection returned HTTP {status}"
-        )));
-    }
-    let xml = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("reading sync-collection body: {e}")))?;
-    let parsed = parse_sync_collection(&xml, &server)
-        .map_err(|e| UnkaiError::Protocol(format!("sync-collection parse: {e}")))?;
-
-    let upserts = if parsed.changed.is_empty() {
-        Vec::new()
-    } else {
-        fetch_tasks(
-            &http,
-            task_list_id,
-            task_list_url,
-            username,
-            app_password,
-            &server,
-            &parsed.changed,
-        )
-        .await?
-    };
-
+    let changes = sync_collection(
+        DavService::CalDav,
+        task_list_url,
+        username,
+        app_password,
+        prev_sync_token,
+        trusted_certs,
+    )
+    .await?;
     Ok(TaskSyncDelta {
-        upserts,
-        deleted_hrefs: parsed.deleted,
-        new_sync_token: parsed.new_sync_token,
+        upserts: changes
+            .changed
+            .into_iter()
+            .filter_map(|resource| to_task(resource, task_list_id))
+            .collect(),
+        deleted_hrefs: changes.deleted_hrefs,
+        new_sync_token: changes.new_sync_token,
     })
 }
 
-fn sync_collection_body(prev_token: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<d:sync-collection xmlns:d="DAV:">
-  <d:sync-token>{prev_token}</d:sync-token>
-  <d:sync-level>1</d:sync-level>
-  <d:prop>
-    <d:getetag/>
-  </d:prop>
-</d:sync-collection>"#
-    )
-}
-
-#[derive(Debug, Default)]
-struct SyncCollectionResult {
-    changed: Vec<String>,
-    deleted: Vec<String>,
-    new_sync_token: Option<String>,
-}
-
-fn parse_sync_collection(
-    xml: &str,
-    server_url: &str,
-) -> Result<SyncCollectionResult, quick_xml::Error> {
-    let mut reader = Reader::from_str(xml);
-    let mut out = SyncCollectionResult::default();
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                "response" => {
-                    if let Some((href, status, etag)) = parse_sync_response(&mut reader)? {
-                        if status.contains("200") && etag.is_some() {
-                            out.changed.push(absolute_url(server_url, &href));
-                        } else if status.contains("404") {
-                            out.deleted.push(absolute_url(server_url, &href));
-                        }
-                    }
-                }
-                "sync-token" => {
-                    let token = read_scalar_until(&mut reader, "sync-token")?;
-                    if !token.is_empty() {
-                        out.new_sync_token = Some(token);
-                    }
-                }
-                _ => {}
-            },
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-fn parse_sync_response(
-    reader: &mut Reader<&[u8]>,
-) -> Result<Option<(String, String, Option<String>)>, quick_xml::Error> {
-    let mut href: Option<String> = None;
-    let mut status: Option<String> = None;
-    let mut etag: Option<String> = None;
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                "propstat" | "prop" => {}
-                "href" => href = Some(read_scalar_until(reader, "href")?),
-                "status" => status = Some(read_scalar_until(reader, "status")?),
-                "getetag" => etag = Some(read_scalar_until(reader, "getetag")?),
-                other => skip_subtree(reader, other)?,
-            },
-            Event::End(end) if local_name_end(&end) == "response" => break,
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-
-    let Some(href) = href else { return Ok(None) };
-    let status = status.unwrap_or_default();
-    let etag = etag.map(|e| e.trim_matches('"').to_string());
-    Ok(Some((href, status, etag)))
-}
-
-async fn fetch_tasks(
-    http: &reqwest::Client,
-    task_list_id: &str,
-    task_list_url: &str,
-    username: &str,
-    app_password: &str,
-    server_url: &str,
-    changed: &[String],
-) -> Result<Vec<RawTask>, UnkaiError> {
-    let mut hrefs_xml = String::new();
-    for href in changed {
-        let path = href.strip_prefix(server_url).unwrap_or(href);
-        hrefs_xml.push_str(&format!("  <d:href>{}</d:href>\n", xml_escape(path)));
-    }
-
-    let body = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<cal:calendar-multiget xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
-  <d:prop>
-    <d:getetag/>
-    <cal:calendar-data/>
-  </d:prop>
-{hrefs_xml}</cal:calendar-multiget>"#
-    );
-
-    let resp = report(http, task_list_url, username, app_password, &body).await?;
-    if !resp.status().is_success() && resp.status().as_u16() != 207 {
-        return Err(UnkaiError::Nextcloud(format!(
-            "task calendar-multiget returned HTTP {}",
-            resp.status()
-        )));
-    }
-    let xml = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("reading multiget body: {e}")))?;
-
-    parse_multiget(&xml, server_url, task_list_id)
-        .map_err(|e| UnkaiError::Protocol(format!("multiget parse: {e}")))
-}
-
-fn parse_multiget(
-    xml: &str,
-    server_url: &str,
-    task_list_id: &str,
-) -> Result<Vec<RawTask>, quick_xml::Error> {
-    let mut reader = Reader::from_str(xml);
-    let mut out = Vec::new();
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) if local_name(&s) == "response" => {
-                if let Some(e) = parse_multiget_response(&mut reader, server_url, task_list_id)? {
-                    out.push(e);
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-fn parse_multiget_response(
-    reader: &mut Reader<&[u8]>,
-    server_url: &str,
-    task_list_id: &str,
-) -> Result<Option<RawTask>, quick_xml::Error> {
-    let mut href: Option<String> = None;
-    let mut etag: Option<String> = None;
-    let mut ics_raw: Option<String> = None;
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                "propstat" | "prop" | "status" => {}
-                "href" => href = Some(read_scalar_until(reader, "href")?),
-                "getetag" => etag = Some(read_scalar_until(reader, "getetag")?),
-                "calendar-data" => ics_raw = Some(read_text_until(reader, "calendar-data")?),
-                other => skip_subtree(reader, other)?,
-            },
-            Event::End(end) if local_name_end(&end) == "response" => break,
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-
-    let (Some(href), Some(etag), Some(ics_raw)) = (href, etag, ics_raw) else {
-        return Ok(None);
-    };
-    let etag = etag.trim_matches('"').to_string();
-    let absolute = absolute_url(server_url, &href);
-
-    let parsed = match parse_vtodo_ics(&ics_raw, task_list_id, &absolute, &etag) {
-        Ok(v) => v,
+/// `None` for objects that don't parse, and for those with events only:
+/// a collection can hold both, and events belong to the calendar sync.
+fn to_task(resource: Resource, task_list_id: &str) -> Option<RawTask> {
+    let tasks = match parse_vtodo_ics(&resource.data, task_list_id, &resource.href, &resource.etag)
+    {
+        Ok(tasks) if tasks.is_empty() => return None,
+        Ok(tasks) => tasks,
         Err(e) => {
-            tracing::warn!("Skipping unparseable VTODO object at {href}: {e}");
-            return Ok(None);
+            tracing::warn!(
+                "Skipping unparseable VTODO object at {}: {e}",
+                resource.href
+            );
+            return None;
         }
     };
-    // Calendar objects can carry VEVENT-only bodies (when the user
-    // stores both events and tasks in the same collection).  Drop
-    // those silently — they belong to the calendar sync path.
-    if parsed.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(RawTask {
-        href: absolute,
-        etag,
-        tasks: parsed,
-        ics_raw,
-    }))
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    Some(RawTask {
+        href: resource.href,
+        etag: resource.etag,
+        tasks,
+        ics_raw: resource.data,
+    })
 }
 
 // ── Parser ─────────────────────────────────────────────────────────
@@ -903,48 +690,26 @@ fn escape_text(s: &str) -> String {
 
 // ── Write helpers ──────────────────────────────────────────────────
 
-/// Result of a successful create / update — the canonical href and
-/// the new etag, ready to drop into the local cache row.
-#[derive(Debug, Clone)]
-pub struct TaskWriteOutcome {
-    pub href: String,
-    pub etag: String,
-}
-
-/// Create a new task in `task_list_url`.  Builds `{task_list_url}/{uid}.ics`
-/// and PUTs with `If-None-Match: *` so a UID collision becomes a clean
-/// 412 instead of overwriting a sibling task.
+/// Create a new task in `task_list_url`. `AlreadyExists` if the list has
+/// one with this UID.
 pub async fn create_task(
-    server_url: &str,
     task_list_url: &str,
     username: &str,
     app_password: &str,
     uid: &str,
     ics: &str,
     trusted_certs: &[TrustedCert],
-) -> Result<TaskWriteOutcome, UnkaiError> {
-    let http = build(trusted_certs)?;
-    let href = build_href(task_list_url, uid);
-    let resp = put_ics(&http, &href, username, app_password, ics, None, true).await?;
-    let status = resp.status();
-    if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::AlreadyExists(format!("task with UID {uid}")));
-    }
-    if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
-        return Err(UnkaiError::CalDavWriteForbidden(format!(
-            "PUT new task {href} returned HTTP {status}"
-        )));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "PUT new task returned HTTP {status}"
-        )));
-    }
-    let etag = read_etag(&resp).unwrap_or_default();
-    Ok(TaskWriteOutcome {
-        href: absolute_or_passthrough(server_url, &href),
-        etag,
-    })
+) -> Result<WriteOutcome, UnkaiError> {
+    create_object(
+        "task",
+        task_list_url,
+        username,
+        app_password,
+        uid,
+        ics,
+        trusted_certs,
+    )
+    .await
 }
 
 /// Update an existing task at `href`, gated on `if_match_etag`.
@@ -955,39 +720,17 @@ pub async fn update_task(
     if_match_etag: &str,
     ics: &str,
     trusted_certs: &[TrustedCert],
-) -> Result<TaskWriteOutcome, UnkaiError> {
-    let http = build(trusted_certs)?;
-    let resp = put_ics(
-        &http,
+) -> Result<WriteOutcome, UnkaiError> {
+    update_object(
+        "task",
         href,
         username,
         app_password,
+        if_match_etag,
         ics,
-        Some(if_match_etag),
-        false,
+        trusted_certs,
     )
-    .await?;
-    let status = resp.status();
-    if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::EtagMismatch(format!(
-            "If-Match failed for {href} (server etag != cached)"
-        )));
-    }
-    if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
-        return Err(UnkaiError::CalDavWriteForbidden(format!(
-            "PUT {href} returned HTTP {status}"
-        )));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "PUT task returned HTTP {status}"
-        )));
-    }
-    let etag = read_etag(&resp).unwrap_or_default();
-    Ok(TaskWriteOutcome {
-        href: href.to_string(),
-        etag,
-    })
+    .await
 }
 
 /// Delete a task at `href`, gated on `if_match_etag`.
@@ -998,60 +741,16 @@ pub async fn delete_task(
     if_match_etag: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let http = build(trusted_certs)?;
-    let resp = delete_resource(&http, href, username, app_password, Some(if_match_etag)).await?;
-    let status = resp.status();
-    if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::EtagMismatch(format!(
-            "If-Match failed for DELETE {href}"
-        )));
-    }
-    if status == StatusCode::NOT_FOUND {
-        return Ok(());
-    }
-    if status == StatusCode::FORBIDDEN {
-        return Err(UnkaiError::CalDavWriteForbidden(format!(
-            "DELETE {href} returned HTTP {status}"
-        )));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "DELETE task returned HTTP {status}"
-        )));
-    }
-    Ok(())
-}
-
-fn build_href(task_list_url: &str, uid: &str) -> String {
-    let base = task_list_url.trim_end_matches('/');
-    let safe_uid = uid_to_filename(uid);
-    format!("{base}/{safe_uid}.ics")
-}
-
-fn uid_to_filename(uid: &str) -> String {
-    uid.chars()
-        .map(|c| match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
-            _ => '_',
-        })
-        .collect()
-}
-
-fn read_etag(resp: &reqwest::Response) -> Option<String> {
-    resp.headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim_matches('"').to_string())
-}
-
-fn absolute_or_passthrough(server_url: &str, href: &str) -> String {
-    if href.starts_with("http://") || href.starts_with("https://") {
-        href.to_string()
-    } else if href.starts_with('/') {
-        format!("{}{}", normalize_server_url(server_url), href)
-    } else {
-        format!("{}/{}", normalize_server_url(server_url), href)
-    }
+    delete_object(
+        "task",
+        href,
+        username,
+        app_password,
+        if_match_etag,
+        false,
+        trusted_certs,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! Small URL guards used by the protocol crates.
+//! Small URL helpers used by the protocol crates: a guard for
+//! credentials, and percent-encoding.
 //!
 //! These exist to make sure we never accidentally send credentials
 //! over an unencrypted transport.  IMAP, SMTP, JMAP, CalDAV and
@@ -54,9 +55,34 @@ pub fn ensure_https(url: &str) -> Result<(), UnkaiError> {
     )))
 }
 
+/// Percent-encode a path segment or query value: everything outside
+/// RFC 3986's unreserved characters, so also `/`.
+pub fn percent_encode(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            other => {
+                let _ = write!(&mut out, "%{other:02X}");
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_encode_keeps_only_unreserved() {
+        assert_eq!(percent_encode("Café Berlin"), "Caf%C3%A9%20Berlin");
+        assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
+        assert_eq!(percent_encode("a/b@c+d"), "a%2Fb%40c%2Bd");
+    }
 
     #[test]
     fn https_passes() {

@@ -1278,7 +1278,7 @@ impl NextcloudAccount {
         format!(
             "{}/remote.php/dav/{root}/{}",
             self.server_url.trim_end_matches('/'),
-            encode_path_segment(self.dav_user_id())
+            crate::url::percent_encode(self.dav_user_id())
         )
     }
 
@@ -1299,24 +1299,26 @@ impl NextcloudAccount {
             None => format!("{}/", self.nextcloud_dav_url("calendars")),
         }
     }
-}
 
-/// Percent-encode a single URL path segment: everything outside
-/// RFC 3986's unreserved characters, so also `/`.
-pub fn encode_path_segment(segment: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(segment.len());
-    for b in segment.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            other => {
-                let _ = write!(&mut out, "%{other:02X}");
-            }
-        }
+    /// `(email, name)` for an event's `ORGANIZER` when the server can't
+    /// be asked for the profile: the login name if it is an email
+    /// address, else `username@host`. Nobody can be reached there, but
+    /// servers refuse events with attendees and no organizer.
+    pub fn fallback_organizer(&self) -> (String, Option<String>) {
+        let email = if self.username.contains('@') {
+            self.username.clone()
+        } else {
+            let host = self
+                .server_url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .split('/')
+                .next()
+                .unwrap_or("nextcloud.local");
+            format!("{}@{host}", self.username)
+        };
+        (email, self.display_name.clone())
     }
-    out
 }
 
 #[cfg(test)]
@@ -1361,6 +1363,14 @@ mod nextcloud_account_tests {
             account(None).caldav_home_url(),
             "https://cloud.example.com/remote.php/dav/calendars/jane%40example.com/"
         );
+    }
+
+    #[test]
+    fn fallback_organizer_is_always_an_address() {
+        let mut a = account(None);
+        assert_eq!(a.fallback_organizer().0, "jane@example.com");
+        a.username = "jane".into();
+        assert_eq!(a.fallback_organizer().0, "jane@cloud.example.com");
     }
 
     #[test]

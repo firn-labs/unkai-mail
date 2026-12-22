@@ -31,6 +31,7 @@ unkai-mail/
 │   ├── unkai-jmap/        # JMAP modern mail access
 │   ├── unkai-backend/     # `MailBackend` trait: one interface over IMAP / JMAP (#658)
 │   ├── unkai-archive/     # Readers for mail archive files such as .pst and .ost: mail, contacts, events (#658)
+│   ├── unkai-dav/         # What CalDAV, CardDAV and WebDAV share: HTTP, discovery, sync, XML (#679)
 │   ├── unkai-caldav/      # CalDAV calendar sync
 │   ├── unkai-carddav/     # CardDAV contact sync
 │   ├── unkai-nextcloud/   # Nextcloud API (Talk, Files, Forms, OCS)
@@ -71,7 +72,9 @@ unkai-mail/
 - **Importing contacts, events, tasks and notes (#658)** — `unkai-archive/src/outlook/` converts Outlook items through the `Item` trait, which any Outlook format can implement. An item only counts in a folder of its own kind, so deleted contacts don't come back. Everything but mail waits in the table `import_items` of the import's archive until `commands/dav_upload.rs` has written it, which is also how an interrupted import goes on. Every import, also of `.vcf` and `.ics` files, writes through `ContactWriter` / `EventWriter` / `TaskWriter` / `NoteWriter`: they decide what a duplicate is, and the first two know local sources. Another kind of item needs a writer and a `Section`. Notes have no ID of their own, so equal text means duplicate. Never give `EventWriter` events with attendees, or the server sends invitations.
 - **Recurring events keep their time zone (#658)** — always expand with `unkai_caldav::expand_events` and pass the time zones from `ExpansionInput`. A rule applied to UTC times is an hour off after a clock change, and changed occurrences no longer match. `build_ics_series` writes a whole series with its exceptions and `VTIMEZONE`.
 - **Imports run in the background (#658)** — `start_mail_import` returns at once and the job lives in the profile's `ImportJobs`, not in a window. One import runs at a time, the others wait. The UI re-reads `list_mail_imports` on `mail-imports-changed` (`mailImportsStore`); never keep import state in a component. Every import has its archive database from the start and keeps its state there (`SavedImport`, table `import_state`), so it goes on after a restart: half-read files are read again, uploads continue after the last message (`resume_imports_on_launch`, which waits for a locked profile). An archive with such a state refuses moving mail, renaming folders and being removed, because the upload goes through it folder by folder. Dismissing the import clears the state. Quitting needs no special care.
-- **Login name and user ID are different things (#679)** — Nextcloud's `username` only signs in (app passwords are tied to it); URLs contain `user_id`, which is a UUID with LDAP. Never format `/remote.php/dav/…` for the own user by hand: use `carddav_home_url()`, `caldav_home_url()` or `nextcloud_dav_url(root)` on `NextcloudAccount`, and load the account with `support::load_dav_account`, which looks up a missing ID.
+- **Login name and user ID are different things (#679)** — Nextcloud's `username` only signs in (app passwords are tied to it); URLs contain `user_id`, which is a UUID with LDAP. Never format `/remote.php/dav/…` for the own user by hand: use `carddav_home_url()`, `caldav_home_url()` or `nextcloud_dav_url(root)` on `NextcloudAccount`, and load the account with `support::load_dav_account`, which looks up a missing ID (`unkai_backend::nextcloud`, also for the MCP server).
+- **One DAV layer (#679)** — `unkai-dav` holds everything CalDAV and CardDAV have in common; `DavService` is the only place that knows how they differ on the wire. `unkai-caldav` and `unkai-carddav` only turn bodies into events, tasks and contacts. Never copy a request, sync or XML helper into one of them: a fix has to reach all. `crates/unkai-commands/tests/ldap_account.rs` runs them against a mock Nextcloud with LDAP in a subfolder.
+- **The app and the MCP server share their logic** — what both need belongs in a crate below them (`unkai-core`, `unkai-nextcloud`, `unkai-backend`), never as a copy in each.
 - **Offline-first** — local caching and sync so the client works without constant connectivity
 - **Security-first** — TLS everywhere, credential storage via OS keychain, no plaintext secrets
 - **Modular design** — each protocol as its own crate for testability and reuse
@@ -245,6 +248,7 @@ The reader's "use the app's theme" mode (the non-white-canvas option, `mail_html
 - Write clear, well-documented code — the team is learning as they build
 - Prefer existing, well-maintained Rust crates over reimplementing protocols from scratch
 - Write tests for protocol handling and data sync logic
+- **Fix missing abstractions along the way.** When you touch code that exists several times or should be standardized, clean it up in the same PR if it is small and related. If it is large or unrelated, say so and suggest an issue or a separate PR instead of leaving it unmentioned. Build new features on an extensible base (a trait, a format or backend enum), not on one special case. A refactoring must keep everything working, so back it with tests.
 - Use `clippy` and `rustfmt` on all Rust code
 - Commit messages should explain *why*, not just *what*
 - Keep the UI responsive — heavy work belongs in async background tasks, never on the UI thread
