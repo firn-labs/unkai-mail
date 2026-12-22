@@ -41,7 +41,7 @@ The following packages are distributed under the MIT License:
 **Rust crates**: `tokio`, `serde`, `serde_json`, `thiserror`, `anyhow`,
 `tracing`, `tracing-subscriber`, `reqwest`, `chrono`, `chrono-tz`,
 `dirs`, `keyring`, `rusqlite`, `r2d2`, `r2d2_sqlite`, `getrandom`,
-`open`, `hex`, `async-imap`, `futures`, `tokio-rustls`,
+`open`, `hex`, `async-imap`, `futures`, `async-trait`, `tokio-rustls`,
 `rustls-pki-types`, `tokio-util`, `sha2`, `lettre`, `mail-parser`,
 `mail-builder`, `encoding_rs`, `outlook-pst` (Microsoft, patched copy in
 `vendor/outlook-pst`), `quick-xml`, `ical`, `base64`, `aes-gcm`,
