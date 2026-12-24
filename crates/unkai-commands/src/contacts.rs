@@ -453,201 +453,6 @@ pub fn decode_vcard_smime_cert_value(value: &str) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(test)]
-pub mod vcard_key_decode_tests {
-    use super::{
-        Cache, ContactRow, decode_vcard_key_value, decode_vcard_smime_cert_value, get_contacts,
-    };
-    use unkai_carddav::unescape_text;
-
-    #[test]
-    fn unescape_round_trips_armored_newlines() {
-        // The vCard writer turns real newlines into `\n` literals.
-        // Unescape must turn them back so rpgp sees a clean
-        // PEM-style block.
-        let escaped = "-----BEGIN PGP PUBLIC KEY BLOCK-----\\n\\nABCD\\n-----END PGP PUBLIC KEY BLOCK-----\\n";
-        let got = unescape_text(escaped);
-        assert_eq!(
-            got,
-            "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nABCD\n-----END PGP PUBLIC KEY BLOCK-----\n"
-        );
-    }
-
-    #[test]
-    fn unescape_preserves_double_backslash_n() {
-        // A literal backslash followed by `n` must NOT collapse to a
-        // newline — that's `\\` + `n`, two characters, which the
-        // writer emits as `\\\\n` (four chars: backslash, backslash,
-        // backslash, n).  After one unescape pass we get the
-        // original literal `\n` (backslash + n).
-        assert_eq!(unescape_text("\\\\n"), "\\n");
-    }
-
-    #[test]
-    fn unescape_handles_data_uri_separators() {
-        // `data:application/pgp-keys;base64,…` writes with `\;` and
-        // `\,` escapes; unescape restores the raw URI form.
-        let escaped = "data:application/pgp-keys\\;base64\\,AAAA";
-        assert_eq!(
-            unescape_text(escaped),
-            "data:application/pgp-keys;base64,AAAA"
-        );
-    }
-
-    #[test]
-    fn unescape_lone_trailing_backslash_is_preserved() {
-        assert_eq!(unescape_text("abc\\"), "abc\\");
-    }
-
-    #[test]
-    fn unescape_unknown_escape_is_preserved() {
-        // `\?` isn't a recognised escape; emit both characters
-        // verbatim rather than swallowing the `?`.
-        assert_eq!(unescape_text("a\\?b"), "a\\?b");
-    }
-
-    #[test]
-    fn decode_armored_with_escapes_yields_clean_bytes() {
-        // End-to-end: the value the carddav layer hands us has
-        // escaped newlines, but the bytes we return to
-        // `unkai_crypto::parse_public_key` must have real `\n`s.
-        let escaped = "-----BEGIN PGP PUBLIC KEY BLOCK-----\\n\\nABCD\\n-----END PGP PUBLIC KEY BLOCK-----\\n";
-        let bytes = decode_vcard_key_value(escaped).expect("must decode");
-        let s = std::str::from_utf8(&bytes).unwrap();
-        assert!(
-            s.contains("\n\n"),
-            "armored body must contain real newlines, got: {s:?}"
-        );
-    }
-
-    #[test]
-    fn decode_data_uri_with_escaped_separators_decodes_base64() {
-        // Same `data:` shape Nextcloud Contacts writes, escaped
-        // through the vCard layer.  Base64 of `hello` is `aGVsbG8=`.
-        let escaped = "data:application/pgp-keys\\;base64\\,aGVsbG8=";
-        let bytes = decode_vcard_key_value(escaped).expect("must decode");
-        assert_eq!(bytes, b"hello");
-    }
-
-    // --- S/MIME (X.509) routing (#338) -----------------------------------
-
-    #[test]
-    fn smime_decoder_takes_x509_user_cert_data_uri() {
-        // `application/x-x509-user-cert` is the media type CardDAV
-        // servers emit for an S/MIME cert.  Base64 of `cert!` is
-        // `Y2VydCE=`.
-        let escaped = "data:application/x-x509-user-cert\\;base64\\,Y2VydCE=";
-        let bytes = decode_vcard_smime_cert_value(escaped).expect("must decode as S/MIME");
-        assert_eq!(bytes, b"cert!");
-    }
-
-    #[test]
-    fn smime_decoder_takes_pkcs7_and_pkix_cert_data_uris() {
-        // The other two X.509 media types we accept.  Base64 of `x` is
-        // `eA==`.
-        for header in ["application/pkcs7-mime", "application/pkix-cert"] {
-            let uri = format!("data:{header};base64,eA==");
-            let bytes = decode_vcard_smime_cert_value(&uri)
-                .unwrap_or_else(|| panic!("{header} must route to S/MIME"));
-            assert_eq!(bytes, b"x");
-        }
-    }
-
-    #[test]
-    fn smime_decoder_takes_inline_certificate_pem() {
-        // Inline PEM cert routes to the S/MIME decoder, not the PGP one.
-        let pem = "-----BEGIN CERTIFICATE-----\\nQUJDRA==\\n-----END CERTIFICATE-----\\n";
-        let bytes = decode_vcard_smime_cert_value(pem).expect("must decode inline PEM cert");
-        let s = std::str::from_utf8(&bytes).unwrap();
-        assert!(s.starts_with("-----BEGIN CERTIFICATE-----"));
-        assert!(s.contains('\n'), "escaped newlines must be restored");
-    }
-
-    #[test]
-    fn the_two_decoders_are_mutually_exclusive() {
-        // A PGP key value yields PGP bytes but NOT S/MIME bytes, and an
-        // X.509 cert value yields S/MIME bytes but NOT PGP bytes — so
-        // the two auto-import passes never double-process one `KEY:`.
-        let pgp = "data:application/pgp-keys;base64,aGVsbG8=";
-        assert!(decode_vcard_key_value(pgp).is_some());
-        assert!(decode_vcard_smime_cert_value(pgp).is_none());
-
-        let smime = "data:application/x-x509-user-cert;base64,Y2VydCE=";
-        assert!(decode_vcard_smime_cert_value(smime).is_some());
-        assert!(decode_vcard_key_value(smime).is_none());
-    }
-
-    #[test]
-    fn untyped_data_uri_stays_pgp_for_backcompat() {
-        // An untyped `data:;base64,…` predates X.509 support and must
-        // keep routing to PGP (the #57 default) — not silently divert
-        // existing recipient keys into the cert cache.
-        let untyped = "data:;base64,aGVsbG8=";
-        assert!(decode_vcard_key_value(untyped).is_some());
-        assert!(decode_vcard_smime_cert_value(untyped).is_none());
-    }
-
-    // --- Extended-field hydration (#523) ---------------------------------
-
-    #[test]
-    fn get_contacts_recovers_extended_vcard_fields_from_the_cache() {
-        // Regression for #523: the contacts list is what repopulates
-        // the edit form, so gender / languages / nickname etc. must
-        // survive the cache round-trip — a stripped list made the
-        // form look unsaved and the next save cleared the fields on
-        // the server.
-        let cache = Cache::open_in_memory().expect("in-memory cache");
-        let vcard_raw = concat!(
-            "BEGIN:VCARD\r\n",
-            "VERSION:4.0\r\n",
-            "UID:u-ext\r\n",
-            "FN:Alex Morgan\r\n",
-            "NICKNAME:Alex\r\n",
-            "GENDER:F\r\n",
-            "LANG:de\r\n",
-            "LANG:en\r\n",
-            "END:VCARD\r\n"
-        );
-        cache
-            .apply_contact_delta(
-                "nc1",
-                "contacts",
-                None,
-                &[ContactRow {
-                    href: "/dav/u-ext.vcf".into(),
-                    etag: "etag-1".into(),
-                    vcard_uid: "u-ext".into(),
-                    display_name: "Alex Morgan".into(),
-                    emails: Vec::new(),
-                    phones: Vec::new(),
-                    organization: None,
-                    photo_mime: None,
-                    photo_data: None,
-                    title: None,
-                    birthday: None,
-                    note: None,
-                    addresses: Vec::new(),
-                    urls: Vec::new(),
-                    vcard_raw: vcard_raw.into(),
-                    kind: String::new(),
-                    member_uids: Vec::new(),
-                    categories: Vec::new(),
-                }],
-                &[],
-                Some("t1"),
-                None,
-            )
-            .expect("apply delta");
-
-        let contacts = get_contacts(Some("nc1".into()), &cache).expect("list contacts");
-        assert_eq!(contacts.len(), 1);
-        let c = &contacts[0];
-        assert_eq!(c.nickname.as_deref(), Some("Alex"));
-        assert_eq!(c.gender.as_deref(), Some("F"));
-        assert_eq!(c.languages, vec!["de".to_string(), "en".to_string()]);
-    }
-}
-
 /// Cache-only list of contacts, optionally scoped to a single NC account.
 ///
 /// Hydrates the extended vCard 4 fields (#143) from each row's cached
@@ -2247,4 +2052,199 @@ pub fn load_contact_handle(
                 "contact '{contact_id}' is not in the local cache — refresh and try again"
             ))
         })
+}
+
+#[cfg(test)]
+pub mod vcard_key_decode_tests {
+    use super::{
+        Cache, ContactRow, decode_vcard_key_value, decode_vcard_smime_cert_value, get_contacts,
+    };
+    use unkai_carddav::unescape_text;
+
+    #[test]
+    fn unescape_round_trips_armored_newlines() {
+        // The vCard writer turns real newlines into `\n` literals.
+        // Unescape must turn them back so rpgp sees a clean
+        // PEM-style block.
+        let escaped = "-----BEGIN PGP PUBLIC KEY BLOCK-----\\n\\nABCD\\n-----END PGP PUBLIC KEY BLOCK-----\\n";
+        let got = unescape_text(escaped);
+        assert_eq!(
+            got,
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nABCD\n-----END PGP PUBLIC KEY BLOCK-----\n"
+        );
+    }
+
+    #[test]
+    fn unescape_preserves_double_backslash_n() {
+        // A literal backslash followed by `n` must NOT collapse to a
+        // newline — that's `\\` + `n`, two characters, which the
+        // writer emits as `\\\\n` (four chars: backslash, backslash,
+        // backslash, n).  After one unescape pass we get the
+        // original literal `\n` (backslash + n).
+        assert_eq!(unescape_text("\\\\n"), "\\n");
+    }
+
+    #[test]
+    fn unescape_handles_data_uri_separators() {
+        // `data:application/pgp-keys;base64,…` writes with `\;` and
+        // `\,` escapes; unescape restores the raw URI form.
+        let escaped = "data:application/pgp-keys\\;base64\\,AAAA";
+        assert_eq!(
+            unescape_text(escaped),
+            "data:application/pgp-keys;base64,AAAA"
+        );
+    }
+
+    #[test]
+    fn unescape_lone_trailing_backslash_is_preserved() {
+        assert_eq!(unescape_text("abc\\"), "abc\\");
+    }
+
+    #[test]
+    fn unescape_unknown_escape_is_preserved() {
+        // `\?` isn't a recognised escape; emit both characters
+        // verbatim rather than swallowing the `?`.
+        assert_eq!(unescape_text("a\\?b"), "a\\?b");
+    }
+
+    #[test]
+    fn decode_armored_with_escapes_yields_clean_bytes() {
+        // End-to-end: the value the carddav layer hands us has
+        // escaped newlines, but the bytes we return to
+        // `unkai_crypto::parse_public_key` must have real `\n`s.
+        let escaped = "-----BEGIN PGP PUBLIC KEY BLOCK-----\\n\\nABCD\\n-----END PGP PUBLIC KEY BLOCK-----\\n";
+        let bytes = decode_vcard_key_value(escaped).expect("must decode");
+        let s = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            s.contains("\n\n"),
+            "armored body must contain real newlines, got: {s:?}"
+        );
+    }
+
+    #[test]
+    fn decode_data_uri_with_escaped_separators_decodes_base64() {
+        // Same `data:` shape Nextcloud Contacts writes, escaped
+        // through the vCard layer.  Base64 of `hello` is `aGVsbG8=`.
+        let escaped = "data:application/pgp-keys\\;base64\\,aGVsbG8=";
+        let bytes = decode_vcard_key_value(escaped).expect("must decode");
+        assert_eq!(bytes, b"hello");
+    }
+
+    // --- S/MIME (X.509) routing (#338) -----------------------------------
+
+    #[test]
+    fn smime_decoder_takes_x509_user_cert_data_uri() {
+        // `application/x-x509-user-cert` is the media type CardDAV
+        // servers emit for an S/MIME cert.  Base64 of `cert!` is
+        // `Y2VydCE=`.
+        let escaped = "data:application/x-x509-user-cert\\;base64\\,Y2VydCE=";
+        let bytes = decode_vcard_smime_cert_value(escaped).expect("must decode as S/MIME");
+        assert_eq!(bytes, b"cert!");
+    }
+
+    #[test]
+    fn smime_decoder_takes_pkcs7_and_pkix_cert_data_uris() {
+        // The other two X.509 media types we accept.  Base64 of `x` is
+        // `eA==`.
+        for header in ["application/pkcs7-mime", "application/pkix-cert"] {
+            let uri = format!("data:{header};base64,eA==");
+            let bytes = decode_vcard_smime_cert_value(&uri)
+                .unwrap_or_else(|| panic!("{header} must route to S/MIME"));
+            assert_eq!(bytes, b"x");
+        }
+    }
+
+    #[test]
+    fn smime_decoder_takes_inline_certificate_pem() {
+        // Inline PEM cert routes to the S/MIME decoder, not the PGP one.
+        let pem = "-----BEGIN CERTIFICATE-----\\nQUJDRA==\\n-----END CERTIFICATE-----\\n";
+        let bytes = decode_vcard_smime_cert_value(pem).expect("must decode inline PEM cert");
+        let s = std::str::from_utf8(&bytes).unwrap();
+        assert!(s.starts_with("-----BEGIN CERTIFICATE-----"));
+        assert!(s.contains('\n'), "escaped newlines must be restored");
+    }
+
+    #[test]
+    fn the_two_decoders_are_mutually_exclusive() {
+        // A PGP key value yields PGP bytes but NOT S/MIME bytes, and an
+        // X.509 cert value yields S/MIME bytes but NOT PGP bytes — so
+        // the two auto-import passes never double-process one `KEY:`.
+        let pgp = "data:application/pgp-keys;base64,aGVsbG8=";
+        assert!(decode_vcard_key_value(pgp).is_some());
+        assert!(decode_vcard_smime_cert_value(pgp).is_none());
+
+        let smime = "data:application/x-x509-user-cert;base64,Y2VydCE=";
+        assert!(decode_vcard_smime_cert_value(smime).is_some());
+        assert!(decode_vcard_key_value(smime).is_none());
+    }
+
+    #[test]
+    fn untyped_data_uri_stays_pgp_for_backcompat() {
+        // An untyped `data:;base64,…` predates X.509 support and must
+        // keep routing to PGP (the #57 default) — not silently divert
+        // existing recipient keys into the cert cache.
+        let untyped = "data:;base64,aGVsbG8=";
+        assert!(decode_vcard_key_value(untyped).is_some());
+        assert!(decode_vcard_smime_cert_value(untyped).is_none());
+    }
+
+    // --- Extended-field hydration (#523) ---------------------------------
+
+    #[test]
+    fn get_contacts_recovers_extended_vcard_fields_from_the_cache() {
+        // Regression for #523: the contacts list is what repopulates
+        // the edit form, so gender / languages / nickname etc. must
+        // survive the cache round-trip — a stripped list made the
+        // form look unsaved and the next save cleared the fields on
+        // the server.
+        let cache = Cache::open_in_memory().expect("in-memory cache");
+        let vcard_raw = concat!(
+            "BEGIN:VCARD\r\n",
+            "VERSION:4.0\r\n",
+            "UID:u-ext\r\n",
+            "FN:Alex Morgan\r\n",
+            "NICKNAME:Alex\r\n",
+            "GENDER:F\r\n",
+            "LANG:de\r\n",
+            "LANG:en\r\n",
+            "END:VCARD\r\n"
+        );
+        cache
+            .apply_contact_delta(
+                "nc1",
+                "contacts",
+                None,
+                &[ContactRow {
+                    href: "/dav/u-ext.vcf".into(),
+                    etag: "etag-1".into(),
+                    vcard_uid: "u-ext".into(),
+                    display_name: "Alex Morgan".into(),
+                    emails: Vec::new(),
+                    phones: Vec::new(),
+                    organization: None,
+                    photo_mime: None,
+                    photo_data: None,
+                    title: None,
+                    birthday: None,
+                    note: None,
+                    addresses: Vec::new(),
+                    urls: Vec::new(),
+                    vcard_raw: vcard_raw.into(),
+                    kind: String::new(),
+                    member_uids: Vec::new(),
+                    categories: Vec::new(),
+                }],
+                &[],
+                Some("t1"),
+                None,
+            )
+            .expect("apply delta");
+
+        let contacts = get_contacts(Some("nc1".into()), &cache).expect("list contacts");
+        assert_eq!(contacts.len(), 1);
+        let c = &contacts[0];
+        assert_eq!(c.nickname.as_deref(), Some("Alex"));
+        assert_eq!(c.gender.as_deref(), Some("F"));
+        assert_eq!(c.languages, vec!["de".to_string(), "en".to_string()]);
+    }
 }

@@ -1317,66 +1317,6 @@ impl NextcloudAccount {
     }
 }
 
-#[cfg(test)]
-mod nextcloud_account_tests {
-    use super::*;
-
-    fn account(user_id: Option<&str>) -> NextcloudAccount {
-        NextcloudAccount {
-            id: "nc1".into(),
-            server_url: "https://cloud.example.com/".into(),
-            username: "jane@example.com".into(),
-            user_id: user_id.map(Into::into),
-            display_name: None,
-            capabilities: None,
-            trusted_certs: Vec::new(),
-            kind: DavSourceKind::Nextcloud,
-            carddav_home: None,
-            caldav_home: None,
-        }
-    }
-
-    #[test]
-    fn dav_urls_use_the_user_id_not_the_login_name() {
-        let a = account(Some("F9F3D124-0000-4000-8000-000000000000"));
-        assert_eq!(
-            a.caldav_home_url(),
-            "https://cloud.example.com/remote.php/dav/calendars/F9F3D124-0000-4000-8000-000000000000/"
-        );
-        assert_eq!(
-            a.carddav_home_url(),
-            "https://cloud.example.com/remote.php/dav/addressbooks/users/F9F3D124-0000-4000-8000-000000000000/"
-        );
-        assert_eq!(
-            a.nextcloud_dav_url("files"),
-            "https://cloud.example.com/remote.php/dav/files/F9F3D124-0000-4000-8000-000000000000"
-        );
-    }
-
-    #[test]
-    fn unknown_user_id_falls_back_to_the_login_name() {
-        assert_eq!(
-            account(None).caldav_home_url(),
-            "https://cloud.example.com/remote.php/dav/calendars/jane%40example.com/"
-        );
-    }
-
-    #[test]
-    fn fallback_organizer_is_always_an_address() {
-        let mut a = account(None);
-        assert_eq!(a.fallback_organizer().0, "jane@example.com");
-        a.username = "jane".into();
-        assert_eq!(a.fallback_organizer().0, "jane@cloud.example.com");
-    }
-
-    #[test]
-    fn a_discovered_home_wins() {
-        let mut a = account(Some("jane"));
-        a.caldav_home = Some("https://dav.example.com/cal/jane/".into());
-        assert_eq!(a.caldav_home_url(), "https://dav.example.com/cal/jane/");
-    }
-}
-
 /// Boolean flags for which Nextcloud apps the connected server offers.
 ///
 /// Nextcloud's capabilities endpoint returns a deep, provider-specific
@@ -1986,5 +1926,65 @@ impl Task {
     /// (which is a separate timestamp property).
     pub fn is_completed(&self) -> bool {
         self.status.eq_ignore_ascii_case("COMPLETED")
+    }
+}
+
+#[cfg(test)]
+mod nextcloud_account_tests {
+    use super::*;
+
+    fn account(user_id: Option<&str>) -> NextcloudAccount {
+        NextcloudAccount {
+            id: "nc1".into(),
+            server_url: "https://cloud.example.com/".into(),
+            username: "jane@example.com".into(),
+            user_id: user_id.map(Into::into),
+            display_name: None,
+            capabilities: None,
+            trusted_certs: Vec::new(),
+            kind: DavSourceKind::Nextcloud,
+            carddav_home: None,
+            caldav_home: None,
+        }
+    }
+
+    #[test]
+    fn dav_urls_use_the_user_id_not_the_login_name() {
+        let a = account(Some("F9F3D124-0000-4000-8000-000000000000"));
+        assert_eq!(
+            a.caldav_home_url(),
+            "https://cloud.example.com/remote.php/dav/calendars/F9F3D124-0000-4000-8000-000000000000/"
+        );
+        assert_eq!(
+            a.carddav_home_url(),
+            "https://cloud.example.com/remote.php/dav/addressbooks/users/F9F3D124-0000-4000-8000-000000000000/"
+        );
+        assert_eq!(
+            a.nextcloud_dav_url("files"),
+            "https://cloud.example.com/remote.php/dav/files/F9F3D124-0000-4000-8000-000000000000"
+        );
+    }
+
+    #[test]
+    fn unknown_user_id_falls_back_to_the_login_name() {
+        assert_eq!(
+            account(None).caldav_home_url(),
+            "https://cloud.example.com/remote.php/dav/calendars/jane%40example.com/"
+        );
+    }
+
+    #[test]
+    fn fallback_organizer_is_always_an_address() {
+        let mut a = account(None);
+        assert_eq!(a.fallback_organizer().0, "jane@example.com");
+        a.username = "jane".into();
+        assert_eq!(a.fallback_organizer().0, "jane@cloud.example.com");
+    }
+
+    #[test]
+    fn a_discovered_home_wins() {
+        let mut a = account(Some("jane"));
+        a.caldav_home = Some("https://dav.example.com/cal/jane/".into());
+        assert_eq!(a.caldav_home_url(), "https://dav.example.com/cal/jane/");
     }
 }
