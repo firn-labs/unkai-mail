@@ -1,27 +1,22 @@
-//! Shared TLS plumbing for `unkai-imap` and `unkai-smtp`.
+//! Which servers the app trusts, in one place for every protocol.
 //!
-//! Both protocol crates use rustls under the hood, so we keep the
-//! cert-validation logic in one place. The two surfaces:
+//! A server is trusted if its certificate is valid for its name and
+//! issued by a public CA, or if the user trusted it for the account.
+//! What the user trusted counts in two ways:
 //!
-//! - [`build_client_config`] — produces a `rustls::ClientConfig`
-//!   pre-loaded with Mozilla's webpki-roots *plus* whatever extra
-//!   certs the user has explicitly trusted for this account.
-//!   `unkai-imap` hands this straight to `tokio-rustls`.
+//! - The server presents exactly that certificate.  Only its owner has
+//!   the key, so nothing else needs to match, not even the name.
+//! - The certificate is *signed* by one the user trusted, such as the
+//!   CA of a company.  Then name and dates have to be right as well.
 //!
-//! - [`extra_root_der`] — same trusted-cert DER bytes, but flat,
-//!   for callers (notably lettre) that take roots one at a time
-//!   via their own builder API.
+//! That the server merely sends a trusted certificate along proves
+//! nothing: certificates are public, so anyone can do that.
 //!
-//! - [`fingerprint_sha256`] — formats SHA-256(DER) as
-//!   `aa:bb:cc:dd:…` for the "trust this server?" prompt and for
-//!   the audit list in account settings.
-//!
-//! The "no-verify" probing path (used to capture a self-signed
-//! cert before the user has seen it) lives in `unkai-imap` and
-//! `unkai-smtp` because it's runtime-coupled. We expose
-//! [`NoVerifier`] here so they don't each invent one.
+//! [`build_client_config`] is for clients that take a rustls config
+//! (IMAP, HTTP), [`verify_server_chain`] for a library that doesn't
+//! (SMTP).  Both use the same verifier.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use rustls::ClientConfig;
 use rustls::RootCertStore;
@@ -30,8 +25,9 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256};
-use tracing::{debug, warn};
+use tracing::warn;
 
+use crate::error::UnkaiError;
 use crate::models::TrustedCert;
 
 /// The crypto provider every config in this module is built with.
@@ -47,7 +43,7 @@ use crate::models::TrustedCert;
 /// so it is tracked on its own rather than slipped into a lockfile
 /// sweep. The `allow` is scoped to this one call.
 #[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
@@ -60,92 +56,79 @@ fn config_builder() -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier
         .expect("ring provider supports the default TLS versions")
 }
 
-/// Build a `rustls::ClientConfig` for an account that may have its
-/// own list of pre-trusted certs.
+/// The config for connections to servers this account may use.
 ///
-/// - **No trusted certs** → standard webpki-roots verification.
-///   The cheap, common path; same behaviour every other client
-///   gets out of the box.
-/// - **Trusted certs present** → custom [`FingerprintVerifier`]
-///   that first delegates to the standard webpki verifier, and
-///   on failure falls back to comparing the SHA-256 of the leaf
-///   cert against the user's trust list. This sidesteps rustls's
-///   `RootCertStore::add`, which validates each entry as a proper
-///   CA trust anchor and rejects self-signed leaves (the most
-///   common reason a user would land in the trust prompt in the
-///   first place).
-pub fn build_client_config(extra_roots: &[TrustedCert]) -> Arc<ClientConfig> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-    if extra_roots.is_empty() {
-        debug!("TLS client config: webpki-roots only (no per-account trusted certs)");
-        return Arc::new(
-            config_builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        );
+/// Without trusted certificates everyone gets the same config, which
+/// also lets rustls resume TLS sessions across connections.
+pub fn build_client_config(trusted: &[TrustedCert]) -> Arc<ClientConfig> {
+    static PUBLIC_CAS_ONLY: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| client_config(&[]));
+    if trusted.is_empty() {
+        return PUBLIC_CAS_ONLY.clone();
     }
+    client_config(trusted)
+}
 
-    let fingerprints: Vec<String> = extra_roots
-        .iter()
-        // Normalise stored fingerprints once at config-build time:
-        // lowercased, separator-stripped. The verifier compares
-        // against this canonical form so a fingerprint stored with
-        // colons / uppercase from a previous build still matches a
-        // freshly-computed one (or vice versa). Belt-and-braces
-        // against accidental format drift across versions.
-        .map(|c| canonicalize_fingerprint(&c.sha256))
-        .collect();
-    debug!(
-        "TLS client config: {} trusted fingerprint(s): {:?}",
-        fingerprints.len(),
-        fingerprints
-    );
-    let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
-        .build()
-        .expect("webpki-roots verifier build");
-    let verifier = Arc::new(FingerprintVerifier {
-        inner,
-        trusted_fingerprints: fingerprints,
-    });
+fn client_config(trusted: &[TrustedCert]) -> Arc<ClientConfig> {
     Arc::new(
         config_builder()
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
+            .with_custom_certificate_verifier(Arc::new(AccountVerifier::new(trusted)))
             .with_no_client_auth(),
     )
 }
 
-/// Strip the `:` separators and lowercase a SHA-256 fingerprint
-/// string so trust comparisons are insensitive to formatting drift
-/// between the prompt UI, the trust-list write path, and the
-/// verifier. `aa:bb:CC` and `AABBCC` both end up as `aabbcc`.
-fn canonicalize_fingerprint(fp: &str) -> String {
-    fp.chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-/// Custom rustls verifier that accepts a cert if **either**:
-///   1. The standard webpki chain validates against Mozilla's
-///      curated roots — i.e. a normal CA-signed cert. Hostname
-///      matching, expiry, signature: all the usual checks. Or
-///   2. The leaf cert's SHA-256 matches a user-trusted fingerprint
-///      from the account's `trusted_certs` list — the "I know this
-///      is my self-signed mail server" escape hatch.
+/// Check the certificates a server presented, leaf first.
 ///
-/// Signature verification (TLS 1.2 / 1.3 handshake signing) is
-/// always delegated to the inner webpki verifier. We only override
-/// the *trust* decision, not the cryptographic checks.
-#[derive(Debug)]
-struct FingerprintVerifier {
-    inner: Arc<WebPkiServerVerifier>,
-    trusted_fingerprints: Vec<String>,
+/// For libraries that don't accept a verifier.  The caller must have
+/// completed the handshake with signature checks, and must not send
+/// anything secret before this returned `Ok`.
+pub fn verify_server_chain(
+    host: &str,
+    chain: &[Vec<u8>],
+    trusted: &[TrustedCert],
+) -> Result<(), UnkaiError> {
+    let name = ServerName::try_from(host)
+        .map_err(|e| UnkaiError::Protocol(format!("invalid server name '{host}': {e}")))?;
+    let certs: Vec<CertificateDer<'_>> = chain
+        .iter()
+        .map(|der| CertificateDer::from(der.as_slice()))
+        .collect();
+    let (leaf, intermediates) = certs
+        .split_first()
+        .ok_or_else(|| UnkaiError::Protocol(format!("server '{host}' returned no certificate")))?;
+    AccountVerifier::new(trusted)
+        .verify_server_cert(leaf, intermediates, &name, &[], UnixTime::now())
+        .map(|_| ())
+        .map_err(|e| UnkaiError::Network(format!("TLS certificate of {host} rejected: {e}")))
 }
 
-impl ServerCertVerifier for FingerprintVerifier {
+/// Public CAs plus what the user trusted for the account.  See the
+/// module documentation for the rules.
+#[derive(Debug)]
+struct AccountVerifier {
+    /// Checks issuer, name, dates and handshake signatures.
+    webpki: Arc<WebPkiServerVerifier>,
+    trusted: Vec<CertificateDer<'static>>,
+}
+
+impl AccountVerifier {
+    fn new(trusted: &[TrustedCert]) -> Self {
+        let trusted: Vec<_> = trusted
+            .iter()
+            .map(|cert| CertificateDer::from(cert.der.clone()))
+            .collect();
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Certificates that can't be an issuer are skipped here.
+        roots.add_parsable_certificates(trusted.iter().cloned());
+        let webpki = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
+            .build()
+            .expect("the public CAs are never empty");
+        Self { webpki, trusted }
+    }
+}
+
+impl ServerCertVerifier for AccountVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -154,48 +137,18 @@ impl ServerCertVerifier for FingerprintVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        match self.inner.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        ) {
-            Ok(v) => Ok(v),
-            Err(webpki_err) => {
-                // Walk the entire presented chain — leaf and every
-                // intermediate. Some servers send the chain in the
-                // order specified by RFC 5246 (leaf first); others
-                // reorder it; and the user's "trust this" prompt
-                // captures only one DER blob. Comparing every cert
-                // in the chain against the trusted fingerprints
-                // means a reorder doesn't cause a false rejection.
-                let leaf_fp = canonicalize_fingerprint(&fingerprint_sha256(end_entity.as_ref()));
-                let intermediate_fps: Vec<String> = intermediates
-                    .iter()
-                    .map(|c| canonicalize_fingerprint(&fingerprint_sha256(c.as_ref())))
-                    .collect();
-                let chain_fps: Vec<&String> = std::iter::once(&leaf_fp)
-                    .chain(intermediate_fps.iter())
-                    .collect();
-
-                let matched = chain_fps
-                    .iter()
-                    .any(|fp| self.trusted_fingerprints.iter().any(|t| t == *fp));
-                if matched {
-                    Ok(ServerCertVerified::assertion())
-                } else {
-                    warn!(
-                        "TLS verify rejected: webpki={webpki_err}, leaf={leaf_fp}, \
-                         intermediates={intermediate_fps:?}, trusted={:?}",
-                        self.trusted_fingerprints
-                    );
-                    Err(rustls::Error::InvalidCertificate(
-                        rustls::CertificateError::UnknownIssuer,
-                    ))
-                }
-            }
+        // Only the leaf: it is the one whose key the handshake proves.
+        if self.trusted.iter().any(|cert| cert == end_entity) {
+            return Ok(ServerCertVerified::assertion());
         }
+        self.webpki
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .inspect_err(|e| {
+                warn!(
+                    "TLS certificate of {server_name:?} rejected: {e}, fingerprint {}",
+                    fingerprint_sha256(end_entity)
+                );
+            })
     }
 
     fn verify_tls12_signature(
@@ -204,7 +157,7 @@ impl ServerCertVerifier for FingerprintVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.inner.verify_tls12_signature(message, cert, dss)
+        self.webpki.verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -213,11 +166,11 @@ impl ServerCertVerifier for FingerprintVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.inner.verify_tls13_signature(message, cert, dss)
+        self.webpki.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.inner.supported_verify_schemes()
+        self.webpki.supported_verify_schemes()
     }
 }
 
@@ -304,6 +257,72 @@ pub fn no_verify_config() -> Arc<ClientConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+
+    const HOST: &str = "mail.example.com";
+
+    fn ca() -> CertifiedIssuer<'static, KeyPair> {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap()
+    }
+
+    fn issued_by(ca: &CertifiedIssuer<'static, KeyPair>, host: &str) -> Vec<u8> {
+        let params = CertificateParams::new([host.to_string()]).unwrap();
+        let key = KeyPair::generate().unwrap();
+        params.signed_by(&key, ca).unwrap().der().to_vec()
+    }
+
+    fn self_signed(host: &str) -> Vec<u8> {
+        let cert = rcgen::generate_simple_self_signed([host.to_string()]).unwrap();
+        cert.cert.der().to_vec()
+    }
+
+    fn accepts(chain: &[&[u8]], trusted: &[&[u8]]) -> bool {
+        let chain: Vec<_> = chain.iter().map(|der| der.to_vec()).collect();
+        let trusted: Vec<_> = trusted
+            .iter()
+            .map(|der| TrustedCert {
+                der: der.to_vec(),
+                sha256: fingerprint_sha256(der),
+                host: HOST.into(),
+                added_at: 0,
+            })
+            .collect();
+        verify_server_chain(HOST, &chain, &trusted).is_ok()
+    }
+
+    #[test]
+    fn a_trusted_certificate_is_accepted_even_for_another_name() {
+        let cert = self_signed("other.example.com");
+        assert!(accepts(&[&cert], &[&cert]));
+    }
+
+    #[test]
+    fn unknown_certificates_are_rejected() {
+        assert!(!accepts(&[&self_signed(HOST)], &[]));
+        assert!(!accepts(&[&self_signed(HOST)], &[&self_signed(HOST)]));
+        assert!(!accepts(&[], &[&self_signed(HOST)]));
+    }
+
+    #[test]
+    fn sending_a_trusted_certificate_along_proves_nothing() {
+        let trusted = self_signed(HOST);
+        assert!(!accepts(&[&self_signed(HOST), &trusted], &[&trusted]));
+        let ca = ca();
+        assert!(!accepts(&[&self_signed(HOST), ca.der()], &[ca.der()]));
+    }
+
+    #[test]
+    fn a_trusted_ca_covers_new_certificates_for_the_right_name_only() {
+        let ca = ca();
+        assert!(accepts(&[&issued_by(&ca, HOST)], &[ca.der()]));
+        assert!(!accepts(
+            &[&issued_by(&ca, "evil.example.com")],
+            &[ca.der()]
+        ));
+    }
 
     #[test]
     fn fingerprint_format() {

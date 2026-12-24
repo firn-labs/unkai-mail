@@ -8,7 +8,8 @@
    */
 
   import * as api from './api'
-  import type { Account, FolderIconRule, TrustedCert } from './api'
+  import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
+  import type { Account, FolderIconRule, ProbedCert } from './api'
   import { accountsStore } from './accountsStore.svelte'
   import { isNextcloudSource } from './ncSources'
   import ArchivesSettings from './ArchivesSettings.svelte'
@@ -803,25 +804,14 @@
   // probe captures the *full chain* (leaf + intermediates) the
   // server is currently presenting, the user reviews each
   // fingerprint, and on confirm every cert in the chain is
-  // appended to `account.trusted_certs`. Trusting the whole chain
-  // (not just the leaf) means a future leaf reissue under the
-  // same intermediate, or a server that reorders certs on the
-  // wire, still resolves through the verifier's chain-walk
-  // matcher without dropping the user back into this prompt.
+  // added to `account.trusted_certs`. The issuers are included, so a
+  // renewal by the user's own CA doesn't need this prompt again.
 
-  interface ProbedCertEntry {
-    der: number[]
-    sha256: string
-  }
-  interface ProbedCert {
-    chain: ProbedCertEntry[]
-    host: string
-  }
 
-  /** Probed chain awaiting confirmation. `null` = no flow open. */
+  /** Probed certificates awaiting confirmation. `null` = no flow open. */
   let trustPrompt = $state<{
     account: Account
-    chain: ProbedCertEntry[]
+    servers: ProbedCert[]
   } | null>(null)
   let trustBusy = $state(false)
   let trustError = $state('')
@@ -830,14 +820,13 @@
     trustError = ''
     trustBusy = true
     try {
-      const probed = await api.accounts.probeServerCertificate({
-        host: account.imap_host,
-        port: account.imap_port,
+      const servers = await api.accounts.probeMailCertificates({
+        imapHost: account.imap_host,
+        imapPort: account.imap_port,
+        smtpHost: account.smtp_host,
+        smtpPort: account.smtp_port,
       })
-      trustPrompt = {
-        account,
-        chain: probed.chain,
-      }
+      trustPrompt = { account, servers }
     } catch (e: any) {
       trustError = typeof e === 'string' ? e : e?.message ?? 'Failed to probe server certificate'
     } finally {
@@ -850,22 +839,12 @@
     trustBusy = true
     trustError = ''
     try {
-      // Append every cert in the probed chain to the account's
-      // trust list. We don't dedupe — `unkai_core::tls::
-      // build_client_config` happily accepts duplicates, and an
-      // exact-match dupe is harmless. Anything else (cert renewed
-      // under same CN, server moved hosts, …) is a *new* entry
-      // the user explicitly wants.
-      const addedAt = Math.floor(Date.now() / 1000)
-      const additions: TrustedCert[] = trustPrompt.chain.map((entry) => ({
-        der: entry.der,
-        sha256: entry.sha256,
-        host: trustPrompt!.account.imap_host,
-        added_at: addedAt,
-      }))
       const updated: Account = {
         ...trustPrompt.account,
-        trusted_certs: [...(trustPrompt.account.trusted_certs ?? []), ...additions],
+        trusted_certs: mergeTrustedCerts(
+          trustPrompt.account.trusted_certs,
+          toTrustedCerts(trustPrompt.servers),
+        ),
       }
       await api.accounts.updateAccount({ account: updated })
       trustPrompt = null
@@ -2557,7 +2536,7 @@
             type="button"
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center gap-1.5"
             disabled={trustBusy}
-            title="Probe the IMAP server's current TLS certificate and add it to this account's trust list. Use after a server cert renewal if connections start failing with 'invalid peer certificate / UnknownIssuer'."
+            title="Fetch the current TLS certificates of the mail servers and add them to this account's trust list. Use after a server cert renewal if connections start failing with 'invalid peer certificate / UnknownIssuer'."
             onclick={() => void startRetrust(acc)}
           ><Icon name="lock" size={16} /> {trustBusy ? '…' : 'Trust server cert'}</button>
         </div>
@@ -2639,26 +2618,27 @@
     <div class="glass-float rounded-2xl w-md max-w-full p-5">
       <h3 class="text-base font-semibold mb-1">Trust this server certificate?</h3>
       <p class="text-xs text-surface-500 mb-3">
-        For <span class="font-medium text-surface-700 dark:text-surface-300">{trustPrompt.account.email}</span>
-        on <span class="font-mono">{trustPrompt.account.imap_host}:{trustPrompt.account.imap_port}</span>.
+        For <span class="font-medium text-surface-700 dark:text-surface-300">{trustPrompt.account.email}</span>.
         Compare the SHA-256 against what your server admin (or Nextcloud's
         <em>Personal → Security</em> page) shows before clicking Trust.
       </p>
 
-      <div class="text-xs text-surface-500 mb-1">
-        SHA-256 fingerprint{trustPrompt.chain.length === 1 ? '' : 's'}
-        ({trustPrompt.chain.length === 1
-          ? 'leaf'
-          : `leaf + ${trustPrompt.chain.length - 1} intermediate${trustPrompt.chain.length === 2 ? '' : 's'}`})
-      </div>
-      <ul class="font-mono text-xs wrap-break-word p-2 rounded-lg bg-surface-100 dark:bg-surface-800 mb-3 space-y-1">
-        {#each trustPrompt.chain as entry, i (entry.sha256)}
-          <li>
-            <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
-            {entry.sha256}
-          </li>
-        {/each}
-      </ul>
+      {#each trustPrompt.servers as server}
+        <div class="text-xs text-surface-500 mb-1">
+          <span class="font-mono">{server.host}</span>: SHA-256 fingerprint{server.chain.length === 1 ? '' : 's'}
+          ({server.chain.length === 1
+            ? 'leaf'
+            : `leaf + ${server.chain.length - 1} intermediate${server.chain.length === 2 ? '' : 's'}`})
+        </div>
+        <ul class="font-mono text-xs wrap-break-word p-2 rounded-lg bg-surface-100 dark:bg-surface-800 mb-3 space-y-1">
+          {#each server.chain as entry, i (entry.sha256)}
+            <li>
+              <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
+              {entry.sha256}
+            </li>
+          {/each}
+        </ul>
+      {/each}
 
       {#if trustError}
         <p class="text-xs text-error-500 mb-3 wrap-break-word">{trustError}</p>

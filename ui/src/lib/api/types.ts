@@ -258,7 +258,11 @@ export type ParticipantSource = any
 export type PdfOpenResult = any
 export type PgpKeyStatus = any
 export type PgpPublicKeyDto = any
-export type ProbedCert = any
+export interface ProbedCert {
+  host: string
+  /** What the server presented, its own certificate first. */
+  chain: { der: number[]; sha256: string }[]
+}
 /**
  * Backend `unkai_store::profiles::ProfileMeta` (#534). A profile is
  * a fully separate storage universe (own `cache.db`, own SQLCipher

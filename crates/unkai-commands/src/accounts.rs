@@ -153,9 +153,7 @@ pub struct ProbedCertEntry {
 
 /// Shape returned to the UI by [`probe_server_certificate`]. The
 /// full chain (leaf first, then intermediates) is round-tripped
-/// back so the UI can trust every cert the server presented — not
-/// just the leaf. This survives chain reordering and reissues of
-/// the leaf under the same intermediate without a re-prompt.
+/// back so the UI can trust the issuers as well as the server itself.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbedCert {
     /// Probed certificates in handshake order (leaf at index 0).
@@ -163,27 +161,62 @@ pub struct ProbedCert {
     pub host: String,
 }
 
-/// Open a no-verify TLS handshake to a mail server and capture the
-/// presented certificate chain. Used by the AccountSetup wizard's
-/// "trust this server?" path and AccountSettings' re-trust button:
-/// when [`test_connection`] fails because the cert isn't trusted,
-/// the UI calls this to get the fingerprints, asks the user, and on
-/// confirm passes every DER back into `add_account` /
-/// `update_account` as `trusted_certs` entries.
+impl ProbedCert {
+    fn new(host: String, chain_der: Vec<Vec<u8>>) -> Self {
+        let chain = chain_der
+            .into_iter()
+            .map(|der| {
+                let sha256 = unkai_core::tls::fingerprint_sha256(&der);
+                ProbedCertEntry { der, sha256 }
+            })
+            .collect();
+        Self { chain, host }
+    }
+}
+
+/// Capture the certificates of a server that uses TLS from the start
+/// (IMAP, HTTPS), for the "trust this server?" prompt.
 ///
-/// **Safety**: the captured certs are never used for actual mail
-/// traffic — the connection is dropped immediately after the
-/// handshake. The user explicitly chooses whether to trust them.
+/// **Safety**: the connection is unverified, so it is closed right after
+/// the handshake.  The user decides whether to trust the certificates.
 pub async fn probe_server_certificate(host: String, port: u16) -> Result<ProbedCert, UnkaiError> {
-    let chain_der = unkai_imap::probe_server_certificate(&host, port).await?;
-    let chain = chain_der
-        .into_iter()
-        .map(|der| {
-            let sha256 = unkai_core::tls::fingerprint_sha256(&der);
-            ProbedCertEntry { der, sha256 }
-        })
-        .collect();
-    Ok(ProbedCert { chain, host })
+    let chain = unkai_imap::probe_server_certificate(&host, port).await?;
+    Ok(ProbedCert::new(host, chain))
+}
+
+/// Same for the mail servers of an account.  The one for sending can
+/// have a certificate of its own; it is left out if it has the same.
+///
+/// Fails only if no server answers, so that one that is down doesn't
+/// keep the user from trusting the other.
+pub async fn probe_mail_certificates(
+    imap_host: String,
+    imap_port: u16,
+    smtp_host: String,
+    smtp_port: u16,
+) -> Result<Vec<ProbedCert>, UnkaiError> {
+    let (imap, smtp) = tokio::join!(
+        unkai_imap::probe_server_certificate(&imap_host, imap_port),
+        unkai_smtp::probe_server_certificate(&smtp_host, smtp_port),
+    );
+    match (imap, smtp) {
+        (Ok(imap), Ok(smtp)) if imap.first() == smtp.first() => {
+            Ok(vec![ProbedCert::new(imap_host, imap)])
+        }
+        (Ok(imap), Ok(smtp)) => Ok(vec![
+            ProbedCert::new(imap_host, imap),
+            ProbedCert::new(smtp_host, smtp),
+        ]),
+        (Ok(imap), Err(e)) => {
+            tracing::warn!("no certificate from the SMTP server: {e}");
+            Ok(vec![ProbedCert::new(imap_host, imap)])
+        }
+        (Err(e), Ok(smtp)) => {
+            tracing::warn!("no certificate from the IMAP server: {e}");
+            Ok(vec![ProbedCert::new(smtp_host, smtp)])
+        }
+        (Err(e), Err(_)) => Err(e),
+    }
 }
 
 /// Validate IMAP credentials by actually logging in.

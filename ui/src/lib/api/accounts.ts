@@ -50,6 +50,15 @@ export function probeServerCertificate(args: { host: string; port: number }): Pr
   return call('probe_server_certificate', args)
 }
 
+export function probeMailCertificates(args: {
+  imapHost: string
+  imapPort: number
+  smtpHost: string
+  smtpPort: number
+}): Promise<ProbedCert[]> {
+  return call('probe_mail_certificates', args)
+}
+
 export function testConnection(args: {
   host: string
   port: number

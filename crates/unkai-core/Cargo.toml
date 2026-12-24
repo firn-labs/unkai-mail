@@ -17,3 +17,6 @@ rustls-pki-types.workspace = true
 webpki-roots.workspace = true
 sha2.workspace = true
 hex.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true

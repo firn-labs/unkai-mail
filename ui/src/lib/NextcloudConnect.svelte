@@ -25,6 +25,8 @@
    */
 
   import * as api from './api'
+  import type { ProbedCert, TrustedCert } from './api'
+  import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
@@ -50,21 +52,6 @@
     display_name?: string | null
     capabilities?: NextcloudCapabilities | null
     trusted_certs?: TrustedCert[]
-  }
-  /** Mirror of the Rust `TrustedCert` shape. */
-  interface TrustedCert {
-    der: number[]
-    sha256: string
-    host: string
-    added_at: number
-  }
-  interface ProbedCertEntry {
-    der: number[]
-    sha256: string
-  }
-  interface ProbedCert {
-    chain: ProbedCertEntry[]
-    host: string
   }
   interface LoginFlowInit {
     login_url: string
@@ -150,15 +137,7 @@
 
   function trustPendingNcCert() {
     if (!pendingCert) return
-    const addedAt = Math.floor(Date.now() / 1000)
-    const host = pendingCert.host
-    const additions: TrustedCert[] = pendingCert.chain.map((entry) => ({
-      der: entry.der,
-      sha256: entry.sha256,
-      host,
-      added_at: addedAt,
-    }))
-    trustedCerts = [...trustedCerts, ...additions]
+    trustedCerts = mergeTrustedCerts(trustedCerts, toTrustedCerts([pendingCert]))
     pendingCert = null
     // Retry the connect now that the chain is trusted.
     void startConnect()

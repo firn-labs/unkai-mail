@@ -9,52 +9,43 @@ use lettre::message::{
     },
 };
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
-use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
 use lettre::transport::smtp::commands::{Data, Ehlo, Mail, Rcpt};
 use lettre::transport::smtp::extension::{
     ClientId, Extension, MailBodyParameter, MailParameter, RcptParameter,
 };
-use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-use rustls_pki_types::ServerName;
+use lettre::{Address, Message};
 use std::time::Duration;
-use tokio_rustls::TlsConnector;
 use tracing::{debug, info, warn};
 use unkai_core::crypto::CryptoBridge;
 use unkai_core::error::UnkaiError;
 use unkai_core::models::{OutgoingEmail, TrustedCert};
 use unkai_core::tls;
 
-/// An SMTP client that can send emails over an encrypted connection.
+/// The timeout for connecting to a server.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Closing politely must never hold anything up.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// An authenticated, encrypted connection to an SMTP server.
 ///
 /// # Usage
 /// ```ignore
-/// let client = SmtpClient::connect("smtp.example.com", 587, "user@example.com", "password").await?;
+/// let mut client = SmtpClient::connect("smtp.example.com", 587, "user@example.com", "password", &[]).await?;
 /// client.send(&email).await?;
+/// client.quit().await;
 /// ```
 pub struct SmtpClient {
-    /// The underlying async SMTP transport (lettre).
-    transport: AsyncSmtpTransport<Tokio1Executor>,
-    /// Connection parameters retained for the delivery-confirmation
-    /// path (#461).  Lettre's pooled transport hardcodes empty
-    /// `RCPT TO` parameter lists, so a send that requests an
-    /// RFC 3461 DSN has to open and drive its own
-    /// [`AsyncSmtpConnection`] — which needs everything `connect`
-    /// was originally called with.
+    conn: AsyncSmtpConnection,
     host: String,
-    port: u16,
-    credentials: Credentials,
-    tls_params: TlsParameters,
 }
 
 impl SmtpClient {
-    /// Connect to an SMTP server with STARTTLS and authenticate.
+    /// Connect with TLS, check the certificate and log in.
     ///
-    /// This configures the transport to:
-    /// 1. Connect to host:port
-    /// 2. Upgrade to TLS via STARTTLS (port 587) or use implicit TLS (port 465)
-    /// 3. Authenticate with the given credentials
-    ///
-    /// Returns a ready-to-send `SmtpClient`.
+    /// Port 465 uses TLS from the start, every other port has to offer
+    /// STARTTLS.  There is no fallback to an unencrypted connection.
     pub async fn connect(
         host: &str,
         port: u16,
@@ -64,51 +55,33 @@ impl SmtpClient {
     ) -> Result<Self, UnkaiError> {
         info!(host, port, username, "Connecting to SMTP server");
 
-        let credentials = Credentials::new(username.to_string(), password.to_string());
-
-        // Build a `TlsParameters` that knows about every cert the
-        // user has explicitly trusted for this account. Lettre adds
-        // them straight onto its rustls root store (alongside
-        // webpki-roots), which gives the same effective behaviour
-        // as unkai-imap: a server presenting a chain that ends in
-        // one of the trusted certs validates as if it were CA-signed.
-        let tls_params = build_tls_params(host, trusted_certs)?;
-
-        // Port 465 uses implicit TLS (wrapped from the start).
-        // Port 587 (and others) use STARTTLS (upgrade after connecting).
-        let transport = if port == 465 {
-            debug!("Using implicit TLS (port 465)");
-            AsyncSmtpTransport::<Tokio1Executor>::relay(host)
-                .map_err(|e| UnkaiError::Network(format!("Failed to create SMTP relay: {e}")))?
-                .port(port)
-                .tls(Tls::Wrapper(tls_params.clone()))
-                .credentials(credentials.clone())
-                .build()
+        let mut conn = if trusted_certs.is_empty() {
+            open(host, port, CertCheck::PublicCas).await?
         } else {
-            debug!("Using STARTTLS (port {port})");
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)
-                .map_err(|e| UnkaiError::Network(format!("Failed to create STARTTLS relay: {e}")))?
-                .port(port)
-                .tls(Tls::Required(tls_params.clone()))
-                .credentials(credentials.clone())
-                .build()
+            // Lettre can't take our verifier, so we check right after the
+            // handshake.  Nothing but the greeting was sent until then.
+            let conn = open(host, port, CertCheck::ByCaller).await?;
+            tls::verify_server_chain(host, &presented_chain(&conn)?, trusted_certs)?;
+            conn
         };
-
-        // Test the connection by verifying we can reach the server.
-        transport
-            .test_connection()
-            .await
-            .map_err(|e| UnkaiError::Network(format!("SMTP connection test failed: {e}")))?;
+        conn.auth(
+            DEFAULT_MECHANISMS,
+            &Credentials::new(username.to_string(), password.to_string()),
+        )
+        .await
+        .map_err(|e| UnkaiError::Network(format!("SMTP authentication failed: {e}")))?;
 
         info!("SMTP connection established and authenticated");
-
         Ok(Self {
-            transport,
+            conn,
             host: host.to_string(),
-            port,
-            credentials,
-            tls_params,
         })
+    }
+
+    /// Say goodbye to the server.  The mail is already accepted, so a
+    /// failure here doesn't matter.
+    pub async fn quit(mut self) {
+        let _ = tokio::time::timeout(QUIT_TIMEOUT, self.conn.quit()).await;
     }
 
     /// Send an email message.
@@ -123,7 +96,7 @@ impl SmtpClient {
     /// Thin wrapper around [`Self::send_with_crypto`] with no bridge —
     /// equivalent to the historical plaintext path.  Existing call
     /// sites keep their behaviour unchanged.
-    pub async fn send(&self, email: &OutgoingEmail) -> Result<(), UnkaiError> {
+    pub async fn send(&mut self, email: &OutgoingEmail) -> Result<(), UnkaiError> {
         self.send_with_crypto(email, None).await
     }
 
@@ -138,7 +111,7 @@ impl SmtpClient {
     /// against each other forever; the null sender is the standard
     /// loop-breaker (same mechanism delivery status notifications
     /// use).
-    pub async fn send_mdn(&self, reply: &MdnReply) -> Result<(), UnkaiError> {
+    pub async fn send_mdn(&mut self, reply: &MdnReply) -> Result<(), UnkaiError> {
         let rcpt: Mailbox = sanitise_recipient(&reply.to)
             .parse()
             .map_err(|e| UnkaiError::Protocol(format!("Invalid receipt address: {e}")))?;
@@ -146,8 +119,8 @@ impl SmtpClient {
             .map_err(|e| UnkaiError::Protocol(format!("build MDN envelope: {e}")))?;
 
         let bytes = build_mdn_report_bytes(reply);
-        self.transport
-            .send_raw(&envelope, &bytes)
+        self.conn
+            .send(&envelope, &bytes)
             .await
             .map_err(|e| UnkaiError::Protocol(format!("Failed to send read receipt: {e}")))?;
         info!("Read receipt sent to {}", reply.to);
@@ -182,11 +155,11 @@ impl SmtpClient {
     /// - none of the above → historical plaintext path, no MIME wrapping.
     ///
     /// In every crypto mode the wire bytes are constructed locally and
-    /// handed to the transport via [`AsyncTransport::send_raw`] so
+    /// handed to [`AsyncSmtpConnection::send`] so
     /// lettre's outer MIME builder doesn't strip / rewrite headers the
     /// recipient's PGP/MIME or S/MIME parser is keyed on.
     pub async fn send_with_crypto(
-        &self,
+        &mut self,
         email: &OutgoingEmail,
         bridge: Option<&dyn CryptoBridge>,
     ) -> Result<(), UnkaiError> {
@@ -327,120 +300,52 @@ impl SmtpClient {
     /// Submit one SMTP transaction (envelope + wire bytes), routing by
     /// whether the sender asked for a delivery confirmation (#461).
     ///
-    /// The plain route hands the bytes to lettre's pooled transport —
-    /// byte-for-byte what every send did before #461.  The DSN route
-    /// can't use the pool (lettre's connection layer hardcodes empty
-    /// `RCPT TO` parameter lists), so it drives a dedicated
-    /// connection via [`Self::send_raw_requesting_dsn`].
+    /// Lettre's own `send` can't pass parameters to `RCPT TO`, so the
+    /// DSN route replays it by hand in [`Self::dsn_transaction`].
     ///
     /// `ctx` prefixes any error so each caller keeps its historical
     /// message ("Failed to send signed email: …" etc.).
     async fn submit_raw(
-        &self,
+        &mut self,
         envelope: &Envelope,
         bytes: &[u8],
         request_dsn: bool,
         ctx: &str,
     ) -> Result<(), UnkaiError> {
-        if request_dsn {
-            self.send_raw_requesting_dsn(envelope, bytes, ctx).await
+        let result = if request_dsn {
+            self.dsn_transaction(envelope, bytes).await
         } else {
-            self.transport
-                .send_raw(envelope, bytes)
+            self.conn
+                .send(envelope, bytes)
                 .await
                 .map(|_| ())
-                .map_err(|e| UnkaiError::Protocol(format!("{ctx}: {e}")))
+                .map_err(|e| UnkaiError::Protocol(e.to_string()))
+        };
+        if let Err(e) = result {
+            // A half-done transaction must not linger on the server.
+            self.conn.abort().await;
+            return Err(UnkaiError::Protocol(format!("{ctx}: {e}")));
         }
+        Ok(())
     }
 
-    /// Send raw wire bytes requesting an RFC 3461 delivery status
-    /// notification (`NOTIFY=SUCCESS,FAILURE`) for every recipient.
-    ///
-    /// DSN requests ride as parameters on the `RCPT TO` command, and
-    /// lettre 0.11's `AsyncSmtpTransport` gives us no way to set them
-    /// — so this path opens its own [`AsyncSmtpConnection`] and
-    /// replays the same dance the transport does internally: connect
-    /// (implicit TLS on 465, STARTTLS otherwise), authenticate, then
-    /// MAIL FROM / RCPT TO / DATA with our parameters attached.
+    /// Send with a request for a delivery status notification
+    /// (RFC 3461, `NOTIFY=SUCCESS,FAILURE`) for every recipient.
     ///
     /// Best-effort by design: when the server doesn't advertise the
     /// `DSN` extension the transaction proceeds *without* the NOTIFY
     /// parameters (sending them anyway would be a syntax error per
     /// RFC 3461 §3.1) — the mail always goes out, mirroring how a
     /// read-receipt request can be ignored on the recipient side.
-    async fn send_raw_requesting_dsn(
-        &self,
-        envelope: &Envelope,
-        bytes: &[u8],
-        ctx: &str,
-    ) -> Result<(), UnkaiError> {
-        // EHLO name + timeout mirror the pooled transport's defaults.
-        let client_id = ClientId::default();
-        let timeout = Some(Duration::from_secs(60));
-
-        let mut conn = if self.port == 465 {
-            AsyncSmtpConnection::connect_tokio1(
-                (self.host.as_str(), self.port),
-                timeout,
-                &client_id,
-                Some(self.tls_params.clone()),
-                None,
-            )
-            .await
-            .map_err(|e| UnkaiError::Network(format!("{ctx}: SMTP connect failed: {e}")))?
-        } else {
-            let mut conn = AsyncSmtpConnection::connect_tokio1(
-                (self.host.as_str(), self.port),
-                timeout,
-                &client_id,
-                None,
-                None,
-            )
-            .await
-            .map_err(|e| UnkaiError::Network(format!("{ctx}: SMTP connect failed: {e}")))?;
-            // `starttls` errors when the server doesn't offer it —
-            // the same hard requirement `Tls::Required` enforces on
-            // the pooled transport.  Never fall back to cleartext.
-            conn.starttls(self.tls_params.clone(), &client_id)
-                .await
-                .map_err(|e| UnkaiError::Network(format!("{ctx}: STARTTLS failed: {e}")))?;
-            conn
-        };
-
-        match self
-            .dsn_transaction(&mut conn, envelope, bytes, &client_id)
-            .await
-        {
-            Ok(()) => {
-                // Best-effort QUIT — the mail is already accepted, a
-                // hiccup while saying goodbye is not a send failure.
-                let _ = conn.quit().await;
-                Ok(())
-            }
-            Err(e) => {
-                // Drop the connection without QUIT so a half-done
-                // transaction can't linger (mirrors lettre's own
-                // abort-on-error handling).
-                conn.abort().await;
-                Err(UnkaiError::Protocol(format!("{ctx}: {e}")))
-            }
-        }
-    }
-
-    /// The MAIL FROM / RCPT TO / DATA exchange of the DSN path.
-    /// Split out so the caller can uniformly abort the connection on
-    /// any error.  Lettre's `command()` returns `Err` for every
-    /// non-2xx/3xx reply, so each `?` here is a protocol-level abort.
+    ///
+    /// Lettre's `command()` returns `Err` for every non-2xx/3xx reply,
+    /// so each `?` here is a protocol-level abort.
     async fn dsn_transaction(
-        &self,
-        conn: &mut AsyncSmtpConnection,
+        &mut self,
         envelope: &Envelope,
         bytes: &[u8],
-        client_id: &ClientId,
     ) -> Result<(), UnkaiError> {
-        conn.auth(DEFAULT_MECHANISMS, &self.credentials)
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("SMTP authentication failed: {e}")))?;
+        let conn = &mut self.conn;
 
         // Lettre's `ServerInfo` only models the extensions it uses
         // itself (STARTTLS / AUTH / 8BITMIME / SMTPUTF8) and silently
@@ -449,7 +354,7 @@ impl SmtpClient {
         // reply lines instead; re-EHLO before MAIL is legal (RFC 5321
         // §4.1.4, it just resets the session state we haven't used yet).
         let ehlo = conn
-            .command(Ehlo::new(client_id.clone()))
+            .command(Ehlo::new(ClientId::default()))
             .await
             .map_err(|e| UnkaiError::Protocol(format!("EHLO failed: {e}")))?;
         let supports_dsn = ehlo_advertises_dsn(ehlo.message());
@@ -539,68 +444,62 @@ fn envelope_has_non_ascii_addresses(envelope: &Envelope) -> bool {
         || envelope.to().iter().any(|a| !a.to_string().is_ascii())
 }
 
-/// Build a lettre `TlsParameters` for `host`, threading per-account
-/// TLS-trust into lettre's verifier.
-///
-/// Lettre's `add_root_certificate` calls `RootCertStore::add` under
-/// the hood, which validates each cert as a proper CA trust anchor
-/// — and rejects self-signed leaves (the common case for personal
-/// mail servers, and the whole reason a user would have a trusted
-/// cert in the first place). Lettre also doesn't let us inject a
-/// custom rustls verifier the way `unkai-imap` can.
-///
-/// So when the account has any trusted certs we fall back to
-/// `dangerous_accept_invalid_certs(true)`. That's looser than the
-/// per-fingerprint check `unkai-imap` does — it accepts any cert
-/// the SMTP server presents, not just the one(s) the user trusted
-/// — but the practical effect lines up with user intent: "I trust
-/// this server's cert"; SMTP only ever talks to the same server
-/// the user just trusted at the IMAP step.
-fn build_tls_params(
-    host: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<TlsParameters, UnkaiError> {
-    let mut builder = TlsParameters::builder(host.to_string());
-    if !trusted_certs.is_empty() {
-        builder = builder
-            .dangerous_accept_invalid_certs(true)
-            .dangerous_accept_invalid_hostnames(true);
-    }
-    builder
-        .build_rustls()
-        .map_err(|e| UnkaiError::Network(format!("build TLS params: {e}")))
+/// Who checks the certificate of the server.
+#[derive(Clone, Copy, PartialEq)]
+enum CertCheck {
+    /// Lettre, against the public CAs.
+    PublicCas,
+    /// The caller, before sending anything secret.  Lettre still checks
+    /// that the server has the key of the certificate it presents.
+    ByCaller,
 }
 
-/// Probe the SMTP server's TLS certificate without verifying it.
-/// Mirror of `unkai_imap::probe_server_certificate` — used by the
-/// "trust this server?" flow when a connect fails because the cert
-/// isn't yet in the user's trust list.
-///
-/// Assumes implicit-TLS (port 465). For STARTTLS-only ports (587)
-/// the cert isn't visible until after a SMTP greeting + STARTTLS
-/// dance — and in practice the IMAP probe usually surfaces the
-/// same cert (same host), so we let the UI try the IMAP probe first.
-pub async fn probe_server_certificate(host: &str, port: u16) -> Result<Vec<u8>, UnkaiError> {
-    let addr = format!("{host}:{port}");
-    let tcp = tokio::net::TcpStream::connect(&addr)
-        .await
-        .map_err(|e| UnkaiError::Network(format!("Failed to connect to {addr}: {e}")))?;
+/// Open an encrypted connection, without logging in.
+async fn open(host: &str, port: u16, check: CertCheck) -> Result<AsyncSmtpConnection, UnkaiError> {
+    let by_caller = check == CertCheck::ByCaller;
+    let tls = TlsParameters::builder(host.to_string())
+        .dangerous_accept_invalid_certs(by_caller)
+        .dangerous_accept_invalid_hostnames(by_caller)
+        .build_rustls()
+        .map_err(|e| UnkaiError::Network(format!("build TLS params: {e}")))?;
+    let (implicit_tls, starttls) = if port == 465 {
+        (Some(tls), None)
+    } else {
+        (None, Some(tls))
+    };
 
-    let connector = TlsConnector::from(tls::no_verify_config());
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| UnkaiError::Protocol(format!("invalid SMTP hostname '{host}': {e}")))?;
-    let tls = connector
-        .connect(server_name, tcp)
-        .await
-        .map_err(|e| UnkaiError::Network(format!("TLS probe failed with {host}: {e}")))?;
+    let client_id = ClientId::default();
+    let mut conn = AsyncSmtpConnection::connect_tokio1(
+        (host, port),
+        Some(CONNECT_TIMEOUT),
+        &client_id,
+        implicit_tls,
+        None,
+    )
+    .await
+    .map_err(|e| UnkaiError::Network(format!("SMTP connection to {host} failed: {e}")))?;
+    if let Some(tls) = starttls {
+        // Fails if the server doesn't offer it.
+        conn.starttls(tls, &client_id)
+            .await
+            .map_err(|e| UnkaiError::Network(format!("STARTTLS with {host} failed: {e}")))?;
+    }
+    Ok(conn)
+}
 
-    let (_io, conn) = tls.get_ref();
-    let leaf = conn
-        .peer_certificates()
-        .and_then(|chain| chain.first())
-        .ok_or_else(|| UnkaiError::Protocol(format!("server '{host}' returned no certificate")))?
-        .to_vec();
-    Ok(leaf)
+fn presented_chain(conn: &AsyncSmtpConnection) -> Result<Vec<Vec<u8>>, UnkaiError> {
+    conn.certificate_chain()
+        .map_err(|e| UnkaiError::Network(format!("SMTP server certificate unavailable: {e}")))
+}
+
+/// The certificates the server presents, leaf first, without checking
+/// them.  For the "trust this server?" prompt, see
+/// `unkai_imap::probe_server_certificate`.
+pub async fn probe_server_certificate(host: &str, port: u16) -> Result<Vec<Vec<u8>>, UnkaiError> {
+    let mut conn = open(host, port, CertCheck::ByCaller).await?;
+    let chain = presented_chain(&conn);
+    let _ = tokio::time::timeout(QUIT_TIMEOUT, conn.quit()).await;
+    chain
 }
 
 /// Strip a redundant display name when it equals the email address.
@@ -2893,5 +2792,139 @@ mod tests {
                 .unwrap_or(""),
             "orig-123@example.org"
         );
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    //! Against a local server that only knows STARTTLS.
+
+    use std::sync::Arc;
+
+    use super::*;
+    use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+    use tokio_rustls::TlsAcceptor;
+    use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
+
+    /// Answers one session until the client leaves.  Returns the
+    /// commands it saw.
+    async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, seen: &mut Vec<String>) {
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        while matches!(stream.read_line(&mut line).await, Ok(n) if n > 0) {
+            let command = line.split_whitespace().next().unwrap_or("").to_string();
+            line.clear();
+            let reply = match command.as_str() {
+                "EHLO" => "250-localhost\r\n250-STARTTLS\r\n250-DSN\r\n250 AUTH PLAIN\r\n",
+                "STARTTLS" => "220 go\r\n",
+                "AUTH" => "235 ok\r\n",
+                "DATA" => "354 go\r\n",
+                "QUIT" => "221 bye\r\n",
+                "." | "MAIL" | "RCPT" => "250 ok\r\n",
+                _ => continue,
+            };
+            let _ = stream.write_all(reply.as_bytes()).await;
+            let _ = stream.flush().await;
+            let done = command == "STARTTLS" || command == "QUIT";
+            seen.push(command);
+            if done {
+                return;
+            }
+        }
+    }
+
+    /// A server with the certificate `own` that sends `extra` along.
+    async fn serve(
+        own: &CertifiedKey<KeyPair>,
+        extra: &[&CertifiedKey<KeyPair>],
+    ) -> (u16, JoinHandle<Vec<String>>) {
+        let mut chain = vec![own.cert.der().clone()];
+        chain.extend(extra.iter().map(|c| c.cert.der().clone()));
+        let key = PrivatePkcs8KeyDer::from(own.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(tls::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key.into())
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let session = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            tcp.write_all(b"220 localhost\r\n").await.unwrap();
+            talk(&mut tcp, &mut seen).await;
+            if let Ok(tls) = TlsAcceptor::from(Arc::new(config)).accept(tcp).await {
+                talk(tls, &mut seen).await;
+            }
+            seen
+        });
+        (port, session)
+    }
+
+    fn certificate() -> CertifiedKey<KeyPair> {
+        generate_simple_self_signed(["127.0.0.1".to_string()]).unwrap()
+    }
+
+    fn trust(cert: &CertifiedKey<KeyPair>) -> Vec<TrustedCert> {
+        let der = cert.cert.der().to_vec();
+        vec![TrustedCert {
+            sha256: tls::fingerprint_sha256(&der),
+            der,
+            host: "127.0.0.1".into(),
+            added_at: 0,
+        }]
+    }
+
+    async fn connect(port: u16, trusted: &[TrustedCert]) -> Result<SmtpClient, UnkaiError> {
+        SmtpClient::connect("127.0.0.1", port, "user", "secret", trusted).await
+    }
+
+    #[tokio::test]
+    async fn one_connection_sends_several_mails() {
+        let own = certificate();
+        let (port, session) = serve(&own, &[]).await;
+        let mut client = connect(port, &trust(&own)).await.unwrap();
+        let address: Address = "a@example.com".parse().unwrap();
+        let envelope = Envelope::new(Some(address.clone()), vec![address]).unwrap();
+        for request_dsn in [false, true] {
+            client
+                .submit_raw(&envelope, b"Subject: x\r\n\r\nhi\r\n", request_dsn, "send")
+                .await
+                .unwrap();
+        }
+        client.quit().await;
+
+        let seen = session.await.unwrap();
+        let count = |command| seen.iter().filter(|s| *s == command).count();
+        assert_eq!((count("AUTH"), count("DATA"), count("QUIT")), (1, 2, 1));
+    }
+
+    #[tokio::test]
+    async fn an_impostor_never_gets_the_password() {
+        let trusted = certificate();
+        let impostor = certificate();
+        for (extra, trust) in [
+            (vec![], trust(&trusted)),
+            // The trusted certificate is public, anyone can send it.
+            (vec![&trusted], trust(&trusted)),
+            (vec![], vec![]),
+        ] {
+            let (port, session) = serve(&impostor, &extra).await;
+            assert!(connect(port, &trust).await.is_err());
+            assert!(!session.await.unwrap().contains(&"AUTH".to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_probe_returns_the_chain_without_logging_in() {
+        let (own, extra) = (certificate(), certificate());
+        let (port, session) = serve(&own, &[&extra]).await;
+        let chain = probe_server_certificate("127.0.0.1", port).await.unwrap();
+        assert_eq!(chain, [own.cert.der().to_vec(), extra.cert.der().to_vec()]);
+        assert!(!session.await.unwrap().contains(&"AUTH".to_string()));
     }
 }

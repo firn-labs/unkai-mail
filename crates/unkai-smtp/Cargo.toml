@@ -10,12 +10,6 @@ tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 lettre.workspace = true
-# Used by the cert-probe path (no-verify TLS to capture a server's
-# self-signed leaf cert). Lettre's TLS lives behind its own builder
-# so we open a tiny tokio-rustls connection of our own here.
-rustls.workspace = true
-tokio-rustls.workspace = true
-rustls-pki-types.workspace = true
 # Boundary tag + Message-ID generation for the hand-built outer
 # `multipart/encrypted` wrapper on the PGP/MIME send path (#57).
 uuid.workspace = true
@@ -31,6 +25,9 @@ chrono.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
+# A local server with its own certificate for the connection tests.
+rcgen.workspace = true
+tokio-rustls.workspace = true
 # The unit tests for the PGP/MIME outer wrapper round-trip the
 # hand-built bytes through `mail-parser` to assert the envelope
 # structure rather than matching against a brittle string fixture.

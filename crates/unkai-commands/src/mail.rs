@@ -927,7 +927,7 @@ pub async fn respond_mdn_request(
     };
 
     let password = credentials::get_imap_password(&account_id)?;
-    let smtp = SmtpClient::connect(
+    let mut smtp = SmtpClient::connect(
         &account.smtp_host,
         account.smtp_port,
         &account.email,
@@ -936,6 +936,7 @@ pub async fn respond_mdn_request(
     )
     .await?;
     smtp.send_mdn(&reply).await?;
+    smtp.quit().await;
 
     cache.set_mdn_handled(&account_id, &folder, uid, "sent")?;
     Ok(())

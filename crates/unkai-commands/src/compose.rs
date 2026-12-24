@@ -415,7 +415,7 @@ pub async fn run_send_pipeline(
     let raw = message.formatted();
 
     let password = credentials::get_imap_password(&account.id)?;
-    let smtp = SmtpClient::connect(
+    let mut smtp = SmtpClient::connect(
         &account.smtp_host,
         account.smtp_port,
         &account.email,
@@ -474,6 +474,7 @@ pub async fn run_send_pipeline(
     } else {
         smtp.send(email).await?;
     }
+    smtp.quit().await;
 
     // #416: the mail asked for a read receipt — remember the sent
     // Message-ID (lettre stamped it during `build_outgoing_message`)

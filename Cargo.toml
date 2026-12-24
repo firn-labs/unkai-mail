@@ -108,6 +108,8 @@ webpki-roots = "1.0"
 # we pull the full-cert variant here for #338's trust model.
 webpki-root-certs = "1.0"
 rustls-pki-types = "1"
+# Certificates for the TLS tests, from the rustls project.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 # Adapters between tokio I/O traits and futures-io traits. async-imap
 # is generic over `futures-io::AsyncRead + AsyncWrite`, but our TLS
 # stream is a `tokio::AsyncRead`; `Compat` bridges the two.
