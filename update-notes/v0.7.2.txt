@@ -1,0 +1,12 @@
+Security update, please install it soon
+
+Security
+- Mails can no longer run code inside the app
+- Sending checks the certificate of your mail server again, also after you trusted one yourself
+- Nothing in a mail loads from the internet before you click "Show images", also in replies, opened mail files and the outbox
+
+Fixed
+- Search finds the right mails after you deleted some
+- Mails with extremely long names, links or lines no longer freeze the app
+
+If sending fails with a certificate error, open your account in the settings, edit it and click "Trust server cert".
