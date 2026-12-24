@@ -23,12 +23,15 @@
   import { anchorRect, layoutViewport, visualDeltaToLayout, visualToLayoutRatio } from './coords'
   import { onDestroy, onMount } from 'svelte'
   import { createEditor, EditorContent } from 'svelte-tiptap'
-  import { Node as TiptapNode, mergeAttributes } from '@tiptap/core'
+  import { Node as TiptapNode, mergeAttributes, type Editor } from '@tiptap/core'
+  import { DOMSerializer } from '@tiptap/pm/model'
   import StarterKit from '@tiptap/starter-kit'
   import Underline from '@tiptap/extension-underline'
   import Link from '@tiptap/extension-link'
   import Image from '@tiptap/extension-image'
   import { sanitizeMailHtml } from './mailHtml'
+  import { BLOCKED_IMAGE, blockRemoteContent, isRemoteAddress } from './remoteContent'
+  import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import TextAlign from '@tiptap/extension-text-align'
   import Placeholder from '@tiptap/extension-placeholder'
   import { TextStyle } from '@tiptap/extension-text-style'
@@ -88,6 +91,13 @@
   interface Props {
     /** Initial HTML content (e.g. quoted reply body). */
     content?: string
+    /** Load the remote images of a quoted mail.  Off by default; the
+     *  user can turn it on in the editor.  Only about what is on
+     *  screen: `onchange` always reports the original addresses. */
+    showRemoteImages?: boolean
+    /** `content` is a finished mail (a draft), so images outside of the
+     *  quote can be from someone else, too. */
+    foreignContent?: boolean
     /** Placeholder text shown when the editor is empty. */
     placeholder?: string
     /** Fires on every content change with the current HTML. */
@@ -208,6 +218,8 @@
     data?: number[] | Uint8Array
   }
   let {
+    showRemoteImages = false,
+    foreignContent = false,
     content = '',
     placeholder = 'Write your message\u2026',
     onchange,
@@ -338,6 +350,46 @@
     return event.key === 'Escape'
   }
 
+  // ── Remote images ──────────────────────────────────────────
+  //
+  // A quoted mail can hold tracking images.  The document keeps their
+  // addresses, because the recipient should get the mail as it was, but
+  // the screen only shows them if the user wants that.
+
+  // svelte-ignore state_referenced_locally
+  let remoteShown = $state(showRemoteImages)
+  let remoteHidden = $state(false)
+  const remoteRenderers = new Set<(show: boolean) => boolean>()
+
+  /** Run `render` now and again when the user asks for the images.  It
+   *  returns whether it had to hide something.  Returns a function that
+   *  ends this. */
+  function renderRemote(render: (show: boolean) => boolean): () => void {
+    if (render(remoteShown)) remoteHidden = true
+    remoteRenderers.add(render)
+    return () => remoteRenderers.delete(render)
+  }
+
+  function showRemote() {
+    remoteShown = true
+    remoteHidden = false
+    for (const render of remoteRenderers) render(true)
+  }
+
+  /** Like `editor.getHTML()`, but built in a document that is not on
+   *  screen.  Tiptap uses the page itself, and there the browser loads
+   *  every image of a quote again with each key press. */
+  function currentHtml(e: Editor): string {
+    const doc = document.implementation.createHTMLDocument('')
+    const box = doc.createElement('div')
+    DOMSerializer.fromSchema(e.schema).serializeFragment(
+      e.state.doc.content,
+      { document: doc },
+      box,
+    )
+    return box.innerHTML
+  }
+
   // ── UnkaiBlock — atom node for embedded styled HTML blocks ─
   //
   // Tiptap's StarterKit schema unwraps generic <div> wrappers and
@@ -347,7 +399,7 @@
   // carrying `data-unkai-block="<kind>"`, captures its full
   // outerHTML into the node attribute, and renders it as a
   // contentEditable=false NodeView. The editor displays the
-  // styled card verbatim; `editor.getHTML()` re-emits the
+  // styled card verbatim; `currentHtml()` re-emits the
   // original markup for sending.
   //
   // The atom flag means the user can select-and-delete the
@@ -387,7 +439,7 @@
     },
     renderHTML({ node }) {
       // Rehydrate the original element from the stored HTML so
-      // `getHTML()` round-trips the full styled markup back out
+      // `currentHtml()` round-trips the full styled markup back out
       // for the recipient. Falls back to a bare wrapper if the
       // attribute somehow got cleared (defensive).
       const html = (node.attrs as { html: string }).html
@@ -409,8 +461,15 @@
         const dom = document.createElement('div')
         dom.setAttribute('contenteditable', 'false')
         dom.style.userSelect = 'none'
-        dom.innerHTML = (node.attrs as { html: string }).html
-        return { dom }
+        const stop = renderRemote((show) => {
+          // Not on screen yet, so nothing loads before it is blocked.
+          const template = document.createElement('template')
+          template.innerHTML = (node.attrs as { html: string }).html
+          const blocked = !show && blockRemoteContent(template.content)
+          dom.replaceChildren(template.content)
+          return blocked
+        })
+        return { dom, destroy: stop }
       }
     },
   })
@@ -511,7 +570,12 @@
             wrap.style.maxWidth = '100%'
 
             const img = document.createElement('img')
-            img.src = node.attrs.src
+            const src: string = node.attrs.src ?? ''
+            const stop = renderRemote((show) => {
+              const blocked = !show && foreignContent && isRemoteAddress(src)
+              img.src = blocked ? BLOCKED_IMAGE : src
+              return blocked
+            })
             img.alt = node.attrs.alt ?? ''
             if (node.attrs.width) img.style.width = `${node.attrs.width}px`
             img.style.maxWidth = '100%'
@@ -563,7 +627,7 @@
                 // falls back to full re-render; accept same-type
                 // updates and re-sync the width.
                 if (updatedNode.type.name !== 'image') return false
-                img.src = updatedNode.attrs.src
+                if (updatedNode.attrs.src !== src) return false
                 img.alt = updatedNode.attrs.alt ?? ''
                 if (updatedNode.attrs.width) {
                   img.style.width = `${updatedNode.attrs.width}px`
@@ -572,6 +636,7 @@
                 }
                 return true
               },
+              destroy: stop,
             }
           }
         },
@@ -977,7 +1042,7 @@
     // svelte-ignore state_referenced_locally
     content,
     onUpdate: ({ editor: e }) => {
-      onchange?.(e.getHTML())
+      onchange?.(currentHtml(e))
     },
   })
 
@@ -2348,6 +2413,10 @@
       {/if}
     </div>
   </div>
+
+  {#if remoteHidden}
+    <RemoteImagesBanner onshow={showRemote} />
+  {/if}
 
   <!-- Editor area. `flex-1 min-h-0` lets it shrink/grow with the
        wrapper's available height; `overflow-y-auto` scrolls internally

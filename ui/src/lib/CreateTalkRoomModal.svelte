@@ -18,6 +18,7 @@
    * pre-resolve which is which on the client.
    */
 
+  import { bareAddress } from './fromHeader'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import * as api from './api'
@@ -99,24 +100,11 @@
   let creating = $state(false)
   let error = $state('')
 
-  /**
-   * Strip an `"Name" <addr>` wrapper down to the bare address. Same
-   * shape parser as `EventEditor.parseAddress`, kept inline so this
-   * modal doesn't pull in the editor's helpers.
-   */
-  function bareEmail(piece: string): string | null {
-    const trimmed = piece.trim()
-    if (!trimmed) return null
-    const m = trimmed.match(/^\s*(?:"[^"]*"|[^<]*?)\s*<([^>]+)>\s*$/)
-    if (m) return m[1].trim()
-    return trimmed
-  }
-
   function buildParticipants() {
     const out: { kind: 'email'; value: string }[] = []
     const seen = new Set<string>()
     for (const piece of participantsText.split(/[,;]/)) {
-      const addr = bareEmail(piece)
+      const addr = bareAddress(piece)
       if (!addr) continue
       const key = addr.toLowerCase()
       if (seen.has(key)) continue

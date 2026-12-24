@@ -12,6 +12,9 @@
   import * as api from './api'
   import type { LinkVerdict } from './api'
   import { escapeHtml, sanitizeMailHtml } from './mailHtml'
+  import { blockRemoteContent } from './remoteContent'
+  import { linkify } from './linkify'
+  import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import { formatError } from './errors'
   import { isArchive } from './archives'
   import { summarizeLinkVerdicts } from './linkSafety'
@@ -65,6 +68,10 @@
      *  anchor clicks to the right attachment in `attachmentClicked`. */
     content_id?: string | null
   }
+
+  /** Compose shows the quoted mail the way the user has it on screen. */
+  type RemoteImagesState = { remote_images_shown: boolean }
+  type AnsweredMail = Email & RemoteImagesState & { uid: number }
 
   interface Email {
     id: string
@@ -169,13 +176,13 @@
       priority?: string | null
       priority_override?: string | null
     } | null
-    onreply?: (mail: Email & { uid: number }) => void
-    onreplyall?: (mail: Email & { uid: number }) => void
-    onforward?: (mail: Email & { uid: number }) => void
+    onreply?: (mail: AnsweredMail) => void
+    onreplyall?: (mail: AnsweredMail) => void
+    onforward?: (mail: AnsweredMail) => void
     /** Open the "Create Talk room" flow seeded from this email's
         subject + thread participants. Wired from `App.svelte` so the
         resulting Compose window stacks on top of the inbox view. */
-    onrespondwithmeeting?: (mail: Email & { uid: number }) => void
+    onrespondwithmeeting?: (mail: AnsweredMail) => void
     /** Save the email as a Nextcloud note. The handler in
         `App.svelte` picks the NC account and POSTs to the Notes
         API — we just hand over the email so the title/body are
@@ -203,7 +210,7 @@
     isSentFolder?: boolean
     /** Open the shown draft back in Compose for editing. Fires only
         from the "Edit" button inside the drafts toolbar. */
-    oneditdraft?: (mail: Email) => void
+    oneditdraft?: (mail: Email & RemoteImagesState) => void
     /** Fires after the message has been successfully archived or
         deleted on the server.  The removed UID is passed back so the
         parent can compute the "next" message to open (auto-advance
@@ -1160,79 +1167,34 @@
   //   • annotates <a href> with a tooltip showing the raw URL (phishing
   //     guard — the Tauri webview hides the URL bar)
   //   • marks cid: anchors with data-unkai-cid for the click handler
-  //   • unless showImages is true, replaces every remote <img src> with
-  //     a transparent 1×1 GIF and stashes the original in
-  //     data-unkai-blocked-src
-
-  const BLOCKED_IMG_PLACEHOLDER =
-    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+  //   • unless showImages is true, hides everything that would be loaded
+  //     from the internet (see remoteContent.ts)
 
   /** Walk the body's text nodes and replace any naked http(s)
    *  URL with an `<a href>` so the link-check pass picks it up
    *  and so the user gets a clickable target (matches the
    *  behaviour of every modern mail client).  Skips text inside
    *  existing `<a>`, `<script>`, or `<style>` so we never
-   *  nest anchors or rewrite code samples.  Trailing common
-   *  punctuation (`.`, `,`, `)`, etc.) is stripped from the
-   *  match so "see https://example.com." doesn't promote the
-   *  sentence-final period into part of the URL. */
+   *  nest anchors or rewrite code samples. */
   function autolinkPlainTextUrls(doc: Document) {
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        let p: Node | null = node.parentNode
-        while (p) {
-          if (p.nodeType === Node.ELEMENT_NODE) {
-            const tag = (p as Element).tagName.toLowerCase()
-            if (tag === 'a' || tag === 'script' || tag === 'style') {
-              return NodeFilter.FILTER_REJECT
-            }
-          }
-          p = p.parentNode
-        }
-        // `RegExp.test` mutates `lastIndex` on /g regexes, so
-        // build a non-global probe just for the filter.
-        return /https?:\/\/[^\s<>"]/i.test(node.textContent ?? '')
-          ? NodeFilter.FILTER_ACCEPT
-          : NodeFilter.FILTER_REJECT
-      },
-    })
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
     const targets: Text[] = []
-    let n: Node | null
-    while ((n = walker.nextNode())) targets.push(n as Text)
-    if (targets.length === 0) return
-
-    const urlRe = /(https?:\/\/[^\s<>"]+)/g
+    while (walker.nextNode()) {
+      const text = walker.currentNode as Text
+      if (/https?:\/\//i.test(text.data) && !text.parentElement?.closest('a, script, style')) {
+        targets.push(text)
+      }
+    }
     for (const text of targets) {
-      const content = text.textContent ?? ''
-      urlRe.lastIndex = 0
-      const fragment = doc.createDocumentFragment()
-      let lastIndex = 0
-      let match: RegExpExecArray | null
-      while ((match = urlRe.exec(content)) !== null) {
-        let url = match[0]
-        let trailing = ''
-        while (url.length > 0 && /[.,;:!?)\]]/.test(url[url.length - 1])) {
-          trailing = url[url.length - 1] + trailing
-          url = url.slice(0, -1)
-        }
-        if (url.length === 0) continue
-        const start = match.index
-        if (start > lastIndex) {
-          fragment.appendChild(doc.createTextNode(content.slice(lastIndex, start)))
-        }
-        const a = doc.createElement('a')
-        a.setAttribute('href', url)
-        a.setAttribute('target', '_blank')
-        a.setAttribute('rel', 'noopener noreferrer')
-        a.textContent = url
-        fragment.appendChild(a)
-        if (trailing) fragment.appendChild(doc.createTextNode(trailing))
-        lastIndex = start + url.length + trailing.length
-      }
-      if (lastIndex < content.length) {
-        fragment.appendChild(doc.createTextNode(content.slice(lastIndex)))
-      }
-      text.parentNode?.replaceChild(fragment, text)
+      text.replaceWith(
+        ...linkify(text.data).map((segment) => {
+          if (segment.kind === 'text') return segment.text
+          const a = doc.createElement('a')
+          a.setAttribute('href', segment.href)
+          a.textContent = segment.text
+          return a
+        }),
+      )
     }
   }
 
@@ -1452,7 +1414,7 @@
     let node: Node | null
     while ((node = walker.nextNode())) {
       const text = node.textContent ?? ''
-      if (!/-{5,}\s*forwarded message\s*-{5,}/i.test(text)) continue
+      if (!/-{5}\s*forwarded message\s*-{5}/i.test(text)) continue
       const el = node.parentElement
       if (!el) continue
       if (el.closest('.quoted-collapse')) return null
@@ -1743,22 +1705,7 @@
         }
       })
 
-      // Block remote images unless the user has opted in for this message/sender
-      let hadBlocked = false
-      if (!showImages) {
-        doc.querySelectorAll('img').forEach((img) => {
-          const src = img.getAttribute('src') ?? ''
-          if (src && !src.toLowerCase().startsWith('data:') && !src.toLowerCase().startsWith('cid:')) {
-            hadBlocked = true
-            img.setAttribute('data-unkai-blocked-src', src)
-            img.setAttribute('src', BLOCKED_IMG_PLACEHOLDER)
-            img.removeAttribute('srcset')
-            const alt = img.getAttribute('alt') ?? ''
-            if (!alt) img.setAttribute('alt', '(blocked image)')
-            img.setAttribute('title', 'Remote image blocked — click "Show images" to load')
-          }
-        })
-      }
+      const hadBlocked = !showImages && blockRemoteContent(doc)
 
       // Resolve `cid:` sources against the message's own image parts
       // (#471).  Runs after the remote-image pass — which skips
@@ -1807,6 +1754,10 @@
     return ''
   })
 
+  const showRemoteImages = $derived(
+    showImagesForMessage || trustedSender || autoLoadRemoteImages,
+  )
+
   // Recompute whenever the email body, per-message toggle, trust
   // state, background mode, or active theme changes.
   let processedHtml = $derived.by(() => {
@@ -1815,7 +1766,7 @@
     void themeVersion
     return processEmailHtml(
       cleanBody,
-      showImagesForMessage || trustedSender || autoLoadRemoteImages,
+      showRemoteImages,
       inlineImageUrls,
       inlineImagesLoading,
       !effectiveWhiteBackground,
@@ -2625,32 +2576,32 @@
       {#if isDraftsFolder && !archived}
         <button
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
-          onclick={() => email && oneditdraft?.(email)}
+          onclick={() => email && oneditdraft?.({ ...email, remote_images_shown: showRemoteImages })}
           title="Open this draft in Compose to keep editing"
         ><Icon name="compose" size={16} /> Edit draft</button>
       {:else}
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && onreply?.({ ...email, uid })}
+          onclick={() => email && uid != null && onreply?.({ ...email, uid, remote_images_shown: showRemoteImages })}
           title="Reply"
           aria-label="Reply"
         ><Icon name="reply" size={16} /></button>
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && onreplyall?.({ ...email, uid })}
+          onclick={() => email && uid != null && onreplyall?.({ ...email, uid, remote_images_shown: showRemoteImages })}
           title="Reply to everyone"
           aria-label="Reply to everyone"
         ><Icon name="reply-all" size={16} /></button>
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && onforward?.({ ...email, uid })}
+          onclick={() => email && uid != null && onforward?.({ ...email, uid, remote_images_shown: showRemoteImages })}
           title="Forward"
           aria-label="Forward"
         ><Icon name="forward" size={16} /></button>
         {#if onrespondwithmeeting}
           <button
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-            onclick={() => email && uid != null && onrespondwithmeeting?.({ ...email, uid })}
+            onclick={() => email && uid != null && onrespondwithmeeting?.({ ...email, uid, remote_images_shown: showRemoteImages })}
             title="Create a calendar event with a Talk link and the thread's participants as attendees"
             aria-label="Respond with meeting"
           ><Icon name="respond-with-meeting" size={16} /></button>
@@ -3076,29 +3027,8 @@
          safe; we fall back to plain text only when no HTML part exists. -->
     <div class="flex-1 overflow-y-auto">
       {#if processedHtml.html}
-        <!-- Image-blocking banner — only visible when at least one remote
-             image was replaced with a placeholder and the user hasn't opted
-             in for this message or trusted this sender. -->
-        {#if processedHtml.hadBlocked && !showImagesForMessage && !trustedSender}
-          <div class="flex flex-wrap items-center gap-3 px-6 py-2 bg-amber-50 dark:bg-amber-900/20 border-b border-amber-200 dark:border-amber-700 text-sm text-amber-800 dark:text-amber-300">
-            <span class="shrink-0 inline-flex items-center gap-2">
-              <Icon name="shield-image-blocked" size={24} />
-              Remote images are blocked.
-            </span>
-            <button
-              class="btn btn-sm preset-outlined-surface-500"
-              onclick={() => (showImagesForMessage = true)}
-            >Show images</button>
-            {#if email.from}
-              <button
-                class="btn btn-sm preset-outlined-surface-500"
-                onclick={() => {
-                  addTrustedSender(email!.from)
-                  trustedSender = true
-                }}
-              >Always show from {getSenderAddress(email.from)}</button>
-            {/if}
-          </div>
+        {#if processedHtml.hadBlocked}
+          <RemoteImagesBanner from={email.from} onshow={() => (showImagesForMessage = true)} />
         {/if}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

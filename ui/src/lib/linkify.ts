@@ -1,6 +1,6 @@
 /**
  * linkify — split a plain-text string into text / link segments so
- * the UI can render `http(s)://…` URLs in user-entered text (event
+ * the UI can render `http(s)://…` URLs in plain text (mails, event
  * descriptions, agendas) as clickable anchors.
  *
  * The caller renders each segment through the template as *text*
@@ -33,37 +33,33 @@ export interface LinkSegment {
 
 export type LinkifySegment = TextSegment | LinkSegment
 
-const URL_RE = /https?:\/\/[^\s<>"']+/gi
+const URL_RE = /https?:\/\/[^\s<>"]+/gi
 
 /** Punctuation that ends a sentence around a URL more often than it
  *  ends the URL itself. `)` is handled separately (paren balance). */
-const TRAILING_PUNCTUATION = '.,;:!?]'
+const TRAILING_PUNCTUATION = ".,;:!?]'"
 
+/** The text comes from strangers, so this counts the parentheses only
+ *  once: a URL with thousands of them would freeze the app otherwise. */
 function trimTrailingPunctuation(url: string): string {
-  for (;;) {
-    const last = url[url.length - 1]
-    if (last === undefined) break
-    if (TRAILING_PUNCTUATION.includes(last)) {
-      url = url.slice(0, -1)
-      continue
-    }
-    if (last === ')') {
-      const opens = url.split('(').length - 1
-      const closes = url.split(')').length - 1
-      if (closes > opens) {
-        url = url.slice(0, -1)
-        continue
-      }
-    }
-    break
+  let unmatched = 0
+  for (const char of url) {
+    if (char === ')') unmatched += 1
+    else if (char === '(') unmatched -= 1
   }
-  return url
+  let end = url.length
+  while (end > 0) {
+    const last = url[end - 1]
+    if (last === ')' && unmatched > 0) unmatched -= 1
+    else if (!TRAILING_PUNCTUATION.includes(last)) break
+    end -= 1
+  }
+  return url.slice(0, end)
 }
 
 export function linkify(text: string): LinkifySegment[] {
   const segments: LinkifySegment[] = []
   let cursor = 0
-  URL_RE.lastIndex = 0
   for (const match of text.matchAll(URL_RE)) {
     const url = trimTrailingPunctuation(match[0])
     // A bare "http://" with everything trimmed away isn't a link.
@@ -83,4 +79,16 @@ export function linkify(text: string): LinkifySegment[] {
 /** True when `text` contains at least one linkifiable URL. */
 export function hasLinks(text: string): boolean {
   return linkify(text).some((s) => s.kind === 'link')
+}
+
+/** The first link to a Talk room in `text`, or `null`. */
+export function findTalkUrl(text: string | null | undefined): string | null {
+  for (const word of (text ?? '').split(/\s+/)) {
+    const start = word.search(/https?:\/\//)
+    if (start < 0) continue
+    const url = word.slice(start)
+    const room = /\/call\/[A-Za-z0-9]{4,32}\b/.exec(url)
+    if (room) return url.slice(0, room.index + room[0].length)
+  }
+  return null
 }

@@ -232,7 +232,12 @@ When in doubt, render the card to a local HTML file and open it in `outlook.com`
 The webview can call the backend, so script from a mail would run with the rights of the app. Two layers prevent that:
 
 - **`ui/src/lib/mailHtml.ts` is the only place that sanitises.** Everything the app didn't write (mail bodies, drafts, quotes, notes) goes through it before it reaches `{@html}`, `innerHTML` or the editor. Plain text is always escaped, even if it looks like HTML, because the sender decides what is in it. To get the text out of HTML use `htmlToText`, never a detached `<div>`: that already runs event handlers.
-- **The CSP in `src-tauri/tauri.conf.json`** only runs the app's own scripts. A new external resource (map, CDN, custom protocol) must be added there, and it only takes effect in a built app, not under `cargo tauri dev`. Remote images stay allowed because of "Show images", so the CSP doesn't block tracking images. `style-src` is excluded from Tauri's changes, as the hashes it adds would disable `'unsafe-inline'` and with it the formatting of mails.
+- **The CSP in `src-tauri/tauri.conf.json`** only runs the app's own scripts. A new external resource (map, CDN, custom protocol) must be added there, and it only takes effect in a built app, not under `cargo tauri dev`. Remote images stay allowed because of "Show images", so the CSP doesn't block tracking images; `remoteContent.ts` does. `style-src` is excluded from Tauri's changes, as the hashes it adds would disable `'unsafe-inline'` and with it the formatting of mails.
+
+### Remote content and hostile text
+
+- **`ui/src/lib/remoteContent.ts` is the only place that blocks remote content** (images, CSS, video posters, SVG, ...). Every view of a mail uses it together with `RemoteImagesBanner.svelte`: the reader, opened files, the outbox and the quote in Compose. It works on a parsed document that is not on screen, because an element in the page starts loading at once. Block in the view only: the document in the editor and the sent mail keep the original addresses, and the editor's HTML comes from `currentHtml()`, never `getHTML()`, which would load the images of a quote.
+- **Text from strangers must be parsed in linear time.** A regular expression that can start anywhere and scan far (`<([^>]+)>`, `-{5,}x`) freezes the app on 100,000 brackets. Use `fromHeader.ts` for `Name <address>` and `linkify.ts` for URLs in text, and add a test with huge input for new parsers.
 
 ### Inline body images — `cid:` (#471)
 
@@ -241,7 +246,7 @@ Incoming mail puts images *in* the body by attaching them with a Content-ID and 
 - **Backend** — `fetch_inline_images` (and `parse_eml_file_inline_images` for the `.eml` popout) pull **every** referenceable image part out of **one** raw-message fetch, base64-encoded. Never resolve cids by calling `download_email_attachment` in a loop: that command opens an IMAP connection and re-FETCHes the whole message *per part*. Extraction lives in `crates/unkai-imap/src/inline_images.rs`, with per-image (8 MB) and per-message (32 MB) ceilings; over-ceiling parts stay reachable as normal attachment chips.
 - **Part ids are one index space.** `InlineImage.part_id` and `EmailAttachment.part_id` are both positions in `mime_parts::attachments` (`crates/unkai-imap/src/mime_parts.rs`), so a cid image and its attachment chip address the same bytes. The cache and mail archives store these positions: never use mail-parser's own `attachments()`, and only ever add parts at the end of the list, or stored attachments open the wrong file. The same module decides what the body is.
 - **Frontend** — `ui/src/lib/inlineImages.ts` owns the matching rules (normalise the cid, match by Content-ID then by filename) and the DOM rewrite; both readers (`MailView`, `StandaloneMailFile`) call it, and the object URLs it builds are revoked when the message closes. Match logic goes in that module, not in a component, so it stays unit-tested.
-- **No "Show images" gate.** Inline parts ride inside the message, so rendering them fetches nothing from the network and leaks no read receipt. The remote-image blocker deliberately skips `cid:` — only `http(s)` sources need consent.
+- **No "Show images" gate.** Inline parts ride inside the message, so rendering them fetches nothing from the network and leaks no read receipt. The remote-content blocker deliberately skips `cid:`.
 
 ### Mail-body text contrast on the theme background — (#472)
 

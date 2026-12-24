@@ -1194,5 +1194,10 @@
   "mail_import_add_duplicates": "{what} skipped because you already have them: {items}.",
   "mail_import_add_refused": "{what} that couldn't be added: {items}. ({error})",
   "mail_import_finish": "Done",
-  "mail_import_open_account": "Open mailbox"
+  "mail_import_open_account": "Open mailbox",
+  "remote_images_blocked": "The images in this mail were not loaded, so the sender can't see that you opened it.",
+  "remote_images_show": "Show images",
+  "remote_images_always_show": "Always show from {sender}",
+  "remote_images_placeholder_alt": "(blocked image)",
+  "remote_images_placeholder_title": "Not loaded. Click \"Show images\" to load it."
 }

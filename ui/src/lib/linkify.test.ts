@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { linkify, hasLinks } from './linkify'
+import { linkify, hasLinks, findTalkUrl } from './linkify'
 
 describe('linkify', () => {
   test('text without URLs is a single text segment', () => {
@@ -117,4 +117,39 @@ describe('hasLinks', () => {
   test('false for plain prose', () => {
     expect(hasLinks('no links here')).toBe(false)
   })
+})
+
+test('apostrophes belong to the URL, except around it', () => {
+  const links = (text: string) => linkify(text).filter((s) => s.kind === 'link').map((s) => s.text)
+  expect(links("see 'https://example.com/a'.")).toEqual(['https://example.com/a'])
+  expect(links("https://example.com/it's")).toEqual(["https://example.com/it's"])
+})
+
+describe('findTalkUrl', () => {
+  test('finds the room link in a text', () => {
+    expect(findTalkUrl('Room (https://cloud.example.com/index.php/call/abcd1234), 9:00')).toBe(
+      'https://cloud.example.com/index.php/call/abcd1234',
+    )
+    expect(findTalkUrl('https://example.com/x https://b.example/call/wxyz')).toBe(
+      'https://b.example/call/wxyz',
+    )
+  })
+
+  test('null without one', () => {
+    expect(findTalkUrl('https://example.com/calls and /call/abcd1234')).toBeNull()
+    expect(findTalkUrl(null)).toBeNull()
+  })
+})
+
+// The text comes from strangers.  With quadratic code each of these
+// takes many seconds.
+test('huge hostile input is handled quickly', () => {
+  const n = 200_000
+  const start = performance.now()
+  expect(linkify('https://example.com/' + ')'.repeat(n))[0].text).toBe('https://example.com/')
+  linkify('https://example.com/' + '('.repeat(n) + ')'.repeat(n) + '.'.repeat(n))
+  linkify('https://'.repeat(n / 8))
+  findTalkUrl('https://'.repeat(n / 8))
+  findTalkUrl('https://a/call/'.repeat(n / 15))
+  expect(performance.now() - start).toBeLessThan(1000)
 })

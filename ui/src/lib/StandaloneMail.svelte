@@ -69,12 +69,14 @@
   // Best-effort — if `get_app_settings` fails (race on first launch,
   // backend hiccup) we keep the defaults already on `<html>`.
   let forceWhiteBackground = $state(true)
+  let autoLoadRemoteImages = $state(false)
   $effect(() => {
     let unlistenSystem: (() => void) | null = null
     void (async () => {
       try {
         const prefs = await api.settings.getAppSettings()
         forceWhiteBackground = prefs.mail_html_white_background ?? true
+        autoLoadRemoteImages = prefs.auto_load_remote_images ?? false
         applyTheme(prefs.theme_name, prefs.theme_mode)
         unlistenSystem = installSystemModeListener(
           prefs.theme_mode,
@@ -365,6 +367,7 @@
     {folder}
     {uid}
     {forceWhiteBackground}
+    {autoLoadRemoteImages}
     inStandaloneWindow={true}
     onreply={onReply}
     onreplyall={onReplyAll}

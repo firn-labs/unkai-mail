@@ -19,6 +19,9 @@
   import * as api from './api'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { sanitizeMailHtml } from './mailHtml'
+  import { blockRemoteContent } from './remoteContent'
+  import { isSenderTrusted } from './trustedSenders'
+  import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import { onMount, onDestroy } from 'svelte'
   import Icon from './Icon.svelte'
   import { applyTheme, installSystemModeListener } from './theme'
@@ -65,6 +68,7 @@
     void (async () => {
       try {
         const prefs = await api.settings.getAppSettings()
+        autoLoadRemoteImages = prefs.auto_load_remote_images ?? false
         applyTheme(prefs.theme_name, prefs.theme_mode)
         unlistenSystemMode = installSystemModeListener(
           prefs.theme_mode,
@@ -75,7 +79,9 @@
       }
 
       try {
-        email = await api.mail.parseEmlFile({ path })
+        const parsed = await api.mail.parseEmlFile({ path })
+        showImages = isSenderTrusted(parsed.from)
+        email = parsed
       } catch (e) {
         loadError = formatError(e) || 'Could not parse the email file.'
       } finally {
@@ -113,30 +119,27 @@
     inlineImageObjectUrls = []
   })
 
-  // Same sanitiser as MailView, minus the per-message
-  // image-blocking flow — a file the user explicitly opened from
-  // disk is already trusted enough to load remote images, and
-  // there's no per-sender trust state to read here anyway.  Scripts,
-  // iframes, forms, and embedded stylesheet blocks are still
-  // stripped so a hostile message can't mount a UI redress attack
-  // against the popout chrome.
-  function sanitiseHtml(html: string): string {
-    const clean = sanitizeMailHtml(html)
-    const doc = new DOMParser().parseFromString(clean, 'text/html')
-    for (const a of Array.from(doc.querySelectorAll('a[href]'))) {
+  let autoLoadRemoteImages = $state(false)
+  let showImages = $state(false)
+
+  // The same rules as in MailView.  A file from disk is a mail like any
+  // other: opening it must not tell the sender.
+  const cleanBody = $derived(email?.body_html ? sanitizeMailHtml(email.body_html) : '')
+
+  const rendered = $derived.by(() => {
+    if (!cleanBody) return { html: '', hadBlocked: false }
+    const doc = new DOMParser().parseFromString(cleanBody, 'text/html')
+    for (const a of doc.querySelectorAll('a[href]')) {
       a.setAttribute('target', '_blank')
       a.setAttribute('rel', 'noopener noreferrer')
     }
+    const hadBlocked = !showImages && !autoLoadRemoteImages && blockRemoteContent(doc)
     // #471 — `cid:` sources point at the file's own MIME parts; the
     // webview can't resolve that scheme, so swap in the object URLs
     // built from the bytes we read back off disk.
     applyInlineImages(doc, inlineImageUrls, inlineImagesLoading)
-    return doc.body.innerHTML
-  }
-
-  let renderedHtml = $derived(
-    email && email.body_html ? sanitiseHtml(email.body_html) : '',
-  )
+    return { html: doc.body.innerHTML, hadBlocked }
+  })
 
   function formatFullDate(iso: string): string {
     if (!iso) return ''
@@ -216,9 +219,12 @@
     </header>
 
     <section class="flex-1 overflow-auto">
-      {#if renderedHtml}
+      {#if rendered.html}
+        {#if rendered.hadBlocked}
+          <RemoteImagesBanner from={email.from} onshow={() => (showImages = true)} />
+        {/if}
         <div class="px-6 py-4 mail-body" style="background:white;color:#111">
-          {@html renderedHtml}
+          {@html rendered.html}
         </div>
       {:else if email.body_text}
         <pre class="px-6 py-4 text-sm whitespace-pre-wrap wrap-break-word font-mono">{email.body_text}</pre>
