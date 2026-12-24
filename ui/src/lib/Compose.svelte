@@ -16,6 +16,7 @@
    * is tracked separately.
    */
 
+  import { bareAddress, splitAddress } from './fromHeader'
   import * as api from './api'
   import { escapeAttribute, escapeHtml, escapeTextToHtml, htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
@@ -191,6 +192,9 @@
      *  the signature from the original send; without this we'd
      *  stack a second one and the user would see two. */
     skipSignatureInsert?: boolean
+    /** Whether the user already sees the remote images of the mail that
+     *  `body` comes from.  Otherwise the editor doesn't load them. */
+    remoteImagesShown?: boolean
     /** Pre-enable the PGP encrypt + sign toggle on mount (#341).
      *  Set by App.svelte's Reply path when the user is responding
      *  to an encrypted message — the assumption is the thread
@@ -1205,7 +1209,7 @@
     if (!encryptEnabled || cryptoStack !== 'pgp') return []
     const seen = new Set<string>()
     for (const piece of [...splitAddrs(to), ...splitAddrs(cc), ...splitAddrs(bcc)]) {
-      const bare = bareAddr(piece).toLowerCase()
+      const bare = bareAddress(piece).toLowerCase()
       if (bare && bare.includes('@')) seen.add(bare)
     }
     return [...seen]
@@ -1648,7 +1652,7 @@
     // along with it), so `pendingTalkParticipants` is the audit
     // trail for "what we said we'd invite".
     for (const p of participants) {
-      const k = bareAddr(p).toLowerCase()
+      const k = bareAddress(p).toLowerCase()
       if (k && !talkRoomParticipants.has(k)) {
         pendingTalkParticipants = [...pendingTalkParticipants, p]
       }
@@ -1678,7 +1682,7 @@
     const seen = new Set<string>()
     const dedupd: { kind: 'email'; value: string }[] = []
     for (const r of recipients()) {
-      const addr = bareAddr(r)
+      const addr = bareAddress(r)
       if (!addr) continue
       const k = addr.toLowerCase()
       if (seen.has(k)) continue
@@ -1707,7 +1711,7 @@
     talkRoomIsPublic = true
     for (const p of dedupd) {
       const k = p.value.toLowerCase()
-      if (!talkRoomParticipants.has(k) && !pendingTalkParticipants.some((x) => bareAddr(x).toLowerCase() === k)) {
+      if (!talkRoomParticipants.has(k) && !pendingTalkParticipants.some((x) => bareAddress(x).toLowerCase() === k)) {
         pendingTalkParticipants = [...pendingTalkParticipants, p.value]
       }
     }
@@ -1867,27 +1871,6 @@
       .filter(Boolean)
   }
 
-  /** Strip an `"Name" <addr>` wrapper down to the bare address. Same
-      parser shape the EventEditor / CreateTalkRoomModal use. */
-  function bareAddr(piece: string): string {
-    const trimmed = piece.trim()
-    if (!trimmed) return ''
-    const m = trimmed.match(/^\s*(?:"[^"]*"|[^<]*?)\s*<([^>]+)>\s*$/)
-    return m ? m[1].trim() : trimmed
-  }
-
-  /** Same parser as `bareAddr`, but also pulls the display name out
-      of the `"Name" <addr>` wrapper so the @ picker can show the
-      friendly form for participants the user has typed without a
-      matching address-book entry. */
-  function parseAddress(piece: string): { name: string; email: string } {
-    const trimmed = piece.trim()
-    if (!trimmed) return { name: '', email: '' }
-    const m = trimmed.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/)
-    if (m) return { name: m[1].trim(), email: m[2].trim() }
-    return { name: '', email: trimmed }
-  }
-
   // ── Contact picker (`@` mention) data plumbing ─────────────
   // Cache the full address book once at mount; the `@` query then
   // filters in-memory. Cheap because contacts rarely number above
@@ -1946,7 +1929,7 @@
 
     for (const field of [to, cc]) {
       for (const piece of splitAddrs(field)) {
-        const { name, email } = parseAddress(piece)
+        const { name, email } = splitAddress(piece) ?? { name: '', email: piece }
         if (!email) continue
         const key = email.toLowerCase()
         if (participantEmails.has(key)) continue
@@ -2002,7 +1985,7 @@
     const seen = new Set<string>()
     for (const f of [to, cc, bcc]) {
       for (const piece of splitAddrs(f)) {
-        const e = bareAddr(piece).toLowerCase()
+        const e = bareAddress(piece).toLowerCase()
         if (e) seen.add(e)
       }
     }
@@ -2032,13 +2015,13 @@
     const have = new Set<string>()
     for (const field of [to, cc, bcc]) {
       for (const a of splitAddrs(field)) {
-        const bare = bareAddr(a).toLowerCase()
+        const bare = bareAddress(a).toLowerCase()
         if (bare) have.add(bare)
       }
     }
     const additions: string[] = []
     for (const a of addresses) {
-      const bare = bareAddr(a).toLowerCase()
+      const bare = bareAddress(a).toLowerCase()
       if (!bare || have.has(bare)) continue
       have.add(bare)
       additions.push(a)
@@ -2449,6 +2432,7 @@
           talkLink: snap.initialAtSend?.talkLink,
           formLink: snap.initialAtSend?.formLink,
           draftSource: snap.draftSource ?? undefined,
+          remoteImagesShown: snap.initialAtSend?.remoteImagesShown,
         },
         fromAccountId: snap.fromAccountId,
       })
@@ -2481,7 +2465,7 @@
         console.warn('get_nextcloud_user_email failed', e)
       }
       for (const raw of [...snap.toList, ...snap.ccList]) {
-        const addr = bareAddr(raw)
+        const addr = bareAddress(raw)
         if (!addr) continue
         const key = addr.toLowerCase()
         if (seen.has(key) || snap.talkRoomParticipantsCopy.has(key)) continue
@@ -2607,6 +2591,7 @@
           // re-save without `replaceSource` and leave a duplicate
           // in Drafts.
           draftSource: currentDraftSource ?? undefined,
+          remoteImagesShown: initial?.remoteImagesShown,
         },
       })
     } catch (e) {
@@ -2929,6 +2914,8 @@
       <div class="flex-1 min-h-0 flex flex-col">
         <RichTextEditor
           content={bodyHtml}
+          showRemoteImages={initial?.remoteImagesShown}
+          foreignContent={!!(initial?.skipSignatureInsert || initial?.draftSource)}
           onchange={(html) => { bodyHtml = html }}
           onready={(api) => { editorApi = api }}
           onrequestncimage={() => { showNcImagePicker = true }}

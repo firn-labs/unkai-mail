@@ -43,7 +43,8 @@
   import EventPlanner from './EventPlanner.svelte'
   import LocationField from './LocationField.svelte'
   import MapPreview from './MapPreview.svelte'
-  import { linkify } from './linkify'
+  import { findTalkUrl, linkify } from './linkify'
+  import { splitAddress } from './fromHeader'
   import { m } from '../paraglide/messages'
 
   // ── Types (kept local; these mirror the Rust models) ──────────
@@ -848,15 +849,8 @@
   ): EventAttendee | null {
     const trimmed = piece.trim()
     if (!trimmed) return null
-    const m = trimmed.match(/^\s*(?:"([^"]*)"|([^<]*?))\s*<([^>]+)>\s*$/)
-    if (m) {
-      const name = (m[1] ?? m[2] ?? '').trim().replace(/\\"/g, '"')
-      return {
-        email: m[3].trim(),
-        common_name: name || null,
-        role,
-      }
-    }
+    const parts = splitAddress(trimmed)
+    if (parts) return { email: parts.email, common_name: parts.name || null, role }
     // Bare email — also accept lookups against the cached
     // contacts so a user who types just the display name and
     // then commits (Enter / comma / blur) without using the
@@ -1495,23 +1489,12 @@
     return m ? m[1] : null
   }
 
-  /** Like `extractTalkToken`, but returns the *full* `https://…/call/<token>`
-      URL so we can hand it to `open_url`.  Used by the join-meeting
-      shortcut on the location row (#209): when LOCATION already
-      carries a Talk URL, the row's button switches from "Talk meeting"
-      (mint a new room) to "Join meeting" (open the existing one). */
-  function extractTalkUrl(s: string | null | undefined): string | null {
-    if (!s) return null
-    const m = s.match(/(https?:\/\/[^\s]*?\/call\/[A-Za-z0-9]{4,32})\b/)
-    return m ? m[1] : null
-  }
-
   /** Live-derived from the `location` field — non-null whenever the
       location text already contains a Talk join URL.  Drives the
       Talk meeting / Join meeting button toggle on row 5 so the user
       doesn't have to copy-paste the URL out of the location field
       to join a meeting they've already scheduled. */
-  let joinMeetingUrl = $derived(extractTalkUrl(location))
+  let joinMeetingUrl = $derived(findTalkUrl(location))
 
   async function remove() {
     if (mode !== 'edit' || !event) return

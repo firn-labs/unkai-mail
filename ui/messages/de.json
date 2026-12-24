@@ -1194,5 +1194,10 @@
   "mail_import_add_duplicates": "Übersprungene {what}, die es schon gibt: {items}.",
   "mail_import_add_refused": "{what}, die nicht hinzugefügt werden konnten: {items}. ({error})",
   "mail_import_finish": "Fertig",
-  "mail_import_open_account": "Postfach öffnen"
+  "mail_import_open_account": "Postfach öffnen",
+  "remote_images_blocked": "Die Bilder in dieser Mail wurden nicht geladen, damit der Absender nicht sieht, dass du sie geöffnet hast.",
+  "remote_images_show": "Bilder anzeigen",
+  "remote_images_always_show": "Immer anzeigen von {sender}",
+  "remote_images_placeholder_alt": "(blockiertes Bild)",
+  "remote_images_placeholder_title": "Nicht geladen. Zum Laden auf „Bilder anzeigen“ klicken."
 }

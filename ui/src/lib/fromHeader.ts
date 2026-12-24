@@ -23,20 +23,39 @@ export interface ParsedFrom {
   email: string
 }
 
-const ANGLE_RE = /^(.*?)\s*<([^>]+)>\s*$/
-const QUOTED_RE = /^"(.*)"$/
+/**
+ * Split `Name <address>` into its parts, or return `null` if the text
+ * doesn't have that form.
+ *
+ * The last bracket holds the address.  A sender can write anything into
+ * the name, even `<someone@else.example>`.  No regular expression,
+ * because a name with thousands of brackets would freeze the app.
+ */
+export function splitAddress(raw: string): ParsedFrom | null {
+  const s = raw.trim()
+  if (!s.endsWith('>')) return null
+  const open = s.lastIndexOf('<')
+  if (open < 0) return null
+  const email = s.slice(open + 1, -1).trim()
+  if (!email || email.includes('>')) return null
+
+  let name = s.slice(0, open).trim()
+  if (name.length > 1 && name.startsWith('"') && name.endsWith('"')) {
+    name = name.slice(1, -1).replace(/\\(["\\])/g, '$1')
+  }
+  return { name, email }
+}
+
+/** The address of `Name <address>`, or the whole text if it is not in
+ *  that form. */
+export function bareAddress(raw: string): string {
+  return splitAddress(raw)?.email ?? raw.trim()
+}
 
 export function parseFromHeader(raw: string | null | undefined): ParsedFrom {
   const s = (raw ?? '').trim()
-  if (!s) return { name: '', email: '' }
-
-  const m = ANGLE_RE.exec(s)
-  if (m) {
-    let name = m[1].trim()
-    const q = QUOTED_RE.exec(name)
-    if (q) name = q[1]
-    return { name, email: m[2].trim() }
-  }
+  const parts = splitAddress(s)
+  if (parts) return parts
 
   // No angle brackets: a bare email like `alice@example.com`, or a
   // display-name-only header (rare in practice but possible for

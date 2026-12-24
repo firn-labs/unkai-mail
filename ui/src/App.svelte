@@ -18,6 +18,7 @@
   import { isNextcloudSource } from './lib/ncSources'
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import { htmlToText, quotableBody } from './lib/mailHtml'
+  import { bareAddress } from './lib/fromHeader'
   import Icon from './lib/Icon.svelte'
   import PasswordInput from './lib/PasswordInput.svelte'
   import IconRail, { type RailView } from './lib/IconRail.svelte'
@@ -1406,7 +1407,7 @@
         // still excluded from Cc (see `onMeetingEditorSaved`).
         const selfAddr = activeAccountEmail.toLowerCase()
         const others = [...replyTo.to, ...replyTo.cc].filter((a) => {
-          const addr = bareEmail(a)
+          const addr = bareAddress(a)
           return addr && addr.toLowerCase() !== selfAddr
         })
         const initial: ComposeInitial = {
@@ -1419,6 +1420,7 @@
             replyTo.body_text,
             replyTo.body_html,
           ),
+          remoteImagesShown: replyTo.remote_images_shown,
           meetingInvite,
           repliedTo: {
             accountId: replyTo.account_id,
@@ -2551,6 +2553,9 @@
      *  empty "On <date> X wrote:" block), and Reply pre-enables the
      *  Encryption tab toggle so the thread stays encrypted. */
     protection?: string | null
+    /** Whether MailView shows the remote images of this mail, so that
+     *  the quote in Compose does the same. */
+    remote_images_shown?: boolean
   }
 
   /** Reply / reply-all / "respond with meeting" need to know
@@ -2632,6 +2637,7 @@
       to: mail.from,
       subject: replySubject(mail.subject),
       body: quoteBody(mail.from, mail.date, mail.body_text, mail.body_html),
+      remoteImagesShown: mail.remote_images_shown,
       // #341 — Reply to an encrypted thread keeps the thread
       // encrypted by default.  The Compose layer reads this and
       // pre-flips the Encryption-tab toggle on; the user can still
@@ -2660,7 +2666,7 @@
     // and reply-all would CC them on their own reply.
     const self = activeAccountEmail.toLowerCase()
     const others = [...mail.to, ...mail.cc].filter((a) => {
-      const addr = bareEmail(a)
+      const addr = bareAddress(a)
       return addr && addr.toLowerCase() !== self
     })
     return {
@@ -2668,6 +2674,7 @@
       cc: others.join(', '),
       subject: replySubject(mail.subject),
       body: quoteBody(mail.from, mail.date, mail.body_text, mail.body_html),
+      remoteImagesShown: mail.remote_images_shown,
       // #341 — same rationale as buildReplyInitial.
       encryptByDefault: wasEncrypted(mail),
       repliedTo: {
@@ -2971,6 +2978,7 @@
       // will pass the HTML through unchanged (`textToHtml` detects
       // tags). Fall back to plain text for the rare HTML-less draft.
       body: mail.body_html ?? mail.body_text ?? '',
+      remoteImagesShown: mail.remote_images_shown,
       attachments,
       draftSource: { accountId: mail.account_id, folder: mail.folder, uid },
       // The saved draft body already carries the signature Compose
@@ -3004,6 +3012,7 @@
     return {
       subject: forwardSubject(mail.subject),
       body: `<p></p><p></p>${block}`,
+      remoteImagesShown: mail.remote_images_shown,
     }
   }
 
@@ -3233,14 +3242,6 @@
     replyTo?: ReplyableMail
   } | null>(null)
 
-  /** Strip an `"Name" <addr>` wrapper down to the bare email. */
-  function bareEmail(s: string): string | null {
-    const t = s.trim()
-    if (!t) return null
-    const m = t.match(/^\s*(?:"[^"]*"|[^<]*?)\s*<([^>]+)>\s*$/)
-    return m ? m[1].trim() : t
-  }
-
   /** Round a Date up to the next half-hour boundary.  Mirrors what
       a user would type when scheduling a fresh meeting "now-ish":
       11:07 → 11:30, 11:30 → 12:00. */
@@ -3362,7 +3363,7 @@
       const seen = new Set<string>()
       const required: string[] = []
       for (const piece of [mail.from, ...mail.to]) {
-        const addr = bareEmail(piece)
+        const addr = bareAddress(piece)
         if (!addr) continue
         const key = addr.toLowerCase()
         if (key === self || seen.has(key)) continue
@@ -3371,7 +3372,7 @@
       }
       const optional: string[] = []
       for (const piece of mail.cc) {
-        const addr = bareEmail(piece)
+        const addr = bareAddress(piece)
         if (!addr) continue
         const key = addr.toLowerCase()
         if (key === self || seen.has(key)) continue
@@ -3492,7 +3493,7 @@
     // own invite (same idiom as `prepareMeetingDraft`).
     const self = activeAccountEmail.toLowerCase()
     const others = [...original.to, ...original.cc].filter((a) => {
-      const addr = bareEmail(a)
+      const addr = bareAddress(a)
       return addr && addr.toLowerCase() !== self
     })
     openCompose({
@@ -3508,6 +3509,7 @@
         original.body_text,
         original.body_html,
       ),
+      remoteImagesShown: original.remote_images_shown,
       meetingInvite,
       // #255 — flag the original as `\Answered` once the meeting
       // reply lands.  The icon distinguishes "respond with
@@ -4179,7 +4181,11 @@
              retry / edit / delete actions stay on the row in
              OutboxList. -->
         <div class="flex-1 min-w-0">
-          <OutboxView row={selectedOutboxRow} onedit={onEditOutbox} />
+          <OutboxView
+            row={selectedOutboxRow}
+            autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
+            onedit={onEditOutbox}
+          />
         </div>
       {:else}
         <MailView

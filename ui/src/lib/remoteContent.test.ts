@@ -1,0 +1,53 @@
+import { describe, expect, test } from 'vitest'
+import { cssLoadsRemote, isRemoteAddress } from './remoteContent'
+
+describe('isRemoteAddress', () => {
+  test('only what is in the mail itself is local', () => {
+    for (const url of ['data:image/png;base64,AA', ' CID:logo@example', 'blob:x', '#clip', '']) {
+      expect(isRemoteAddress(url)).toBe(false)
+    }
+    for (const url of ['https://example.com/a.png', '//example.com/a.png', 'HTTP:/x', 'a.png', 'da\tta:x', 'database.png']) {
+      expect(isRemoteAddress(url)).toBe(true)
+    }
+  })
+})
+
+describe('cssLoadsRemote', () => {
+  test('plain formatting is fine', () => {
+    for (const css of [
+      'color: red; font-family: "Curly Sans"',
+      'background: linear-gradient(red, rgba(0, 0, 0, 0.5))',
+      'width: calc(100% - 2px); color: var(--x)',
+      'background: url(data:image/png;base64,AA==)',
+      'background: url( "data:image/svg+xml,<svg fill=\'red\'/>" ) no-repeat',
+      'clip-path: url(#clip)',
+    ]) {
+      expect(cssLoadsRemote(css), css).toBe(false)
+    }
+  })
+
+  test('every way to load a file is found', () => {
+    for (const css of [
+      'background: url(https://example.com/a)',
+      'background: URL( "//example.com/a" )',
+      'background: url(data:image/png;base64,AA==), url(https://example.com/a)',
+      'background: url("data:x" url("https://example.com/a")',
+      'background: u\\72l(https://example.com/a)',
+      'background: -webkit-image-set("https://example.com/a" 1x)',
+      'background: image("https://example.com/a")',
+      'background: src("https://example.com/a")',
+      '--x: url(https://example.com/a)',
+    ]) {
+      expect(cssLoadsRemote(css), css).toBe(true)
+    }
+  })
+
+  test('huge hostile input is handled quickly', () => {
+    const start = performance.now()
+    for (const part of ['url(', 'url("data:', "url('data:", 'url(data:', 'url( ', ' ', '\\']) {
+      cssLoadsRemote(part.repeat(20_000))
+      cssLoadsRemote('url(' + part.repeat(20_000))
+    }
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+})

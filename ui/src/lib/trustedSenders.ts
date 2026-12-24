@@ -18,6 +18,7 @@
 // settings mutation happens to push the bundle, and a Nextcloud
 // restore in between would wipe the entry (#295).
 
+import { bareAddress } from './fromHeader'
 import { adoptLegacyKey, profileScopedKey } from './profileLocalStorage'
 import { notifySettingsChanged } from './settingsBundle'
 
@@ -41,8 +42,7 @@ export function trustedSendersLocalKey(): string | null {
  * the whole string as an address.
  */
 export function getSenderAddress(from: string): string {
-  const m = from.match(/<([^>]+)>/)
-  return (m ? m[1] : from).trim().toLowerCase()
+  return bareAddress(from).toLowerCase()
 }
 
 function readList(): string[] {
