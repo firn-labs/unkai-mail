@@ -592,10 +592,9 @@ pub struct Account {
     pub smime_cert_fingerprint: Option<String>,
 }
 
-/// One TLS leaf certificate the user has chosen to trust for an
-/// account. We keep the raw DER bytes so the cert can be plugged
-/// straight into `rustls::RootCertStore` (and into lettre's
-/// `add_root_certificate`) on every connect, plus the SHA-256
+/// One TLS certificate the user has chosen to trust for an account:
+/// that of the server itself, or one it is issued by. `tls` checks
+/// servers against the raw DER bytes. We also keep the SHA-256
 /// fingerprint for display in settings ("you trust 4 certificates
 /// for this account: aa:bb:cc:…") and a human-readable host /
 /// added-on date so the user can audit the list.
@@ -612,10 +611,7 @@ pub struct TrustedCert {
     /// compared against their server when they trusted it; we
     /// surface it in settings so they can confirm what's stored.
     pub sha256: String,
-    /// Hostname this cert was trusted *for*. Just informational —
-    /// rustls handles the actual hostname matching during the
-    /// handshake, so a cert valid for `mail.example.com` won't
-    /// silently extend trust to `other.example.com`.
+    /// Hostname this cert was trusted *for*. Just informational.
     pub host: String,
     /// Unix epoch seconds when the cert was added. Lets the
     /// settings UI render "trusted on Jan 5" so a stale entry is

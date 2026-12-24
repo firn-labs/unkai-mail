@@ -23,6 +23,8 @@
    */
 
   import * as api from './api'
+  import type { ProbedCert, TrustedCert } from './api'
+  import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { formatError } from './errors'
   import NextcloudConnect from './NextcloudConnect.svelte'
   import Toggle from './Toggle.svelte'
@@ -282,18 +284,7 @@
 
   function trustDavPendingCert() {
     if (!davPendingCert) return
-    // Trust the whole probed chain, not just the leaf — same
-    // rationale as the IMAP prompt (chain reorders / leaf reissues
-    // shouldn't re-prompt).
-    const addedAt = Math.floor(Date.now() / 1000)
-    const host = davPendingCert.host
-    const additions: TrustedCert[] = davPendingCert.chain.map((entry) => ({
-      der: entry.der,
-      sha256: entry.sha256,
-      host,
-      added_at: addedAt,
-    }))
-    davTrustedCerts = [...davTrustedCerts, ...additions]
+    davTrustedCerts = mergeTrustedCerts(davTrustedCerts, toTrustedCerts([davPendingCert]))
     davPendingCert = null
     void addDavSource()
   }
@@ -482,29 +473,11 @@
   //      trustedCerts → retry submit
   // The list rides through to add_account so the saved account
   // remembers the trust decision and uses it on future connects.
-  // Trusting the whole chain (not just the leaf) means a leaf
-  // reissue under the same intermediate, or a server that
-  // reorders its chain, doesn't drop the user back into this
+  // The issuers are trusted too, so a renewal by the user's own CA
+  // doesn't drop the user back into this
   // prompt.
-  interface ProbedCertEntry {
-    der: number[]
-    sha256: string
-  }
-  interface ProbedCert {
-    chain: ProbedCertEntry[]
-    host: string
-  }
-  /** Full Rust `TrustedCert` shape — what `test_connection` and
-      `add_account` both deserialize. The `added_at` epoch is
-      stamped at trust time so we don't depend on the user
-      finishing the wizard before the timestamp is set. */
-  interface TrustedCert {
-    der: number[]
-    sha256: string
-    host: string
-    added_at: number
-  }
-  let pendingCert = $state<ProbedCert | null>(null)
+  /** One entry per server whose certificate the user has to confirm. */
+  let pendingCerts = $state<ProbedCert[]>([])
   let trustedCerts = $state<TrustedCert[]>([])
 
   /** Heuristic: does this error message look like it came from a
@@ -524,13 +497,14 @@
   }
 
   async function handleCertError() {
-    pendingCert = null
+    pendingCerts = []
     try {
-      const probed = await api.accounts.probeServerCertificate({
-        host: imapHost.trim(),
-        port: imapPort,
+      pendingCerts = await api.accounts.probeMailCertificates({
+        imapHost: imapHost.trim(),
+        imapPort,
+        smtpHost: smtpHost.trim(),
+        smtpPort,
       })
-      pendingCert = probed
     } catch (e: any) {
       error = m.account_setup_cert_probe_failed({
         reason: formatError(e) || 'unknown error',
@@ -539,27 +513,13 @@
   }
 
   function trustPendingCert() {
-    if (!pendingCert) return
-    // Promote every cert in the probed chain → `TrustedCert`. We
-    // trust the whole chain, not just the leaf, so a server that
-    // reorders the chain on a future connect (or reissues the leaf
-    // under the same intermediate) still validates without
-    // re-prompting the user.
-    const addedAt = Math.floor(Date.now() / 1000)
-    const host = pendingCert.host
-    const additions: TrustedCert[] = pendingCert.chain.map((entry) => ({
-      der: entry.der,
-      sha256: entry.sha256,
-      host,
-      added_at: addedAt,
-    }))
-    trustedCerts = [...trustedCerts, ...additions]
-    pendingCert = null
+    trustedCerts = mergeTrustedCerts(trustedCerts, toTrustedCerts(pendingCerts))
+    pendingCerts = []
     void submit()
   }
 
   function dismissCertPrompt() {
-    pendingCert = null
+    pendingCerts = []
   }
 
   // ── Submit ──────────────────────────────────────────────────
@@ -1081,7 +1041,7 @@
            capturing the leaf cert. The user gets the SHA-256 to
            compare against their server, then chooses whether to
            trust it for this account. -->
-      {#if pendingCert}
+      {#if pendingCerts.length > 0}
         <div class="mb-4 p-4 rounded-lg border border-warning-500/40 bg-warning-500/5">
           <p class="text-sm font-medium mb-1 flex items-center gap-2">
             <Icon name="lock" size={16} />
@@ -1090,26 +1050,28 @@
           <p class="text-xs text-surface-500 mb-3">
             {m.account_setup_cert_explainer()}
           </p>
-          <p class="text-xs mb-1"><span class="text-surface-500">{m.account_setup_cert_host_label()}</span> <span class="font-mono">{pendingCert.host}</span></p>
-          <div class="text-xs mb-3">
-            <p class="text-surface-500 mb-1">
-              {#if pendingCert.chain.length === 1}
-                {m.account_setup_cert_fingerprint_one()}
-              {:else if pendingCert.chain.length === 2}
-                {m.account_setup_cert_fingerprint_many({ n: 1 })}
-              {:else}
-                {m.account_setup_cert_fingerprint_many_plural({ n: pendingCert.chain.length - 1 })}
-              {/if}
-            </p>
-            <ul class="space-y-1">
-              {#each pendingCert.chain as entry, i (entry.sha256)}
-                <li class="font-mono break-all">
-                  <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
-                  {entry.sha256}
-                </li>
-              {/each}
-            </ul>
-          </div>
+          {#each pendingCerts as probed}
+            <p class="text-xs mb-1"><span class="text-surface-500">{m.account_setup_cert_host_label()}</span> <span class="font-mono">{probed.host}</span></p>
+            <div class="text-xs mb-3">
+              <p class="text-surface-500 mb-1">
+                {#if probed.chain.length === 1}
+                  {m.account_setup_cert_fingerprint_one()}
+                {:else if probed.chain.length === 2}
+                  {m.account_setup_cert_fingerprint_many({ n: 1 })}
+                {:else}
+                  {m.account_setup_cert_fingerprint_many_plural({ n: probed.chain.length - 1 })}
+                {/if}
+              </p>
+              <ul class="space-y-1">
+                {#each probed.chain as entry, i (entry.sha256)}
+                  <li class="font-mono break-all">
+                    <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
+                    {entry.sha256}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/each}
           <div class="flex gap-2">
             <button
               type="button"
@@ -1125,7 +1087,7 @@
         </div>
       {/if}
 
-      {#if trustedCerts.length > 0 && !pendingCert}
+      {#if trustedCerts.length > 0 && pendingCerts.length === 0}
         <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
           <Icon name="verified" size={14} />
           {#if trustedCerts.length === 1}

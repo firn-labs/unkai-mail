@@ -3048,6 +3048,16 @@ async fn probe_server_certificate(host: String, port: u16) -> Result<ProbedCert,
     cmds::accounts::probe_server_certificate(host, port).await
 }
 
+#[tauri::command]
+async fn probe_mail_certificates(
+    imap_host: String,
+    imap_port: u16,
+    smtp_host: String,
+    smtp_port: u16,
+) -> Result<Vec<ProbedCert>, UnkaiError> {
+    cmds::accounts::probe_mail_certificates(imap_host, imap_port, smtp_host, smtp_port).await
+}
+
 #[allow(clippy::too_many_arguments)] // Tauri command: invoke parameters plus the profile-routing pair
 #[tauri::command]
 fn put_attachment_preview(
@@ -4682,6 +4692,7 @@ fn main() {
             add_dav_account,
             add_local_dav_account,
             probe_server_certificate,
+            probe_mail_certificates,
             test_connection,
             fetch_envelopes,
             fetch_unified_envelopes,

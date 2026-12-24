@@ -7,7 +7,9 @@ use async_imap::Session;
 use chrono::{DateTime, Datelike, Utc};
 use futures::TryStreamExt;
 use mail_parser::{Message, MessageParser, PartKind};
+use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
+use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -986,23 +988,27 @@ async fn tls_connect(
     port: u16,
     trusted_certs: &[TrustedCert],
 ) -> Result<Compat<TlsStream<TcpStream>>, UnkaiError> {
+    let tls = tls_handshake(host, port, tls::build_client_config(trusted_certs)).await?;
+    Ok(tls.compat())
+}
+
+async fn tls_handshake(
+    host: &str,
+    port: u16,
+    config: Arc<ClientConfig>,
+) -> Result<TlsStream<TcpStream>, UnkaiError> {
     let addr = format!("{host}:{port}");
     let tcp = TcpStream::connect(&addr)
         .await
         .map_err(|e| UnkaiError::Network(format!("Failed to connect to {addr}: {e}")))?;
-    debug!("TCP connection established to {addr}");
-
-    let config = tls::build_client_config(trusted_certs);
-    let connector = TlsConnector::from(config);
     let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| UnkaiError::Protocol(format!("invalid IMAP hostname '{host}': {e}")))?;
-    let tls = connector
+        .map_err(|e| UnkaiError::Protocol(format!("invalid server name '{host}': {e}")))?;
+    let tls = TlsConnector::from(config)
         .connect(server_name, tcp)
         .await
         .map_err(|e| UnkaiError::Network(format!("TLS handshake failed with {host}: {e}")))?;
-    debug!("TLS handshake completed");
-
-    Ok(tls.compat())
+    debug!("TLS connection established to {addr}");
+    Ok(tls)
 }
 
 /// Probe the IMAP server's TLS certificate without verifying it.
@@ -1013,26 +1019,12 @@ async fn tls_connect(
 /// trust the server.
 ///
 /// Returns every cert the server presented in handshake order
-/// (leaf first, then intermediates). Trusting the whole chain — not
-/// just the leaf — is the robust thing to do: the server may
-/// reorder certs, the active leaf may be reissued under the same
-/// intermediate, and the verifier matches against the trust list
-/// by walking the entire presented chain anyway. Caller is
+/// (leaf first, then intermediates). If the issuer is trusted too, a
+/// renewed certificate for the same name needs no new prompt. Caller is
 /// responsible for never using this for actual mail traffic — we
 /// drop the connection immediately after the handshake succeeds.
 pub async fn probe_server_certificate(host: &str, port: u16) -> Result<Vec<Vec<u8>>, UnkaiError> {
-    let addr = format!("{host}:{port}");
-    let tcp = TcpStream::connect(&addr)
-        .await
-        .map_err(|e| UnkaiError::Network(format!("Failed to connect to {addr}: {e}")))?;
-
-    let connector = TlsConnector::from(tls::no_verify_config());
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| UnkaiError::Protocol(format!("invalid IMAP hostname '{host}': {e}")))?;
-    let tls = connector
-        .connect(server_name, tcp)
-        .await
-        .map_err(|e| UnkaiError::Network(format!("TLS probe failed with {host}: {e}")))?;
+    let tls = tls_handshake(host, port, tls::no_verify_config()).await?;
 
     let (_io, conn) = tls.get_ref();
     let chain: Vec<Vec<u8>> = conn
