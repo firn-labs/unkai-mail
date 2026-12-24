@@ -1645,6 +1645,107 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (nextcloud_account_id, question, resource)
     );
     "#,
+    // ─────────────────────────────────────────────────────────────
+    // v51 → v52: the search index finds the right mail again.
+    //
+    // Two triggers handled a new message: one numbered it in
+    // `search_meta`, one added it to `search_index` under that number.
+    // SQLite doesn't promise an order, and ran the second one first.
+    // The index then picked a number itself, which was only the same
+    // until the newest message was deleted.  From then on a search
+    // returned the wrong mail, and no mail text was indexed.
+    //
+    // One trigger does both now, and the index is rebuilt.  The update
+    // triggers only run if the text changed: fetching a folder again
+    // writes every envelope, and moving a folder every row.
+    // ─────────────────────────────────────────────────────────────
+    r#"
+    DROP TRIGGER search_meta_insert;
+    DROP TRIGGER search_index_envelope_insert;
+    DROP TRIGGER search_index_envelope_update;
+    DROP TRIGGER search_index_body_update;
+
+    CREATE TRIGGER search_insert
+    AFTER INSERT ON messages
+    BEGIN
+        INSERT INTO search_meta (account_id, folder, uid)
+        VALUES (NEW.account_id, NEW.folder, NEW.uid);
+
+        INSERT INTO search_index (rowid, subject, from_addr, to_addrs, cc_addrs, body)
+        SELECT rowid, NEW.subject, NEW.from_addr, '', '', ''
+        FROM search_meta
+        WHERE account_id = NEW.account_id
+          AND folder = NEW.folder
+          AND uid = NEW.uid;
+    END;
+
+    CREATE TRIGGER search_index_envelope_update
+    AFTER UPDATE OF subject, from_addr ON messages
+    WHEN NEW.subject IS NOT OLD.subject
+      OR NEW.from_addr IS NOT OLD.from_addr
+    BEGIN
+        UPDATE search_index
+        SET subject = NEW.subject,
+            from_addr = NEW.from_addr
+        WHERE rowid = (
+            SELECT rowid FROM search_meta
+            WHERE account_id = NEW.account_id
+              AND folder = NEW.folder
+              AND uid = NEW.uid
+        );
+    END;
+
+    CREATE TRIGGER search_index_body_update
+    AFTER UPDATE OF to_addrs, cc_addrs, body_text ON message_bodies
+    WHEN NEW.to_addrs IS NOT OLD.to_addrs
+      OR NEW.cc_addrs IS NOT OLD.cc_addrs
+      OR NEW.body_text IS NOT OLD.body_text
+    BEGIN
+        UPDATE search_index
+        SET to_addrs = NEW.to_addrs,
+            cc_addrs = NEW.cc_addrs,
+            body     = COALESCE(NEW.body_text, '')
+        WHERE rowid = (
+            SELECT rowid FROM search_meta
+            WHERE account_id = NEW.account_id
+              AND folder = NEW.folder
+              AND uid = NEW.uid
+        );
+    END;
+
+    -- Recreating the table is much faster than deleting every row.
+    DROP TABLE search_index;
+    CREATE VIRTUAL TABLE search_index USING fts5(
+        subject,
+        from_addr,
+        to_addrs,
+        cc_addrs,
+        body,
+        tokenize = 'porter unicode61 remove_diacritics 2'
+    );
+
+    DELETE FROM search_meta;
+    INSERT INTO search_meta (account_id, folder, uid)
+    SELECT account_id, folder, uid FROM messages;
+
+    INSERT INTO search_index (rowid, subject, from_addr, to_addrs, cc_addrs, body)
+    SELECT
+        sm.rowid,
+        m.subject,
+        m.from_addr,
+        COALESCE(b.to_addrs, ''),
+        COALESCE(b.cc_addrs, ''),
+        COALESCE(b.body_text, '')
+    FROM search_meta sm
+    INNER JOIN messages m
+        ON m.account_id = sm.account_id
+        AND m.folder = sm.folder
+        AND m.uid = sm.uid
+    LEFT JOIN message_bodies b
+        ON b.account_id = sm.account_id
+        AND b.folder = sm.folder
+        AND b.uid = sm.uid;
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"
@@ -1662,6 +1763,10 @@ const SCHEMA_VERSION_SQL: &str = r#"
 /// transaction rolls back and we return the error — the DB stays at the
 /// previous version rather than landing in a half-migrated state.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), CacheError> {
+    migrate_to(conn, MIGRATIONS.len())
+}
+
+fn migrate_to(conn: &mut Connection, target: usize) -> Result<(), CacheError> {
     // Ensure the version table exists before we try to read from it.
     conn.execute_batch(SCHEMA_VERSION_SQL)
         .map_err(|e| CacheError::Migration(format!("failed to init schema_version: {e}")))?;
@@ -1672,15 +1777,18 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), CacheError> {
         })
         .map_err(|e| CacheError::Migration(format!("failed to read schema_version: {e}")))?;
 
-    let target = MIGRATIONS.len() as i64;
-    if current == target {
+    if current == target as i64 {
         tracing::debug!("Cache schema already at version {current}");
         return Ok(());
     }
 
     tracing::info!("Migrating cache schema v{current} → v{target}");
 
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    for (i, sql) in MIGRATIONS[..target]
+        .iter()
+        .enumerate()
+        .skip(current as usize)
+    {
         let tx = conn
             .transaction()
             .map_err(|e| CacheError::Migration(format!("begin tx: {e}")))?;
@@ -1701,4 +1809,62 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), CacheError> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_mail(conn: &Connection, uid: u32, subject: &str, body: &str) {
+        conn.execute(
+            "INSERT INTO messages (account_id, folder, uid, from_addr, subject, internal_date, cached_at)
+             VALUES ('acc', 'INBOX', ?1, 'a@example.com', ?2, 0, 0)",
+            (uid, subject),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message_bodies (account_id, folder, uid, body_text, cached_at)
+             VALUES ('acc', 'INBOX', ?1, ?2, 0)",
+            (uid, body),
+        )
+        .unwrap();
+    }
+
+    fn found(conn: &Connection, word: &str) -> Vec<u32> {
+        conn.prepare(
+            "SELECT m.uid FROM search_index i JOIN search_meta m ON m.rowid = i.rowid
+             WHERE search_index MATCH ?1",
+        )
+        .unwrap()
+        .query_map([word], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn v52_repairs_a_search_index_that_is_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate_to(&mut conn, 51).unwrap();
+        add_mail(&conn, 1, "alpha", "apple");
+        add_mail(&conn, 2, "bravo", "banana");
+        conn.execute("DELETE FROM messages WHERE uid = 2", [])
+            .unwrap();
+        add_mail(&conn, 3, "charlie", "cherry");
+        add_mail(&conn, 4, "delta", "date");
+        assert_eq!(found(&conn, "delta"), [3], "the bug this repairs");
+
+        run_migrations(&mut conn).unwrap();
+        for (word, uid) in [
+            ("apple", 1),
+            ("charlie", 3),
+            ("cherry", 3),
+            ("delta", 4),
+            ("date", 4),
+        ] {
+            assert_eq!(found(&conn, word), [uid], "{word}");
+        }
+        assert!(found(&conn, "bravo").is_empty());
+    }
 }

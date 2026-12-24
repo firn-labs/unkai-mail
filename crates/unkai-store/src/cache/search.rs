@@ -1183,4 +1183,45 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].folder, "INBOX");
     }
+
+    #[test]
+    fn the_index_follows_deleted_changed_and_moved_mail() {
+        let cache = open();
+        let add = |uid, subject, body| {
+            cache
+                .upsert_message(&email(uid, "INBOX", subject, body, "a@x.de"))
+                .unwrap();
+        };
+        let found = |word: &str| -> Vec<(String, u32)> {
+            cache
+                .search_emails(word, &SearchScope::default(), &SearchFilters::default())
+                .unwrap()
+                .into_iter()
+                .map(|hit| (hit.folder, hit.uid))
+                .collect()
+        };
+        let inbox = |uid| vec![("INBOX".to_string(), uid)];
+
+        // Deleting the newest mail used to shift everything after it.
+        add(1, "alpha", "apple");
+        add(2, "bravo", "banana");
+        cache.remove_envelope("acc", "INBOX", 2).unwrap();
+        add(3, "charlie", "cherry");
+        add(4, "delta", "date");
+        assert!(found("bravo").is_empty() && found("banana").is_empty());
+        assert_eq!(found("charlie"), inbox(3));
+        assert_eq!(found("cherry"), inbox(3));
+        assert_eq!(found("delta"), inbox(4));
+
+        // The same mail again, then with another text.
+        add(4, "delta", "date");
+        assert_eq!(found("date"), inbox(4));
+        add(4, "echo", "elder");
+        assert!(found("delta").is_empty() && found("date").is_empty());
+        assert_eq!(found("echo"), inbox(4));
+        assert_eq!(found("elder"), inbox(4));
+
+        cache.rename_folder("acc", "INBOX", "Old").unwrap();
+        assert_eq!(found("cherry"), [("Old".to_string(), 3)]);
+    }
 }
