@@ -20,7 +20,7 @@
    */
 
   import * as api from './api'
-  import DOMPurify from 'dompurify'
+  import { sanitizeMailHtml } from './mailHtml'
   import Icon from './Icon.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import { m } from '../paraglide/messages'
@@ -210,30 +210,8 @@
     }
   })
 
-  function sanitiseHtml(html: string): string {
-    return DOMPurify.sanitize(html, {
-      FORBID_TAGS: [
-        'script',
-        'noscript',
-        'object',
-        'embed',
-        'applet',
-        'iframe',
-        'frame',
-        'frameset',
-        'form',
-        'base',
-        'meta',
-        'link',
-        'style',
-      ],
-      ADD_ATTR: ['target', 'title'],
-      FORCE_BODY: true,
-    })
-  }
-
   let renderedHtml = $derived(
-    parsed && parsed.body_html ? sanitiseHtml(parsed.body_html) : '',
+    parsed && parsed.body_html ? sanitizeMailHtml(parsed.body_html) : '',
   )
 
   /** True when this queued message will exercise the PGP private

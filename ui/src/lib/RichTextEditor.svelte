@@ -28,6 +28,7 @@
   import Underline from '@tiptap/extension-underline'
   import Link from '@tiptap/extension-link'
   import Image from '@tiptap/extension-image'
+  import { sanitizeMailHtml } from './mailHtml'
   import TextAlign from '@tiptap/extension-text-align'
   import Placeholder from '@tiptap/extension-placeholder'
   import { TextStyle } from '@tiptap/extension-text-style'
@@ -371,7 +372,9 @@
           tag: 'div[data-unkai-block]',
           getAttrs: (el) => {
             const dom = el as HTMLElement
-            return { html: dom.outerHTML, kind: dom.getAttribute('data-unkai-block') }
+            // The block is inserted into the page as it is, and it can
+            // hold a quoted mail or pasted content.
+            return { html: sanitizeMailHtml(dom.outerHTML), kind: dom.getAttribute('data-unkai-block') }
           },
         },
       ]

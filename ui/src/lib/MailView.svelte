@@ -11,7 +11,7 @@
 
   import * as api from './api'
   import type { LinkVerdict } from './api'
-  import DOMPurify from 'dompurify'
+  import { sanitizeMailHtml } from './mailHtml'
   import { formatError } from './errors'
   import { isArchive } from './archives'
   import { summarizeLinkVerdicts } from './linkSafety'
@@ -1716,28 +1716,7 @@
   ): { html: string; hadBlocked: boolean } {
     if (!html) return { html: '', hadBlocked: false }
     try {
-      const clean = DOMPurify.sanitize(html, {
-        FORBID_TAGS: [
-          'script', 'noscript', 'object', 'embed', 'applet',
-          'iframe', 'frame', 'frameset',
-          'form', 'input', 'textarea', 'select', 'button',
-          'base', 'meta', 'link', 'style',
-        ],
-        ADD_ATTR: [
-          'target',
-          'data-unkai-cid',
-          'data-unkai-blocked-src',
-          'title',
-          // Attachment-ref (#93) — survive sanitisation so the
-          // body click handler can route the click back to the
-          // matching attachment row.
-          'data-attachment-ref',
-          'data-cid',
-          'data-filename',
-          'data-label',
-        ],
-        FORCE_BODY: true,
-      })
+      const clean = sanitizeMailHtml(html)
 
       const doc = new DOMParser().parseFromString(clean, 'text/html')
 

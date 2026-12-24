@@ -17,7 +17,7 @@
   import { clampToViewport, cursorAnchor } from './lib/coords'
   import { isNextcloudSource } from './lib/ncSources'
   import type { UnlistenFn } from '@tauri-apps/api/event'
-  import DOMPurify from 'dompurify'
+  import { htmlToText, quotableBody } from './lib/mailHtml'
   import Icon from './lib/Icon.svelte'
   import PasswordInput from './lib/PasswordInput.svelte'
   import IconRail, { type RailView } from './lib/IconRail.svelte'
@@ -1413,7 +1413,12 @@
           to: replyTo.from,
           cc: others.length > 0 ? others.join(', ') : undefined,
           subject: replySubject(replyTo.subject),
-          body: quoteBody(replyTo.from, replyTo.date, replyTo.body_text),
+          body: quoteBody(
+            replyTo.from,
+            replyTo.date,
+            replyTo.body_text,
+            replyTo.body_html,
+          ),
           meetingInvite,
           repliedTo: {
             accountId: replyTo.account_id,
@@ -2495,10 +2500,9 @@
    *  Prefers `body_html` when present so HTML content (forwarded
    *  newsletters, rich signatures, table-based layouts) survives
    *  into the quoted history.  Falls back to escaping `body_text`
-   *  for plain-text mail.  Sanitises via DOMPurify with the same
-   *  FORBID_TAGS list `MailView.processEmailHtml` uses, so foreign
-   *  scripts / iframes / style blocks from the original sender
-   *  don't ride along into the editor and outgoing message.  The
+   *  for plain-text mail.  `quotableBody` makes both safe, so
+   *  foreign scripts / iframes / style blocks from the original
+   *  sender don't ride along into the editor and outgoing message.  The
    *  outer `quotedHistoryHtml` wrapper carries a `data-unkai-block`
    *  attribute so Tiptap's `UnkaiBlock` extension treats the whole
    *  chunk as an atom node and leaves the interior untouched. */
@@ -2508,34 +2512,13 @@
     bodyText: string | null,
     bodyHtmlSource?: string | null,
   ): string {
-    const bodyHtml = bodyHtmlSource
-      ? DOMPurify.sanitize(bodyHtmlSource, {
-          FORBID_TAGS: [
-            'script', 'noscript', 'object', 'embed', 'applet',
-            'iframe', 'frame', 'frameset',
-            'form', 'input', 'textarea', 'select', 'button',
-            'base', 'meta', 'link', 'style',
-          ],
-        })
-      : htmlOrEscape(bodyText ?? '')
+    const bodyHtml = quotableBody(bodyText, bodyHtmlSource)
     const when = new Date(date).toLocaleString()
     return quotedHistoryHtml({
       fromHeader: from,
       whenText: when,
       bodyHtml,
     })
-  }
-
-  /** If the input already looks like HTML, pass it through. Otherwise
-   *  escape special chars and convert newlines to `<br>` so the plain
-   *  text renders with its original line breaks inside the blockquote. */
-  function htmlOrEscape(text: string): string {
-    if (/<[a-z][\s\S]*>/i.test(text)) return text
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/\n/g, '<br>')
   }
 
   function replySubject(s: string): string {
@@ -3006,20 +2989,11 @@
     // duplicate <img> nodes while reconciling the HTML against
     // Tiptap's block schema.  The header bar marks the chunk as a
     // forward; the body below renders with the original CSS
-    // intact.  Sanitise via DOMPurify with the same posture
-    // MailView uses so scripts / iframes / style blocks from the
+    // intact.  `quotableBody` applies the same rules as
+    // MailView, so scripts / iframes / style blocks from the
     // sender don't ride along into our editor (and from there
     // into the outgoing message).
-    const bodyHtml = mail.body_html
-      ? DOMPurify.sanitize(mail.body_html, {
-          FORBID_TAGS: [
-            'script', 'noscript', 'object', 'embed', 'applet',
-            'iframe', 'frame', 'frameset',
-            'form', 'input', 'textarea', 'select', 'button',
-            'base', 'meta', 'link', 'style',
-          ],
-        })
-      : htmlOrEscape(mail.body_text ?? '')
+    const bodyHtml = quotableBody(mail.body_text, mail.body_html)
     const block = forwardedMailHtml({
       fromHeader: mail.from,
       whenText: new Date(mail.date).toLocaleString(),
@@ -3306,9 +3280,7 @@
 
     let body = (mail.body_text ?? '').trim()
     if (!body && mail.body_html) {
-      const tmp = document.createElement('div')
-      tmp.innerHTML = mail.body_html
-      body = (tmp.textContent ?? '').trim()
+      body = htmlToText(mail.body_html).trim()
     }
     if (!body) return null
 
@@ -3935,9 +3907,7 @@
       // Strip tags for the markdown note body — collapsing
       // whitespace afterwards keeps the result readable when the
       // sender's HTML had each block on its own line.
-      const tmp = document.createElement('div')
-      tmp.innerHTML = mail.body_html
-      body = (tmp.textContent ?? '').trim()
+      body = htmlToText(mail.body_html).trim()
     }
 
     const content = `${headerLines.join('  \n')}\n\n---\n\n${body}`
