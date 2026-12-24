@@ -24,6 +24,9 @@
  * not two unrelated stickers.
  */
 
+// These values go into text and into attributes, so escape for both.
+import { escapeAttribute as esc } from './mailHtml'
+
 /** Compatibility export — the brand logo lived here as a data
  *  URI for one cycle, before we discovered that many mail
  *  clients and corporate filters strip `<img src="data:…">`
@@ -37,20 +40,6 @@
  *  shouldn't reference it. Remove on next cleanup pass once we
  *  confirm nothing else imports it. */
 export const PUBLIC_UNKAI_LOGO_URL = ''
-/** Minimal HTML escape for the few values we splice into the
- *  template. Same characters DOMPurify-tier sanitisers cover —
- *  we don't need full sanitisation here because the inputs are
- *  app-side strings (event summary, room name, attendee list)
- *  rather than untrusted remote content. */
-function esc(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
 /** Format an ISO / Date pair as a single human line:
  *  "Tuesday, May 6 · 14:00 – 15:00".  Locale-aware via Intl,
  *  weekday-first because that's how every mature calendar
@@ -360,11 +349,6 @@ export function quotedHistoryHtml(args: {
   bodyHtml: string
 }): string {
   const { fromHeader, whenText, bodyHtml } = args
-  const esc = (s: string) =>
-    s
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
   return `
 <div data-unkai-block="quoted-history">
   <div>On ${esc(whenText)}, ${esc(fromHeader)} wrote:</div>
@@ -409,11 +393,6 @@ export function forwardedMailHtml(args: {
   bodyHtml: string
 }): string {
   const { fromHeader, whenText, subjectText, toHeader, bodyHtml } = args
-  const esc = (s: string) =>
-    s
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
   const lines = [
     `<div><b>From:</b> ${esc(fromHeader)}</div>`,
     `<div><b>Date:</b> ${esc(whenText)}</div>`,

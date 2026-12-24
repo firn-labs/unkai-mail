@@ -11,6 +11,7 @@
    * rendered from `<mark>` the backend inserted around matches.
    */
 
+  import { escapeHtml } from './mailHtml'
   import * as api from './api'
   import type { SearchScope, SearchFilters } from './SearchBar.svelte'
   import { formatError } from './errors'
@@ -283,11 +284,7 @@
   function safeSnippet(raw: string): string {
     if (!raw) return ''
     // Escape everything, then unescape the marks we emit ourselves.
-    const escaped = raw
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-    return escaped
+    return escapeHtml(raw)
       .replace(/&lt;mark&gt;/g, '<mark class="bg-warning-500/30 dark:bg-warning-500/40 rounded-sm px-0.5">')
       .replace(/&lt;\/mark&gt;/g, '</mark>')
   }

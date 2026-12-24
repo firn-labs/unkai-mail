@@ -20,37 +20,45 @@ const FORBIDDEN_TAGS = [
   'base', 'meta', 'link', 'style',
 ]
 
-/** DOMPurify's default list of harmless links, plus the `mail://` links
- *  that notes use to point at a message. */
-const NOTE_LINKS =
-  /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|mail):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i
+const MAIL_CONFIG = {
+  FORBID_TAGS: FORBIDDEN_TAGS,
+  ADD_ATTR: ['target'],
+  FORCE_BODY: true,
+}
+
+const NOTE_CONFIG = {
+  // Task lists need their checkbox.
+  FORBID_TAGS: FORBIDDEN_TAGS.filter((tag) => tag !== 'input'),
+  // DOMPurify's default list of harmless links, plus the `mail://`
+  // links that notes use to point at a message.
+  ALLOWED_URI_REGEXP:
+    /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|mail):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+}
 
 /** Clean the HTML of a mail, a draft or an embedded block. */
 export function sanitizeMailHtml(html: string): string {
-  return DOMPurify.sanitize(html, {
-    FORBID_TAGS: FORBIDDEN_TAGS,
-    ADD_ATTR: ['target'],
-    FORCE_BODY: true,
-  })
+  return DOMPurify.sanitize(html, MAIL_CONFIG)
 }
 
-/** Clean HTML rendered from Markdown.  Task lists need their checkbox,
- *  so `input` is allowed here. */
+/** Clean HTML rendered from Markdown. */
 export function sanitizeNoteHtml(html: string): string {
-  return DOMPurify.sanitize(html, {
-    FORBID_TAGS: FORBIDDEN_TAGS.filter((tag) => tag !== 'input'),
-    ALLOWED_URI_REGEXP: NOTE_LINKS,
-  })
+  return DOMPurify.sanitize(html, NOTE_CONFIG)
+}
+
+/** Escape a value that goes between two tags.  Quotes stay as they are,
+ *  so the result is what the editor and the browser write as well. */
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** Escape a value that goes into a quoted attribute. */
+export function escapeAttribute(text: string): string {
+  return escapeHtml(text).replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
 /** Plain text as HTML that shows exactly the same characters. */
 export function escapeTextToHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/\r?\n/g, '<br>')
+  return escapeHtml(text).replace(/\r?\n/g, '<br>')
 }
 
 /**

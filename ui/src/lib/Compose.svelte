@@ -17,7 +17,7 @@
    */
 
   import * as api from './api'
-  import { htmlToText } from './mailHtml'
+  import { escapeAttribute, escapeHtml, escapeTextToHtml, htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
   import { untrack } from 'svelte'
   import { formatError } from './errors'
@@ -806,8 +806,6 @@
     }
 
     let html = textToHtml(body)
-    const esc = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
     let lead = '<p></p><p></p>'
 
@@ -834,7 +832,7 @@
     if (initial?.formLink) lead += formInviteHtml(initial.formLink)
     if (initial?.nextcloudLinks && initial.nextcloudLinks.length > 0) {
       const items = initial.nextcloudLinks
-        .map((l) => `<p>🔗 <a href="${l.url}">${esc(l.filename)}</a></p>`)
+        .map((l) => `<p>🔗 <a href="${escapeAttribute(l.url)}">${escapeHtml(l.filename)}</a></p>`)
         .join('')
       lead += `<p><strong>Shared via Nextcloud:</strong></p>${items}`
     }
@@ -965,9 +963,7 @@
       // collapse rules.
       return `<p>-- </p>${text}`
     }
-    const esc = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    const lines = text.split('\n').map(esc).join('<br>')
+    const lines = text.split('\n').map(escapeHtml).join('<br>')
     return `<p>-- <br>${lines}</p>`
   }
   // svelte-ignore state_referenced_locally
@@ -978,12 +974,7 @@
     if (!text) return ''
     // If it already looks like HTML (from a draft/forward), return as-is.
     if (/<[a-z][\s\S]*>/i.test(text)) return text
-    // Escape & < > so they render literally, then convert line breaks.
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/\n/g, '<br>')
+    return escapeTextToHtml(text)
   }
 
   /** Strip HTML tags to produce a plain-text fallback for `body_text`.
@@ -3377,10 +3368,7 @@
       createdShares = [...createdShares, ...links]
       // Drop a small "Shared via Nextcloud" block at the end of the
       // message body. Each link is its own paragraph so it survives
-      // mail clients that strip styling. We escape the filename text
-      // (URLs themselves only need href-quoting, not body-escaping).
-      const esc = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      // mail clients that strip styling.
       // Tag each anchor with the share's id + owning Nextcloud
       // account id (#193).  When the draft is later deleted (from
       // the mail list, or via the explicit Cancel after reopen)
@@ -3391,7 +3379,7 @@
       const items = links
         .map(
           (l) =>
-            `<p>🔗 <a href="${l.url}" data-unkai-share-id="${esc(l.id)}" data-unkai-share-nc="${esc(l.ncId)}">${esc(l.filename)}</a></p>`,
+            `<p>🔗 <a href="${escapeAttribute(l.url)}" data-unkai-share-id="${escapeAttribute(l.id)}" data-unkai-share-nc="${escapeAttribute(l.ncId)}">${escapeHtml(l.filename)}</a></p>`,
         )
         .join('')
       const block = `<p><strong>Shared via Nextcloud:</strong></p>${items}`
