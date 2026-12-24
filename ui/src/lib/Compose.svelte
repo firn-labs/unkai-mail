@@ -17,6 +17,7 @@
    */
 
   import * as api from './api'
+  import { htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
   import { untrack } from 'svelte'
   import { formatError } from './errors'
@@ -992,15 +993,15 @@
    * insert `\n` at every meaningful break point before stripping, so
    * paragraphs and line breaks survive as plain-text newlines.
    */
-  function htmlToText(html: string): string {
-    const tmp = document.createElement('div')
-    tmp.innerHTML = html
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>/gi, '\n')
-      .replace(/<\/div>/gi, '\n')
-      .replace(/<\/li>/gi, '\n')
-      .replace(/<\/tr>/gi, '\n')
-    return (tmp.textContent ?? tmp.innerText ?? '')
+  function htmlToPlainBody(html: string): string {
+    return htmlToText(
+      html
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/p>/gi, '\n')
+        .replace(/<\/div>/gi, '\n')
+        .replace(/<\/li>/gi, '\n')
+        .replace(/<\/tr>/gi, '\n'),
+    )
       .replace(/\n{3,}/g, '\n\n')
       .trim()
   }
@@ -1844,7 +1845,7 @@
           bcc: splitAddrs(bcc),
           reply_to: null,
           subject,
-          body_text: htmlToText(bodyHtmlForSubmission()),
+          body_text: htmlToPlainBody(bodyHtmlForSubmission()),
           body_html: bodyHtmlForSubmission() || null,
           attachments,
         },
@@ -2361,7 +2362,7 @@
           bcc: snap.bccList,
           reply_to: null,
           subject: snap.subject,
-          body_text: htmlToText(snap.bodyHtml),
+          body_text: htmlToPlainBody(snap.bodyHtml),
           body_html: snap.bodyHtml || null,
           attachments: snap.attachments,
           in_reply_to: parentMessageId,

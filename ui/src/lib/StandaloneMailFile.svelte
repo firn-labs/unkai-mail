@@ -18,7 +18,7 @@
 
   import * as api from './api'
   import { getCurrentWindow } from '@tauri-apps/api/window'
-  import DOMPurify from 'dompurify'
+  import { sanitizeMailHtml } from './mailHtml'
   import { onMount, onDestroy } from 'svelte'
   import Icon from './Icon.svelte'
   import { applyTheme, installSystemModeListener } from './theme'
@@ -113,7 +113,7 @@
     inlineImageObjectUrls = []
   })
 
-  // Same allow-list as MailView's sanitiser, minus the per-message
+  // Same sanitiser as MailView, minus the per-message
   // image-blocking flow — a file the user explicitly opened from
   // disk is already trusted enough to load remote images, and
   // there's no per-sender trust state to read here anyway.  Scripts,
@@ -121,29 +121,7 @@
   // stripped so a hostile message can't mount a UI redress attack
   // against the popout chrome.
   function sanitiseHtml(html: string): string {
-    const clean = DOMPurify.sanitize(html, {
-      FORBID_TAGS: [
-        'script',
-        'noscript',
-        'object',
-        'embed',
-        'applet',
-        'iframe',
-        'frame',
-        'frameset',
-        'form',
-        'input',
-        'textarea',
-        'select',
-        'button',
-        'base',
-        'meta',
-        'link',
-        'style',
-      ],
-      ADD_ATTR: ['target', 'title'],
-      FORCE_BODY: true,
-    })
+    const clean = sanitizeMailHtml(html)
     const doc = new DOMParser().parseFromString(clean, 'text/html')
     for (const a of Array.from(doc.querySelectorAll('a[href]'))) {
       a.setAttribute('target', '_blank')

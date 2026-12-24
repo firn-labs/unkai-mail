@@ -226,6 +226,13 @@ The Talk + meeting invite cards we drop into outgoing mail (`ui/src/lib/inviteHt
 
 When in doubt, render the card to a local HTML file and open it in `outlook.com`, `mail.google.com`, and Apple Mail — those three are the dominant surfaces and have the strictest sanitisers.
 
+### Foreign HTML and the content security policy
+
+The webview can call the backend, so script from a mail would run with the rights of the app. Two layers prevent that:
+
+- **`ui/src/lib/mailHtml.ts` is the only place that sanitises.** Everything the app didn't write (mail bodies, drafts, quotes, notes) goes through it before it reaches `{@html}`, `innerHTML` or the editor. Plain text is always escaped, even if it looks like HTML, because the sender decides what is in it. To get the text out of HTML use `htmlToText`, never a detached `<div>`: that already runs event handlers.
+- **The CSP in `src-tauri/tauri.conf.json`** only runs the app's own scripts. A new external resource (map, CDN, custom protocol) must be added there, and it only takes effect in a built app, not under `cargo tauri dev`. Remote images stay allowed because of "Show images", so the CSP doesn't block tracking images. `style-src` is excluded from Tauri's changes, as the hashes it adds would disable `'unsafe-inline'` and with it the formatting of mails.
+
 ### Inline body images — `cid:` (#471)
 
 Incoming mail puts images *in* the body by attaching them with a Content-ID and pointing at them with an RFC 2392 URL (`<img src="cid:logo@example">`). The webview can't resolve that scheme, so the reader resolves it itself:

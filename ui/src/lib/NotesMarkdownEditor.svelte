@@ -20,11 +20,9 @@
    * # Preview
    *
    * Toggleable side-by-side preview pane — clicking the preview
-   * button flips a flag on the parent.  Rendering uses `marked`
-   * with no sanitiser because the source is the user's own notes,
-   * already trusted.  We don't run inbound third-party markdown
-   * here; if that ever changes (e.g. shared notes from another
-   * user) wrap `marked.parse()` in DOMPurify.
+   * button flips a flag on the parent.  Rendering uses `marked`,
+   * and the result is sanitised: a note can hold text from a mail
+   * ("Save to Notes") or from someone it is shared with.
    */
 
   import { onDestroy, onMount } from 'svelte'
@@ -40,6 +38,7 @@
   } from '@codemirror/language'
   import { markdown } from '@codemirror/lang-markdown'
   import { marked } from 'marked'
+  import { sanitizeNoteHtml } from './mailHtml'
   import * as api from './api'
   import {
     createMentionExtension,
@@ -565,10 +564,11 @@
   const previewHtml = $derived.by(() => {
     if (!showPreview) return ''
     try {
-      return marked.parse(value || '', {
+      const html = marked.parse(value || '', {
         breaks: true,
         gfm: true,
       }) as string
+      return sanitizeNoteHtml(html)
     } catch {
       return '<p><em>Could not render preview.</em></p>'
     }
