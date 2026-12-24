@@ -11,7 +11,7 @@
 
   import * as api from './api'
   import type { LinkVerdict } from './api'
-  import { sanitizeMailHtml } from './mailHtml'
+  import { escapeHtml, sanitizeMailHtml } from './mailHtml'
   import { formatError } from './errors'
   import { isArchive } from './archives'
   import { summarizeLinkVerdicts } from './linkSafety'
@@ -1394,11 +1394,6 @@
   function parseOurForwardedHeaders(
     el: Element,
   ): { headerHtml: string; bodyHtml: string } {
-    const esc = (s: string) =>
-      s
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
     interface Field {
       label: string
       value: string
@@ -1430,7 +1425,7 @@
     const headerHtml = fields
       .map(
         (f) =>
-          `<div class="quoted-collapse__field"><span class="quoted-collapse__label">${esc(f.label)}</span><span class="quoted-collapse__value">${esc(f.value)}</span></div>`,
+          `<div class="quoted-collapse__field"><span class="quoted-collapse__label">${escapeHtml(f.label)}</span><span class="quoted-collapse__value">${escapeHtml(f.value)}</span></div>`,
       )
       .join('')
     let bodyHtml = ''
@@ -1708,17 +1703,15 @@
   }
 
   function processEmailHtml(
-    html: string,
+    cleanHtml: string,
     showImages: boolean,
     inlineUrls: Record<string, string>,
     inlineLoading: boolean,
     adjustContrast: boolean,
   ): { html: string; hadBlocked: boolean } {
-    if (!html) return { html: '', hadBlocked: false }
+    if (!cleanHtml) return { html: '', hadBlocked: false }
     try {
-      const clean = sanitizeMailHtml(html)
-
-      const doc = new DOMParser().parseFromString(clean, 'text/html')
+      const doc = new DOMParser().parseFromString(cleanHtml, 'text/html')
 
       // Auto-link plain-text URLs (#165 follow-up).  Many
       // senders put a URL straight into their message body as
@@ -1800,56 +1793,34 @@
     }
   }
 
+  /** The sanitised body.  On its own, because it only changes with the
+   *  mail, while `processedHtml` runs again for images and themes. */
+  const cleanBody = $derived.by(() => {
+    if (email?.body_html) return sanitizeMailHtml(email.body_html)
+    // Plain text goes the same way as HTML, so its URLs become links
+    // that are checked by URLhaus and by the click handler (#165).
+    if (email?.body_text) {
+      return sanitizeMailHtml(
+        `<pre style="white-space: pre-wrap; font-family: inherit; margin: 0;">${escapeHtml(email.body_text)}</pre>`,
+      )
+    }
+    return ''
+  })
+
   // Recompute whenever the email body, per-message toggle, trust
   // state, background mode, or active theme changes.
   let processedHtml = $derived.by(() => {
     // Referenced so a live theme / light-dark flip re-runs the
     // contrast pass against the new canvas (#472).
     void themeVersion
-    const adjustContrast = !effectiveWhiteBackground
-    if (email?.body_html) {
-      return processEmailHtml(
-        email.body_html,
-        showImagesForMessage || trustedSender || autoLoadRemoteImages,
-        inlineImageUrls,
-        inlineImagesLoading,
-        adjustContrast,
-      )
-    }
-    // Plain-text-only message — synthesize a minimal HTML
-    // wrapper so the same DOMPurify → auto-link → URLhaus
-    // check → click-handler pipeline applies.  Without this
-    // path, plain-text URLs would render unchecked and clicks
-    // would bypass the unsafe-link confirm modal entirely
-    // (#165 follow-up).  We HTML-escape first so any literal
-    // `<` / `&` in the user's body stays as text rather than
-    // being interpreted as markup.
-    if (email?.body_text) {
-      const wrapped = `<pre style="white-space: pre-wrap; font-family: inherit; margin: 0;">${escapeHtmlForPre(email.body_text)}</pre>`
-      return processEmailHtml(
-        wrapped,
-        showImagesForMessage || trustedSender || autoLoadRemoteImages,
-        inlineImageUrls,
-        inlineImagesLoading,
-        adjustContrast,
-      )
-    }
-    return { html: '', hadBlocked: false }
+    return processEmailHtml(
+      cleanBody,
+      showImagesForMessage || trustedSender || autoLoadRemoteImages,
+      inlineImageUrls,
+      inlineImagesLoading,
+      !effectiveWhiteBackground,
+    )
   })
-
-  /** Minimal HTML escape for the plain-text → HTML wrapper.
-   *  We don't run user-supplied HTML through this — the body
-   *  goes straight to DOMPurify after wrapping — but we still
-   *  need to escape `<`, `>`, `&`, `"` so a plain-text body
-   *  containing the literal sequence "<script>" doesn't get
-   *  interpreted as markup before DOMPurify can sanitise it. */
-  function escapeHtmlForPre(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-  }
 
   // ── URLhaus link safety (#165) ───────────────────────────────────────
   //
