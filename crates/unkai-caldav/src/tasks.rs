@@ -425,7 +425,7 @@ pub async fn delete_task(
         href,
         user,
         password,
-        etag,
+        Some(etag),
         Reply::Default,
         trusted_certs,
     )

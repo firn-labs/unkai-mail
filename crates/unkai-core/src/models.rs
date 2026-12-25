@@ -592,6 +592,32 @@ pub struct Account {
     pub smime_cert_fingerprint: Option<String>,
 }
 
+impl Account {
+    /// The `From` header: the user's name, or else the label of the
+    /// account, always quoted, because a comma or bracket in it would
+    /// make the header unreadable.
+    pub fn from_header(&self) -> String {
+        let name = [self.person_name.as_deref(), Some(&self.display_name)]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty());
+        match name {
+            Some(name) => {
+                let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{name}\" <{}>", self.email)
+            }
+            None => self.email.clone(),
+        }
+    }
+}
+
+/// Is a message with this `protection` end-to-end encrypted?  A signature
+/// alone hides nothing.
+pub fn is_encrypted(protection: Option<&str>) -> bool {
+    matches!(protection, Some("encrypted" | "signed-and-encrypted"))
+}
+
 /// One TLS certificate the user has chosen to trust for an account:
 /// that of the server itself, or one it is issued by. `tls` checks
 /// servers against the raw DER bytes. We also keep the SHA-256

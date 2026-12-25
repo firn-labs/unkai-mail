@@ -6,22 +6,18 @@
 //! the folder-role pickers compose and mail both need.
 
 use serde::Serialize;
+pub use unkai_backend::dav_write::{
+    LOCAL_ADDRESSBOOK_NAME, dav_create_contact_for, dav_create_event_for, dav_update_event_for,
+    local_addressbook_url,
+};
 pub use unkai_backend::nextcloud::{
     ensure_user_id, load_dav_account, load_nextcloud_account, nextcloud_session, session_of,
 };
-use unkai_caldav::create_event as caldav_create_event;
-use unkai_caldav::update_event as caldav_update_event;
-use unkai_carddav::create_contact as carddav_create_contact;
 use unkai_core::UnkaiError;
 use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
-use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::account_store;
-use unkai_store::credentials;
-
-/// Collection name for the single addressbook a local source gets.
-pub const LOCAL_ADDRESSBOOK_NAME: &str = "local";
 
 /// Aggregate sync status for the Settings UI's Contacts and
 /// Calendars rows. Both surfaces want the same shape: when did we
@@ -38,98 +34,6 @@ pub struct SyncStatus {
     /// Mostly informational — the row title carries the meaningful
     /// "are we up to date?" signal.
     pub count: u32,
-}
-
-// ── DAV write wrappers with local-store branching (#413) ────────
-//
-// Every contact/event write used to be a bare CardDAV/CalDAV call.
-// A `Local` source has no server, so these wrappers centralise the
-// branch: local writes skip the round-trip and mint a synthetic
-// href (unique per resource, `local://`-shaped so nothing mistakes
-// it for a real URL) plus a fresh etag per revision — the shared
-// cache upsert paths downstream don't change at all. Remote sources
-// (Nextcloud and generic DAV alike) go through the original protocol
-// calls; generic DAV works unmodified because collection paths are
-// stored absolute and auth is plain HTTP Basic.
-
-pub fn local_vcf_outcome(collection_url: &str, uid: &str) -> unkai_carddav::WriteOutcome {
-    unkai_carddav::WriteOutcome {
-        href: format!("{}/{uid}.vcf", collection_url.trim_end_matches('/')),
-        etag: uuid::Uuid::new_v4().to_string(),
-    }
-}
-
-pub fn local_ics_outcome(collection_url: &str, uid: &str) -> unkai_caldav::WriteOutcome {
-    unkai_caldav::WriteOutcome {
-        href: format!("{}/{uid}.ics", collection_url.trim_end_matches('/')),
-        etag: uuid::Uuid::new_v4().to_string(),
-    }
-}
-
-pub async fn dav_create_contact_for(
-    account: &NextcloudAccount,
-    addressbook_url: &str,
-    uid: &str,
-    vcard: &str,
-) -> Result<unkai_carddav::WriteOutcome, UnkaiError> {
-    if account.is_local() {
-        return Ok(local_vcf_outcome(addressbook_url, uid));
-    }
-    let app_password = credentials::get_nextcloud_password(&account.id)?;
-    carddav_create_contact(
-        addressbook_url,
-        &account.username,
-        &app_password,
-        uid,
-        vcard,
-        &account.trusted_certs,
-    )
-    .await
-}
-
-pub async fn dav_create_event_for(
-    account: &NextcloudAccount,
-    calendar_path: &str,
-    uid: &str,
-    ics: &str,
-) -> Result<unkai_caldav::WriteOutcome, UnkaiError> {
-    if account.is_local() {
-        return Ok(local_ics_outcome(calendar_path, uid));
-    }
-    let app_password = credentials::get_nextcloud_password(&account.id)?;
-    caldav_create_event(
-        calendar_path,
-        &account.username,
-        &app_password,
-        uid,
-        ics,
-        &account.trusted_certs,
-    )
-    .await
-}
-
-pub async fn dav_update_event_for(
-    account: &NextcloudAccount,
-    href: &str,
-    etag: &str,
-    ics: &str,
-) -> Result<unkai_caldav::WriteOutcome, UnkaiError> {
-    if account.is_local() {
-        return Ok(unkai_caldav::WriteOutcome {
-            href: href.to_string(),
-            etag: uuid::Uuid::new_v4().to_string(),
-        });
-    }
-    let app_password = credentials::get_nextcloud_password(&account.id)?;
-    caldav_update_event(
-        href,
-        &account.username,
-        &app_password,
-        etag,
-        ics,
-        &account.trusted_certs,
-    )
-    .await
 }
 
 /// Look up an account by ID, or return a helpful error. Takes a

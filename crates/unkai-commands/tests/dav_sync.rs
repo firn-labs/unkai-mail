@@ -562,3 +562,54 @@ async fn changing_one_occurrence_keeps_the_series() {
     .unwrap();
     assert!(server.cached().is_empty());
 }
+
+fn invite(place: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inv\r\nSUMMARY:Lunch\r\n\
+         LOCATION:{place}\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\n\
+         ORGANIZER:mailto:boss@example.com\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:jane@example.com\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+/// The app and the MCP server both answer invites this way.
+#[tokio::test]
+async fn an_answer_survives_a_change_by_the_organizer() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/inv.ics");
+    server.set(|s| s.put(&path, &invite("Room 1")));
+    server.sync_calendars().await;
+    server.set(|s| s.put(&path, &invite("Room 2")));
+
+    unkai_backend::calendar::answer_event(
+        &server.account,
+        PASSWORD,
+        &server.event_id("inv"),
+        "jane@example.com",
+        "ACCEPTED",
+        &server.cache,
+    )
+    .await
+    .unwrap();
+    let body = server.body(&path);
+    assert!(body.contains("PARTSTAT=ACCEPTED"), "{body}");
+    assert!(body.contains("Room 2"), "{body}");
+}
+
+/// The server writes into an event with attendees while saving it, so the
+/// etag we know is wrong or missing.
+#[tokio::test]
+async fn a_new_event_can_be_taken_back() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/inv.ics");
+    server.set(|s| s.put(&path, &invite("Room 1")));
+    let href = format!("{}{path}", server.account.server_url);
+
+    let gated = unkai_caldav::delete_event(&href, "jane", PASSWORD, "", &[]).await;
+    assert!(matches!(gated, Err(UnkaiError::EtagMismatch(_))));
+    unkai_caldav::delete_new_event(&href, "jane", PASSWORD, &[])
+        .await
+        .unwrap();
+    server.set(|s| assert!(s.files.is_empty()));
+}

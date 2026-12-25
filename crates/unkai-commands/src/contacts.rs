@@ -29,11 +29,11 @@ use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
 
 use crate::nextcloud::list_nextcloud_groups;
-use crate::server_answers;
 use crate::support::{
     LOCAL_ADDRESSBOOK_NAME, SyncStatus, dav_create_contact_for, load_dav_account,
-    load_nextcloud_account,
+    load_nextcloud_account, local_addressbook_url,
 };
+use unkai_backend::server_answers;
 
 // ── CardDAV contacts ────────────────────────────────────────────
 //
@@ -1602,7 +1602,7 @@ pub async fn list_nextcloud_addressbooks(
     // time (#413) — nothing to probe.
     if account.is_local() {
         return Ok(vec![AddressbookSummary {
-            path: format!("local://{nc_id}/{LOCAL_ADDRESSBOOK_NAME}"),
+            path: local_addressbook_url(&nc_id),
             name: LOCAL_ADDRESSBOOK_NAME.to_string(),
             display_name: Some("Contacts".to_string()),
         }]);

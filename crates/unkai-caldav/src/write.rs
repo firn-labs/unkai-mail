@@ -73,7 +73,30 @@ pub async fn delete_event(
         href,
         user,
         password,
-        etag,
+        Some(etag),
+        Reply::Default,
+        trusted_certs,
+    )
+    .await
+}
+
+/// Take back an event we created a moment ago, if a later step failed.
+///
+/// Doesn't look at the etag: with attendees the server writes into the
+/// event while saving it, so we don't know the current one.
+pub async fn delete_new_event(
+    href: &str,
+    username: &str,
+    app_password: &str,
+    trusted_certs: &[TrustedCert],
+) -> Result<(), UnkaiError> {
+    let (user, password) = (username, app_password);
+    delete(
+        EVENT,
+        href,
+        user,
+        password,
+        None,
         Reply::Default,
         trusted_certs,
     )
@@ -100,7 +123,7 @@ pub async fn delete_event_silent(
         href,
         user,
         password,
-        etag,
+        Some(etag),
         Reply::Suppress,
         trusted_certs,
     )

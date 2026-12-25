@@ -8,6 +8,8 @@ publish.workspace = true
 # the protocol crates and the application layer so `unkai-commands`
 # and `unkai-mcp` never have to ask which protocol an account speaks.
 [dependencies]
+unkai-caldav.workspace = true
+unkai-carddav.workspace = true
 unkai-core.workspace = true
 unkai-imap.workspace = true
 unkai-jmap.workspace = true
@@ -15,8 +17,10 @@ unkai-nextcloud.workspace = true
 unkai-store.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

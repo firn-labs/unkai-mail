@@ -55,3 +55,45 @@ pub async fn ensure_user_id(cache: &Cache, account: &mut NextcloudAccount) {
         Err(e) => tracing::warn!("no user ID for {}, using the login name: {e}", account.id),
     }
 }
+
+/// Promote an `Email`-source participant to a `User`-source one
+/// whenever the address belongs to a real Nextcloud account on
+/// this server (issue #124).  The internal user lands in the
+/// room as themselves with an in-NC notification instead of
+/// receiving a guest invite link via email — better UX, native
+/// rights, and no second mail in the recipient's inbox.
+///
+/// Lookup is fail-soft: a network blip or an admin-restricted
+/// sharees endpoint falls through to the original `Email`
+/// source so the invite still gets out, just as a guest.  An
+/// in-batch cache (`HashMap<lowercased-addr, ParticipantSource>`)
+/// keeps duplicate addresses across the To/Cc list to a single
+/// OCS round-trip.
+pub async fn promote_email_to_user_if_internal(
+    session: &Session,
+    src: &unkai_nextcloud::ParticipantSource,
+    cache: &mut std::collections::HashMap<String, unkai_nextcloud::ParticipantSource>,
+) -> unkai_nextcloud::ParticipantSource {
+    use unkai_nextcloud::ParticipantSource;
+    let addr = match src {
+        ParticipantSource::User(_) => return src.clone(),
+        ParticipantSource::Email(a) => a,
+    };
+    let key = addr.to_lowercase();
+    if let Some(hit) = cache.get(&key) {
+        return hit.clone();
+    }
+    let resolved = match unkai_nextcloud::find_user_by_email(session, addr).await {
+        Ok(Some(m)) => ParticipantSource::User(m.user_id),
+        Ok(None) => src.clone(),
+        Err(e) => {
+            tracing::warn!(
+                "talk-invite: NC user lookup failed for {addr}: {e}; \
+                 falling back to email guest"
+            );
+            src.clone()
+        }
+    };
+    cache.insert(key, resolved.clone());
+    resolved
+}
