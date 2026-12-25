@@ -22,6 +22,7 @@ mod badge;
 mod external_open;
 mod flatpak;
 mod granted_paths;
+mod navigation;
 mod notifier;
 mod registry;
 mod tray;
@@ -4242,6 +4243,7 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(navigation::init())
         // #131 follow-up: cross-platform "launch on login".
         // The plugin registers an XDG autostart entry on Linux,
         // a LaunchAgent plist on macOS, and an HKCU\…\Run
