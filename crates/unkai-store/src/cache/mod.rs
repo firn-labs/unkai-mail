@@ -2685,7 +2685,7 @@ impl Cache {
             "SELECT id, account_id, outgoing_json, replied_to_json,
                     from_header, to_display, subject,
                     queued_at, attempt_count, last_attempt_at, last_error,
-                    skip_sent_copy
+                    skip_sent_copy, delivered_to
              FROM outbox_messages
              WHERE account_id = ?1
              ORDER BY queued_at DESC",
@@ -2707,7 +2707,7 @@ impl Cache {
             "SELECT id, account_id, outgoing_json, replied_to_json,
                     from_header, to_display, subject,
                     queued_at, attempt_count, last_attempt_at, last_error,
-                    skip_sent_copy
+                    skip_sent_copy, delivered_to
              FROM outbox_messages
              ORDER BY queued_at ASC",
         )?;
@@ -2729,7 +2729,7 @@ impl Cache {
                 "SELECT id, account_id, outgoing_json, replied_to_json,
                         from_header, to_display, subject,
                         queued_at, attempt_count, last_attempt_at, last_error,
-                        skip_sent_copy
+                        skip_sent_copy, delivered_to
                  FROM outbox_messages
                  WHERE id = ?1",
                 params![id],
@@ -2753,6 +2753,30 @@ impl Cache {
              WHERE id = ?1",
             params![id, now, error],
         )?;
+        Ok(())
+    }
+
+    /// Remember that these recipients got their copy of a queued mail.
+    pub fn record_outbox_delivery(&self, id: i64, recipients: &[String]) -> Result<(), CacheError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let known: Option<String> = tx
+            .query_row(
+                "SELECT delivered_to FROM outbox_messages WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut all: Vec<String> = known
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        all.extend_from_slice(recipients);
+        let json = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
+        tx.execute(
+            "UPDATE outbox_messages SET delivered_to = ?2 WHERE id = ?1",
+            params![id, json],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2847,6 +2871,8 @@ pub struct OutboxRow {
     pub last_attempt_at: Option<i64>,
     pub last_error: Option<String>,
     pub skip_sent_copy: bool,
+    /// Bare addresses that already have their copy.
+    pub delivered_to: Vec<String>,
 }
 
 /// Shared row-mapping helper used by every outbox SELECT.  The
@@ -2866,6 +2892,7 @@ fn outbox_row_from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
         last_attempt_at: r.get(9)?,
         last_error: r.get(10)?,
         skip_sent_copy: r.get::<_, i64>(11)? != 0,
+        delivered_to: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
     })
 }
 
@@ -3432,6 +3459,12 @@ mod tests {
         assert_eq!(cache.count_outbox().unwrap(), 1);
         assert_eq!(cache.count_outbox_for_account("acc-a").unwrap(), 1);
         assert_eq!(cache.count_outbox_for_account("acc-other").unwrap(), 0);
+
+        for name in ["b@x", "c@x"] {
+            cache.record_outbox_delivery(id, &[name.into()]).unwrap();
+        }
+        let delivered = cache.get_outbox(id).unwrap().unwrap().delivered_to;
+        assert_eq!(delivered, ["b@x", "c@x"]);
         // Per-account map: acc-a present with 1, acc-other omitted.
         let by_acc = cache.count_outbox_by_account().unwrap();
         assert_eq!(by_acc.get("acc-a").copied(), Some(1));

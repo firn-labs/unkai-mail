@@ -6,8 +6,10 @@ use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_core::models::OutgoingEmail;
-use unkai_smtp::{PreparedEmail, Protection, SmtpClient, build_draft, build_outgoing_message};
+use unkai_jmap::JmapClient;
+use unkai_smtp::{PlannedEnvelope, Protection, SmtpClient, build_draft, build_outgoing_message};
 use unkai_store::Cache;
+use unkai_store::OutboxRow;
 use unkai_store::credentials;
 
 use crate::crypto_bridge::AppCryptoBridge;
@@ -334,6 +336,7 @@ pub async fn try_drain_outbox_entry_with_passphrase(
         ui,
         cache,
         &account,
+        &row,
         &email,
         replied_to.as_ref(),
         pgp_passphrase,
@@ -394,6 +397,7 @@ pub async fn run_send_pipeline(
     ui: &dyn UiNotifier,
     cache: &Cache,
     account: &Account,
+    row: &OutboxRow,
     email: &OutgoingEmail,
     replied_to: Option<&RepliedToRef>,
     pgp_passphrase: Option<&str>,
@@ -406,15 +410,23 @@ pub async fn run_send_pipeline(
             .map(|b| b as &dyn unkai_core::crypto::CryptoBridge),
     )?;
 
-    let sent_copy = if BackendKind::of(account) == BackendKind::Jmap {
-        send_over_jmap(account, cache, email, &mail).await?
-    } else {
-        send_over_smtp(account, email, &mail).await?;
-        if email.skip_sent_copy {
-            Ok(())
-        } else {
-            append_to_sent(account, &mail.sent_copy, cache).await
+    let mut mailer = Mailer::new(account, cache, email.request_delivery_receipt).await?;
+    deliver(&mut mailer, &mail.copies, &row.delivered_to, |recipients| {
+        // The mail would go out twice if this were lost.
+        if let Err(e) = cache.record_outbox_delivery(row.id, recipients) {
+            tracing::warn!("could not record a delivery of outbox row {}: {e}", row.id);
         }
+    })
+    .await?;
+
+    let sent_copy = if email.skip_sent_copy {
+        mailer.finish().await;
+        Ok(())
+    } else if let Route::Jmap(client) = &mailer.route {
+        client.store_in_sent(&mail.sent_copy).await
+    } else {
+        mailer.finish().await;
+        append_to_sent(account, &mail.sent_copy, cache).await
     };
     if let Err(e) = sent_copy {
         tracing::warn!(
@@ -474,48 +486,123 @@ fn sending_bridge(
     Ok(Some(bridge))
 }
 
-async fn send_over_smtp(
-    account: &Account,
-    email: &OutgoingEmail,
-    mail: &PreparedEmail,
+/// Sends the copies of one mail.
+trait Deliver {
+    async fn send(&mut self, copy: &PlannedEnvelope) -> Result<(), UnkaiError>;
+}
+
+/// Send every copy that isn't delivered yet.
+///
+/// One that fails doesn't stop the others, and `done` hears about each
+/// success right away.  So a retry only sends what is missing.
+async fn deliver(
+    mailer: &mut impl Deliver,
+    copies: &[PlannedEnvelope],
+    already: &[String],
+    done: impl Fn(&[String]) + Send,
 ) -> Result<(), UnkaiError> {
+    let mut delivered = already.to_vec();
+    let mut failure = None;
+    for copy in copies {
+        let recipients = copy.recipients();
+        if recipients.iter().all(|r| already.contains(r)) {
+            continue;
+        }
+        match mailer.send(copy).await {
+            Ok(()) => {
+                done(&recipients);
+                delivered.extend(recipients);
+            }
+            Err(e) => failure = failure.or(Some(e)),
+        }
+    }
+    match failure {
+        None => Ok(()),
+        Some(e) if delivered.is_empty() => Err(e),
+        // Editing the mail and sending it again would send it to all.
+        Some(e) => Err(UnkaiError::Other(format!(
+            "{e} (already delivered to {})",
+            delivered.join(", ")
+        ))),
+    }
+}
+
+/// How an account sends mail.
+struct Mailer<'a> {
+    account: &'a Account,
+    request_delivery_receipt: bool,
+    route: Route,
+}
+
+enum Route {
+    /// `None` when a failed copy has closed the connection.
+    Smtp(Option<SmtpClient>),
+    Jmap(JmapClient),
+}
+
+impl<'a> Mailer<'a> {
+    async fn new(
+        account: &'a Account,
+        cache: &Cache,
+        request_delivery_receipt: bool,
+    ) -> Result<Self, UnkaiError> {
+        let route = if BackendKind::of(account) == BackendKind::Jmap {
+            Route::Jmap(Connector::new(account, cache)?.jmap().await?)
+        } else {
+            Route::Smtp(Some(connect_smtp(account).await?))
+        };
+        Ok(Self {
+            account,
+            request_delivery_receipt,
+            route,
+        })
+    }
+
+    async fn finish(&mut self) {
+        if let Route::Smtp(connection) = &mut self.route
+            && let Some(smtp) = connection.take()
+        {
+            smtp.quit().await;
+        }
+    }
+}
+
+impl Deliver for Mailer<'_> {
+    async fn send(&mut self, copy: &PlannedEnvelope) -> Result<(), UnkaiError> {
+        match &mut self.route {
+            Route::Smtp(connection) => {
+                let mut smtp = match connection.take() {
+                    Some(smtp) => smtp,
+                    None => connect_smtp(self.account).await?,
+                };
+                smtp.send(copy, self.request_delivery_receipt).await?;
+                *connection = Some(smtp);
+                Ok(())
+            }
+            Route::Jmap(client) => {
+                client
+                    .submit(&unkai_jmap::Submission {
+                        message: &copy.wire_bytes,
+                        sender: &copy.sender(),
+                        recipients: &copy.recipients(),
+                        request_delivery_receipt: self.request_delivery_receipt,
+                    })
+                    .await
+            }
+        }
+    }
+}
+
+async fn connect_smtp(account: &Account) -> Result<SmtpClient, UnkaiError> {
     let password = credentials::get_imap_password(&account.id)?;
-    let mut smtp = SmtpClient::connect(
+    SmtpClient::connect(
         &account.smtp_host,
         account.smtp_port,
         &account.email,
         &password,
         &account.trusted_certs,
     )
-    .await?;
-    smtp.send(mail, email.request_delivery_receipt).await?;
-    smtp.quit().await;
-    Ok(())
-}
-
-/// The outer error means the mail didn't go out, the inner one that only
-/// the Sent copy is missing.
-async fn send_over_jmap(
-    account: &Account,
-    cache: &Cache,
-    email: &OutgoingEmail,
-    mail: &PreparedEmail,
-) -> Result<Result<(), UnkaiError>, UnkaiError> {
-    let client = Connector::new(account, cache)?.jmap().await?;
-    for copy in &mail.copies {
-        client
-            .submit(&unkai_jmap::Submission {
-                message: &copy.wire_bytes,
-                sender: &copy.sender(),
-                recipients: &copy.recipients(),
-                request_delivery_receipt: email.request_delivery_receipt,
-            })
-            .await?;
-    }
-    if email.skip_sent_copy {
-        return Ok(Ok(()));
-    }
-    Ok(client.store_in_sent(&mail.sent_copy).await)
+    .await
 }
 
 /// Fire `outbox-updated` so the frontend re-reads the queue.
@@ -1131,4 +1218,77 @@ pub fn pick_sent_folder(account_id: &str, cache: &Cache) -> Option<String> {
             NAME_HINTS.iter().any(|h| lower.contains(h))
         })
         .map(|f| f.name.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Refuses the copies for the addresses in `refuses`.
+    #[derive(Default)]
+    struct FakeMailer {
+        refuses: Vec<&'static str>,
+        sent: Vec<String>,
+    }
+
+    impl Deliver for FakeMailer {
+        async fn send(&mut self, copy: &PlannedEnvelope) -> Result<(), UnkaiError> {
+            let recipients = copy.recipients();
+            if recipients
+                .iter()
+                .any(|r| self.refuses.contains(&r.as_str()))
+            {
+                return Err(UnkaiError::Network("connection lost".into()));
+            }
+            self.sent.extend(recipients);
+            Ok(())
+        }
+    }
+
+    fn copies(recipients: &[&str]) -> Vec<PlannedEnvelope> {
+        recipients
+            .iter()
+            .map(|r| {
+                PlannedEnvelope::new("me@example.com", &[r.to_string()], b"mail".to_vec()).unwrap()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_retry_sends_only_the_copies_that_are_missing() {
+        let copies = copies(&["to@example.com", "bcc1@example.com", "bcc2@example.com"]);
+        let recorded = Mutex::new(Vec::new());
+        let record = |r: &[String]| recorded.lock().unwrap().extend(r.to_vec());
+
+        let mut mailer = FakeMailer {
+            refuses: vec!["bcc1@example.com"],
+            ..Default::default()
+        };
+        let err = deliver(&mut mailer, &copies, &[], record)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already delivered to"));
+        assert_eq!(mailer.sent, ["to@example.com", "bcc2@example.com"]);
+
+        let already = recorded.lock().unwrap().clone();
+        assert_eq!(already, mailer.sent);
+        let mut mailer = FakeMailer::default();
+        deliver(&mut mailer, &copies, &already, record)
+            .await
+            .unwrap();
+        assert_eq!(mailer.sent, ["bcc1@example.com"]);
+    }
+
+    #[tokio::test]
+    async fn an_error_before_any_delivery_stays_as_it_is() {
+        let mut mailer = FakeMailer {
+            refuses: vec!["to@example.com"],
+            ..Default::default()
+        };
+        let err = deliver(&mut mailer, &copies(&["to@example.com"]), &[], |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, UnkaiError::Network(_)));
+    }
 }
