@@ -2339,6 +2339,8 @@
       body_text: string | null
       body_html: string | null
       attachments: unknown[]
+      encryption_mode?: string | null
+      signing_enabled?: boolean
     }
     try {
       outgoing = JSON.parse(row.outgoingJson)
@@ -2371,6 +2373,10 @@
       attachments: outgoing.attachments as never,
       repliedTo,
       outboxSource: { id: row.id },
+      protection: {
+        encryption_mode: outgoing.encryption_mode,
+        signing_enabled: outgoing.signing_enabled,
+      },
       skipSignatureInsert: true,
     })
   }
@@ -2697,7 +2703,7 @@
    *  `busy` are flipped by the wrapper that calls `decrypt_message`
    *  so a wrong passphrase keeps the modal up with a visible
    *  message instead of forcing the user to re-click Reply. */
-  type DecryptPromptKind = 'reply' | 'reply-all' | 'forward'
+  type DecryptPromptKind = 'reply' | 'reply-all' | 'forward' | 'edit-draft'
   let pendingDecryptPrompt = $state<{
     kind: DecryptPromptKind
     fromName: string
@@ -2770,7 +2776,9 @@
     const forwardNeedsAttachmentKey =
       kind === 'forward' &&
       needsPassphraseForForwardAttachments(mail as unknown as ForwardableMail)
-    if (!bodyNeedsDecrypt && !forwardNeedsAttachmentKey) {
+    // Saving replaces the draft, so what is opened must be complete.
+    const draftNeedsKey = kind === 'edit-draft' && wasEncrypted(mail)
+    if (!bodyNeedsDecrypt && !forwardNeedsAttachmentKey && !draftNeedsKey) {
       return { mail, passphrase: null }
     }
     // #341 — try the keychain-resolved auto-decrypt first.  Returns
@@ -2934,41 +2942,25 @@
    *  The reply-style guard fields (`in_reply_to`) stay unset: this is
    *  a continuation of the user's own work, not a response to someone
    *  else, so the signature effect correctly skips re-inserting. */
-  type DraftMail = OpenMail & {
-    account_id: string
-    folder: string
+  type DraftMail = ForwardableMail & {
     bcc?: string[]
     body_html: string | null
-    attachments: { filename: string; content_type: string; part_id: number }[]
   }
-  async function onEditDraft(mail: DraftMail) {
-    if (selectedUid == null) return
-    const uid = selectedUid
-    // Pull every attachment's bytes. Parallel — even mid-size drafts
-    // rarely have more than a couple of attachments, and the IMAP
-    // backend already reuses one connection per `fetch_message`
-    // command internally.
-    const attachments = await Promise.all(
-      mail.attachments.map(async (att) => ({
-        filename: att.filename,
-        content_type: att.content_type,
-        data: await api.mail.downloadEmailAttachment({
-          accountId: mail.account_id,
-          folder: mail.folder,
-          uid,
-          partId: att.part_id,
-        }),
-        // Fresh content_id — the `/` editor shortcut references
-        // attachments by this id, so each one needs a value even
-        // when we're rehydrating a draft. Any `cid:` refs already
-        // baked into the old draft body are intentionally broken
-        // by this: fixing them up would mean parsing the stored
-        // HTML and rewriting refs, which is scope-heavier and can
-        // wait. For a freshly-edited draft you just re-pick the
-        // attachment via `/` to relink.
-        content_id: crypto.randomUUID().replaceAll('-', ''),
-      })),
-    )
+  async function onEditDraft(source: DraftMail) {
+    try {
+      await editDraft(source)
+    } catch (e) {
+      alert(m.compose_edit_draft_failed({ reason: formatError(e) }))
+    }
+  }
+
+  async function editDraft(source: DraftMail) {
+    const ready = await ensureDecryptedForReply(source, 'edit-draft')
+    if (!ready) return
+    const { mail, passphrase } = ready
+    // The attachments get new content IDs, so links to them in the old
+    // body no longer work and have to be inserted again.
+    const attachments = await downloadForwardAttachments(mail, passphrase)
     openCompose({
       to: mail.to.join(', '),
       cc: mail.cc.join(', '),
@@ -2980,7 +2972,8 @@
       body: mail.body_html ?? mail.body_text ?? '',
       remoteImagesShown: mail.remote_images_shown,
       attachments,
-      draftSource: { accountId: mail.account_id, folder: mail.folder, uid },
+      encryptByDefault: wasEncrypted(mail),
+      draftSource: { accountId: mail.account_id, folder: mail.folder, uid: mail.uid },
       // The saved draft body already carries the signature Compose
       // appended on its previous save — re-stamping a fresh one
       // here would stack signatures on every edit/save round-trip
@@ -4376,16 +4369,20 @@
       <h2 id="decrypt-prompt-title" class="text-base font-semibold mb-2">
         {pendingDecryptPrompt.kind === 'forward'
           ? m.mail_decrypt_for_forward_title()
-          : m.mail_decrypt_for_reply_title()}
+          : pendingDecryptPrompt.kind === 'edit-draft'
+            ? m.mail_decrypt_for_draft_title()
+            : m.mail_decrypt_for_reply_title()}
       </h2>
       <p class="text-sm text-surface-600 dark:text-surface-300 mb-3">
         {pendingDecryptPrompt.kind === 'forward'
           ? m.mail_decrypt_for_forward_body({
               sender: pendingDecryptPrompt.fromName,
             })
-          : m.mail_decrypt_for_reply_body({
-              sender: pendingDecryptPrompt.fromName,
-            })}
+          : pendingDecryptPrompt.kind === 'edit-draft'
+            ? m.mail_decrypt_for_draft_body()
+            : m.mail_decrypt_for_reply_body({
+                sender: pendingDecryptPrompt.fromName,
+              })}
       </p>
       <form
         onsubmit={(e) => {

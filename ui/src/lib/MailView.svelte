@@ -210,7 +210,7 @@
     isSentFolder?: boolean
     /** Open the shown draft back in Compose for editing. Fires only
         from the "Edit" button inside the drafts toolbar. */
-    oneditdraft?: (mail: Email & RemoteImagesState) => void
+    oneditdraft?: (mail: AnsweredMail) => void
     /** Fires after the message has been successfully archived or
         deleted on the server.  The removed UID is passed back so the
         parent can compute the "next" message to open (auto-advance
@@ -2576,7 +2576,7 @@
       {#if isDraftsFolder && !archived}
         <button
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
-          onclick={() => email && oneditdraft?.({ ...email, remote_images_shown: showRemoteImages })}
+          onclick={() => email && uid != null && oneditdraft?.({ ...email, uid, remote_images_shown: showRemoteImages })}
           title="Open this draft in Compose to keep editing"
         ><Icon name="compose" size={16} /> Edit draft</button>
       {:else}

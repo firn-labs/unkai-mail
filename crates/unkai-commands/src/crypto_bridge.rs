@@ -12,7 +12,8 @@
 //! it to `AppCryptoBridge`.
 
 use unkai_core::UnkaiError;
-use unkai_core::models::Account;
+use unkai_core::models::{Account, OutgoingEmail};
+use unkai_smtp::Protection;
 use unkai_store::Cache;
 use unkai_store::cache::PgpKeySource;
 use unkai_store::cache::PgpPublicKeyRow;
@@ -133,6 +134,31 @@ pub struct AppCryptoBridge {
     /// The address the keys above belong to.  Only set for sending, so
     /// that mail to ourselves can use them.
     own_address: Option<String>,
+    /// Our own S/MIME certificate for drafts, which needs no passphrase.
+    own_smime_cert: Option<unkai_crypto::Certificate>,
+}
+
+/// Keep our own certificate, so that drafts can be encrypted later
+/// without the passphrase that the `.p12` needs.
+pub fn remember_own_certificate(
+    cache: &Cache,
+    account_id: &str,
+    identity: &unkai_crypto::CertificateWithKey,
+) {
+    let store = || -> Result<(), UnkaiError> {
+        let cert = identity.leaf_certificate();
+        let account = crate::support::load_account(cache, account_id)?;
+        Ok(cache.upsert_smime_cert(&SmimeCertRow {
+            fingerprint: cert.fingerprint(),
+            email: Some(account.email),
+            der_cert: cert.to_der()?,
+            source: SmimeCertSource::Manual,
+            added_at: chrono::Utc::now().timestamp(),
+        })?)
+    };
+    if let Err(e) = store() {
+        tracing::warn!("could not store the own certificate of '{account_id}': {e}");
+    }
 }
 
 impl AppCryptoBridge {
@@ -163,6 +189,7 @@ impl AppCryptoBridge {
             smime_locked: false,
             cache,
             own_address: Some(account.email.clone()),
+            own_smime_cert: None,
         })
     }
 
@@ -192,13 +219,60 @@ impl AppCryptoBridge {
             Some(supplied) => Some(load(supplied)?),
             None => load("").ok(),
         };
+        if let Some(identity) = &smime_identity {
+            remember_own_certificate(&cache, &account.id, identity);
+        }
         Ok(Self {
             private_keys: Vec::new(),
             smime_identities: smime_identity.into_iter().collect(),
             smime_locked: false,
             cache,
             own_address: Some(account.email.clone()),
+            own_smime_cert: None,
         })
+    }
+
+    /// The key to encrypt a draft with, `None` for a draft that is stored
+    /// as plain text.  Only the public half is needed, so nobody has to
+    /// type a passphrase to save a draft.
+    pub fn for_draft(
+        account: &Account,
+        email: &OutgoingEmail,
+        cache: &Cache,
+    ) -> Result<Option<Self>, UnkaiError> {
+        let mut bridge = Self::verify_only(cache.clone());
+        // The draft is read with this account's keys, also if another
+        // sender is selected.
+        bridge.own_address = Some(extract_bare_address(&email.from));
+        let found = match Protection::of(email)? {
+            Protection::None | Protection::PgpSigned | Protection::SmimeSigned => return Ok(None),
+            Protection::PgpEncrypted => {
+                if let Ok(armored) = credentials::get_pgp_private_key(&account.id) {
+                    let key = unkai_crypto::parse_private_key(armored.as_bytes(), None)?;
+                    bridge.private_keys.push(key);
+                }
+                !bridge.private_keys.is_empty()
+            }
+            Protection::SmimeEncrypted => {
+                bridge.own_smime_cert = own_certificate(account, cache)?;
+                bridge.own_smime_cert.is_some()
+            }
+        };
+        if found {
+            return Ok(Some(bridge));
+        }
+        Err(UnkaiError::Crypto(
+            if account.smime_cert_fingerprint.is_some()
+                && Protection::of(email)? == Protection::SmimeEncrypted
+            {
+                "The draft can't be encrypted yet. Turn on \"Unlock automatically\" for your \
+                 S/MIME certificate once, or turn off encryption to save it as plain text."
+            } else {
+                "The draft can't be encrypted because this account has no key of its own. \
+                 Import one, or turn off encryption to save it as plain text."
+            }
+            .into(),
+        ))
     }
 
     /// Build a bridge for the **receive** path, loading every encryption
@@ -272,6 +346,7 @@ impl AppCryptoBridge {
             smime_locked: false,
             cache,
             own_address: None,
+            own_smime_cert: None,
         }
     }
 
@@ -435,11 +510,15 @@ impl AppCryptoBridge {
     ) -> Result<Vec<unkai_crypto::Certificate>, UnkaiError> {
         let mut out = Vec::with_capacity(recipient_emails.len());
         for email in recipient_emails {
-            if self.is_own_address(email)
-                && let Some(identity) = self.smime_identities.first()
-            {
-                out.push(identity.leaf_certificate());
-                continue;
+            if self.is_own_address(email) {
+                if let Some(identity) = self.smime_identities.first() {
+                    out.push(identity.leaf_certificate());
+                    continue;
+                }
+                if let Some(cert) = &self.own_smime_cert {
+                    out.push(cert.clone());
+                    continue;
+                }
             }
             // Stage 1 — fast path against smime_certs.
             let rows = self
@@ -560,6 +639,24 @@ impl AppCryptoBridge {
         }
         Ok(out)
     }
+}
+
+/// The certificate of the account's S/MIME identity.  `None` if there is
+/// none, or if it was never unlocked since we keep it.
+fn own_certificate(
+    account: &Account,
+    cache: &Cache,
+) -> Result<Option<unkai_crypto::Certificate>, UnkaiError> {
+    if let Some(fingerprint) = &account.smime_cert_fingerprint
+        && let Some(row) = cache.get_smime_cert_by_fingerprint(fingerprint)?
+    {
+        return unkai_crypto::parse_der_cert(&row.der_cert).map(Some);
+    }
+    let bridge = AppCryptoBridge::for_account_smime_send(account, None, cache.clone())?;
+    Ok(bridge
+        .smime_identities
+        .first()
+        .map(unkai_crypto::CertificateWithKey::leaf_certificate))
 }
 
 impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
@@ -832,6 +929,51 @@ mod tests {
             "From: Alice <alice@example.com>\r\nSubject: Plan\r\nMIME-Version: 1.0\r\n",
             cms,
         )
+    }
+
+    /// Encrypting needs neither the `.p12` nor its passphrase, so no
+    /// keychain entry exists here.
+    #[test]
+    fn a_draft_is_encrypted_with_our_own_certificate() {
+        use unkai_core::crypto::CryptoBridge;
+
+        let me = Person::new("me");
+        let cache = Cache::open_in_memory().unwrap();
+        me.known_as("me@example.com", &cache);
+        let mut account: Account = serde_json::from_value(serde_json::json!({
+            "id": "draft-test", "display_name": "Me", "email": "me@example.com",
+            "imap_host": "imap.example.com", "imap_port": 993,
+            "smtp_host": "smtp.example.com", "smtp_port": 465,
+            "smime_cert_fingerprint": me.identity().fingerprint(),
+        }))
+        .unwrap();
+        let mut email: OutgoingEmail = serde_json::from_value(serde_json::json!({
+            "from": "Me <me@example.com>", "to": [], "cc": [], "bcc": [],
+            "subject": "Plan", "body_text": "top secret", "attachments": [],
+            "encryption_mode": "smime",
+        }))
+        .unwrap();
+
+        let bridge = AppCryptoBridge::for_draft(&account, &email, &cache)
+            .unwrap()
+            .unwrap();
+        let raw = unkai_smtp::build_draft(&email, Some(&bridge as &dyn CryptoBridge)).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("top secret"));
+        let mut reader = AppCryptoBridge::verify_only(cache.clone());
+        reader.smime_identities = vec![me.identity()];
+        let opened =
+            unkai_imap::parse_eml_bytes_with_crypto(&raw, "D:1", "a", "D", Some(&reader)).unwrap();
+        assert_eq!(opened.body_text.unwrap().trim(), "top secret");
+
+        // Without a certificate it isn't saved at all.
+        account.smime_cert_fingerprint = None;
+        assert!(AppCryptoBridge::for_draft(&account, &email, &cache).is_err());
+        email.encryption_mode = None;
+        assert!(
+            AppCryptoBridge::for_draft(&account, &email, &cache)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
