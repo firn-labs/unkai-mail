@@ -1005,6 +1005,13 @@ impl Folder {
             a.contains("noselect") || a.contains("nonexistent")
         })
     }
+
+    /// The names from the top level down to this folder.
+    pub fn path(&self) -> impl Iterator<Item = &str> {
+        let delimiter = self.delimiter.as_deref().filter(|d| !d.is_empty());
+        // No folder name contains a NUL.
+        self.name.split(delimiter.unwrap_or("\0"))
+    }
 }
 
 /// Represents an email to be composed and sent via SMTP.

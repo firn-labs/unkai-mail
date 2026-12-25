@@ -536,13 +536,15 @@ pub(crate) async fn append_draft(
         .cache
         .get_folders(&account.id)
         .map_err(|e| internal(format!("cache read failed: {e}")))?;
-    let drafts_folder = mail_util::pick_drafts_folder(&folders).ok_or_else(|| {
-        ErrorData::invalid_request(
-            "no Drafts folder found in the account's synced folder list — open the account \
+    let drafts_folder = mail_util::FolderRole::Drafts
+        .find(&folders)
+        .ok_or_else(|| {
+            ErrorData::invalid_request(
+                "no Drafts folder found in the account's synced folder list — open the account \
              in Unkai Mail once so its folders are synced",
-            None,
-        )
-    })?;
+                None,
+            )
+        })?;
 
     let connector = Connector::new(account, &ctx.cache).map_err(|e| {
         internal(format!(

@@ -2898,7 +2898,7 @@
   }
 
   /** Does the given folder name look like the account's Drafts folder?
-   *  Mirrors the Rust-side `pick_drafts_folder` name-hint list (the
+   *  Mirrors the Rust-side `FolderRole::Drafts` name-hint list (the
    *  authoritative `\Drafts` special-use attribute lives on the server
    *  and we don't propagate it to the frontend yet, so this is the
    *  pragmatic "good enough" heuristic). */

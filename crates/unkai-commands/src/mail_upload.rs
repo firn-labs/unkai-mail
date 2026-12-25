@@ -18,10 +18,11 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use unkai_backend::MailBackend;
 use unkai_core::UnkaiError;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::{EmailEnvelope, Folder};
 use unkai_store::Cache;
 
-use crate::archives::{DELIMITER, ImportJob, Progress, STANDARD_FOLDERS, SavedImport};
+use crate::archives::{DELIMITER, INBOX_ATTRIBUTE, ImportJob, Progress, SavedImport};
 
 /// Messages looked up in the archive at once.
 const CHUNK: usize = 200;
@@ -422,7 +423,7 @@ fn map_folders(
             None => (None, folder.name.as_str()),
         };
         let standard = match (parent, above) {
-            (None, None) => standard_folder(folder, server, delimiter),
+            (None, None) => standard_folder(folder, server),
             _ => None,
         };
         let name = standard.unwrap_or_else(|| {
@@ -461,28 +462,16 @@ fn root_prefix(server: &[Folder], delimiter: &str) -> String {
 
 /// The server's own inbox, sent folder and so on, if `folder` is the
 /// archive's.
-fn standard_folder(folder: &Folder, server: &[Folder], delimiter: &str) -> Option<String> {
-    let (attribute, names) = STANDARD_FOLDERS
+fn standard_folder(folder: &Folder, server: &[Folder]) -> Option<String> {
+    if folder
+        .attributes
         .iter()
-        .find(|(attribute, _)| has_attribute(folder, attribute))?;
-    if *attribute == "\\Inbox" {
-        return Some(
-            server
-                .iter()
-                .find(|f| f.name.eq_ignore_ascii_case("INBOX"))
-                .map_or_else(|| "INBOX".into(), |f| f.name.clone()),
-        );
+        .any(|a| a.eq_ignore_ascii_case(INBOX_ATTRIBUTE))
+    {
+        let inbox = server.iter().find(|f| f.name.eq_ignore_ascii_case("INBOX"));
+        return Some(inbox.map_or_else(|| "INBOX".into(), |f| f.name.clone()));
     }
-    let usable = || server.iter().filter(|f| f.can_hold_mail());
-    usable()
-        .find(|f| has_attribute(f, attribute))
-        .or_else(|| {
-            usable().find(|f| {
-                let leaf = f.name.rsplit(delimiter).next().unwrap_or(&f.name);
-                names.contains(&leaf.to_lowercase().as_str())
-            })
-        })
-        .map(|f| f.name.clone())
+    FolderRole::of_attributes(folder)?.find(server)
 }
 
 /// Attributes come with or without the backslash, depending on the

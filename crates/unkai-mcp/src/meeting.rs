@@ -407,7 +407,10 @@ async fn create_meeting_invite(
         .cache
         .get_folders(&account_id)
         .map_err(|e| internal(format!("cache read failed: {e}")))?;
-    if unkai_core::mail_util::pick_drafts_folder(&folders).is_none() {
+    if unkai_core::mail_util::FolderRole::Drafts
+        .find(&folders)
+        .is_none()
+    {
         return Err(ErrorData::invalid_request(
             "no Drafts folder found in the account's synced folder list — open the account \
              in Unkai Mail once so its folders are synced",

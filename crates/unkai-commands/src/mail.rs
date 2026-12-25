@@ -7,6 +7,7 @@ use serde::Serialize;
 use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
 use unkai_core::address::addresses_match;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
 use unkai_core::models::Email;
 use unkai_core::models::EmailEnvelope;
@@ -23,13 +24,12 @@ use unkai_store::cache::parse_date_period;
 use unkai_store::credentials;
 use unkai_store::link_check;
 
-use crate::compose::pick_sent_folder;
 use crate::crypto_bridge::{AppCryptoBridge, KeySource};
 use crate::notify::UiNotifier;
 use crate::notify::{MailFlagsUpdatedPayload, NewMailPayload};
 use crate::state::AppContext;
 use crate::state::{SettingsSyncNotify, SharedSettings};
-use crate::support::{load_account, pick_drafts_folder, should_clean_cache_for_delete};
+use crate::support::{folder_for, load_account, should_clean_cache_for_delete};
 
 /// Pin (or clear) a per-folder icon override for an account.
 ///
@@ -302,56 +302,34 @@ pub async fn fetch_unified_envelopes(
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
-    for account in &accounts {
+    // All at once, so that a slow server doesn't hold up the others.
+    let polls = accounts.iter().map(|account| async {
         if let Err(e) = poll_folder(account, &folder, limit, cache).await {
             tracing::warn!("unified poll failed for '{}': {e}", account.id);
         }
-    }
+    });
+    futures::future::join_all(polls).await;
     cache
         .get_unified_envelopes(&folder, limit)
         .map_err(Into::into)
 }
 
-/// Which special-use folder the global "All …" view is aggregating.
-/// IMAP folder names for these slots differ per account (English,
-/// German, French, Gmail-prefixed, …) so the unified view can't just
-/// query a single folder name the way the unified Inbox does — it has
-/// to resolve each account's actual folder via the matching
-/// `pick_*_folder` helper and aggregate the resulting per-account
-/// `(account, folder)` pairs.
-#[derive(Debug, Clone, Copy)]
-pub enum UnifiedSpecial {
-    Sent,
-    Drafts,
-    Junk,
-    Archive,
-    Trash,
-}
-
-impl UnifiedSpecial {
-    pub fn parse(s: &str) -> Result<Self, UnkaiError> {
-        match s {
-            "sent" => Ok(Self::Sent),
-            "drafts" => Ok(Self::Drafts),
-            "junk" => Ok(Self::Junk),
-            "archive" => Ok(Self::Archive),
-            "trash" => Ok(Self::Trash),
-            other => Err(UnkaiError::Other(format!(
+/// The folder kind a global "All …" view shows.  Its name differs from
+/// account to account, so each one is looked up with [`folder_for`].
+fn unified_role(special: &str) -> Result<FolderRole, UnkaiError> {
+    Ok(match special {
+        "sent" => FolderRole::Sent,
+        "drafts" => FolderRole::Drafts,
+        "junk" => FolderRole::Junk,
+        "archive" => FolderRole::Archive,
+        "trash" => FolderRole::Trash,
+        other => {
+            return Err(UnkaiError::Other(format!(
                 "unknown unified special folder '{other}' \
                  (expected 'sent', 'drafts', 'junk', 'archive', or 'trash')"
-            ))),
+            )));
         }
-    }
-
-    pub fn resolve(&self, account_id: &str, cache: &Cache) -> Option<String> {
-        match self {
-            Self::Sent => pick_sent_folder(account_id, cache),
-            Self::Drafts => pick_drafts_folder(account_id, cache),
-            Self::Junk => pick_junk_folder(account_id, cache),
-            Self::Archive => pick_archive_folder(account_id, cache),
-            Self::Trash => pick_trash_folder(account_id, cache),
-        }
-    }
+    })
 }
 
 /// For each account, resolve its per-account special-use folder name
@@ -363,15 +341,13 @@ impl UnifiedSpecial {
 /// fallback rather than blanking the whole list with an error.
 pub fn resolve_unified_special_pairs(
     accounts: &[Account],
-    special: UnifiedSpecial,
+    role: FolderRole,
     cache: &Cache,
 ) -> Vec<(String, String)> {
     accounts
         .iter()
         .filter_map(|account| {
-            special
-                .resolve(&account.id, cache)
-                .map(|folder| (account.id.clone(), folder))
+            folder_for(role, &account.id, cache).map(|folder| (account.id.clone(), folder))
         })
         .collect()
 }
@@ -380,17 +356,18 @@ pub fn resolve_unified_special_pairs(
 /// `fetch_unified_envelopes`, but the folder name is resolved per
 /// account because Sent and Drafts don't share a canonical name across
 /// IMAP servers the way INBOX does. Polls each (account, resolved)
-/// pair sequentially into the cache, then returns the merged
+/// pair into the cache, then returns the merged
 /// newest-first view via `get_unified_envelopes_by_pairs`.
 pub async fn fetch_unified_special_envelopes(
     special: String,
     limit: u32,
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let kind = UnifiedSpecial::parse(&special)?;
+    let role = unified_role(&special)?;
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
-    let pairs = resolve_unified_special_pairs(&accounts, kind, cache);
-    for (account_id, folder) in &pairs {
+    let pairs = resolve_unified_special_pairs(&accounts, role, cache);
+    let accounts = &accounts;
+    let polls = pairs.iter().map(|(account_id, folder)| async move {
         // Re-locate the matching account for the poll — `pairs` only
         // carries ids so we don't have to clone heavy structs.
         if let Some(account) = accounts.iter().find(|a| a.id == *account_id)
@@ -398,7 +375,8 @@ pub async fn fetch_unified_special_envelopes(
         {
             tracing::warn!("unified special poll failed for '{account_id}'/'{folder}': {e}");
         }
-    }
+    });
+    futures::future::join_all(polls).await;
     cache
         .get_unified_envelopes_by_pairs(&pairs, limit)
         .map_err(Into::into)
@@ -904,31 +882,7 @@ pub async fn fetch_message_inner(
         verify_signature(&mut email, &raw, keys);
     }
 
-    // #414/#415/#416: pin + priority-override + reminder +
-    // receipt-handled are local-only cache state the wire fetch can't
-    // know — overlay from the cached envelope row so MailView
-    // reflects them even on a fresh network fetch.  (The upsert
-    // below leaves those columns alone either way.)
-    if let Ok(Some((is_pinned, priority_override, reminder_at, mdn_handled))) =
-        cache.envelope_local_state(account_id, folder, uid)
-    {
-        email.is_pinned = is_pinned;
-        email.priority_override = priority_override;
-        email.reminder_at = reminder_at;
-        email.mdn_handled = mdn_handled;
-    }
-
-    // #416: a receipt request pointing back at the reading account's
-    // own address is meaningless (our own sent copy, or a
-    // self-addressed mail) — suppress it so the reading pane never
-    // offers to send a receipt to ourselves.
-    if email
-        .mdn_requested_to
-        .as_deref()
-        .is_some_and(|dnt| addresses_match(dnt, &account.email))
-    {
-        email.mdn_requested_to = None;
-    }
+    add_local_state(&mut email, &account, uid, cache);
 
     // Single transactional write-through: envelope + body together so the
     // two can never drift on a partial failure.
@@ -937,6 +891,29 @@ pub async fn fetch_message_inner(
     }
 
     Ok(email)
+}
+
+/// Complete a message that was just read from the server or from its raw
+/// bytes.  Pin, priority, reminder and the answer to a receipt request
+/// exist only in the cache (#414, #415, #416).
+pub(crate) fn add_local_state(email: &mut Email, account: &Account, uid: u32, cache: &Cache) {
+    if let Ok(Some((is_pinned, priority_override, reminder_at, mdn_handled))) =
+        cache.envelope_local_state(&account.id, &email.folder, uid)
+    {
+        email.is_pinned = is_pinned;
+        email.priority_override = priority_override;
+        email.reminder_at = reminder_at;
+        email.mdn_handled = mdn_handled;
+    }
+    // A receipt to ourselves is meaningless.  Our own sent copies ask
+    // for one.
+    if email
+        .mdn_requested_to
+        .as_deref()
+        .is_some_and(|to| addresses_match(to, &account.email))
+    {
+        email.mdn_requested_to = None;
+    }
 }
 
 /// Check a signed message's signature and stamp the result onto
@@ -1508,7 +1485,7 @@ pub async fn delete_message(
     let trash = if kind.is_local() {
         None
     } else {
-        pick_trash_folder(&account.id, cache)
+        folder_for(FolderRole::Trash, &account.id, cache)
     };
     let destination = match trash.as_deref() {
         Some(trash) if !folder.eq_ignore_ascii_case(trash) => Some(trash.to_string()),
@@ -1572,41 +1549,6 @@ pub async fn delete_message(
     result
 }
 
-/// Locate the account's Trash folder via the IMAP `\Trash` special-use
-/// attribute or a name-based fallback. Same strategy as the Sent /
-/// Drafts / Archive pickers. Returns `None` if nothing matches — the
-/// delete path interprets that as "no Trash on this account, fall back
-/// to permanent expunge".
-pub fn pick_trash_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let mut folders = cache.get_folders(account_id).ok()?;
-    folders.retain(|f| f.can_hold_mail());
-
-    if let Some(by_attr) = folders.iter().find(|f| {
-        f.attributes
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case("trash") || a.eq_ignore_ascii_case("\\trash"))
-    }) {
-        return Some(by_attr.name.clone());
-    }
-
-    const NAME_HINTS: &[&str] = &[
-        "trash",
-        "bin",
-        "deleted items",
-        "deleted messages",
-        "papierkorb",
-        "corbeille",
-        "[gmail]/trash",
-    ];
-    folders
-        .iter()
-        .find(|f| {
-            let lower = f.name.to_lowercase();
-            NAME_HINTS.iter().any(|h| lower.contains(h))
-        })
-        .map(|f| f.name.clone())
-}
-
 /// Move the message to the account's Archive folder.
 ///
 /// Semantics: single-click "I'm done with this, get it out of my
@@ -1626,7 +1568,7 @@ pub async fn archive_message(
 
     BackendKind::of(&account).require(Operation::Archive)?;
 
-    let Some(archive) = pick_archive_folder(&account.id, cache) else {
+    let Some(archive) = folder_for(FolderRole::Archive, &account.id, cache) else {
         return Err(UnkaiError::Other(
             "no Archive folder found for this account — create one on the server or tell us which folder to use".into(),
         ));
@@ -1789,7 +1731,7 @@ pub async fn move_messages(
 ///
 /// Mechanically identical to `move_messages` once the destination is
 /// known — the only thing this command adds is the up-front
-/// `pick_archive_folder` resolution.  Returns the list of UIDs the
+/// `folder_for` resolution.  Returns the list of UIDs the
 /// server confirmed gone so the frontend's optimistic-flow rollback
 /// has a definite success set to work against.
 pub async fn archive_messages(
@@ -1806,79 +1748,12 @@ pub async fn archive_messages(
 
     BackendKind::of(&account).require(Operation::Archive)?;
 
-    let Some(archive) = pick_archive_folder(&account_id, cache) else {
+    let Some(archive) = folder_for(FolderRole::Archive, &account_id, cache) else {
         return Err(UnkaiError::Other(
             "No archive folder found on this account — cannot archive.".into(),
         ));
     };
     move_batch(&account, &folder, uids, &archive, cache, ui).await
-}
-
-/// Locate the account's Junk / Spam folder via the IMAP `\Junk`
-/// special-use attribute or a name-based fallback. Same strategy as
-/// `pick_sent_folder` / `pick_trash_folder`.
-pub fn pick_junk_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let mut folders = cache.get_folders(account_id).ok()?;
-    folders.retain(|f| f.can_hold_mail());
-
-    if let Some(by_attr) = folders.iter().find(|f| {
-        f.attributes
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case("junk") || a.eq_ignore_ascii_case("\\junk"))
-    }) {
-        return Some(by_attr.name.clone());
-    }
-
-    const NAME_HINTS: &[&str] = &[
-        "junk",
-        "spam",
-        "bulk mail",
-        "junk e-mail",
-        "junk email",
-        "[gmail]/spam",
-        "courrier indésirable",
-        "indésirables",
-    ];
-    folders
-        .iter()
-        .find(|f| {
-            let lower = f.name.to_lowercase();
-            NAME_HINTS.iter().any(|h| lower.contains(h))
-        })
-        .map(|f| f.name.clone())
-}
-
-/// Locate the account's Archive folder via the IMAP `\Archive`
-/// special-use attribute or a name-based fallback. Same strategy as
-/// `pick_sent_folder` / `pick_drafts_folder`.
-pub fn pick_archive_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let mut folders = cache.get_folders(account_id).ok()?;
-    folders.retain(|f| f.can_hold_mail());
-
-    if let Some(by_attr) = folders.iter().find(|f| {
-        f.attributes
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case("archive") || a.eq_ignore_ascii_case("\\archive"))
-    }) {
-        return Some(by_attr.name.clone());
-    }
-
-    const NAME_HINTS: &[&str] = &[
-        "archive",
-        "archiv",
-        "archives",
-        "archivé",
-        "archivés",
-        "all mail",
-        "[gmail]/all mail",
-    ];
-    folders
-        .iter()
-        .find(|f| {
-            let lower = f.name.to_lowercase();
-            NAME_HINTS.iter().any(|h| lower.contains(h))
-        })
-        .map(|f| f.name.clone())
 }
 
 /// Fire the `mail-flags-updated` event so the frontend re-reads the
@@ -2001,7 +1876,7 @@ pub async fn rename_folder(
 /// affordance to Junk-type folders, but the command itself is
 /// folder-agnostic on purpose: the account's Junk mailbox name is
 /// something the frontend already resolved (it's the row the user
-/// right-clicked), so re-deriving it here via `pick_junk_folder`
+/// right-clicked), so re-deriving it here via `folder_for`
 /// could disagree with what's on screen.
 ///
 /// Server-first, cache-second — the opposite order from
@@ -2135,9 +2010,9 @@ pub fn get_unified_special_cached_envelopes(
     limit: u32,
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let kind = UnifiedSpecial::parse(&special)?;
+    let role = unified_role(&special)?;
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
-    let pairs = resolve_unified_special_pairs(&accounts, kind, cache);
+    let pairs = resolve_unified_special_pairs(&accounts, role, cache);
     cache
         .get_unified_envelopes_by_pairs(&pairs, limit)
         .map_err(Into::into)

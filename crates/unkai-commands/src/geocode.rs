@@ -207,10 +207,11 @@ pub async fn nominatim_search(
     if !lang.trim().is_empty() {
         req = req.header(reqwest::header::ACCEPT_LANGUAGE, lang);
     }
+    // The errors are logged, and the URL says what the user looked for.
     let resp = req
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("geocode request: {e}")))?;
+        .map_err(|e| UnkaiError::Network(format!("geocode request: {}", e.without_url())))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -221,7 +222,7 @@ pub async fn nominatim_search(
     let hits: Vec<NominatimHit> = resp
         .json()
         .await
-        .map_err(|e| UnkaiError::Protocol(format!("geocode JSON: {e}")))?;
+        .map_err(|e| UnkaiError::Protocol(format!("geocode JSON: {}", e.without_url())))?;
 
     Ok(hits
         .into_iter()

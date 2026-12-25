@@ -24,7 +24,7 @@ export const UNIFIED_ARCHIVE_FOLDER = '__UnifiedArchive__'
 export const UNIFIED_TRASH_FOLDER = '__UnifiedTrash__'
 
 /** Backend-side identifier for the special-use kind a unified folder
- *  is aggregating. Matches the strings the Rust `UnifiedSpecial::parse`
+ *  is aggregating. Matches the strings the Rust `unified_role`
  *  helper accepts. */
 export type UnifiedSpecialKind = 'sent' | 'drafts' | 'junk' | 'archive' | 'trash'
 

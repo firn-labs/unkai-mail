@@ -19,6 +19,7 @@ use unkai_archive::{
 };
 use unkai_backend::{BackendKind, Connector, Operation};
 use unkai_core::UnkaiError;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::{Account, EmailEnvelope, Folder};
 use unkai_store::cache::ImportItemKind;
 use unkai_store::{ArchiveStore, Cache, CompleteMessage, NewArchive, account_store};
@@ -1169,23 +1170,8 @@ fn folder_paths(
     paths
 }
 
-/// The standard folders of a mailbox and their usual names.
-pub(crate) const STANDARD_FOLDERS: &[(&str, &[&str])] = &[
-    ("\\Inbox", &["inbox", "posteingang"]),
-    ("\\Drafts", &["drafts", "entwürfe"]),
-    (
-        "\\Sent",
-        &["sent items", "sent", "gesendete elemente", "gesendet"],
-    ),
-    (
-        "\\Trash",
-        &["deleted items", "trash", "gelöschte elemente", "papierkorb"],
-    ),
-    (
-        "\\Junk",
-        &["junk email", "junk e-mail", "spam", "junk-e-mail", "junk"],
-    ),
-];
+/// Marks the inbox of an archive.
+pub(crate) const INBOX_ATTRIBUTE: &str = "\\Inbox";
 
 /// Recognise a standard folder, so it gets its usual icon and place in
 /// the list.  Files don't mark them, so the names decide, and only at
@@ -1194,11 +1180,16 @@ fn special_use(folder: &ArchiveFolder) -> Option<&'static str> {
     if folder.parent.is_some() {
         return None;
     }
-    let name = folder.name.trim().to_lowercase();
-    STANDARD_FOLDERS
-        .iter()
-        .find(|(_, names)| names.contains(&name.as_str()))
-        .map(|(attribute, _)| *attribute)
+    if matches!(
+        folder.name.trim().to_lowercase().as_str(),
+        "inbox" | "posteingang"
+    ) {
+        return Some(INBOX_ATTRIBUTE);
+    }
+    FolderRole::of_name(&folder.name)
+        // Just a folder like others here.
+        .filter(|role| *role != FolderRole::Archive)
+        .map(FolderRole::attribute)
 }
 
 /// Outlook allows any character in a folder name, so a slash is

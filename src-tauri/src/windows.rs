@@ -56,6 +56,7 @@ fn primary_window_for_profile(app: &AppHandle, profile_id: &str) -> Option<Webvi
 /// `delete_profile`-style shutdown or for a never-opened profile).
 pub fn ensure_profile_context(app: &AppHandle, profile_id: &str) -> Result<(), UnkaiError> {
     let reg = app.state::<ProfileRegistry>();
+    let _building = reg.building.lock().unwrap_or_else(|e| e.into_inner());
     if reg.context_for(profile_id).is_some() {
         return Ok(());
     }
@@ -210,7 +211,7 @@ pub fn show_primary_window(app: &AppHandle) -> Result<RaisedWindow, UnkaiError> 
             created: false,
         });
     }
-    for id in reg.profiles_with_windows() {
+    for id in reg.profiles_with_windows(|_| true) {
         if let Some(win) = primary_window_for_profile(app, &id) {
             raise(&win);
             return Ok(RaisedWindow {

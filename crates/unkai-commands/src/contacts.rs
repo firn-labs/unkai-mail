@@ -1144,7 +1144,7 @@ pub async fn add_contact_to_category(
     category: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    rewrite_contact_categories(&contact_id, &cache, |cats| {
+    rewrite_contact_categories(&contact_id, cache, |cats| {
         if !cats.iter().any(|c| c == &category) {
             cats.push(category.clone());
             true
@@ -1161,7 +1161,7 @@ pub async fn remove_contact_from_category(
     category: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    rewrite_contact_categories(&contact_id, &cache, |cats| {
+    rewrite_contact_categories(&contact_id, cache, |cats| {
         let before = cats.len();
         cats.retain(|c| c != &category);
         cats.len() != before
@@ -1171,9 +1171,8 @@ pub async fn remove_contact_from_category(
 
 /// Rename a category across every contact carrying it.  Loops
 /// each tagged contact, rewrites the CATEGORIES list, PUTs.
-/// Best-effort per-contact: a failure on one row logs and
-/// continues so a flaky network doesn't strand the rename
-/// half-applied (the next sync would heal anyway).
+/// One that fails doesn't stop the others; the first error is
+/// returned at the end, and trying again continues.
 pub async fn rename_contact_category(
     old: String,
     new: String,
@@ -1186,8 +1185,9 @@ pub async fn rename_contact_category(
     let contacts = cache
         .list_contacts_with_category(&old)
         .map_err(UnkaiError::from)?;
+    let mut result = Ok(());
     for c in contacts {
-        if let Err(e) = rewrite_contact_categories_inner(&c.id, cache, |cats| {
+        if let Err(e) = rewrite_contact_categories(&c.id, cache, |cats| {
             let mut changed = false;
             for cat in cats.iter_mut() {
                 if cat == &old {
@@ -1205,8 +1205,10 @@ pub async fn rename_contact_category(
         .await
         {
             tracing::warn!("rename category on {}: {e}", c.id);
+            result = result.and(Err(e));
         }
     }
+    result?;
     // The hidden flag and the emoji follow the new name.
     cache
         .rename_mailing_list_setting(&format!("cat:{old}"), &format!("cat:{new}"))
@@ -1220,8 +1222,9 @@ pub async fn delete_contact_category(name: String, cache: &Cache) -> Result<(), 
     let contacts = cache
         .list_contacts_with_category(&name)
         .map_err(UnkaiError::from)?;
+    let mut result = Ok(());
     for c in contacts {
-        if let Err(e) = rewrite_contact_categories_inner(&c.id, cache, |cats| {
+        if let Err(e) = rewrite_contact_categories(&c.id, cache, |cats| {
             let before = cats.len();
             cats.retain(|cc| cc != &name);
             cats.len() != before
@@ -1229,30 +1232,17 @@ pub async fn delete_contact_category(name: String, cache: &Cache) -> Result<(), 
         .await
         {
             tracing::warn!("delete category on {}: {e}", c.id);
+            result = result.and(Err(e));
         }
     }
-    Ok(())
-}
-
-/// Public wrapper that takes a `&Cache` and forwards
-/// to the private inner — keeps the create/rename/delete IPCs
-/// tidy without making them all duplicate the cache extraction.
-pub async fn rewrite_contact_categories<F>(
-    contact_id: &str,
-    cache: &&Cache,
-    f: F,
-) -> Result<(), UnkaiError>
-where
-    F: FnOnce(&mut Vec<String>) -> bool,
-{
-    rewrite_contact_categories_inner(contact_id, cache, f).await
+    result
 }
 
 /// Pull the cached vCard for `contact_id`, mutate its
 /// CATEGORIES list via `f`, and PUT the rewritten body back to
 /// CardDAV.  Returns early when `f` reports no change so we
 /// don't burn a round-trip on a no-op.
-pub async fn rewrite_contact_categories_inner<F>(
+pub async fn rewrite_contact_categories<F>(
     contact_id: &str,
     cache: &Cache,
     f: F,

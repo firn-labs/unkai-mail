@@ -1805,7 +1805,7 @@
    *  DELETE ran on a fresh connection). Letting the backend batch
    *  the two also guarantees APPEND and DELETE target the *same*
    *  folder (the one the user opened the draft from), even on
-   *  servers where `pick_drafts_folder` would otherwise choose a
+   *  servers where `FolderRole::Drafts` would otherwise choose a
    *  different `\Drafts`-attributed mailbox than the one the user
    *  is looking at.
    *

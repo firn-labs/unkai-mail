@@ -74,6 +74,8 @@ pub struct ProfileRegistry {
     /// than as separate managed state so profile plumbing keeps a
     /// single home.
     shared: SharedCache,
+    /// Held while a context is built, so a profile never gets two.
+    pub building: Mutex<()>,
     /// The profile a plain launch opened (#531's startup
     /// resolution).  Doubles as the fallback for window labels
     /// that were never registered — standalone popouts created
@@ -98,6 +100,7 @@ impl ProfileRegistry {
         Self {
             paths,
             shared,
+            building: Mutex::default(),
             startup_profile,
             contexts: RwLock::new(HashMap::new()),
             windows: RwLock::new(HashMap::new()),
@@ -252,13 +255,17 @@ impl ProfileRegistry {
     /// profile's context can be shut down cleanly
     /// ([`shutdown_profile_context`]) so only actually-visible
     /// profiles are undeletable.
-    pub fn profiles_with_windows(&self) -> Vec<String> {
+    ///
+    /// `is_open` tells whether a window with a label exists: one that
+    /// failed to open leaves its label behind.
+    pub fn profiles_with_windows(&self, is_open: impl Fn(&str) -> bool) -> Vec<String> {
         let mut ids: Vec<String> = self
             .windows
             .read()
             .expect("profile windows lock poisoned")
-            .values()
-            .cloned()
+            .iter()
+            .filter(|(label, _)| is_open(label))
+            .map(|(_, profile)| profile.clone())
             .collect();
         ids.sort();
         ids.dedup();

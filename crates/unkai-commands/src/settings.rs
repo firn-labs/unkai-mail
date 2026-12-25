@@ -28,6 +28,18 @@ use crate::support::nextcloud_session;
 // flow lands as a separate phase once the wrap/unwrap loop is
 // hardware-verified.
 
+/// Held while the keychain envelope is read, changed and written back.
+/// The commands run in parallel: without it, several attempts at the
+/// passphrase at once would count as one, and a change could undo
+/// another.
+static ENVELOPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_envelope() -> std::sync::MutexGuard<'static, ()> {
+    ENVELOPE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FidoCredentialView {
@@ -120,11 +132,13 @@ pub fn fido_enroll(
     profile_id: &str,
 ) -> Result<(), UnkaiError> {
     use unkai_store::fido;
+    let prf_output_b64 = Zeroizing::new(prf_output_b64);
+    let _envelope = lock_envelope();
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
     let master_key = unlocked_master_key(&env, cache)?;
     let credential_id = fido::decode_b64(&credential_id_b64)?;
     let salt = fido::decode_b64(&salt_b64)?;
-    let prf_output = fido::decode_b64(&prf_output_b64)?;
+    let prf_output = Zeroizing::new(fido::decode_b64(&prf_output_b64)?);
     let wrap = fido::wrap_master_key(
         fido::WrapKind::FidoPrf,
         &master_key,
@@ -150,6 +164,8 @@ pub fn fido_enroll_passphrase(
     profile_id: &str,
 ) -> Result<(), UnkaiError> {
     use unkai_store::fido::{self, WrapKind};
+    let passphrase = Zeroizing::new(passphrase);
+    let _envelope = lock_envelope();
     if passphrase.trim().is_empty() {
         return Err(UnkaiError::Other("passphrase must not be empty".into()));
     }
@@ -186,6 +202,7 @@ pub fn fido_enroll_passphrase(
 /// no matching wrap, error on storage / crypto failure.
 pub fn fido_verify_passphrase(passphrase: String, profile_id: &str) -> Result<bool, UnkaiError> {
     use unkai_store::fido::{self, WrapKind};
+    let passphrase = Zeroizing::new(passphrase);
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
     for wrap in &env.wraps {
         if wrap.kind != WrapKind::Passphrase {
@@ -211,8 +228,9 @@ pub fn fido_verify_prf(
     profile_id: &str,
 ) -> Result<bool, UnkaiError> {
     use unkai_store::fido::{self, WrapKind};
+    let prf_output_b64 = Zeroizing::new(prf_output_b64);
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
-    let prf = fido::decode_b64(&prf_output_b64)?;
+    let prf = Zeroizing::new(fido::decode_b64(&prf_output_b64)?);
     for wrap in &env.wraps {
         if wrap.kind != WrapKind::FidoPrf {
             continue;
@@ -231,6 +249,7 @@ pub fn fido_verify_prf(
 /// when the keychain is in FIDO-only mode (would orphan the
 /// encrypted DB).
 pub fn fido_remove(credential_id_b64: String, profile_id: &str) -> Result<(), UnkaiError> {
+    let _envelope = lock_envelope();
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
     if env.plain_key.is_none() && env.wraps.len() <= 1 {
         return Err(UnkaiError::Other(
@@ -374,6 +393,8 @@ pub fn unlock_with_passphrase(
     profile_id: &str,
 ) -> Result<(), UnkaiError> {
     use unkai_store::fido::{self, WrapKind};
+    let passphrase = Zeroizing::new(passphrase);
+    let _envelope = lock_envelope();
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
     for wrap in &env.wraps {
         if wrap.kind != WrapKind::Passphrase {
@@ -404,8 +425,10 @@ pub fn unlock_with_prf(
     profile_id: &str,
 ) -> Result<(), UnkaiError> {
     use unkai_store::fido::{self, WrapKind};
+    let prf_output_b64 = Zeroizing::new(prf_output_b64);
+    let _envelope = lock_envelope();
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
-    let prf = fido::decode_b64(&prf_output_b64)?;
+    let prf = Zeroizing::new(fido::decode_b64(&prf_output_b64)?);
     for wrap in &env.wraps {
         if wrap.kind != WrapKind::FidoPrf || wrap.credential_id != credential_id_b64 {
             continue;
@@ -440,6 +463,7 @@ pub fn unlock_with_prf(
 /// out permanently the first time a YubiKey gets lost.
 pub fn enable_fido_only_mode(profile_id: &str) -> Result<(), UnkaiError> {
     use unkai_store::fido::WrapKind;
+    let _envelope = lock_envelope();
     let mut env = unkai_store::cache::key::load_envelope(profile_id)?;
     if env.plain_key.is_none() {
         return Ok(()); // already FIDO-only — idempotent.
@@ -487,6 +511,7 @@ pub fn get_wipe_policy(profile_id: &str) -> Result<WipePolicyView, UnkaiError> {
 }
 
 pub fn set_wipe_policy(policy: WipePolicyView, profile_id: &str) -> Result<(), UnkaiError> {
+    let _envelope = lock_envelope();
     let mut env = unkai_store::cache::key::load_envelope(profile_id)?;
     env.wipe_on_failure = policy.enabled;
     env.max_unlock_attempts = if policy.enabled {
@@ -503,6 +528,7 @@ pub fn set_wipe_policy(policy: WipePolicyView, profile_id: &str) -> Result<(), U
 /// cache without prompting.  Only callable while the cache is
 /// already unlocked (we need the in-memory key).
 pub fn disable_fido_only_mode(cache: &Cache, profile_id: &str) -> Result<(), UnkaiError> {
+    let _envelope = lock_envelope();
     if cache.is_locked() {
         return Err(UnkaiError::Auth(
             "Database must be unlocked before FIDO-only mode can be disabled".into(),

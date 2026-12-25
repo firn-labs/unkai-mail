@@ -897,9 +897,8 @@ pub(crate) fn reminder_lines(reminder: &EventReminder, summary: &str) -> Vec<Str
 ///
 /// `user_email` is matched case-insensitively against the
 /// `mailto:` value of each ATTENDEE line; the first match wins.
-/// When no line matches, the body is returned unchanged — the
-/// caller decides whether to fall through (e.g. add a fresh
-/// ATTENDEE row via the heavier full-rebuild path).
+/// When no line matches, every event in the body gets a new line for
+/// the user.
 pub fn surgical_set_partstat(
     ics: &str,
     user_email: &str,
@@ -920,7 +919,8 @@ pub fn surgical_set_partstat(
     //   client.  Cosmetic but matches what every CalDAV
     //   client does.
     let mut emitted_prodid = false;
-    let edited: Vec<String> = content_line::lines(ics)
+    let mut matched = false;
+    let mut edited: Vec<String> = content_line::lines(ics)
         .filter(|line| !line.is_empty())
         .filter_map(|line| {
             let line = line.as_ref();
@@ -955,9 +955,25 @@ pub fn surgical_set_partstat(
                 return Some(line.to_string());
             }
             let new_head = rewrite_attendee_params(head, partstat, force_send_reply);
+            matched = true;
             Some(format!("{new_head}:{tail}"))
         })
         .collect();
+    // Invited through an alias or a forwarded mail: without a line for
+    // the user the server has no answer to send.
+    let user: String = user_lc.chars().filter(|c| !c.is_control()).collect();
+    if !matched && !user.is_empty() {
+        let head =
+            rewrite_attendee_params("ATTENDEE;ROLE=REQ-PARTICIPANT", partstat, force_send_reply);
+        let mut with_user = Vec::with_capacity(edited.len() + 1);
+        for line in edited {
+            if line == "END:VEVENT" {
+                with_user.push(format!("{head}:mailto:{user}"));
+            }
+            with_user.push(line);
+        }
+        edited = with_user;
+    }
     content_line::join(edited)
 }
 
@@ -1142,6 +1158,39 @@ END:VCALENDAR\r\n";
         assert!(e.rdate.is_empty());
         assert!(e.exdate.is_empty());
         assert!(e.recurrence_id.is_none());
+    }
+
+    #[test]
+    fn an_answer_changes_only_the_line_of_the_user() {
+        let invite = SIMPLE_UTC.replace(
+            "END:VEVENT",
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:Alex@example.com\r\n\
+             ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:jane@example.com\r\nEND:VEVENT",
+        );
+        let answered = surgical_set_partstat(&invite, "alex@example.com", "ACCEPTED", false);
+        assert!(answered.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:Alex@example.com"));
+        assert!(answered.contains("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:jane@example.com"));
+        assert_eq!(answered.matches("ATTENDEE").count(), 2);
+    }
+
+    #[test]
+    fn an_answer_from_an_uninvited_address_adds_a_line() {
+        let invite = SIMPLE_UTC.replace(
+            "END:VEVENT",
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:team@example.com\r\nEND:VEVENT",
+        );
+        let answered =
+            surgical_set_partstat(&invite, "alex@example.com\r\nX-BAD:1", "ACCEPTED", true);
+        assert!(!answered.contains("\r\nX-BAD"));
+
+        let answered = surgical_set_partstat(&invite, "alex@example.com", "ACCEPTED", true);
+        let event = &parse_ics(&answered).unwrap()[0];
+        let status = |email: &str| {
+            let found = event.attendees.iter().find(|a| a.email == email);
+            found.and_then(|a| a.status.clone())
+        };
+        assert_eq!(status("alex@example.com").as_deref(), Some("ACCEPTED"));
+        assert_eq!(status("team@example.com").as_deref(), Some("NEEDS-ACTION"));
     }
 
     #[test]

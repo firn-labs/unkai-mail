@@ -4,6 +4,7 @@
 
 use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
 use unkai_core::models::OutgoingEmail;
 use unkai_jmap::JmapClient;
@@ -11,13 +12,14 @@ use unkai_smtp::{PlannedEnvelope, Protection, SmtpClient, build_draft, build_out
 use unkai_store::Cache;
 use unkai_store::credentials;
 use unkai_store::{OutboxClaim, OutboxRow};
+use zeroize::Zeroizing;
 
-use crate::crypto_bridge::AppCryptoBridge;
+use crate::crypto_bridge::{AppCryptoBridge, resolve_pgp_passphrase, resolve_smime_passphrase};
 use crate::mail::emit_mail_flags_updated;
 use crate::notify::OutboxUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::AppContext;
-use crate::support::{load_account, pick_drafts_folder, should_clean_cache_for_delete};
+use crate::support::{folder_for, load_account, should_clean_cache_for_delete};
 
 // ── SMTP commands ───────────────────────────────────────────────
 
@@ -362,23 +364,23 @@ fn sending_bridge(
 ) -> Result<Option<AppCryptoBridge>, UnkaiError> {
     // What the user typed wins over the saved "Unlock automatically"
     // passphrase (#341).
-    let passphrase = |saved: fn(&str) -> Result<String, UnkaiError>, what: &str| match passphrase {
-        Some(p) if !p.is_empty() => Ok(p.to_string()),
-        _ => saved(&account.id).map_err(|_| {
+    let passphrase = |saved: fn(&str, &str) -> Result<Zeroizing<String>, UnkaiError>,
+                      what: &str| {
+        saved(&account.id, passphrase.unwrap_or_default()).map_err(|_| {
             UnkaiError::Auth(format!(
                 "{what} requested but no passphrase supplied — \
                  retry from Compose so we can prompt"
             ))
-        }),
+        })
     };
     let bridge = match Protection::of(email)? {
         Protection::None => return Ok(None),
         Protection::PgpEncrypted | Protection::PgpSigned => {
-            let passphrase = passphrase(credentials::get_pgp_passphrase, "PGP send")?;
+            let passphrase = passphrase(resolve_pgp_passphrase, "PGP send")?;
             AppCryptoBridge::for_account(account, &passphrase, cache.clone())?
         }
         Protection::SmimeSigned => {
-            let passphrase = passphrase(credentials::get_smime_passphrase, "S/MIME signing")?;
+            let passphrase = passphrase(resolve_smime_passphrase, "S/MIME signing")?;
             AppCryptoBridge::for_account_smime_send(account, Some(&passphrase), cache.clone())?
         }
         Protection::SmimeEncrypted => {
@@ -699,7 +701,7 @@ pub async fn append_to_sent(
     raw: &[u8],
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let sent_folder = pick_sent_folder(&account.id, cache);
+    let sent_folder = folder_for(FolderRole::Sent, &account.id, cache);
     let Some(sent) = sent_folder else {
         return Err(UnkaiError::Other(
             "no Sent folder found in cached folder list".into(),
@@ -730,7 +732,7 @@ pub struct DraftReplaceSource {
 ///
 /// `folder` is the IMAP folder we APPENDed into (either the
 /// `replace_source.folder` when editing, or the result of
-/// `pick_drafts_folder` for a fresh draft). `uid` is the new
+/// `folder_for` for a fresh draft). `uid` is the new
 /// server-assigned UID discovered via a `UID SEARCH HEADER
 /// Message-ID` round-trip after the APPEND — `None` when the
 /// search failed or returned no hits, in which case the caller
@@ -765,7 +767,7 @@ pub fn extract_message_id(raw: &[u8]) -> Option<String> {
 /// When `replace_source` is set, the save is treated as a
 /// continuation of an existing draft the user opened from Drafts:
 /// we APPEND the new copy into that *same folder* (not whatever
-/// `pick_drafts_folder` thinks Drafts is — the server might have
+/// `folder_for` thinks Drafts is — the server might have
 /// multiple drafts-like folders and we want the edit to land where
 /// the user is looking) and then EXPUNGE the source UID in the
 /// same session, so from the user's perspective the draft they
@@ -799,7 +801,7 @@ pub async fn save_draft(
     // account's Drafts folder" heuristic for brand-new drafts.
     let target_folder = match replace_source.as_ref() {
         Some(src) => src.folder.clone(),
-        None => pick_drafts_folder(&account.id, cache).ok_or_else(|| {
+        None => folder_for(FolderRole::Drafts, &account.id, cache).ok_or_else(|| {
             UnkaiError::Other("no Drafts folder found in cached folder list".into())
         })?,
     };
@@ -1067,43 +1069,6 @@ pub async fn expunge_draft_after_send(
         Err(UnkaiError::MessageGone) => Ok(()),
         other => other,
     }
-}
-
-/// Pick the most likely Sent folder name from the cached folder list.
-/// Prefers folders flagged with the IMAP `\Sent` special-use attribute
-/// (the canonical, locale-independent answer) and falls back to common
-/// English / German / French names so accounts that haven't been
-/// re-synced after their first launch still get a copy filed somewhere
-/// sensible. Returns `None` if nothing matches — the caller surfaces
-/// that as a warning rather than an error.
-pub fn pick_sent_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let mut folders = cache.get_folders(account_id).ok()?;
-    folders.retain(|f| f.can_hold_mail());
-
-    if let Some(by_attr) = folders.iter().find(|f| {
-        f.attributes
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case("sent") || a.eq_ignore_ascii_case("\\sent"))
-    }) {
-        return Some(by_attr.name.clone());
-    }
-
-    const NAME_HINTS: &[&str] = &[
-        "sent",
-        "sent items",
-        "sent messages",
-        "sent mail",
-        "gesendet",
-        "gesendete elemente",
-        "envoyés",
-    ];
-    folders
-        .iter()
-        .find(|f| {
-            let lower = f.name.to_lowercase();
-            NAME_HINTS.iter().any(|h| lower.contains(h))
-        })
-        .map(|f| f.name.clone())
 }
 
 #[cfg(test)]

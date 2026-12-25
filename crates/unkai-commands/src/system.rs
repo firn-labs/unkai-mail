@@ -372,6 +372,7 @@ fn drop_and_open_in_default_app(
 /// Create a folder other users of the machine can't read.  On Windows
 /// the temp folder already belongs to the user.
 fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

@@ -1057,8 +1057,16 @@ pub async fn create_nextcloud_form(
 ) -> Result<NextcloudFormRow, UnkaiError> {
     let session = nextcloud_session(cache, &nc_id).await?;
     let mut form = unkai_nextcloud::create_form(&session, &title).await?;
-    let share = unkai_nextcloud::create_link_share(&session, form.id).await?;
-    form.shares.push(share);
+    match unkai_nextcloud::create_link_share(&session, form.id).await {
+        Ok(share) => form.shares.push(share),
+        Err(e) => {
+            // The user gets an error, so there must be no form either.
+            if let Err(e) = unkai_nextcloud::delete_form(&session, form.id).await {
+                tracing::warn!("can't delete the form without a link: {e}");
+            }
+            return Err(e);
+        }
+    }
     Ok(form_row(&nc_id, session.server(), form))
 }
 
