@@ -12,16 +12,17 @@
 //! it to `AppCryptoBridge`.
 
 use unkai_core::UnkaiError;
+use unkai_core::address::bare_address;
 use unkai_core::models::{Account, OutgoingEmail};
+use unkai_crypto::SignatureStatus;
 use unkai_smtp::Protection;
 use unkai_store::Cache;
-use unkai_store::cache::PgpKeySource;
 use unkai_store::cache::PgpPublicKeyRow;
 use unkai_store::cache::SmimeCertRow;
 use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
 
-use crate::contacts::{decode_vcard_key_value, decode_vcard_smime_cert_value};
+use crate::contacts::ContactKey;
 
 /// Pick the passphrase that should unlock this account's PGP key
 /// for one operation (#341).
@@ -243,7 +244,7 @@ impl AppCryptoBridge {
         let mut bridge = Self::verify_only(cache.clone());
         // The draft is read with this account's keys, also if another
         // sender is selected.
-        bridge.own_address = Some(extract_bare_address(&email.from));
+        bridge.own_address = Some(bare_address(&email.from));
         let found = match Protection::of(email)? {
             Protection::None | Protection::PgpSigned | Protection::SmimeSigned => return Ok(None),
             Protection::PgpEncrypted => {
@@ -388,257 +389,167 @@ impl AppCryptoBridge {
         })
     }
 
-    /// Resolve `recipient_emails` to the cached public keys we hold for
-    /// each address.  Two-stage lookup:
-    ///   1. The dedicated `pgp_public_keys` cache (fast path — hit on
-    ///      any address whose key was imported via the AccountSettings
-    ///      panel, the Compose paste flow, or the auto-import from a
-    ///      vCard `KEY:` property on the last CardDAV sync).
-    ///   2. Fallback: scan the `contacts` table for a vCard that has
-    ///      this recipient as one of its emails *and* carries a
-    ///      `KEY:` value.  Covers the case where the user added a
-    ///      key directly via the contact form's Encryption section
-    ///      but the post-save push into `pgp_public_keys` failed
-    ///      silently (#57 follow-up — was the symptom that made this
-    ///      fallback necessary in the first place).  On success the
-    ///      key is best-effort upserted into `pgp_public_keys` so
-    ///      the next send hits the fast path.
+    /// The key to encrypt to for each recipient.
     ///
-    /// Returns `CryptoKeyNotFound` only when *both* stages come up
-    /// empty so the Compose layer can prompt the user to paste a key.
+    /// Fails with `CryptoKeyNotFound` for the first one without any, so
+    /// Compose can ask the user for it.
     pub fn collect_recipient_keys(
         &self,
         recipient_emails: &[String],
     ) -> Result<Vec<unkai_crypto::PublicKey>, UnkaiError> {
-        let mut out = Vec::with_capacity(recipient_emails.len());
-        for email in recipient_emails {
+        let find = |email: &String| {
             if self.is_own_address(email)
                 && let Some(key) = self.private_keys.first()
             {
-                out.push(key.public_key());
-                continue;
+                return Ok(key.public_key());
             }
-            // Stage 1 — fast path against pgp_public_keys.
-            let rows = self
-                .cache
-                .get_pgp_public_keys_for_email(email)
-                .map_err(UnkaiError::from)?;
-            if let Some(row) = rows.into_iter().next() {
-                let key = unkai_crypto::parse_public_key(row.armored_key.as_bytes())?;
-                out.push(key);
-                continue;
-            }
-
-            // Stage 2 — scan vCards.  `find_contact_vcards_with_email`
-            // already filters down to vCards whose email list
-            // contains the recipient, so this loop is bounded by
-            // however many contacts share this address (typically 1).
-            let vcards = self
-                .cache
-                .find_contact_vcards_with_email(email)
-                .map_err(UnkaiError::from)?;
-            let mut found: Option<unkai_crypto::PublicKey> = None;
-            for vcard_raw in vcards {
-                let parsed = match unkai_carddav::parse_vcard(&vcard_raw) {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                };
-                for raw_key in parsed.keys {
-                    let armored = match decode_vcard_key_value(&raw_key) {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    let key = match unkai_crypto::parse_public_key(&armored) {
-                        Ok(k) => k,
-                        Err(e) => {
-                            tracing::warn!(
-                                "Skipping unparseable PGP key on vCard for {email}: {e}"
-                            );
-                            continue;
-                        }
-                    };
-                    // Best-effort warm the dedicated cache so the
-                    // next send for this recipient hits stage 1.
-                    let armored_string =
-                        String::from_utf8(armored.clone()).unwrap_or_else(|_| String::new());
-                    if !armored_string.is_empty() {
-                        let _ = self.cache.upsert_pgp_public_key(&PgpPublicKeyRow {
-                            fingerprint: key.fingerprint(),
-                            email: Some(email.clone()),
-                            armored_key: armored_string,
-                            source: PgpKeySource::Vcard,
-                            added_at: chrono::Utc::now().timestamp(),
-                        });
-                    }
-                    found = Some(key);
-                    break;
-                }
-                if found.is_some() {
-                    break;
-                }
-            }
-            match found {
-                Some(key) => out.push(key),
-                None => return Err(UnkaiError::CryptoKeyNotFound(email.clone())),
-            }
-        }
-        Ok(out)
+            first_usable(
+                email,
+                self.pgp_keys_of(email)?,
+                unkai_crypto::PublicKey::check_encryption,
+            )
+        };
+        recipient_emails.iter().map(find).collect()
     }
 
-    /// Resolve `recipient_emails` to the cached X.509 certificates we
-    /// hold for each address (S/MIME counterpart to
-    /// [`Self::collect_recipient_keys`], #338).  Two-stage lookup that
-    /// mirrors the PGP path:
-    ///
-    ///   1. **Fast path** — the dedicated `smime_certs` cache (populated
-    ///      by the `smime_import_public_cert` paste/file flow from
-    ///      Chunk 2 and the vCard auto-import from Chunk 8).  The most
-    ///      recently added cert for the address wins, matching how the
-    ///      PGP fast path takes the first cached key.
-    ///   2. **Fallback** — scan the `contacts` table for a vCard that
-    ///      lists this recipient *and* carries an X.509 `KEY:` value.
-    ///      Covers the window between adding a contact and the next
-    ///      CardDAV sync's auto-import, and the case where that import
-    ///      upsert failed silently.  On success the cert is best-effort
-    ///      warmed into `smime_certs` so the next send hits stage 1.
-    ///
-    /// Returns `CryptoKeyNotFound` only when *both* stages come up empty,
-    /// so Compose can prompt the user to import a cert.
+    /// Like [`Self::collect_recipient_keys`], for S/MIME.
     pub fn collect_recipient_smime_certs(
         &self,
         recipient_emails: &[String],
     ) -> Result<Vec<unkai_crypto::Certificate>, UnkaiError> {
-        let mut out = Vec::with_capacity(recipient_emails.len());
-        for email in recipient_emails {
+        let find = |email: &String| {
             if self.is_own_address(email) {
-                if let Some(identity) = self.smime_identities.first() {
-                    out.push(identity.leaf_certificate());
-                    continue;
-                }
-                if let Some(cert) = &self.own_smime_cert {
-                    out.push(cert.clone());
-                    continue;
+                let own = self.smime_identities.first().map(|i| i.leaf_certificate());
+                if let Some(cert) = own.or_else(|| self.own_smime_cert.clone()) {
+                    return Ok(cert);
                 }
             }
-            // Stage 1 — fast path against smime_certs.
-            let rows = self
-                .cache
-                .get_smime_certs_for_email(email)
-                .map_err(UnkaiError::from)?;
-            if let Some(row) = rows.into_iter().next() {
-                out.push(unkai_crypto::parse_der_cert(&row.der_cert)?);
-                continue;
-            }
-
-            // Stage 2 — scan vCards whose email list contains this
-            // recipient for an X.509 `KEY:` value.
-            let vcards = self
-                .cache
-                .find_contact_vcards_with_email(email)
-                .map_err(UnkaiError::from)?;
-            let mut found: Option<unkai_crypto::Certificate> = None;
-            'vcards: for vcard_raw in vcards {
-                let parsed = match unkai_carddav::parse_vcard(&vcard_raw) {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                };
-                for raw_key in parsed.keys {
-                    let der_or_pem = match decode_vcard_smime_cert_value(&raw_key) {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    let cert = match unkai_crypto::parse_der_cert(&der_or_pem)
-                        .or_else(|_| unkai_crypto::parse_pem_cert(&der_or_pem))
-                    {
-                        Ok(c) => c,
-                        Err(e) => {
-                            tracing::warn!(
-                                "Skipping unparseable S/MIME cert on vCard for {email}: {e}"
-                            );
-                            continue;
-                        }
-                    };
-                    // Best-effort warm the dedicated cache so the next
-                    // send for this recipient hits stage 1.  Bind under
-                    // the address we were asked for so the lookup keys
-                    // line up even if the cert's SAN differs.
-                    if let Ok(der_cert) = cert.to_der() {
-                        let _ = self.cache.upsert_smime_cert(&SmimeCertRow {
-                            fingerprint: cert.fingerprint(),
-                            email: Some(email.clone()),
-                            der_cert,
-                            source: SmimeCertSource::Vcard,
-                            added_at: chrono::Utc::now().timestamp(),
-                        });
-                    }
-                    found = Some(cert);
-                    break 'vcards;
-                }
-            }
-            match found {
-                Some(cert) => out.push(cert),
-                None => return Err(UnkaiError::CryptoKeyNotFound(email.clone())),
-            }
-        }
-        Ok(out)
+            first_usable(
+                email,
+                self.smime_certs_of(email)?,
+                unkai_crypto::Certificate::check_encryption,
+            )
+        };
+        recipient_emails.iter().map(find).collect()
     }
 
-    /// Gather the X.509 certs we already hold for an inbound message's
-    /// sender — the TOFU candidate set for [`unkai_crypto::smime_verify`]
-    /// (#338 trust model).  `sender_from` is the raw `From` value
-    /// (`"Name <addr>"` or a bare address); we extract the address and
-    /// look it up in the `smime_certs` cache.
+    /// All public keys that belong to an address, the preferred one
+    /// first: those in the key cache, then those on contacts.  A contact
+    /// can have more addresses than the cache knows, and it may have been
+    /// added since the last sync.
+    fn pgp_keys_of(&self, address: &str) -> Result<Vec<unkai_crypto::PublicKey>, UnkaiError> {
+        let rows = self.cache.get_pgp_public_keys_for_email(address)?;
+        let mut keys: Vec<_> = rows.iter().filter_map(cached_pgp_key).collect();
+        for key in self.contact_keys(address)? {
+            if let ContactKey::Pgp(key) = key
+                && !keys.iter().any(|k| k.fingerprint() == key.fingerprint())
+            {
+                keys.push(*key);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Like [`Self::pgp_keys_of`], for S/MIME.
+    fn smime_certs_of(&self, address: &str) -> Result<Vec<unkai_crypto::Certificate>, UnkaiError> {
+        let mut certs = Vec::new();
+        for row in self.cache.get_smime_certs_for_email(address)? {
+            match unkai_crypto::parse_der_cert(&row.der_cert) {
+                Ok(cert) => certs.push(cert),
+                Err(e) => tracing::warn!(
+                    "Skipping unparseable cached S/MIME cert fp={}: {e}",
+                    row.fingerprint
+                ),
+            }
+        }
+        for key in self.contact_keys(address)? {
+            if let ContactKey::Smime(cert) = key
+                && !certs.iter().any(|c| c.fingerprint() == cert.fingerprint())
+            {
+                certs.push(cert);
+            }
+        }
+        Ok(certs)
+    }
+
+    fn contact_keys(&self, address: &str) -> Result<Vec<ContactKey>, UnkaiError> {
+        let vcards = self.cache.find_contact_vcards_with_email(address)?;
+        Ok(vcards
+            .iter()
+            .filter_map(|vcard| unkai_carddav::parse_vcard(vcard).ok())
+            .flat_map(|vcard| vcard.keys)
+            .filter_map(|key| ContactKey::from_vcard(&key))
+            .collect())
+    }
+
+    /// Check an OpenPGP signature for a mail that claims to be from
+    /// `sender_from`.  `check` gets the keys to try and returns what it
+    /// found, with the status and the signer's fingerprint in it.
     ///
-    /// Unlike [`Self::collect_recipient_smime_certs`], a sender with no
-    /// cached cert is **not** an error — it just means we can't establish
-    /// TOFU trust, and the verifier falls back to CA-chain or amber
-    /// "untrusted issuer".  Unparseable cached rows are skipped rather
-    /// than failing the whole verify.
-    pub fn collect_sender_smime_certs(
+    /// The sender's keys come first, and usually the others are never
+    /// parsed.  They are there to tell "signed by somebody else" from
+    /// "signed by a stranger".
+    fn check_pgp_signer<T>(
         &self,
         sender_from: &str,
-    ) -> Result<Vec<unkai_crypto::Certificate>, UnkaiError> {
-        let address = extract_bare_address(sender_from);
-        let rows = self
-            .cache
-            .get_smime_certs_for_email(&address)
-            .map_err(UnkaiError::from)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            match unkai_crypto::parse_der_cert(&row.der_cert) {
-                Ok(cert) => out.push(cert),
-                Err(e) => tracing::warn!(
-                    "Skipping unparseable cached S/MIME cert fp={} for sender verify: {e}",
-                    row.fingerprint
-                ),
+        check: impl Fn(&mut dyn Iterator<Item = unkai_crypto::PublicKey>) -> Result<T, UnkaiError>,
+        parts: impl Fn(&mut T) -> (Option<&mut SignatureStatus>, Option<&str>),
+    ) -> Result<T, UnkaiError> {
+        let sender = bare_address(sender_from);
+        // Nobody wants to know the status then.
+        if sender.is_empty() {
+            return check(&mut std::iter::empty());
+        }
+        let own = self.pgp_keys_of(&sender)?;
+        let mut belongs: Vec<String> = own.iter().map(|k| k.fingerprint()).collect();
+        let others = self.cache.list_pgp_public_keys()?;
+        // Imported without an address, so the key has to say whose it is.
+        for row in others.iter().filter(|row| row.email.is_none()) {
+            if cached_pgp_key(row).is_some_and(|key| key.names_address(&sender)) {
+                belongs.push(row.fingerprint.clone());
             }
         }
-        Ok(out)
+        let others = others.iter().filter_map(cached_pgp_key);
+        let mut result = check(&mut own.into_iter().chain(others))?;
+        if let (Some(status), Some(signer)) = parts(&mut result)
+            && matches!(
+                status,
+                SignatureStatus::Valid | SignatureStatus::ValidExpiredCert
+            )
+            && !belongs.iter().any(|fingerprint| fingerprint == signer)
+        {
+            *status = SignatureStatus::SignerMismatch;
+        }
+        Ok(result)
     }
+}
 
-    /// Materialise every cached public key as a trust set for
-    /// `decrypt_and_verify`.  Cheap because the cache returns plain
-    /// armored strings — rpgp does the parse work.  Errors on
-    /// individual rows are logged and skipped rather than failing
-    /// the whole decrypt: a malformed cached key shouldn't block
-    /// the user from reading the message.
-    pub fn collect_all_trusted_keys(&self) -> Result<Vec<unkai_crypto::PublicKey>, UnkaiError> {
-        let rows = self
-            .cache
-            .list_pgp_public_keys()
-            .map_err(UnkaiError::from)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            match unkai_crypto::parse_public_key(row.armored_key.as_bytes()) {
-                Ok(k) => out.push(k),
-                Err(e) => tracing::warn!(
-                    "Skipping cached public key fp={} (parse failed): {e}",
-                    row.fingerprint
-                ),
-            }
+/// `None` for a damaged row, which must not keep a mail from opening.
+fn cached_pgp_key(row: &PgpPublicKeyRow) -> Option<unkai_crypto::PublicKey> {
+    unkai_crypto::parse_public_key(row.armored_key.as_bytes())
+        .map_err(|e| {
+            tracing::warn!(
+                "Skipping cached public key fp={} (parse failed): {e}",
+                row.fingerprint
+            );
+        })
+        .ok()
+}
+
+/// The first key that passes `check`, or why the last one didn't.
+fn first_usable<T>(
+    email: &str,
+    keys: Vec<T>,
+    check: impl Fn(&T) -> Result<(), UnkaiError>,
+) -> Result<T, UnkaiError> {
+    let mut error = UnkaiError::CryptoKeyNotFound(email.to_string());
+    for key in keys {
+        match check(&key) {
+            Ok(()) => return Ok(key),
+            Err(e) => error = UnkaiError::Crypto(format!("Can't encrypt to {email}: {e}")),
         }
-        Ok(out)
     }
+    Err(error)
 }
 
 /// The certificate of the account's S/MIME identity.  `None` if there is
@@ -663,16 +574,19 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
     fn decrypt(
         &self,
         ciphertext_armor: &[u8],
+        sender_from: &str,
     ) -> Result<unkai_core::crypto::DecryptedPayload, UnkaiError> {
-        let trusted = self.collect_all_trusted_keys()?;
-        let trusted_refs: Vec<&unkai_crypto::PublicKey> = trusted.iter().collect();
         self.pgp_key()?;
         let result = try_each(&self.private_keys, |key| {
-            unkai_crypto::decrypt_and_verify(ciphertext_armor, key, &trusted_refs)
+            self.check_pgp_signer(
+                sender_from,
+                |keys| unkai_crypto::decrypt_and_verify(ciphertext_armor, key, keys),
+                |r| (r.signature_status.as_mut(), r.signer_fingerprint.as_deref()),
+            )
         })?;
         Ok(unkai_core::crypto::DecryptedPayload {
             plaintext: result.plaintext,
-            signature_status: result.signature_status.map(serialize_signature_status),
+            signature_status: result.signature_status.map(|s| s.as_str().into()),
             signer_fingerprint: result.signer_fingerprint,
         })
     }
@@ -682,11 +596,11 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
         cms_der: &[u8],
     ) -> Result<unkai_core::crypto::DecryptedPayload, UnkaiError> {
         self.smime_identity()?;
-        let result = try_each(&self.smime_identities, |identity| {
+        let plaintext = try_each(&self.smime_identities, |identity| {
             unkai_crypto::smime_decrypt(cms_der, identity)
         })?;
         Ok(unkai_core::crypto::DecryptedPayload {
-            plaintext: result.plaintext,
+            plaintext,
             // An inner signature is part of the plaintext; the receive
             // path opens it with `open_smime_signed` / `verify_smime`.
             signature_status: None,
@@ -698,13 +612,15 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
         &self,
         signed_payload: &[u8],
         signature_armor: &[u8],
+        sender_from: &str,
     ) -> Result<unkai_core::crypto::VerifyOutcome, UnkaiError> {
-        let trusted = self.collect_all_trusted_keys()?;
-        let trusted_refs: Vec<&unkai_crypto::PublicKey> = trusted.iter().collect();
-        let (status, signer_fingerprint) =
-            unkai_crypto::verify_detached(signed_payload, signature_armor, &trusted_refs)?;
+        let (status, signer_fingerprint) = self.check_pgp_signer(
+            sender_from,
+            |keys| unkai_crypto::verify_detached(signed_payload, signature_armor, keys),
+            |(status, signer)| (Some(status), signer.as_deref()),
+        )?;
         Ok(unkai_core::crypto::VerifyOutcome {
-            status: serialize_signature_status(status),
+            status: status.as_str().into(),
             signer_fingerprint,
         })
     }
@@ -715,21 +631,17 @@ impl unkai_core::crypto::CryptoBridge for AppCryptoBridge {
         signature_der: &[u8],
         sender_from: &str,
     ) -> Result<unkai_core::crypto::VerifyOutcome, UnkaiError> {
-        // The bundled Mozilla roots are the chain-trust anchors.  Built
-        // per call to sidestep stashing a (non-`Clone`) `X509Store` on the
-        // bridge; the ~150 DER parses are cheap next to fetching the mail,
-        // and verification only runs on the signed-message minority.
-        let trust_store = unkai_crypto::build_mozilla_trust_store()?;
-        let candidates = self.collect_sender_smime_certs(sender_from)?;
-        let candidate_refs: Vec<&unkai_crypto::Certificate> = candidates.iter().collect();
+        let sender = bare_address(sender_from);
+        let held = self.smime_certs_of(&sender)?;
         let outcome = unkai_crypto::smime_verify(
             signed_payload,
             signature_der,
-            &candidate_refs,
-            &trust_store,
+            &held.iter().collect::<Vec<_>>(),
+            &sender,
+            unkai_crypto::mozilla_trust_store()?,
         )?;
         Ok(unkai_core::crypto::VerifyOutcome {
-            status: serialize_signature_status(outcome.status),
+            status: outcome.status.as_str().into(),
             signer_fingerprint: outcome.signer_fingerprint,
         })
     }
@@ -799,31 +711,6 @@ fn try_each<K, T>(
         }
     }
     result
-}
-
-/// Pull the bare address out of a `From`-style value: `"Name <a@b>"`
-/// → `"a@b"`, a bare `"a@b"` unchanged.  Keyed verbatim (no case
-/// folding) into the `smime_certs` lookup, matching how the recipient
-/// path passes addresses straight through.
-pub fn extract_bare_address(from: &str) -> String {
-    match (from.rfind('<'), from.rfind('>')) {
-        (Some(start), Some(end)) if start < end => from[start + 1..end].trim().to_string(),
-        _ => from.trim().to_string(),
-    }
-}
-
-/// Convert the typed `unkai_crypto::SignatureStatus` enum to the
-/// kebab-case string the rest of the workspace (cache columns, JSON
-/// IPC payload, Svelte UI) consumes.  Single source of truth so the
-/// strings don't drift between Rust and TypeScript.
-pub fn serialize_signature_status(status: unkai_crypto::SignatureStatus) -> String {
-    match status {
-        unkai_crypto::SignatureStatus::Valid => "valid".into(),
-        unkai_crypto::SignatureStatus::Invalid => "invalid".into(),
-        unkai_crypto::SignatureStatus::UnknownSigner => "unknown-signer".into(),
-        unkai_crypto::SignatureStatus::ValidUntrustedIssuer => "valid-untrusted-issuer".into(),
-        unkai_crypto::SignatureStatus::ValidExpiredCert => "valid-expired-cert".into(),
-    }
 }
 
 #[cfg(test)]
@@ -1044,5 +931,70 @@ mod tests {
         }
         let pdf = crate::mail::download_email_attachment(id, "F".into(), 1, 0, &cache).await;
         assert_eq!(pdf.unwrap(), b"PDF");
+    }
+
+    const SIGNED_KEY: &str = include_str!("../../unkai-crypto/testdata/signed.asc");
+    const SIGNATURE: &[u8] = include_bytes!("../../unkai-crypto/testdata/signed.sig");
+
+    fn pgp_status(cache: &Cache, from: &str) -> String {
+        use unkai_core::crypto::CryptoBridge;
+
+        let bridge = AppCryptoBridge::verify_only(cache.clone());
+        bridge
+            .verify(b"signed content", SIGNATURE, from)
+            .unwrap()
+            .status
+    }
+
+    #[test]
+    fn a_pgp_signature_only_counts_for_the_owner_of_the_key() {
+        let cache = Cache::open_in_memory().unwrap();
+        assert_eq!(pgp_status(&cache, "signed@example.com"), "unknown-signer");
+        let import = |email: Option<&str>| {
+            let (key, email) = (SIGNED_KEY.to_string(), email.map(str::to_string));
+            crate::crypto::pgp_import_public_key(key, email, &cache).unwrap()
+        };
+        import(Some("eve@example.com"));
+        assert_eq!(pgp_status(&cache, "Eve <Eve@example.com>"), "valid");
+        // Whatever the key says about itself, it was imported as Eve's.
+        for from in [
+            "Boss <boss@example.com>",
+            "eve@example.com <signed@example.com>",
+        ] {
+            assert_eq!(pgp_status(&cache, from), "signer-mismatch");
+        }
+        import(None);
+        assert_eq!(pgp_status(&cache, "signed@example.com"), "valid");
+        assert_eq!(pgp_status(&cache, "eve@example.com"), "signer-mismatch");
+    }
+
+    #[test]
+    fn a_shown_sender_is_the_one_that_was_checked() {
+        let (eve, me) = (Person::new("e"), Person::new("m"));
+        let cache = Cache::open_in_memory().unwrap();
+        eve.known_as("eve@example.com", &cache);
+        let mut bridge = AppCryptoBridge::verify_only(cache);
+        bridge.smime_identities = vec![me.identity()];
+        let inner = pkcs7("From: Boss <boss@example.com>\r\n", &eve.sign(CONTENT));
+        let headers = "From: Eve <eve@example.com>\r\nMIME-Version: 1.0\r\n";
+        let raw = pkcs7(headers, &me.encrypt(&inner));
+        let email =
+            unkai_imap::parse_eml_bytes_with_crypto(&raw, "F:1", "a", "F", Some(&bridge)).unwrap();
+        assert_eq!(email.from, "Eve <eve@example.com>");
+        assert_eq!(email.signature_status.as_deref(), Some("valid"));
+    }
+
+    #[test]
+    fn nobody_encrypts_to_an_expired_or_missing_key() {
+        let cache = Cache::open_in_memory().unwrap();
+        let bridge = AppCryptoBridge::verify_only(cache.clone());
+        let to = ["old@example.com".to_string()];
+        assert!(matches!(
+            bridge.collect_recipient_keys(&to),
+            Err(UnkaiError::CryptoKeyNotFound(_))
+        ));
+        let old = include_str!("../../unkai-crypto/testdata/old.asc");
+        crate::crypto::pgp_import_public_key(old.into(), Some(to[0].clone()), &cache).unwrap();
+        assert!(bridge.collect_recipient_keys(&to).is_err());
     }
 }

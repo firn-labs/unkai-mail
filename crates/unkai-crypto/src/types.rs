@@ -55,19 +55,21 @@ impl Protection {
 /// - **green** — `Valid` (math sound *and* the signer is trusted)
 /// - **amber** — `ValidUntrustedIssuer`, `ValidExpiredCert`, `UnknownSigner`
 ///   (math sound, but the trust story is incomplete)
-/// - **red** — `Invalid` (math fails — tampered or wrong key)
+/// - **red** — `Invalid` (math fails — tampered or wrong key),
+///   `SignerMismatch` and `RevokedKey` (math sound, but it must not
+///   vouch for the sender)
 ///
 /// The two `Valid…` amber variants exist so the chip tooltip can name
 /// *why* a cryptographically sound signature still isn't fully trusted.
-/// They are produced only by the S/MIME path (X.509 has a CA-chain and
-/// certificate-expiry notion); the OpenPGP path has no CA concept and
-/// only ever emits `Valid` / `Invalid` / `UnknownSigner`.  Keeping the
+/// `ValidUntrustedIssuer` only comes from S/MIME, as OpenPGP has no CAs,
+/// and `RevokedKey` only from OpenPGP.  Keeping the
 /// trust nuance *inside* this enum (rather than a parallel field) means
 /// it rides the existing single kebab-case string end-to-end — no new
 /// IPC field and no cache migration.
 ///
 /// String forms: `"valid" | "invalid" | "unknown-signer" |
-/// "valid-untrusted-issuer" | "valid-expired-cert"`.
+/// "valid-untrusted-issuer" | "valid-expired-cert" | "signer-mismatch" |
+/// "revoked-key"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SignatureStatus {
@@ -87,9 +89,31 @@ pub enum SignatureStatus {
     /// e.g. a self-signed or unknown-issuer cert.  Amber: readable and
     /// internally consistent, but unattested.
     ValidUntrustedIssuer,
-    /// (S/MIME) Signature math is sound, but the signing certificate is
+    /// Signature math is sound, but the signing certificate or key is
     /// outside its validity window (expired or not-yet-valid).  Amber:
     /// the signature was likely fine when made, but the cert can no
     /// longer be relied on.
     ValidExpiredCert,
+    /// Signature math is sound and we know the signer, but it isn't the
+    /// address in `From`.  Without this, anyone with a key of their own
+    /// could write under another name and get the green chip.
+    SignerMismatch,
+    /// The owner of the signing key declared it invalid, maybe because
+    /// it was stolen.
+    RevokedKey,
+}
+
+impl SignatureStatus {
+    /// The form used in the cache, in IPC and in the UI.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::Invalid => "invalid",
+            Self::UnknownSigner => "unknown-signer",
+            Self::ValidUntrustedIssuer => "valid-untrusted-issuer",
+            Self::ValidExpiredCert => "valid-expired-cert",
+            Self::SignerMismatch => "signer-mismatch",
+            Self::RevokedKey => "revoked-key",
+        }
+    }
 }

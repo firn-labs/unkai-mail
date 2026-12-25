@@ -1907,13 +1907,13 @@ mod tests {
         }
     }
     impl CryptoBridge for RecordingSignBridge {
-        fn decrypt(&self, _: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
+        fn decrypt(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
             unreachable!()
         }
         fn decrypt_smime(&self, _: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
             unreachable!()
         }
-        fn verify(&self, _: &[u8], _: &[u8]) -> Result<VerifyOutcome, UnkaiError> {
+        fn verify(&self, _: &[u8], _: &[u8], _: &str) -> Result<VerifyOutcome, UnkaiError> {
             unreachable!()
         }
         fn verify_smime(&self, _: &[u8], _: &[u8], _: &str) -> Result<VerifyOutcome, UnkaiError> {
@@ -2124,13 +2124,13 @@ mod tests {
         }
     }
     impl CryptoBridge for RecordingEncryptBridge {
-        fn decrypt(&self, _: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
+        fn decrypt(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
             unreachable!()
         }
         fn decrypt_smime(&self, _: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
             unreachable!()
         }
-        fn verify(&self, _: &[u8], _: &[u8]) -> Result<VerifyOutcome, UnkaiError> {
+        fn verify(&self, _: &[u8], _: &[u8], _: &str) -> Result<VerifyOutcome, UnkaiError> {
             unreachable!()
         }
         fn verify_smime(&self, _: &[u8], _: &[u8], _: &str) -> Result<VerifyOutcome, UnkaiError> {

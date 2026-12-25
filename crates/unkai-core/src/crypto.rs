@@ -43,15 +43,14 @@ pub struct DecryptedPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyOutcome {
     /// Kebab-case `unkai_crypto::SignatureStatus`.  OpenPGP emits
-    /// `"valid" | "invalid" | "unknown-signer"`; S/MIME can additionally
-    /// emit the amber trust-nuance values `"valid-untrusted-issuer"` and
-    /// `"valid-expired-cert"`.
+    /// `"valid" | "invalid" | "unknown-signer" | "valid-expired-cert" |
+    /// "signer-mismatch" | "revoked-key"`; S/MIME can additionally emit
+    /// `"valid-untrusted-issuer"`, but no `"revoked-key"`.
     pub status: String,
     /// Identifier of the signer when we could attribute the signature:
-    /// the key's hex fingerprint (OpenPGP) or the matched certificate's
-    /// colon-hex SHA-256 fingerprint (S/MIME TOFU).  `None` when the
-    /// signer couldn't be attributed (e.g. an S/MIME signature trusted
-    /// only via its CA chain, whose embedded cert we can't read back).
+    /// the key's hex fingerprint (OpenPGP) or the certificate's colon-hex
+    /// SHA-256 fingerprint (S/MIME).  `None` when the signer couldn't be
+    /// attributed.
     pub signer_fingerprint: Option<String>,
 }
 
@@ -91,7 +90,15 @@ pub trait CryptoBridge: Send + Sync {
     /// verify.  Errors propagate the underlying crypto failure
     /// (`UnkaiError::Crypto`) which the protocol crate surfaces
     /// upward unchanged.
-    fn decrypt(&self, ciphertext_armor: &[u8]) -> Result<DecryptedPayload, crate::UnkaiError>;
+    ///
+    /// `sender_from` is the `From` of the mail as the user sees it.  A
+    /// signature only counts as `"valid"` if its key belongs to that
+    /// address.  Empty when only the content matters.
+    fn decrypt(
+        &self,
+        ciphertext_armor: &[u8],
+        sender_from: &str,
+    ) -> Result<DecryptedPayload, crate::UnkaiError>;
 
     /// Decrypt a CMS `EnvelopedData` blob (S/MIME, #338).  `cms_der` is
     /// the raw DER bytes the IMAP receive path lifted out of the
@@ -127,10 +134,13 @@ pub trait CryptoBridge: Send + Sync {
     /// missing trusted key to `status = "unknown-signer"`.  An
     /// `Err` here means the implementation couldn't even attempt
     /// verification (e.g. malformed signature packets).
+    ///
+    /// `sender_from` as in [`Self::decrypt`].
     fn verify(
         &self,
         signed_payload: &[u8],
         signature_armor: &[u8],
+        sender_from: &str,
     ) -> Result<VerifyOutcome, crate::UnkaiError>;
 
     /// Verify a detached S/MIME (CMS) signature over a signed MIME body
@@ -146,8 +156,8 @@ pub trait CryptoBridge: Send + Sync {
     /// uses it to pull the sender's cached X.509 certs as TOFU candidates
     /// and to attribute the signature.  The returned [`VerifyOutcome`]
     /// carries the trust-graded status (`"valid"` / `"valid-untrusted-issuer"`
-    /// / `"valid-expired-cert"` / `"invalid"` / `"unknown-signer"`) that
-    /// drives the tri-tone signature chip; an `Err` means verification
+    /// / `"valid-expired-cert"` / `"signer-mismatch"` / `"invalid"` /
+    /// `"unknown-signer"`) that drives the tri-tone signature chip; an `Err` means verification
     /// couldn't be attempted at all (e.g. an unparseable signature).
     fn verify_smime(
         &self,

@@ -189,158 +189,75 @@ pub async fn sync_addressbook_of(
         book.ctag.as_deref(),
     )?;
 
-    // Auto-import OpenPGP keys carried by `KEY:` properties on the
-    // freshly-synced vCards into the recipient-key cache (#57, #339).
-    // Best-effort — a malformed key on one contact shouldn't fail the
-    // whole sync; we log and continue per-contact.
-    auto_import_pgp_keys(cache, &delta.upserts);
-    // Same pass for X.509 certs on those `KEY:` properties → the
-    // S/MIME recipient-cert cache (#338).  The two importers split
-    // the same `KEY:` values by media type, so a contact carrying
-    // both a PGP key and an S/MIME cert lands in both caches.
-    auto_import_smime_certs(cache, &delta.upserts);
+    auto_import_keys(cache, &delta.upserts);
 
     Ok((upserts.len() as u32, delta.deleted_hrefs.len() as u32))
 }
 
-/// Walk freshly-synced vCards, pull out any `KEY:` values, and upsert
-/// them into the recipient-key cache (#57).
+/// Put the keys and certificates of freshly synced contacts into the
+/// caches that sending and signature checks use (#57, #338).
 ///
-/// Supported source forms:
-///   - `data:application/pgp-keys;base64,…` (Autocrypt + the form
-///     Nextcloud Contacts emits).
-///   - Inline ASCII-armored key (rare but legal; some MUAs emit it).
-///   - Plain `https://…` URL: skipped here — we don't fetch keys
-///     out-of-band; a future PR can add keyserver lookup behind a
-///     user-visible toggle.
-///
-/// Each successfully-parsed key round-trips through
-/// `unkai_crypto::parse_public_key` for self-signature validation
-/// before it lands in the cache.  Bogus blobs are logged and dropped
-/// — better to skip one contact's key than to refuse to sync the
-/// whole addressbook.
-pub fn auto_import_pgp_keys(cache: &Cache, raw_contacts: &[RawContact]) {
-    use base64::Engine;
-
-    for contact in raw_contacts {
-        if contact.keys.is_empty() {
+/// Best-effort: a broken key on one contact is logged and skipped.
+fn auto_import_keys(cache: &Cache, contacts: &[RawContact]) {
+    for contact in contacts {
+        let Some(primary) = contact.emails.first().map(|e| e.value.as_str()) else {
             continue;
-        }
-        let primary_email = contact.emails.first().map(|e| e.value.clone());
-        for raw_key in &contact.keys {
-            let armored = match decode_vcard_key_value(raw_key) {
-                Some(bytes) => bytes,
+        };
+        let added_at = chrono::Utc::now().timestamp();
+        for value in &contact.keys {
+            let stored = match ContactKey::from_vcard(value) {
+                Some(ContactKey::Pgp(key)) => key.to_armored().and_then(|armored_key| {
+                    Ok(cache.upsert_pgp_public_key(&PgpPublicKeyRow {
+                        fingerprint: key.fingerprint(),
+                        email: Some(primary.to_string()),
+                        armored_key,
+                        source: PgpKeySource::Vcard,
+                        added_at,
+                    })?)
+                }),
+                Some(ContactKey::Smime(cert)) => cert.to_der().and_then(|der_cert| {
+                    // A contact can have several addresses, and the
+                    // certificate says which one it is for.  It must not
+                    // speak for an address the contact doesn't have:
+                    // anyone can write any address into a certificate.
+                    let mut own = contact.emails.iter().map(|e| e.value.as_str());
+                    let email = own.find(|email| cert.names_address(email));
+                    Ok(cache.upsert_smime_cert(&SmimeCertRow {
+                        fingerprint: cert.fingerprint(),
+                        email: Some(email.unwrap_or(primary).to_string()),
+                        der_cert,
+                        source: SmimeCertSource::Vcard,
+                        added_at,
+                    })?)
+                }),
                 None => continue,
             };
-            let parsed = match unkai_crypto::parse_public_key(&armored) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(
-                        "Skipping unparseable PGP key on vCard {}: {e}",
-                        contact.vcard_uid
-                    );
-                    continue;
-                }
-            };
-            let row = PgpPublicKeyRow {
-                fingerprint: parsed.fingerprint(),
-                email: primary_email.clone(),
-                armored_key: String::from_utf8(armored.clone()).unwrap_or_else(|_| {
-                    // The key parsed but came in as binary — re-armor it
-                    // through the standard form so the cache always
-                    // stores ASCII.  Fall back to base64 of the raw
-                    // bytes if even that fails; the lookup is by
-                    // fingerprint so the armor is purely for export.
-                    base64::engine::general_purpose::STANDARD.encode(&armored)
-                }),
-                source: PgpKeySource::Vcard,
-                added_at: chrono::Utc::now().timestamp(),
-            };
-            if let Err(e) = cache.upsert_pgp_public_key(&row) {
-                tracing::warn!(
-                    "Failed to cache PGP key fp={} for vCard {}: {e}",
-                    row.fingerprint,
-                    contact.vcard_uid
-                );
+            if let Err(e) = stored {
+                tracing::warn!("Failed to cache a key of vCard {}: {e}", contact.vcard_uid);
             }
         }
     }
 }
 
-/// Walk freshly-synced vCards, pull out any X.509 certificates carried
-/// by `KEY:` properties, and upsert them into the recipient-cert cache
-/// (#338 — the S/MIME counterpart to [`auto_import_pgp_keys`]).
-///
-/// The same `KEY:` property holds both stacks' material;
-/// [`decode_vcard_smime_cert_value`] selects only the X.509 entries by
-/// their data-URI media type (`application/x-x509-user-cert`,
-/// `application/pkcs7-mime`, …) so an OpenPGP key on the same contact
-/// is left for [`auto_import_pgp_keys`] and vice versa.
-///
-/// **Email binding:** the cert's own Subject Alternative Name
-/// `rfc822Name` is the authoritative S/MIME address binding (RFC 8551
-/// §3, anchor 6), so we prefer it for the `email` column and only fall
-/// back to the contact's primary email when the cert carries no SAN
-/// email (a non-conformant cert — better findable under the contact's
-/// address than orphaned).  This is the reverse priority from the
-/// manual `smime_import_public_cert` paste flow, where the user-typed
-/// hint wins; here there's no hint, just the contact card.
-///
-/// Best-effort — a malformed cert on one contact is logged and skipped
-/// rather than failing the whole sync, exactly like the PGP path.
-pub fn auto_import_smime_certs(cache: &Cache, raw_contacts: &[RawContact]) {
-    for contact in raw_contacts {
-        if contact.keys.is_empty() {
-            continue;
-        }
-        let primary_email = contact.emails.first().map(|e| e.value.clone());
-        for raw_key in &contact.keys {
-            let der_or_pem = match decode_vcard_smime_cert_value(raw_key) {
-                Some(bytes) => bytes,
-                None => continue,
-            };
-            // `parse_smime_cert_flexible` takes a string (PEM text or
-            // base64) but the vCard payload is already raw DER/PEM
-            // bytes, so go straight through the byte-level parsers:
-            // DER first (the common data-URI form), then PEM (inline
-            // `-----BEGIN CERTIFICATE-----`).
-            let cert = match unkai_crypto::parse_der_cert(&der_or_pem)
-                .or_else(|_| unkai_crypto::parse_pem_cert(&der_or_pem))
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!(
-                        "Skipping unparseable S/MIME cert on vCard {}: {e}",
-                        contact.vcard_uid
-                    );
-                    continue;
-                }
-            };
-            let der_cert = match cert.to_der() {
-                Ok(d) => d,
-                Err(e) => {
-                    tracing::warn!(
-                        "Skipping S/MIME cert on vCard {} — re-encode failed: {e}",
-                        contact.vcard_uid
-                    );
-                    continue;
-                }
-            };
-            let row = SmimeCertRow {
-                fingerprint: cert.fingerprint(),
-                email: cert.email().or_else(|| primary_email.clone()),
-                der_cert,
-                source: SmimeCertSource::Vcard,
-                added_at: chrono::Utc::now().timestamp(),
-            };
-            if let Err(e) = cache.upsert_smime_cert(&row) {
-                tracing::warn!(
-                    "Failed to cache S/MIME cert fp={} for vCard {}: {e}",
-                    row.fingerprint,
-                    contact.vcard_uid
-                );
+/// A key from a contact, ready to use.
+pub enum ContactKey {
+    Pgp(Box<unkai_crypto::PublicKey>),
+    Smime(unkai_crypto::Certificate),
+}
+
+impl ContactKey {
+    /// Read a vCard `KEY:` value.  `None` if it is a link or unreadable.
+    pub fn from_vcard(value: &str) -> Option<Self> {
+        let key = match classify_vcard_key_value(value)? {
+            VcardKeyMaterial::Pgp(bytes) => {
+                unkai_crypto::parse_public_key(&bytes).map(|key| Self::Pgp(Box::new(key)))
             }
-        }
+            VcardKeyMaterial::Smime(bytes) => unkai_crypto::parse_der_cert(&bytes)
+                .or_else(|_| unkai_crypto::parse_pem_cert(&bytes))
+                .map(Self::Smime),
+        };
+        key.map_err(|e| tracing::warn!("Skipping the unreadable key of a contact: {e}"))
+            .ok()
     }
 }
 
@@ -436,30 +353,6 @@ pub fn classify_vcard_key_value(value: &str) -> Option<VcardKeyMaterial> {
 
     // HTTP/HTTPS reference — out-of-band fetch is a follow-up.
     None
-}
-
-/// Decode a vCard `KEY:` value into the OpenPGP byte blob that
-/// `unkai_crypto::parse_public_key` can ingest, or `None` if the value
-/// isn't OpenPGP material (an X.509 cert, an unfetchable URL, or a
-/// malformed data URI).  Thin PGP-only view over
-/// [`classify_vcard_key_value`].
-pub fn decode_vcard_key_value(value: &str) -> Option<Vec<u8>> {
-    match classify_vcard_key_value(value) {
-        Some(VcardKeyMaterial::Pgp(bytes)) => Some(bytes),
-        _ => None,
-    }
-}
-
-/// Decode a vCard `KEY:` value into the X.509 certificate byte blob
-/// (DER or PEM) that the S/MIME cert parser can ingest, or `None` if
-/// the value isn't X.509 material (an OpenPGP key, an unfetchable URL,
-/// or a malformed data URI).  S/MIME counterpart to
-/// [`decode_vcard_key_value`] (#338).
-pub fn decode_vcard_smime_cert_value(value: &str) -> Option<Vec<u8>> {
-    match classify_vcard_key_value(value) {
-        Some(VcardKeyMaterial::Smime(bytes)) => Some(bytes),
-        _ => None,
-    }
 }
 
 /// Cache-only list of contacts, optionally scoped to a single NC account.
@@ -2122,9 +2015,7 @@ pub fn load_contact_handle(
 
 #[cfg(test)]
 pub mod vcard_key_decode_tests {
-    use super::{
-        Cache, ContactRow, decode_vcard_key_value, decode_vcard_smime_cert_value, get_contacts,
-    };
+    use super::{Cache, ContactRow, VcardKeyMaterial, classify_vcard_key_value, get_contacts};
     use unkai_carddav::unescape_text;
 
     #[test]
@@ -2164,6 +2055,20 @@ pub mod vcard_key_decode_tests {
     #[test]
     fn unescape_lone_trailing_backslash_is_preserved() {
         assert_eq!(unescape_text("abc\\"), "abc\\");
+    }
+
+    fn decode_vcard_key_value(value: &str) -> Option<Vec<u8>> {
+        match classify_vcard_key_value(value)? {
+            VcardKeyMaterial::Pgp(bytes) => Some(bytes),
+            VcardKeyMaterial::Smime(_) => None,
+        }
+    }
+
+    fn decode_vcard_smime_cert_value(value: &str) -> Option<Vec<u8>> {
+        match classify_vcard_key_value(value)? {
+            VcardKeyMaterial::Smime(bytes) => Some(bytes),
+            VcardKeyMaterial::Pgp(_) => None,
+        }
     }
 
     #[test]

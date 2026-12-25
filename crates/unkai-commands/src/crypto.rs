@@ -4,6 +4,7 @@
 
 use unkai_backend::{BackendKind, connect};
 use unkai_core::UnkaiError;
+use unkai_core::address::addresses_match;
 use unkai_core::models::Email;
 use unkai_store::Cache;
 use unkai_store::account_store;
@@ -308,26 +309,6 @@ pub async fn download_decrypted_attachment(
             "Message is not encrypted; use download_email_attachment".into(),
         )),
     }
-}
-
-/// Reduce a `Name <addr@host>` mailbox (or a bare address) to the
-/// lowercased `addr@host` alone (#416).  Used to compare header
-/// addresses against the account's own address without caring about
-/// display names, quoting, or case.
-pub fn bare_address(value: &str) -> String {
-    let v = value.trim();
-    match (v.rfind('<'), v.rfind('>')) {
-        (Some(start), Some(end)) if start < end => v[start + 1..end].trim().to_lowercase(),
-        _ => v.trim_matches('"').trim().to_lowercase(),
-    }
-}
-
-/// Do two mailbox strings name the same address (#416)?  Empty
-/// values never match — a malformed header shouldn't accidentally
-/// equal a malformed account entry.
-pub fn addresses_match(a: &str, b: &str) -> bool {
-    let (a, b) = (bare_address(a), bare_address(b));
-    !a.is_empty() && a == b
 }
 
 // ── End-to-end encryption (#57) ──────────────────────────────────

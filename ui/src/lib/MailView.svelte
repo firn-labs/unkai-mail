@@ -12,7 +12,7 @@
   import * as api from './api'
   import type { LinkVerdict } from './api'
   import { escapeHtml, sanitizeMailHtml } from './mailHtml'
-  import { blockRemoteContent } from './remoteContent'
+  import { blockRemoteContent, mayLoadUnasked } from './remoteContent'
   import { linkify } from './linkify'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import { formatError } from './errors'
@@ -1755,7 +1755,8 @@
   })
 
   const showRemoteImages = $derived(
-    showImagesForMessage || trustedSender || autoLoadRemoteImages,
+    showImagesForMessage ||
+      ((trustedSender || autoLoadRemoteImages) && !!email && mayLoadUnasked(email)),
   )
 
   // Recompute whenever the email body, per-message toggle, trust

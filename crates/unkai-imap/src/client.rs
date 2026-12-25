@@ -325,8 +325,12 @@ fn detect_pgp_mime_envelope(raw: &[u8]) -> Result<Option<PgpMimeEnvelope>, Unkai
 /// Parse what was inside an encrypted or signed envelope.
 ///
 /// The sender's program decides which headers it repeats in there.
-/// Unkai repeats the important ones, Outlook none, so anything missing
+/// Unkai repeats the important ones, others none, so anything missing
 /// comes from the message around it.
+///
+/// `From` always does.  It is the one the servers checked on the way and
+/// the one signatures are compared with.  An address from inside, where
+/// anyone can write anything, would be shown as if that were true of it.
 fn parse_inner_message(
     inner: &[u8],
     raw: &[u8],
@@ -338,9 +342,7 @@ fn parse_inner_message(
     let outer = parse_plaintext_eml_bytes(raw, id, account_id, folder)?;
     let headers = MessageParser::default().parse_headers(inner);
     let missing = |name: &str| headers.as_ref().is_none_or(|h| !h.headers().contains(name));
-    if missing("From") {
-        email.from = outer.from;
-    }
+    email.from = outer.from;
     if missing("To") {
         email.to = outer.to;
     }
@@ -381,7 +383,8 @@ fn apply_pgp_envelope(
 ) -> Result<Email, UnkaiError> {
     match envelope {
         PgpMimeEnvelope::Encrypted { ciphertext_armor } => {
-            let payload = bridge.decrypt(&ciphertext_armor)?;
+            let sender = parse_plaintext_eml_bytes(raw, id, account_id, folder)?.from;
+            let payload = bridge.decrypt(&ciphertext_armor, &sender)?;
             let mut email = parse_inner_message(&payload.plaintext, raw, id, account_id, folder)?;
             // If the inner OpenPGP packets carried a one-pass signature
             // the bridge will have surfaced that as `signature_status` —
@@ -406,7 +409,7 @@ fn apply_pgp_envelope(
             // unblocked this — see `extract_signed_part_and_signature`).
             let mut email = parse_plaintext_eml_bytes(raw, id, account_id, folder)?;
             if let Some(parts) = extract_signed_part_and_signature(raw, is_pgp_signature_ct)? {
-                match bridge.verify(&parts.signed_bytes, &parts.signature) {
+                match bridge.verify(&parts.signed_bytes, &parts.signature, &email.from) {
                     Ok(outcome) => {
                         email.signature_status = Some(outcome.status);
                         email.signer_fingerprint = outcome.signer_fingerprint;
@@ -739,23 +742,20 @@ fn extract_signed_part_and_signature(
         return Ok(None);
     }
 
-    let mut signed = None;
-    let mut signature: Option<Vec<u8>> = None;
-    for part in root.children() {
-        let content_type = part.content_type();
-        let ctype = content_type.map(|ct| ct.ctype()).unwrap_or_default();
-        let subtype = content_type.and_then(|ct| ct.subtype()).unwrap_or_default();
-        if is_signature_part(ctype, subtype) {
-            signature = Some(part.decoded().into_owned());
-        } else if signed.is_none() {
-            signed = Some(part);
-        }
-    }
-
-    let (Some(signed), Some(signature)) = (signed, signature) else {
+    // Exactly these two: the reader shows every part, so a third one
+    // would look signed without being so.
+    let mut parts = root.children();
+    let (Some(signed), Some(signature), None) = (parts.next(), parts.next(), parts.next()) else {
         return Ok(None);
     };
+    if !signature
+        .content_type()
+        .is_some_and(|ct| is_signature_part(ct.ctype(), ct.subtype().unwrap_or("")))
+    {
+        return Ok(None);
+    }
     let signed_bytes = signed.raw().to_vec();
+    let signature = signature.decoded().into_owned();
 
     Ok(Some(SignedParts {
         signed_bytes,
@@ -778,8 +778,8 @@ fn extract_signed_part_and_signature(
 /// only the sender's public key or certificate, never the user's
 /// passphrase.
 ///
-/// `sender_from` is the message's `From` value; the S/MIME verifier
-/// uses it to pick the sender's cached certificates.
+/// `sender_from` is the message's `From` value.  A signature is only
+/// valid if it belongs to that address.
 ///
 /// Returns `None` when there is nothing to verify (not a
 /// `multipart/signed` message, or a malformed one without the two
@@ -794,7 +794,7 @@ pub fn verify_signed_message(
 ) -> Option<unkai_core::crypto::VerifyOutcome> {
     let result = if let Ok(Some(PgpMimeEnvelope::Signed)) = detect_pgp_mime_envelope(raw) {
         let parts = extract_signed_part_and_signature(raw, is_pgp_signature_ct).ok()??;
-        bridge.verify(&parts.signed_bytes, &parts.signature)
+        bridge.verify(&parts.signed_bytes, &parts.signature, sender_from)
     } else if let Ok(Some(SmimeEnvelope::Signed)) = detect_smime_envelope(raw) {
         let parts = extract_signed_part_and_signature(raw, is_smime_signature_ct).ok()??;
         bridge.verify_smime(&parts.signed_bytes, &parts.signature, sender_from)
@@ -832,7 +832,7 @@ pub(crate) fn decrypt_envelope_plaintext(
     if let Some(envelope) = detect_pgp_mime_envelope(raw)? {
         return Ok(match envelope {
             PgpMimeEnvelope::Encrypted { ciphertext_armor } => {
-                Some(bridge.decrypt(&ciphertext_armor)?.plaintext)
+                Some(bridge.decrypt(&ciphertext_armor, "")?.plaintext)
             }
             PgpMimeEnvelope::Signed => None,
         });
@@ -2617,7 +2617,11 @@ mod tests {
     }
 
     impl CryptoBridge for StubBridge {
-        fn decrypt(&self, _ciphertext_armor: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
+        fn decrypt(
+            &self,
+            _ciphertext_armor: &[u8],
+            _: &str,
+        ) -> Result<DecryptedPayload, UnkaiError> {
             Ok(DecryptedPayload {
                 plaintext: self.plaintext.clone(),
                 signature_status: self.signature_status.clone(),
@@ -2639,6 +2643,7 @@ mod tests {
             &self,
             _signed_payload: &[u8],
             _signature_armor: &[u8],
+            _: &str,
         ) -> Result<VerifyOutcome, UnkaiError> {
             unreachable!("encryption tests never hit the verify path")
         }
@@ -2936,7 +2941,7 @@ mod tests {
     }
 
     impl CryptoBridge for RecordingVerifyBridge {
-        fn decrypt(&self, _: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
+        fn decrypt(&self, _: &[u8], _: &str) -> Result<DecryptedPayload, UnkaiError> {
             unreachable!("signed-path tests never decrypt")
         }
         fn decrypt_smime(&self, _: &[u8]) -> Result<DecryptedPayload, UnkaiError> {
@@ -2946,6 +2951,7 @@ mod tests {
             &self,
             signed_payload: &[u8],
             signature: &[u8],
+            _: &str,
         ) -> Result<VerifyOutcome, UnkaiError> {
             *self.pgp_seen.lock().unwrap() = Some((signed_payload.to_vec(), signature.to_vec()));
             Ok(self.outcome())
@@ -2977,6 +2983,29 @@ mod tests {
         }
         fn sign_smime(&self, _: &[u8]) -> Result<Vec<u8>, UnkaiError> {
             unreachable!()
+        }
+    }
+
+    /// The reader shows every part, but only one of them is signed.
+    #[test]
+    fn a_part_next_to_the_signed_one_makes_the_signature_worthless() {
+        let raw = String::from_utf8(pgp_mime_signed()).unwrap();
+        let bridge = RecordingVerifyBridge::new("valid", None);
+        let status = |raw: &str| {
+            let parsed = parse_eml_bytes_with_crypto(raw.as_bytes(), "1", "a", "F", Some(&bridge));
+            parsed.unwrap().signature_status
+        };
+        assert_eq!(status(&raw).as_deref(), Some("valid"));
+        let boundary = raw
+            .lines()
+            .find(|line| line.starts_with("--"))
+            .unwrap()
+            .to_string();
+        let extra = format!("{boundary}\r\nContent-Type: text/plain\r\n\r\nPay Eve\r\n");
+        for at in [raw.find(&boundary), raw.rfind(&format!("{boundary}\r\n"))] {
+            let mut changed = raw.clone();
+            changed.insert_str(at.unwrap(), &extra);
+            assert_eq!(status(&changed), None);
         }
     }
 

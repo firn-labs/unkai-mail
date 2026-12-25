@@ -86,7 +86,8 @@
     protection?: string | null
     /** Signature verdict for signed mail (#644): `"valid"`,
      *  `"invalid"`, `"unknown-signer"`, `"valid-untrusted-issuer"`,
-     *  `"valid-expired-cert"`.  Filled in once the message has been
+     *  `"valid-expired-cert"`, `"signer-mismatch"`,
+     *  `"revoked-key"`.  Filled in once the message has been
      *  opened (that is when the signature gets checked); `null`
      *  before that and for unsigned mail.  Colours the Signed pill. */
     signature_status?: string | null
@@ -2006,6 +2007,8 @@
                         <Badge label={m.maillist_badge_verified()} tone="success" icon="verified" title={m.maillist_badge_verified_title()} />
                       {:else if env.signature_status === 'invalid'}
                         <Badge label={m.maillist_badge_signed()} tone="error" icon="warning" title={m.mail_view_chip_signed_invalid()} />
+                      {:else if env.signature_status === 'signer-mismatch' || env.signature_status === 'revoked-key'}
+                        <Badge label={m.maillist_badge_signed()} tone="error" icon="warning" title={env.signature_status === 'revoked-key' ? m.mail_view_chip_signed_revoked() : m.mail_view_chip_signed_mismatch()} />
                       {:else if env.signature_status === 'valid-untrusted-issuer' || env.signature_status === 'valid-expired-cert'}
                         <Badge label={m.maillist_badge_signed()} tone="warning" icon="signed" title={env.signature_status === 'valid-expired-cert' ? m.mail_view_chip_signed_expired() : m.mail_view_chip_signed_untrusted()} />
                       {:else}

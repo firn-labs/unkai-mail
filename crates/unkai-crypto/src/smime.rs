@@ -46,9 +46,13 @@
 //!
 //! See [issue #338](https://github.com/firn-labs/unkai-mail/issues/338).
 
+use std::sync::OnceLock;
+
 use openssl::asn1::Asn1Time;
 use openssl::cms::{CMSOptions, CmsContentInfo};
 use openssl::hash::MessageDigest;
+use openssl::nid::Nid;
+use openssl::pkcs7::Pkcs7;
 use openssl::pkcs12::Pkcs12;
 use openssl::pkey::{PKey, Private};
 use openssl::stack::{Stack, StackRef};
@@ -58,31 +62,6 @@ use openssl::x509::{X509, X509NameRef};
 use unkai_core::UnkaiError;
 
 use crate::types::SignatureStatus;
-
-/// Result of decrypting and (eventually — see module docs) verifying an
-/// S/MIME message in one pass.
-///
-/// Mirrors [`crate::ops::DecryptedMessage`] so callers can treat the two
-/// stacks uniformly.  `signature_status` is currently always `None` for
-/// S/MIME — the nested "encrypted SignedData inside EnvelopedData" path
-/// (RFC 8551 §3.6) is a follow-up sub-chunk; today encrypt-and-sign go
-/// through the wire as two separate operations the caller composes.
-#[derive(Debug, Clone)]
-pub struct DecryptedSmimeMessage {
-    /// The recovered plaintext bytes.  For an S/MIME `application/pkcs7-mime`
-    /// envelope, this is the full inner MIME body that the IMAP receive
-    /// path will hand back to `mail-parser`.
-    pub plaintext: Vec<u8>,
-
-    /// Outcome of verifying an inner signature, if any.  Always `None` in
-    /// the current chunk — the nested sign-then-encrypt path lands later.
-    pub signature_status: Option<SignatureStatus>,
-
-    /// Subject distinguished name of the signing cert, when one was
-    /// embedded and we could attribute it.  Always `None` in the current
-    /// chunk for the same reason as `signature_status`.
-    pub signer_subject_dn: Option<String>,
-}
 
 /// A recipient's (or our own) X.509 certificate.
 ///
@@ -146,6 +125,36 @@ impl Certificate {
             .subject_alt_names()?
             .iter()
             .find_map(|name| name.email().map(|s| s.to_string()))
+    }
+
+    /// Is the certificate made out to this address?  It may name several.
+    pub fn names_address(&self, address: &str) -> bool {
+        // Old certificates have it in the subject instead.
+        let subject = self
+            .inner
+            .subject_name()
+            .entries_by_nid(Nid::PKCS9_EMAILADDRESS);
+        let alternatives = self.inner.subject_alt_names();
+        subject
+            .filter_map(|entry| entry.data().to_string().ok())
+            .chain(
+                alternatives
+                    .iter()
+                    .flatten()
+                    .filter_map(|name| name.email().map(str::to_string)),
+            )
+            .any(|email| unkai_core::address::addresses_match(&email, address))
+    }
+
+    /// Fails if nobody should encrypt to this certificate any more.
+    pub fn check_encryption(&self) -> Result<(), UnkaiError> {
+        if self.is_expired() {
+            return Err(UnkaiError::Crypto(format!(
+                "The certificate {} has expired. Ask the recipient for a new one.",
+                self.subject_dn()
+            )));
+        }
+        Ok(())
     }
 
     /// DER-encoded certificate bytes.  Used by the storage layer when
@@ -330,17 +339,8 @@ pub fn smime_encrypt(plaintext: &[u8], recipients: &[&Certificate]) -> Result<Ve
         ));
     }
 
-    // OpenSSL takes a `Stack<X509>` of recipients; we clone each X509
-    // because `Stack::push` consumes by value and a `&Certificate`
-    // doesn't expose the inner `X509` directly.  X509 is reference-counted
-    // inside OpenSSL so cloning is cheap.
-    let mut stack: Stack<X509> = Stack::new()
-        .map_err(|e| UnkaiError::Crypto(format!("Failed to create recipient stack: {e}")))?;
-    for cert in recipients {
-        stack
-            .push(cert.inner.clone())
-            .map_err(|e| UnkaiError::Crypto(format!("Failed to push recipient cert: {e}")))?;
-    }
+    let certs: Vec<X509> = recipients.iter().map(|cert| cert.inner.clone()).collect();
+    let stack = certs_to_stack(&certs)?;
 
     // AES-256-CBC is the RFC 8551 §2.7.1 SHOULD set — we match the
     // PGP layer's AES-256 here so both stacks use the same content
@@ -354,17 +354,15 @@ pub fn smime_encrypt(plaintext: &[u8], recipients: &[&Certificate]) -> Result<Ve
 }
 
 /// Decrypt a CMS `EnvelopedData` blob (DER) using the supplied
-/// certificate + private key.  Mirrors [`crate::ops::decrypt_and_verify`]'s
-/// shape — `signature_status` is `None` in this chunk; the nested
-/// `SignedData`-inside-`EnvelopedData` path lands in a later sub-chunk.
+/// certificate + private key.  Signed content is one more CMS or MIME
+/// layer inside the result, which the caller opens.
 pub fn smime_decrypt(
     ciphertext: &[u8],
     decrypt_key: &CertificateWithKey,
-) -> Result<DecryptedSmimeMessage, UnkaiError> {
+) -> Result<Vec<u8>, UnkaiError> {
     let cms = CmsContentInfo::from_der(ciphertext)
         .map_err(|e| UnkaiError::Crypto(format!("Failed to parse CMS message: {e}")))?;
-    let plaintext = cms
-        .decrypt(&decrypt_key.private_key, &decrypt_key.leaf)
+    cms.decrypt(&decrypt_key.private_key, &decrypt_key.leaf)
         .map_err(|e| {
             // The most common cause of CMS decrypt failing in practice
             // is "this message wasn't encrypted to my cert" — the user
@@ -379,13 +377,7 @@ pub fn smime_decrypt(
             } else {
                 UnkaiError::Crypto(format!("CMS decrypt failed: {e}"))
             }
-        })?;
-
-    Ok(DecryptedSmimeMessage {
-        plaintext,
-        signature_status: None,
-        signer_subject_dn: None,
-    })
+        })
 }
 
 /// Build an OpenSSL [`X509Store`] from the bundled Mozilla root CAs
@@ -400,9 +392,17 @@ pub fn smime_decrypt(
 ///
 /// A root that fails to parse is skipped rather than aborting the whole
 /// store — a single malformed entry shouldn't blind us to every other
-/// CA.  Building costs ~150 DER parses; callers should build once per
-/// receive batch rather than per message where practical.
-pub fn build_mozilla_trust_store() -> Result<X509Store, UnkaiError> {
+/// CA.  Built once, as that parses about 150 certificates.
+pub fn mozilla_trust_store() -> Result<&'static X509Store, UnkaiError> {
+    static STORE: OnceLock<X509Store> = OnceLock::new();
+    if let Some(store) = STORE.get() {
+        return Ok(store);
+    }
+    let store = build_mozilla_trust_store()?;
+    Ok(STORE.get_or_init(|| store))
+}
+
+fn build_mozilla_trust_store() -> Result<X509Store, UnkaiError> {
     let mut builder = X509StoreBuilder::new()
         .map_err(|e| UnkaiError::Crypto(format!("Failed to create X509 trust store: {e}")))?;
     for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
@@ -415,155 +415,135 @@ pub fn build_mozilla_trust_store() -> Result<X509Store, UnkaiError> {
     Ok(builder.build())
 }
 
-/// Outcome of verifying an S/MIME detached signature, carrying both the
-/// trust-graded [`SignatureStatus`] and — when we could attribute the
-/// signature to a certificate we already hold — that cert's fingerprint
-/// for display.
-///
-/// `signer_fingerprint` is `Some` only for the TOFU path (the signature
-/// matched a cert in `candidate_certs`); for a chain-only-trusted
-/// signature it is `None`, because OpenSSL's Rust binding gives us no
-/// way to read the signer certificate embedded in the `SignedData` back
-/// out to fingerprint it.
+/// Outcome of verifying an S/MIME signature: the graded status, and the
+/// fingerprint of the signing certificate if we could tell which it is.
 #[derive(Debug, Clone)]
 pub struct SmimeVerifyOutcome {
     pub status: SignatureStatus,
     pub signer_fingerprint: Option<String>,
 }
 
-/// Verify a CMS `SignedData` detached signature over `payload` and grade
-/// the result against our trust model.  `candidate_certs` are the certs
-/// we already hold for the claimed sender (their `smime_certs` rows);
-/// `trust_store` is the bundled CA set from [`build_mozilla_trust_store`].
+/// A sender can put any number of certificates into a signature.  Real
+/// ones have the signer's and the CAs above it.
+const MAX_EMBEDDED_CERTS: usize = 16;
+
+/// Verify a CMS `SignedData` signature over `payload` and grade the
+/// result against our trust model.  `held_certs` are the certs we already
+/// hold for the sender (their `smime_certs` rows); `sender` is the
+/// address the mail claims to be from; `trust_store` is the bundled CA
+/// set from [`mozilla_trust_store`].
 ///
-/// Returns a [`SmimeVerifyOutcome`] whose [`SignatureStatus`] drives the
-/// UI's tri-tone chip:
-/// - [`SignatureStatus::Valid`] (green) — math is sound *and* the signer
-///   is trusted: either the signature matches a cert we already hold
-///   (TOFU, with the fingerprint attributed) or the embedded signing
-///   cert chains to a bundled CA root.
-/// - [`SignatureStatus::ValidExpiredCert`] (amber) — math is sound but a
-///   matching cert we hold is outside its validity window.
-/// - [`SignatureStatus::ValidUntrustedIssuer`] (amber) — math is sound
-///   but the signer is neither held nor chains to a trusted CA
-///   (self-signed / unknown issuer).
-/// - [`SignatureStatus::Invalid`] (red) — the signature does not verify.
-/// - [`SignatureStatus::UnknownSigner`] (amber) — the message carried no
-///   usable signer certificate to check against (conservative fallback,
-///   mirroring [`crate::ops::verify_detached`]'s behaviour for OpenPGP).
+/// The [`SignatureStatus`] drives the UI's chip:
+/// - `Valid` — signed with a cert we already hold for the sender, or with
+///   one that chains to a bundled CA root *and* is made out to the sender.
+/// - `SignerMismatch` — chains to a CA root, but belongs to someone else.
+///   CAs give a certificate to anyone for their own address, so the chain
+///   alone says nothing about the sender.
+/// - `ValidExpiredCert` — the signing cert is outside its validity window.
+/// - `ValidUntrustedIssuer` — neither held nor from a trusted CA.
+/// - `Invalid` — the signature does not verify.
+/// - `UnknownSigner` — we can't tell which certificate signed it.
 ///
-/// ## Why three OpenSSL passes
+/// ## How we find the signer
 ///
-/// openssl 0.10's `CmsContentInfo` exposes no accessor for the signer
-/// certificate embedded in the `SignedData`, so we can't read it out to
-/// inspect issuer / expiry directly.  Instead we determine trust by
-/// *which combination of inputs makes `verify` succeed*:
-/// 1. **TOFU** — per held cert, `NOINTERN` so OpenSSL only considers
-///    that cert as the signer; success ⇒ the signature was made by a
-///    cert we already trust (and we know its fingerprint + expiry).
-/// 2. **CA chain** — drop `NOINTERN` so OpenSSL uses the embedded cert,
-///    and hand it `trust_store`; success ⇒ chains to a public root.
-/// 3. **Math only** — `NO_SIGNER_CERT_VERIFY`, no store; success ⇒ the
-///    signature is internally sound but untrusted (amber); failure ⇒
-///    tampered/`Invalid` (or no signer cert ⇒ `UnknownSigner`).
+/// openssl's `CmsContentInfo` has no accessor for the signer.  But with
+/// `NOINTERN` it only accepts the certs we pass, so we pass them one at a
+/// time: first the held ones, then those embedded in the signature.
 ///
 /// All passes use `DETACHED | BINARY`: the caller hands us the exact
-/// on-the-wire signed bytes (see the receive path's signed-part
-/// extraction), and `BINARY` tells OpenSSL not to re-canonicalise them —
-/// we verify precisely what the signer hashed.
+/// on-the-wire signed bytes, and `BINARY` tells OpenSSL not to
+/// re-canonicalise them — we verify precisely what the signer hashed.
 pub fn smime_verify(
     payload: &[u8],
     signature: &[u8],
-    candidate_certs: &[&Certificate],
-    trust_store: &X509Store,
+    held_certs: &[&Certificate],
+    sender: &str,
+    trust_store: &X509StoreRef,
 ) -> Result<SmimeVerifyOutcome, UnkaiError> {
-    // Validate the signature DER up front so a genuinely malformed blob
-    // surfaces as a protocol error rather than masquerading as a verify
-    // failure (which we'd grade as Invalid).
+    // A malformed blob is a protocol error, not a wrong signature.
     CmsContentInfo::from_der(signature)
         .map_err(|e| UnkaiError::Crypto(format!("Failed to parse CMS signature: {e}")))?;
 
     let detached = CMSOptions::DETACHED | CMSOptions::BINARY;
+    let signed_by = |cert: &Certificate, store: Option<&X509StoreRef>| {
+        let only = certs_to_stack(std::slice::from_ref(&cert.inner))?;
+        let flags = match store {
+            Some(_) => detached | CMSOptions::NOINTERN,
+            None => detached | CMSOptions::NOINTERN | CMSOptions::NO_SIGNER_CERT_VERIFY,
+        };
+        cms_verify_result(signature, payload, Some(&only), store, flags).map(|r| r.is_ok())
+    };
+    let outcome = |status, cert: Option<&Certificate>| SmimeVerifyOutcome {
+        status,
+        signer_fingerprint: cert.map(Certificate::fingerprint),
+    };
 
-    // ── Pass 1: TOFU, per held cert ──────────────────────────────────
-    // NOINTERN forces OpenSSL to take the signer only from the single
-    // cert we provide, so a match attributes the signature to *that*
-    // cert (giving us its fingerprint) and lets us check its expiry.
-    let tofu_flags = detached | CMSOptions::NOINTERN | CMSOptions::NO_SIGNER_CERT_VERIFY;
-    for cert in candidate_certs {
-        let mut single: Stack<X509> = Stack::new()
-            .map_err(|e| UnkaiError::Crypto(format!("Failed to create cert stack: {e}")))?;
-        single
-            .push(cert.inner.clone())
-            .map_err(|e| UnkaiError::Crypto(format!("Failed to push candidate cert: {e}")))?;
-        if cms_verify_ok(signature, payload, Some(&single), None, tofu_flags)? {
+    for cert in held_certs {
+        if signed_by(cert, None)? {
             let status = if cert.is_expired() {
                 SignatureStatus::ValidExpiredCert
             } else {
                 SignatureStatus::Valid
             };
-            return Ok(SmimeVerifyOutcome {
-                status,
-                signer_fingerprint: Some(cert.fingerprint()),
-            });
+            return Ok(outcome(status, Some(cert)));
         }
     }
 
-    // ── Pass 2: CA chain against the bundled Mozilla roots ───────────
-    // No NOINTERN ⇒ OpenSSL uses the cert embedded in the SignedData to
-    // find the signer, and validates its chain against `trust_store`.
-    if cms_verify_ok(signature, payload, None, Some(trust_store), detached)? {
-        return Ok(SmimeVerifyOutcome {
-            status: SignatureStatus::Valid,
-            signer_fingerprint: None,
-        });
+    for cert in &embedded_certs(signature) {
+        if !signed_by(cert, None)? {
+            continue;
+        }
+        let status = if cert.is_expired() {
+            SignatureStatus::ValidExpiredCert
+        } else if !signed_by(cert, Some(trust_store))? {
+            SignatureStatus::ValidUntrustedIssuer
+        } else if cert.names_address(sender) {
+            SignatureStatus::Valid
+        } else {
+            SignatureStatus::SignerMismatch
+        };
+        return Ok(outcome(status, Some(cert)));
     }
 
-    // ── Pass 3: math only — sound but untrusted, vs tampered ─────────
-    let math_flags = detached | CMSOptions::NO_SIGNER_CERT_VERIFY;
-    match cms_verify_result(signature, payload, None, None, math_flags)? {
-        Ok(()) => {
-            // Internally consistent but neither held nor chain-trusted.
-            // If any cert we hold for this sender is expired, that's the
-            // most useful explanation; otherwise it's an untrusted issuer.
-            let status = if candidate_certs.iter().any(|c| c.is_expired()) {
-                SignatureStatus::ValidExpiredCert
-            } else {
-                SignatureStatus::ValidUntrustedIssuer
-            };
-            Ok(SmimeVerifyOutcome {
-                status,
-                signer_fingerprint: None,
-            })
-        }
+    let math_only = detached | CMSOptions::NO_SIGNER_CERT_VERIFY;
+    let status = match cms_verify_result(signature, payload, None, None, math_only)? {
+        // Correct, but by several signers or one we can't name.
+        Ok(()) => SignatureStatus::UnknownSigner,
         Err(msg) => {
             // OpenSSL returns an `Err` for both "data tampered" and "no
-            // signer certificate present".  A conformant detached S/MIME
-            // signature always embeds its signer leaf, so a failure here
-            // is overwhelmingly tampering ⇒ Invalid.  Only when the error
-            // *specifically* blames a missing signer cert do we fall back
-            // to the conservative UnknownSigner.  We match precise phrases
-            // ("no signer", "unable to find …", "signer certificate not
-            // found") rather than a bare "signer", because a genuine
-            // digest mismatch surfaces as "signerInfo … verification
-            // failure" — which contains "signer" but is emphatically
-            // *tampering*, not a missing cert.
+            // signer certificate present".  We match precise phrases
+            // rather than a bare "signer", because a genuine digest
+            // mismatch surfaces as "signerInfo … verification failure".
             let lower = msg.to_lowercase();
             let missing_signer = lower.contains("no signer")
                 || lower.contains("signer certificate not found")
                 || lower.contains("unable to find")
                 || lower.contains("no matching signer");
-            let status = if missing_signer {
+            if missing_signer {
                 SignatureStatus::UnknownSigner
             } else {
                 SignatureStatus::Invalid
-            };
-            Ok(SmimeVerifyOutcome {
-                status,
-                signer_fingerprint: None,
-            })
+            }
         }
-    }
+    };
+    Ok(outcome(status, None))
+}
+
+/// The certificates inside a signature.  Empty if it names its signer in
+/// a way the older PKCS#7 format doesn't know.
+fn embedded_certs(signature: &[u8]) -> Vec<Certificate> {
+    let Ok(pkcs7) = Pkcs7::from_der(signature) else {
+        return Vec::new();
+    };
+    let certs = pkcs7.signed().and_then(|signed| signed.certificates());
+    certs
+        .iter()
+        .flat_map(|certs| certs.iter())
+        .take(MAX_EMBEDDED_CERTS)
+        .map(|cert| Certificate {
+            inner: cert.to_owned(),
+        })
+        .collect()
 }
 
 /// Take the content out of an opaque-signed CMS `SignedData` message.
@@ -582,24 +562,8 @@ pub fn smime_signed_content(signed: &[u8]) -> Result<Vec<u8>, UnkaiError> {
     Ok(content)
 }
 
-/// Run one CMS verify attempt, re-parsing the signature DER fresh so
-/// repeated passes don't share mutable `CmsContentInfo` state.  Returns
-/// `Ok(true)` on a verified signature, `Ok(false)` on a verify failure,
-/// and `Err` only if the DER won't parse (already ruled out by the
-/// caller, but handled rather than panicking).
-fn cms_verify_ok(
-    signature: &[u8],
-    payload: &[u8],
-    certs: Option<&StackRef<X509>>,
-    store: Option<&X509StoreRef>,
-    flags: CMSOptions,
-) -> Result<bool, UnkaiError> {
-    Ok(cms_verify_result(signature, payload, certs, store, flags)?.is_ok())
-}
-
-/// Like [`cms_verify_ok`] but preserves the OpenSSL error message on a
-/// verify failure so the caller can distinguish "tampered" from "no
-/// signer certificate".
+/// Run one CMS verify attempt.  The inner result is OpenSSL's answer.
+/// Parses the signature again, so that attempts don't share state.
 fn cms_verify_result(
     signature: &[u8],
     payload: &[u8],
@@ -904,12 +868,7 @@ mod tests {
         let ciphertext = smime_encrypt(plaintext, &[&alice_cert]).expect("encrypt");
         let decrypted = smime_decrypt(&ciphertext, &alice).expect("decrypt");
 
-        assert_eq!(decrypted.plaintext, plaintext);
-        assert_eq!(
-            decrypted.signature_status, None,
-            "encrypt-only carries no sig"
-        );
-        assert_eq!(decrypted.signer_subject_dn, None);
+        assert_eq!(decrypted, plaintext);
     }
 
     #[test]
@@ -931,8 +890,14 @@ mod tests {
         let payload = b"hello, world";
 
         let sig = smime_sign(payload, &alice).expect("sign");
-        let outcome =
-            smime_verify(payload, &sig, &[&alice_cert], &empty_trust_store()).expect("verify");
+        let outcome = smime_verify(
+            payload,
+            &sig,
+            &[&alice_cert],
+            "alice@example.com",
+            &empty_trust_store(),
+        )
+        .expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::Valid);
         assert_eq!(
@@ -945,17 +910,41 @@ mod tests {
     #[test]
     fn verify_chain_trusted_is_valid_green() {
         // A leaf issued by a CA we trust (in the store) ⇒ chain-trusted.
-        // The signer cert is not in our candidate list, so attribution is
-        // None (we can't read the embedded cert back out of the CMS).
+        // The signer cert is not in our candidate list, only embedded.
         let ca = make_test_ca("Test Root CA");
         let alice = issue_leaf(&ca, "Alice Example", "alice@example.com", 365);
         let payload = b"chain trusted message";
 
         let sig = smime_sign(payload, &alice).expect("sign");
-        let outcome = smime_verify(payload, &sig, &[], &trust_store_with(&ca)).expect("verify");
+        let outcome = smime_verify(
+            payload,
+            &sig,
+            &[],
+            "alice@example.com",
+            &trust_store_with(&ca),
+        )
+        .expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::Valid);
-        assert_eq!(outcome.signer_fingerprint, None);
+        let fingerprint = Some(alice.fingerprint());
+        assert_eq!(outcome.signer_fingerprint, fingerprint);
+
+        // The same certificate says nothing about another sender.
+        let store = trust_store_with(&ca);
+        let outcome = smime_verify(payload, &sig, &[], "boss@example.com", &store).unwrap();
+        assert_eq!(outcome.status, SignatureStatus::SignerMismatch);
+        assert_eq!(outcome.signer_fingerprint, fingerprint);
+    }
+
+    #[test]
+    fn an_expired_certificate_is_recognised_without_holding_it() {
+        let ca = make_test_ca("Test Root CA");
+        let alice = issue_leaf(&ca, "Alice Example", "alice@example.com", -10);
+        let sig = smime_sign(b"late", &alice).unwrap();
+        let store = trust_store_with(&ca);
+        let outcome = smime_verify(b"late", &sig, &[], "alice@example.com", &store).unwrap();
+        assert_eq!(outcome.status, SignatureStatus::ValidExpiredCert);
+        assert!(alice.leaf_certificate().check_encryption().is_err());
     }
 
     #[test]
@@ -966,10 +955,17 @@ mod tests {
         let payload = b"unattested but well-formed";
 
         let sig = smime_sign(payload, &alice).expect("sign");
-        let outcome = smime_verify(payload, &sig, &[], &empty_trust_store()).expect("verify");
+        let outcome = smime_verify(
+            payload,
+            &sig,
+            &[],
+            "alice@example.com",
+            &empty_trust_store(),
+        )
+        .expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::ValidUntrustedIssuer);
-        assert_eq!(outcome.signer_fingerprint, None);
+        assert_eq!(outcome.signer_fingerprint, Some(alice.fingerprint()));
     }
 
     #[test]
@@ -984,8 +980,14 @@ mod tests {
         let sig = smime_sign(payload, &alice).expect("sign");
         // Pass the expired leaf as a held candidate: the TOFU pass matches
         // it, and the expiry check downgrades green → amber.
-        let outcome =
-            smime_verify(payload, &sig, &[&alice_cert], &trust_store_with(&ca)).expect("verify");
+        let outcome = smime_verify(
+            payload,
+            &sig,
+            &[&alice_cert],
+            "alice@example.com",
+            &trust_store_with(&ca),
+        )
+        .expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::ValidExpiredCert);
     }
@@ -1000,8 +1002,14 @@ mod tests {
         let sig = smime_sign(payload, &alice).expect("sign");
         // The signed bytes don't match the signature ⇒ the math fails on
         // every pass ⇒ Invalid (red).
-        let outcome =
-            smime_verify(tampered, &sig, &[&alice_cert], &empty_trust_store()).expect("verify");
+        let outcome = smime_verify(
+            tampered,
+            &sig,
+            &[&alice_cert],
+            "alice@example.com",
+            &empty_trust_store(),
+        )
+        .expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::Invalid);
     }
@@ -1026,7 +1034,7 @@ mod tests {
         let store = X509StoreBuilder::new().unwrap().build();
         let read = smime_signed_content(&signed).unwrap();
         assert_eq!(read, content);
-        let outcome = smime_verify(&read, &signed, &[&cert], &store).unwrap();
+        let outcome = smime_verify(&read, &signed, &[&cert], "alice@example.com", &store).unwrap();
         assert_eq!(outcome.status, SignatureStatus::Valid);
 
         // Changed on the way: still readable, but marked.
@@ -1034,7 +1042,7 @@ mod tests {
         signed[at] = b'H';
         let read = smime_signed_content(&signed).unwrap();
         assert!(read.ends_with(b"Hi\r\n"));
-        let outcome = smime_verify(&read, &signed, &[&cert], &store).unwrap();
+        let outcome = smime_verify(&read, &signed, &[&cert], "alice@example.com", &store).unwrap();
         assert_eq!(outcome.status, SignatureStatus::Invalid);
     }
 
@@ -1053,7 +1061,7 @@ mod tests {
             unkai_core::smime::smime_type(&cms),
             Some("authEnveloped-data")
         );
-        assert_eq!(smime_decrypt(&cms, &bob).unwrap().plaintext, b"hi");
+        assert_eq!(smime_decrypt(&cms, &bob).unwrap(), b"hi");
     }
 
     #[test]
@@ -1067,11 +1075,17 @@ mod tests {
         let payload = b"signed by alice";
 
         let sig = smime_sign(payload, &alice).expect("sign");
-        let outcome =
-            smime_verify(payload, &sig, &[&bob_cert], &empty_trust_store()).expect("verify");
+        let outcome = smime_verify(
+            payload,
+            &sig,
+            &[&bob_cert],
+            "alice@example.com",
+            &empty_trust_store(),
+        )
+        .expect("verify");
 
         assert_eq!(outcome.status, SignatureStatus::ValidUntrustedIssuer);
-        assert_eq!(outcome.signer_fingerprint, None);
+        assert_eq!(outcome.signer_fingerprint, Some(alice.fingerprint()));
     }
 
     #[test]
