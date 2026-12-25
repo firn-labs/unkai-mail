@@ -7,7 +7,7 @@ use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
 
 use unkai_dav::DavService;
-use unkai_dav::sync::{Resource, sync_collection};
+use unkai_dav::sync::{Resource, SyncDelta, sync_collection};
 
 use crate::vcard::{ParsedVcard, VcardAddress, VcardEmail, VcardPhone, parse_vcard};
 
@@ -70,20 +70,6 @@ pub struct RawContact {
     pub keys: Vec<String>,
 }
 
-/// Result of one sync round: what to upsert, what to delete, and the
-/// new sync token to persist for next time. `deleted` holds full hrefs
-/// (matching `RawContact::href`) since that's how the server identifies
-/// them in the response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncDelta {
-    pub upserts: Vec<RawContact>,
-    pub deleted_hrefs: Vec<String>,
-    pub new_sync_token: Option<String>,
-    /// See `unkai_dav::sync::CollectionChanges::unsupported`.
-    #[serde(default)]
-    pub unsupported: bool,
-}
-
 /// Sync a single addressbook.
 ///
 /// Pass `prev_sync_token = None` (or an empty string) for the initial
@@ -95,7 +81,7 @@ pub async fn sync_addressbook(
     app_password: &str,
     prev_sync_token: Option<&str>,
     trusted_certs: &[TrustedCert],
-) -> Result<SyncDelta, UnkaiError> {
+) -> Result<SyncDelta<RawContact>, UnkaiError> {
     let changes = sync_collection(
         DavService::CardDav,
         addressbook_url,
@@ -105,12 +91,7 @@ pub async fn sync_addressbook(
         trusted_certs,
     )
     .await?;
-    Ok(SyncDelta {
-        upserts: changes.changed.into_iter().filter_map(to_contact).collect(),
-        deleted_hrefs: changes.deleted_hrefs,
-        new_sync_token: changes.new_sync_token,
-        unsupported: changes.unsupported,
-    })
+    Ok(changes.filter_map(to_contact))
 }
 
 /// `None` for vCards that don't parse: one weird record shouldn't fail

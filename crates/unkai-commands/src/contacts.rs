@@ -10,8 +10,10 @@ use unkai_carddav::Addressbook;
 use unkai_carddav::ParsedVcard;
 use unkai_carddav::RawContact;
 use unkai_carddav::build_vcard;
+use unkai_carddav::delete_contact as carddav_delete_contact;
 use unkai_carddav::list_addressbooks;
 use unkai_carddav::sync_addressbook;
+use unkai_carddav::update_contact as carddav_update_contact;
 use unkai_core::UnkaiError;
 use unkai_core::models::Contact;
 use unkai_core::models::NextcloudAccount;
@@ -27,8 +29,8 @@ use unkai_store::credentials;
 use crate::nextcloud::list_nextcloud_groups;
 use crate::server_answers;
 use crate::support::{
-    LOCAL_ADDRESSBOOK_NAME, SyncStatus, dav_create_contact_for, dav_delete_contact_for,
-    dav_update_contact_for, load_dav_account, load_nextcloud_account,
+    LOCAL_ADDRESSBOOK_NAME, SyncStatus, dav_create_contact_for, load_dav_account,
+    load_nextcloud_account,
 };
 
 // ── CardDAV contacts ────────────────────────────────────────────
@@ -107,91 +109,98 @@ pub async fn sync_nextcloud_contacts(
     );
 
     for book in books {
-        if server_answers::sync_unsupported(cache, &nc_id, &book.path) {
-            report.books_synced += 1;
-            continue;
-        }
-        // Prior token (if any) makes the REPORT incremental; missing
-        // state means first sync and the CardDAV layer handles that.
-        let mut prev_token = cache
-            .get_addressbook_sync_state(&nc_id, &book.name)
-            .ok()
-            .flatten()
-            .and_then(|s| s.sync_token);
-
-        // Self-heal a poisoned bookmark (#479): a stored sync token
-        // next to an *empty* book means some earlier sync persisted
-        // its token without its rows (e.g. every fetched body failed
-        // to parse). Incremental sync would then report "no changes"
-        // forever and the book could never fill. Dropping the token
-        // re-runs the full initial pull; for a genuinely empty book
-        // on the server that full pull is a no-op, so the reset is
-        // always safe.
-        if prev_token.is_some()
-            && cache
-                .count_contacts_in_addressbook(&nc_id, &book.name)
-                .unwrap_or(0)
-                == 0
-        {
-            tracing::warn!(
-                "Addressbook '{}' has a sync token but no cached contacts — \
-                 discarding the token and re-running a full sync",
-                book.name
-            );
-            prev_token = None;
-        }
-
-        let delta = match sync_addressbook(
-            &book.path,
-            &account.username,
-            &app_password,
-            prev_token.as_deref(),
-            &account.trusted_certs,
-        )
-        .await
-        {
-            Ok(d) => d,
+        match sync_addressbook_of(&account, &app_password, &book, cache).await {
+            Ok((upserted, deleted)) => {
+                report.books_synced += 1;
+                report.upserted += upserted;
+                report.deleted += deleted;
+            }
             Err(e) => {
                 tracing::warn!("CardDAV sync failed for book '{}': {e}", book.name);
                 report.errors.push(format!("{}: {e}", book.name));
-                continue;
             }
-        };
-        server_answers::note_sync(cache, &nc_id, &book.path, delta.unsupported);
-
-        let upserts: Vec<ContactRow> = delta.upserts.iter().map(raw_contact_to_row).collect();
-
-        if let Err(e) = cache.apply_contact_delta(
-            &nc_id,
-            &book.name,
-            book.display_name.as_deref(),
-            &upserts,
-            &delta.deleted_hrefs,
-            delta.new_sync_token.as_deref(),
-            book.ctag.as_deref(),
-        ) {
-            tracing::warn!("apply_contact_delta failed for '{}': {e}", book.name);
-            report.errors.push(format!("{}: {e}", book.name));
-            continue;
         }
-
-        // Auto-import OpenPGP keys carried by `KEY:` properties on the
-        // freshly-synced vCards into the recipient-key cache (#57, #339).
-        // Best-effort — a malformed key on one contact shouldn't fail the
-        // whole sync; we log and continue per-contact.
-        auto_import_pgp_keys(cache, &delta.upserts);
-        // Same pass for X.509 certs on those `KEY:` properties → the
-        // S/MIME recipient-cert cache (#338).  The two importers split
-        // the same `KEY:` values by media type, so a contact carrying
-        // both a PGP key and an S/MIME cert lands in both caches.
-        auto_import_smime_certs(cache, &delta.upserts);
-
-        report.books_synced += 1;
-        report.upserted += upserts.len() as u32;
-        report.deleted += delta.deleted_hrefs.len() as u32;
     }
 
     Ok(report)
+}
+
+/// Bring one address book in the cache up to date. Returns how many
+/// contacts are new or changed, and how many are gone.
+pub async fn sync_addressbook_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    book: &Addressbook,
+    cache: &Cache,
+) -> Result<(u32, u32), UnkaiError> {
+    let nc_id = account.id.as_str();
+    if server_answers::sync_unsupported(cache, nc_id, &book.path) {
+        return Ok((0, 0));
+    }
+    // Prior token (if any) makes the REPORT incremental; missing
+    // state means first sync and the CardDAV layer handles that.
+    let mut prev_token = cache
+        .get_addressbook_sync_state(nc_id, &book.name)
+        .ok()
+        .flatten()
+        .and_then(|s| s.sync_token);
+
+    // Self-heal a poisoned bookmark (#479): a stored sync token
+    // next to an *empty* book means some earlier sync persisted
+    // its token without its rows (e.g. every fetched body failed
+    // to parse). Incremental sync would then report "no changes"
+    // forever and the book could never fill. Dropping the token
+    // re-runs the full initial pull; for a genuinely empty book
+    // on the server that full pull is a no-op, so the reset is
+    // always safe.
+    if prev_token.is_some()
+        && cache
+            .count_contacts_in_addressbook(nc_id, &book.name)
+            .unwrap_or(0)
+            == 0
+    {
+        tracing::warn!(
+            "Addressbook '{}' has a sync token but no cached contacts — \
+             discarding the token and re-running a full sync",
+            book.name
+        );
+        prev_token = None;
+    }
+
+    let mut delta = sync_addressbook(
+        &book.path,
+        &account.username,
+        app_password,
+        prev_token.as_deref(),
+        &account.trusted_certs,
+    )
+    .await?;
+    server_answers::note_sync(cache, nc_id, &book.path, delta.unsupported);
+    delta.add_missing(|| cache.contact_hrefs(nc_id, &book.name))?;
+
+    let upserts: Vec<ContactRow> = delta.upserts.iter().map(raw_contact_to_row).collect();
+    cache.apply_contact_delta(
+        nc_id,
+        &book.name,
+        book.display_name.as_deref(),
+        &upserts,
+        &delta.deleted_hrefs,
+        delta.new_sync_token.as_deref(),
+        book.ctag.as_deref(),
+    )?;
+
+    // Auto-import OpenPGP keys carried by `KEY:` properties on the
+    // freshly-synced vCards into the recipient-key cache (#57, #339).
+    // Best-effort — a malformed key on one contact shouldn't fail the
+    // whole sync; we log and continue per-contact.
+    auto_import_pgp_keys(cache, &delta.upserts);
+    // Same pass for X.509 certs on those `KEY:` properties → the
+    // S/MIME recipient-cert cache (#338).  The two importers split
+    // the same `KEY:` values by media type, so a contact carrying
+    // both a PGP key and an S/MIME cert lands in both caches.
+    auto_import_smime_certs(cache, &delta.upserts);
+
+    Ok((upserts.len() as u32, delta.deleted_hrefs.len() as u32))
 }
 
 /// Walk freshly-synced vCards, pull out any `KEY:` values, and upsert
@@ -870,30 +879,134 @@ pub async fn import_contacts_file(
     Ok(report)
 }
 
+/// Change a contact on the server and in the cache. `edit` changes the
+/// card and returns whether there is anything to save. Every change to a
+/// contact or contact group goes through here.
+async fn edit_contact(
+    contact_id: &str,
+    cache: &Cache,
+    edit: impl FnOnce(&mut ParsedVcard) -> bool,
+) -> Result<Option<Contact>, UnkaiError> {
+    let handle = load_contact_handle(cache, contact_id)?;
+    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
+    let app_password = contact_password(&account)?;
+    edit_contact_of(&account, &app_password, contact_id, cache, edit).await
+}
+
+/// The part of `edit_contact` that talks to the server.
+///
+/// If the contact changed there since the last sync, we fetch it, merge
+/// both changes and try once more.
+pub async fn edit_contact_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    contact_id: &str,
+    cache: &Cache,
+    edit: impl FnOnce(&mut ParsedVcard) -> bool,
+) -> Result<Option<Contact>, UnkaiError> {
+    let handle = load_contact_handle(cache, contact_id)?;
+    let base = cached_vcard(&handle);
+    let mut card = base.clone();
+    if !edit(&mut card) {
+        return Ok(None);
+    }
+    match put_contact(account, app_password, &handle, &card, cache).await {
+        Err(UnkaiError::EtagMismatch(_)) => {
+            tracing::info!("contact {contact_id} changed on the server; merging");
+            refresh_book_of(account, app_password, &handle, cache).await?;
+            let handle = load_contact_handle(cache, contact_id)?;
+            let card = ParsedVcard::merge(base, card, cached_vcard(&handle));
+            put_contact(account, app_password, &handle, &card, cache).await
+        }
+        done => done,
+    }
+    .map(Some)
+}
+
+/// Save `card` as the new version of the contact behind `handle`.
+async fn put_contact(
+    account: &NextcloudAccount,
+    app_password: &str,
+    handle: &ContactServerHandle,
+    card: &ParsedVcard,
+    cache: &Cache,
+) -> Result<Contact, UnkaiError> {
+    let vcard = build_vcard(card);
+    let etag = if account.is_local() {
+        // There is no server. A fresh etag keeps the row like the others.
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        carddav_update_contact(
+            &handle.href,
+            &account.username,
+            app_password,
+            &handle.etag,
+            &vcard,
+            &account.trusted_certs,
+        )
+        .await?
+        .etag
+    };
+    let row = parsed_to_row(&handle.href, &etag, &handle.vcard_uid, card, vcard);
+    let (nc_id, book) = (&handle.nextcloud_account_id, &handle.addressbook);
+    cache.upsert_single_contact(nc_id, book, &row)?;
+    Ok(row_to_contact(nc_id, book, &row))
+}
+
+/// A card that doesn't parse is replaced, only its UID stays.
+fn cached_vcard(handle: &ContactServerHandle) -> ParsedVcard {
+    let mut card = unkai_carddav::parse_vcard(&handle.vcard_raw).unwrap_or_default();
+    card.uid = handle.vcard_uid.clone();
+    card
+}
+
+/// Empty for a local source, which has none.
+fn contact_password(account: &NextcloudAccount) -> Result<String, UnkaiError> {
+    if account.is_local() {
+        return Ok(String::new());
+    }
+    credentials::get_nextcloud_password(&account.id)
+}
+
+/// Sync the address book of one contact.
+async fn refresh_book_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    handle: &ContactServerHandle,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    // The cache has no URL for the book, but the contact lies in it.
+    let end = handle.href.rfind('/').map_or(0, |slash| slash + 1);
+    let book = Addressbook {
+        path: handle.href[..end].to_string(),
+        name: handle.addressbook.clone(),
+        display_name: None,
+        ctag: None,
+        sync_token: None,
+    };
+    sync_addressbook_of(account, app_password, &book, cache).await?;
+    Ok(())
+}
+
 /// Replace an existing contact on the server with the form's new
-/// values. `If-Match` on the cached etag means a concurrent edit
-/// on another device surfaces as a 412 (mapped to a readable error)
-/// rather than silently overwriting.
+/// values.
 pub async fn update_contact(
     contact_id: String,
     input: ContactInput,
     cache: &Cache,
 ) -> Result<Contact, UnkaiError> {
-    let handle = load_contact_handle(cache, &contact_id)?;
-    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
+    edit_contact(&contact_id, cache, |card| {
+        apply_form(card, &input);
+        true
+    })
+    .await?
+    .ok_or_else(|| UnkaiError::Other(format!("contact '{contact_id}' was not saved")))
+}
 
-    // Merge the form fields over the existing parsed vCard so fields
-    // the edit form doesn't surface (addresses, birthday, urls, note,
-    // title, …) round-trip instead of being silently wiped on every
-    // edit. The form-editable fields below replace whatever was there.
-    let mut parsed = match unkai_carddav::parse_vcard(&handle.vcard_raw) {
-        Ok(p) => p,
-        Err(_) => ParsedVcard {
-            uid: handle.vcard_uid.clone(),
-            ..Default::default()
-        },
-    };
-    parsed.uid = handle.vcard_uid.clone();
+/// Put the form fields over the existing card, so fields the edit form
+/// doesn't surface (addresses, birthday, urls, note, title, …) round-trip
+/// instead of being silently wiped on every edit.
+fn apply_form(parsed: &mut ParsedVcard, input: &ContactInput) {
     parsed.display_name = input.display_name.clone();
     parsed.emails = input
         .emails
@@ -1012,41 +1125,44 @@ pub async fn update_contact(
     if let Some(cats) = &input.categories {
         parsed.categories = cats.clone();
     }
-    let vcard = build_vcard(&parsed);
-
-    let outcome = dav_update_contact_for(&account, &handle.href, &handle.etag, &vcard).await?;
-
-    let row = parsed_to_row(
-        &outcome.href,
-        &outcome.etag,
-        &handle.vcard_uid,
-        &parsed,
-        vcard,
-    );
-    cache
-        .upsert_single_contact(&handle.nextcloud_account_id, &handle.addressbook, &row)
-        .map_err(UnkaiError::from)?;
-
-    Ok(row_to_contact(
-        &handle.nextcloud_account_id,
-        &handle.addressbook,
-        &row,
-    ))
 }
 
-/// Delete a contact from the server and the local cache. The
-/// server delete is gated on the cached etag; if that fails we
-/// leave the cache row alone so the UI can show the user the
-/// fresh state on the next sync.
+/// Delete a contact or contact group from the server and the local cache.
+/// If the server refuses, the cache keeps it.
 pub async fn delete_contact(contact_id: String, cache: &Cache) -> Result<(), UnkaiError> {
     let handle = load_contact_handle(cache, &contact_id)?;
     let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
+    let app_password = contact_password(&account)?;
+    delete_contact_of(&account, &app_password, &contact_id, cache).await
+}
 
-    dav_delete_contact_for(&account, &handle.href, &handle.etag).await?;
-
-    cache
-        .delete_contact_by_id(&contact_id)
-        .map_err(UnkaiError::from)?;
+/// The part of [`delete_contact`] that talks to the server. Like
+/// [`edit_contact_of`], it tries again if the contact changed there.
+pub async fn delete_contact_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    contact_id: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    let delete = async |handle: &ContactServerHandle| {
+        let (href, etag) = (&handle.href, &handle.etag);
+        let (user, certs) = (&account.username, &account.trusted_certs);
+        carddav_delete_contact(href, user, app_password, etag, certs).await
+    };
+    let handle = load_contact_handle(cache, contact_id)?;
+    if !account.is_local() {
+        match delete(&handle).await {
+            Err(UnkaiError::EtagMismatch(_)) => {
+                refresh_book_of(account, app_password, &handle, cache).await?;
+                // Someone else may have deleted it.
+                if let Some(handle) = cache.get_contact_server_handle(contact_id)? {
+                    delete(&handle).await?;
+                }
+            }
+            done => done?,
+        }
+    }
+    cache.delete_contact_by_id(contact_id)?;
     Ok(())
 }
 
@@ -1255,32 +1371,7 @@ pub async fn rewrite_contact_categories_inner<F>(
 where
     F: FnOnce(&mut Vec<String>) -> bool,
 {
-    let handle = load_contact_handle(cache, contact_id)?;
-    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
-    let mut parsed = match unkai_carddav::parse_vcard(&handle.vcard_raw) {
-        Ok(p) => p,
-        Err(_) => ParsedVcard {
-            uid: handle.vcard_uid.clone(),
-            ..Default::default()
-        },
-    };
-    parsed.uid = handle.vcard_uid.clone();
-    let changed = f(&mut parsed.categories);
-    if !changed {
-        return Ok(());
-    }
-    let vcard = build_vcard(&parsed);
-    let outcome = dav_update_contact_for(&account, &handle.href, &handle.etag, &vcard).await?;
-    let row = parsed_to_row(
-        &outcome.href,
-        &outcome.etag,
-        &handle.vcard_uid,
-        &parsed,
-        vcard,
-    );
-    cache
-        .upsert_single_contact(&handle.nextcloud_account_id, &handle.addressbook, &row)
-        .map_err(UnkaiError::from)?;
+    edit_contact(contact_id, cache, |card| f(&mut card.categories)).await?;
     Ok(())
 }
 
@@ -1633,36 +1724,17 @@ pub async fn update_contact_group(
     member_uids: Option<Vec<String>>,
     cache: &Cache,
 ) -> Result<ContactGroupView, UnkaiError> {
-    let handle = load_contact_handle(cache, &group_id)?;
-    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
-
-    let mut parsed = match unkai_carddav::parse_vcard(&handle.vcard_raw) {
-        Ok(p) => p,
-        Err(_) => ParsedVcard {
-            uid: handle.vcard_uid.clone(),
-            ..Default::default()
-        },
-    };
-    parsed.uid = handle.vcard_uid.clone();
-    parsed.kind = "group".to_string();
-    if let Some(n) = display_name {
-        parsed.display_name = n;
-    }
-    if let Some(uids) = member_uids {
-        parsed.members = uids.iter().map(|uid| member_uri(uid)).collect();
-    }
-    let vcard = build_vcard(&parsed);
-    let outcome = dav_update_contact_for(&account, &handle.href, &handle.etag, &vcard).await?;
-    let row = parsed_to_row(
-        &outcome.href,
-        &outcome.etag,
-        &handle.vcard_uid,
-        &parsed,
-        vcard,
-    );
-    cache
-        .upsert_single_contact(&handle.nextcloud_account_id, &handle.addressbook, &row)
-        .map_err(UnkaiError::from)?;
+    edit_contact(&group_id, cache, |card| {
+        card.kind = "group".to_string();
+        if let Some(name) = display_name {
+            card.display_name = name;
+        }
+        if let Some(uids) = member_uids {
+            card.members = uids.iter().map(|uid| member_uri(uid)).collect();
+        }
+        true
+    })
+    .await?;
     // Re-pull the group with members hydrated so callers can
     // refresh their UI from a single response.
     let groups = cache.list_contact_groups().map_err(UnkaiError::from)?;
@@ -1693,13 +1765,7 @@ pub async fn update_contact_group(
 
 /// Delete a contact group from the server + local cache.
 pub async fn delete_contact_group(group_id: String, cache: &Cache) -> Result<(), UnkaiError> {
-    let handle = load_contact_handle(cache, &group_id)?;
-    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
-    dav_delete_contact_for(&account, &handle.href, &handle.etag).await?;
-    cache
-        .delete_contact_by_id(&group_id)
-        .map_err(UnkaiError::from)?;
-    Ok(())
+    delete_contact(group_id, cache).await
 }
 
 /// Local-only "hide this group" toggle — drives the contacts

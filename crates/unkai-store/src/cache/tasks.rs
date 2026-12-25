@@ -281,6 +281,15 @@ impl Cache {
         Ok(())
     }
 
+    /// The href of everything cached here, to find out what the server
+    /// no longer has.
+    pub fn task_hrefs(&self, list_id: &str) -> Result<Vec<String>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare("SELECT DISTINCT href FROM tasks WHERE task_list_id = ?1")?;
+        let hrefs = stmt.query_map(params![list_id], |r| r.get(0))?;
+        Ok(hrefs.collect::<Result<_, _>>()?)
+    }
+
     /// Single-row upsert used by `create_task` / `update_task` after
     /// the server has acknowledged the change.  Doesn't touch the
     /// sync bookmark — only `apply_tasks_delta` does.

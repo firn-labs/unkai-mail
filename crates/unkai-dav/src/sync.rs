@@ -10,20 +10,23 @@
 //! them into the first answer, but not all do, and two rounds work
 //! everywhere.
 //!
-//! The readers never trim text: line breaks inside a body are data (#479).
+//! A server can forget old tokens, then we start again with an empty one.
+//! It can also send a long list in parts, then we ask until it is done.
 
-use quick_xml::Reader;
-use quick_xml::events::Event;
-use reqwest::Client;
+use std::collections::HashSet;
+
+use reqwest::{Client, StatusCode};
 
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
 
 use crate::DavService;
 use crate::client::{absolute_url, build, origin_of, report};
-use crate::xml::{
-    escape_text, local_name, local_name_end, read_scalar_until, read_text_until, skip_subtree,
-};
+use crate::xml::{escape_text, read_multistatus, read_scalar_until, read_text_until};
+
+/// A list that is still not done after so many parts goes on in the next
+/// sync.
+const MAX_PARTS: usize = 100;
 
 /// One event, task or contact file as it is on the server.
 #[derive(Debug, Clone)]
@@ -35,10 +38,11 @@ pub struct Resource {
     pub data: String,
 }
 
-/// What changed in a collection since the last sync.
-#[derive(Debug, Clone, Default)]
-pub struct CollectionChanges {
-    pub changed: Vec<Resource>,
+/// What changed in a collection since the last sync. `T` is a
+/// [`Resource`], or what a crate on top reads from it.
+#[derive(Debug, Clone)]
+pub struct SyncDelta<T> {
+    pub upserts: Vec<T>,
     /// Absolute URLs, matching [`Resource::href`].
     pub deleted_hrefs: Vec<String>,
     /// Pass this back next time. `None` if the server sent none.
@@ -46,6 +50,38 @@ pub struct CollectionChanges {
     /// The server doesn't sync this collection, so there is no point in
     /// asking on every sync (#683).
     pub unsupported: bool,
+    /// Everything in the collection, if the server listed all of it. Such
+    /// a list doesn't name what was deleted, see [`Self::add_missing`].
+    listed: Option<Vec<String>>,
+}
+
+impl<T> SyncDelta<T> {
+    /// Turn the resources into something else. Those that give `None` are
+    /// left out: one odd file must not fail the whole sync.
+    pub fn filter_map<U>(self, read: impl FnMut(T) -> Option<U>) -> SyncDelta<U> {
+        SyncDelta {
+            upserts: self.upserts.into_iter().filter_map(read).collect(),
+            deleted_hrefs: self.deleted_hrefs,
+            new_sync_token: self.new_sync_token,
+            unsupported: self.unsupported,
+            listed: self.listed,
+        }
+    }
+
+    /// Call this before applying the delta. If the server listed the
+    /// whole collection, everything in the cache that it didn't name goes
+    /// to `deleted_hrefs`. `cached` loads the hrefs in the cache.
+    pub fn add_missing<E>(
+        &mut self,
+        cached: impl FnOnce() -> Result<Vec<String>, E>,
+    ) -> Result<(), E> {
+        if let Some(listed) = &self.listed {
+            let listed: HashSet<&String> = listed.iter().collect();
+            let missing = cached()?.into_iter().filter(|h| !listed.contains(h));
+            self.deleted_hrefs.extend(missing);
+        }
+        Ok(())
+    }
 }
 
 /// Fetch everything that changed in `collection_url` since
@@ -57,43 +93,64 @@ pub async fn sync_collection(
     app_password: &str,
     prev_sync_token: Option<&str>,
     trusted_certs: &[TrustedCert],
-) -> Result<CollectionChanges, UnkaiError> {
+) -> Result<SyncDelta<Resource>, UnkaiError> {
     let label = service.label();
     // Hrefs in the answers are server-absolute paths. The base is the
     // collection's own origin: a server URL may carry a path.
     let origin = origin_of(collection_url)?;
     let http = build(trusted_certs)?;
 
-    let body = sync_collection_body(prev_sync_token.unwrap_or(""));
+    let mut token = prev_sync_token.unwrap_or_default().to_string();
+    let mut everything = token.is_empty();
+    let mut changes = Changes::default();
     tracing::info!("{label} sync-collection on {collection_url} (token={prev_sync_token:?})");
-    let resp = report(&http, collection_url, username, app_password, &body).await?;
-    let status = resp.status();
-    // 415: the server refuses to sync this collection, as it does for
-    // some it generates itself. One odd collection must not break the
-    // whole sync, so there is simply nothing new in it.
-    if status.as_u16() == 415 {
-        tracing::warn!(
-            "sync-collection on {collection_url} returned 415 — skipping (likely a \
-             pseudo-collection that doesn't support sync-collection)"
-        );
-        return Ok(CollectionChanges {
-            unsupported: true,
-            ..Default::default()
-        });
+    for _ in 0..MAX_PARTS {
+        let body = sync_collection_body(&token);
+        let resp = report(&http, collection_url, username, app_password, &body).await?;
+        let status = resp.status();
+        // The server refuses to sync this collection, as it does for some
+        // it generates itself. One odd collection must not break the
+        // whole sync, so there is simply nothing new in it.
+        if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+            tracing::warn!(
+                "sync-collection on {collection_url} returned 415 — skipping (likely a \
+                 pseudo-collection that doesn't support sync-collection)"
+            );
+            return Ok(SyncDelta {
+                upserts: Vec::new(),
+                deleted_hrefs: Vec::new(),
+                new_sync_token: None,
+                unsupported: true,
+                listed: None,
+            });
+        }
+        let xml = resp
+            .text()
+            .await
+            .map_err(|e| UnkaiError::Network(format!("reading sync-collection body: {e}")))?;
+        if !status.is_success() {
+            if !token.is_empty() && token_expired(status, &xml) {
+                tracing::info!("{label}: the server forgot our sync token, starting again");
+                token.clear();
+                everything = true;
+                changes = Changes::default();
+                continue;
+            }
+            return Err(UnkaiError::Nextcloud(format!(
+                "{label} sync-collection returned HTTP {status}"
+            )));
+        }
+        let part = parse_sync_collection(&xml, &origin)?;
+        let more = part.truncated;
+        let next = part.new_sync_token.clone();
+        changes.add(part);
+        match next {
+            Some(next) if more && next != token => token = next,
+            _ => break,
+        }
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "{label} sync-collection returned HTTP {status}"
-        )));
-    }
-    let xml = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("reading sync-collection body: {e}")))?;
-    let parsed = parse_sync_collection(&xml, &origin)
-        .map_err(|e| UnkaiError::Protocol(format!("sync-collection parse: {e}")))?;
 
-    let changed = if parsed.changed.is_empty() {
+    let upserts = if changes.changed.is_empty() {
         Vec::new()
     } else {
         multiget(
@@ -103,17 +160,27 @@ pub async fn sync_collection(
             username,
             app_password,
             &origin,
-            &parsed.changed,
+            &changes.changed,
         )
         .await?
     };
 
-    Ok(CollectionChanges {
-        changed,
-        deleted_hrefs: parsed.deleted,
-        new_sync_token: parsed.new_sync_token,
+    Ok(SyncDelta {
+        upserts,
+        deleted_hrefs: changes.deleted,
+        new_sync_token: changes.new_sync_token,
         unsupported: false,
+        listed: (everything && !changes.truncated).then_some(changes.listed),
     })
+}
+
+/// RFC 6578 §3.2 has the server name the broken condition.
+fn token_expired(status: StatusCode, body: &str) -> bool {
+    status == StatusCode::GONE
+        || (status.is_client_error()
+            && ["valid-sync-token", "InvalidSyncToken"]
+                .iter()
+                .any(|name| body.contains(name)))
 }
 
 fn sync_collection_body(prev_token: &str) -> String {
@@ -130,74 +197,60 @@ fn sync_collection_body(prev_token: &str) -> String {
     )
 }
 
+/// One or more parts of a `sync-collection` answer.
 #[derive(Debug, Default)]
-struct SyncCollectionResult {
+struct Changes {
     changed: Vec<String>,
     deleted: Vec<String>,
+    /// Everything named and not deleted, also what we can't read.
+    listed: Vec<String>,
     new_sync_token: Option<String>,
+    /// There is more, to be asked for with the new token.
+    truncated: bool,
 }
 
-fn parse_sync_collection(
-    xml: &str,
-    origin: &str,
-) -> Result<SyncCollectionResult, quick_xml::Error> {
-    let mut reader = Reader::from_str(xml);
-    let mut out = SyncCollectionResult::default();
+impl Changes {
+    /// Add the next part. What it says is newer.
+    fn add(&mut self, part: Self) {
+        let named: HashSet<&String> = part.listed.iter().chain(&part.deleted).collect();
+        for list in [&mut self.changed, &mut self.deleted, &mut self.listed] {
+            list.retain(|href| !named.contains(href));
+        }
+        self.changed.extend(part.changed);
+        self.deleted.extend(part.deleted);
+        self.listed.extend(part.listed);
+        self.new_sync_token = part.new_sync_token.or(self.new_sync_token.take());
+        self.truncated = part.truncated;
+    }
+}
 
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                "response" => {
-                    if let Some((href, status, etag)) = parse_sync_response(&mut reader)? {
-                        // Anything but 200 and 404 is a soft error: skip.
-                        if status.contains("200") && etag.is_some() {
-                            out.changed.push(absolute_url(origin, &href));
-                        } else if status.contains("404") {
-                            out.deleted.push(absolute_url(origin, &href));
-                        }
-                    }
+fn parse_sync_collection(xml: &str, origin: &str) -> Result<Changes, UnkaiError> {
+    let answer = read_multistatus(xml, |etag: &mut String, name, reader| {
+        if name != "getetag" {
+            return Ok(false);
+        }
+        *etag = read_scalar_until(reader, name)?;
+        Ok(true)
+    })?;
+    let mut out = Changes {
+        new_sync_token: answer.sync_token,
+        ..Default::default()
+    };
+    for response in answer.responses {
+        let href = absolute_url(origin, &response.href);
+        match response.status {
+            // Named for the collection itself (RFC 6578 §3.6).
+            Some(507) => out.truncated = true,
+            Some(404) => out.deleted.push(href),
+            status => {
+                if status == Some(200) && !response.props.is_empty() {
+                    out.changed.push(href.clone());
                 }
-                "sync-token" => {
-                    let token = read_scalar_until(&mut reader, "sync-token")?;
-                    if !token.is_empty() {
-                        out.new_sync_token = Some(token);
-                    }
-                }
-                _ => {}
-            },
-            Event::Eof => break,
-            _ => {}
+                out.listed.push(href);
+            }
         }
     }
     Ok(out)
-}
-
-/// Walk one `<response>` of a sync-collection answer. Returns
-/// `(href, status, etag)`.
-fn parse_sync_response(
-    reader: &mut Reader<&[u8]>,
-) -> Result<Option<(String, String, Option<String>)>, quick_xml::Error> {
-    let mut href: Option<String> = None;
-    let mut status: Option<String> = None;
-    let mut etag: Option<String> = None;
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                // Transparent wrappers: descend.
-                "propstat" | "prop" => {}
-                "href" => href = Some(read_scalar_until(reader, "href")?),
-                "status" => status = Some(read_scalar_until(reader, "status")?),
-                "getetag" => etag = Some(read_scalar_until(reader, "getetag")?),
-                other => skip_subtree(reader, other)?,
-            },
-            Event::End(end) if local_name_end(&end) == "response" => break,
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-
-    Ok(href.map(|href| (href, status.unwrap_or_default(), etag)))
 }
 
 async fn multiget(
@@ -242,7 +295,6 @@ async fn multiget(
         .await
         .map_err(|e| UnkaiError::Network(format!("reading multiget body: {e}")))?;
     parse_multiget(service, &xml, origin)
-        .map_err(|e| UnkaiError::Protocol(format!("multiget parse: {e}")))
 }
 
 /// Read the answer to a multiget. Resources without a body or etag are
@@ -251,56 +303,33 @@ pub fn parse_multiget(
     service: DavService,
     xml: &str,
     origin: &str,
-) -> Result<Vec<Resource>, quick_xml::Error> {
-    let mut reader = Reader::from_str(xml);
-    let mut out = Vec::new();
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) if local_name(&s) == "response" => {
-                out.extend(parse_multiget_response(service, &mut reader, origin)?);
+) -> Result<Vec<Resource>, UnkaiError> {
+    #[derive(Default)]
+    struct Props {
+        etag: Option<String>,
+        data: Option<String>,
+    }
+    let answer = read_multistatus(xml, |props: &mut Props, name, reader| {
+        match name {
+            "getetag" => props.etag = Some(read_scalar_until(reader, name)?),
+            _ if name == service.data_element() => {
+                props.data = Some(read_text_until(reader, name)?);
             }
-            Event::Eof => break,
-            _ => {}
+            _ => return Ok(false),
         }
-    }
-    Ok(out)
-}
-
-fn parse_multiget_response(
-    service: DavService,
-    reader: &mut Reader<&[u8]>,
-    origin: &str,
-) -> Result<Option<Resource>, quick_xml::Error> {
-    let data_element = service.data_element();
-    let mut href: Option<String> = None;
-    let mut etag: Option<String> = None;
-    let mut data: Option<String> = None;
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                "propstat" | "prop" | "status" => {}
-                "href" => href = Some(read_scalar_until(reader, "href")?),
-                "getetag" => etag = Some(read_scalar_until(reader, "getetag")?),
-                name if name == data_element => {
-                    data = Some(read_text_until(reader, data_element)?);
-                }
-                other => skip_subtree(reader, other)?,
-            },
-            Event::End(end) if local_name_end(&end) == "response" => break,
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-
-    let (Some(href), Some(etag), Some(data)) = (href, etag, data) else {
-        return Ok(None);
-    };
-    Ok(Some(Resource {
-        href: absolute_url(origin, &href),
-        etag: etag.trim_matches('"').to_string(),
-        data,
-    }))
+        Ok(true)
+    })?;
+    Ok(answer
+        .responses
+        .into_iter()
+        .filter_map(|response| {
+            Some(Resource {
+                href: absolute_url(origin, &response.href),
+                etag: response.props.etag?.trim_matches('"').to_string(),
+                data: response.props.data?,
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -346,6 +375,53 @@ mod tests {
             r.new_sync_token.as_deref(),
             Some("http://sabre.io/ns/sync/42")
         );
+    }
+
+    #[test]
+    fn a_later_part_wins() {
+        let part = |changed: &str, deleted: &str, truncated| Changes {
+            changed: vec![changed.into()],
+            deleted: vec![deleted.into()],
+            listed: vec![changed.into()],
+            new_sync_token: None,
+            truncated,
+        };
+        let mut all = Changes::default();
+        all.add(part("a", "b", true));
+        all.add(part("b", "a", false));
+        assert_eq!(
+            (all.changed, all.listed),
+            (vec!["b".into()], vec!["b".into()])
+        );
+        assert_eq!(all.deleted, ["a"]);
+        assert!(!all.truncated);
+    }
+
+    #[test]
+    fn a_forgotten_token_is_told_from_other_errors() {
+        let sabre = r#"<d:error xmlns:d="DAV:"><d:valid-sync-token/></d:error>"#;
+        assert!(token_expired(StatusCode::FORBIDDEN, sabre));
+        assert!(token_expired(StatusCode::GONE, ""));
+        assert!(!token_expired(StatusCode::FORBIDDEN, ""));
+        assert!(!token_expired(StatusCode::BAD_GATEWAY, sabre));
+    }
+
+    #[test]
+    fn only_a_whole_list_shows_what_is_missing() {
+        let delta = |listed| SyncDelta::<Resource> {
+            upserts: Vec::new(),
+            deleted_hrefs: Vec::new(),
+            new_sync_token: None,
+            unsupported: false,
+            listed,
+        };
+        let cached = || Ok::<_, ()>(vec!["a".to_string(), "b".to_string()]);
+        let mut whole = delta(Some(vec!["b".to_string()]));
+        whole.add_missing(cached).unwrap();
+        assert_eq!(whole.deleted_hrefs, ["a"]);
+        let mut part = delta(None);
+        part.add_missing(cached).unwrap();
+        assert!(part.deleted_hrefs.is_empty());
     }
 
     #[test]

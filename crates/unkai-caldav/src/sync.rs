@@ -14,8 +14,8 @@
 //!   1. Persist `new_sync_token` alongside the calendar row.
 //!   2. For each `RawEvent`, loop over `events` and upsert by
 //!      `(calendar_id, event.id /* VEVENT UID */)`.
-//!   3. Delete cached events whose href matches any entry in
-//!      `deleted_hrefs`.
+//!   3. Call `add_missing`, then delete cached events whose href matches
+//!      any entry in `deleted_hrefs`.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,7 @@ use unkai_core::models::CalendarEvent;
 use unkai_core::models::TrustedCert;
 
 use unkai_dav::DavService;
-use unkai_dav::sync::{Resource, sync_collection};
+use unkai_dav::sync::{Resource, SyncDelta, sync_collection};
 
 use crate::ical::parse_ics;
 
@@ -47,16 +47,7 @@ pub struct RawEvent {
     pub ics_raw: String,
 }
 
-/// Result of one sync round.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CalendarSyncDelta {
-    pub upserts: Vec<RawEvent>,
-    pub deleted_hrefs: Vec<String>,
-    pub new_sync_token: Option<String>,
-    /// See `unkai_dav::sync::CollectionChanges::unsupported`.
-    #[serde(default)]
-    pub unsupported: bool,
-}
+pub type CalendarSyncDelta = SyncDelta<RawEvent>;
 
 /// Sync a single calendar.
 ///
@@ -79,12 +70,7 @@ pub async fn sync_calendar(
         trusted_certs,
     )
     .await?;
-    Ok(CalendarSyncDelta {
-        upserts: changes.changed.into_iter().filter_map(to_event).collect(),
-        deleted_hrefs: changes.deleted_hrefs,
-        new_sync_token: changes.new_sync_token,
-        unsupported: changes.unsupported,
-    })
+    Ok(changes.filter_map(to_event))
 }
 
 /// `None` for objects that don't parse: one malformed VEVENT shouldn't

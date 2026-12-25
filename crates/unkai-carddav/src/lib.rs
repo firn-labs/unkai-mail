@@ -39,7 +39,7 @@
 //!
 //! # What this crate does NOT do
 //!
-//! - **Storage** — `RawContact` and `SyncDelta` are pure data; the caller
+//! - **Storage** — `RawContact` is pure data; the caller
 //!   (the Tauri command in `src-tauri`) decides where to put them. This
 //!   keeps the crate testable without dragging the SQLite layer in.
 //! - **Discovery via `.well-known/carddav`** — Nextcloud's path is
@@ -62,7 +62,7 @@ pub mod vcard;
 pub mod write;
 
 pub use discovery::{Addressbook, list_addressbooks, resolve_addressbook_home};
-pub use sync::{RawContact, SyncDelta, sync_addressbook};
+pub use sync::{RawContact, sync_addressbook};
 pub use vcard::{
     ParsedVcard, VcardAddress, VcardEmail, VcardImpp, VcardPhone, VcardStructuredName, build_vcard,
     parse_vcard, parse_vcards, unescape_text,

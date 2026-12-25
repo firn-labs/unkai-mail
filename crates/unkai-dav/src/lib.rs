@@ -4,15 +4,17 @@
 //! about events or contacts lives here once:
 //!
 //! - [`client`]: HTTP with the WebDAV methods, sign-in and etag checks
-//! - [`discovery`]: finding the user's collections on any server
+//! - [`discovery`]: finding the user's home on any server
+//! - [`collection`]: listing the calendars or address books in it
 //! - [`sync`]: "what changed since last time", including the bodies
-//! - [`write`]: names and results of new and changed resources
+//! - [`write`]: creating, changing and deleting resources
 //! - [`xml`]: reading the server's multistatus answers
 //!
 //! [`DavService`] holds the differences between the two. A crate on top
 //! only picks a service and turns bodies into its own types.
 
 pub mod client;
+pub mod collection;
 pub mod discovery;
 pub mod sync;
 pub mod write;
@@ -56,6 +58,27 @@ impl DavService {
             Self::CalDav => "calendar-home-set",
             Self::CardDav => "addressbook-home-set",
         }
+    }
+
+    /// Resource type that marks a collection of this service.
+    pub(crate) fn resource_type(self) -> &'static str {
+        match self {
+            Self::CalDav => "calendar",
+            Self::CardDav => "addressbook",
+        }
+    }
+
+    /// Collections Nextcloud lists next to the real ones:
+    ///   - `z-app-generated--…`: birthdays, recent contacts etc.
+    ///   - `inbox` / `outbox`: CalDAV scheduling endpoints
+    ///   - `trashbin`: deleted calendars (415 on sync-collection)
+    ///   - `system`: the address book of all users
+    pub(crate) fn is_pseudo_collection(self, name: &str) -> bool {
+        name.starts_with("z-app-generated")
+            || match self {
+                Self::CalDav => matches!(name, "inbox" | "outbox" | "trashbin"),
+                Self::CardDav => name == "system",
+            }
     }
 
     /// REPORT that returns many bodies at once.

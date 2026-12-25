@@ -32,48 +32,24 @@
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use ical::parser::ical::IcalParser;
-use quick_xml::Reader;
-use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
 use unkai_core::models::{Task, TaskList, TrustedCert};
 
 use unkai_dav::DavService;
-use unkai_dav::client::{absolute_url, build, origin_of, propfind};
-use unkai_dav::sync::{Resource, sync_collection};
-use unkai_dav::xml::{local_name, local_name_end, read_scalar_until, skip_subtree};
-
-use crate::collection::{is_pseudo_collection, read_accepts, read_can_write};
-use crate::write::{WriteOutcome, create_object, delete_object, update_object};
+use unkai_dav::collection::{Collection, list_collections};
+use unkai_dav::sync::{Resource, SyncDelta, sync_collection};
+use unkai_dav::write::{self, Reply, TASK, WriteOutcome};
 
 // ── Discovery ──────────────────────────────────────────────────────
-
-/// PROPFIND body for task-list discovery.  Requests
-/// `supported-calendar-component-set` so we can filter to collections
-/// that accept VTODO objects — Nextcloud's Calendar app and Tasks app
-/// both write into the same shape of collection, so we can't rely on
-/// `resourcetype` alone.
-const TASK_LIST_PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
-<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:apple="http://apple.com/ns/ical/">
-  <d:prop>
-    <d:resourcetype/>
-    <d:displayname/>
-    <d:sync-token/>
-    <d:current-user-privilege-set/>
-    <c:supported-calendar-component-set/>
-    <cs:getctag/>
-    <apple:calendar-color/>
-  </d:prop>
-</d:propfind>"#;
 
 /// Discover every CalDAV collection on the server that accepts VTODO.
 ///
 /// `home_url` is the calendar home, the same one
-/// `discovery::list_calendars` takes. A Depth-1 PROPFIND returns the home plus one row per child
-/// collection.  We then drop pseudo-collections (trash, scheduling
-/// inbox / outbox, app-generated feeds) and anything whose component
-/// set doesn't include `VTODO`.
+/// `discovery::list_calendars` takes. The Calendar and the Tasks app use
+/// the same kind of collection, so the component set decides: it must
+/// include `VTODO`.
 pub async fn list_task_lists(
     nc_id: &str,
     home_url: &str,
@@ -81,139 +57,31 @@ pub async fn list_task_lists(
     app_password: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<Vec<TaskList>, UnkaiError> {
-    tracing::info!("CalDAV PROPFIND task-list home: {home_url}");
-
-    let http = build(trusted_certs)?;
-    let resp = propfind(
-        &http,
-        home_url,
-        username,
-        app_password,
-        1,
-        TASK_LIST_PROPFIND_BODY,
-    )
-    .await?;
-
-    if !resp.status().is_success() && resp.status().as_u16() != 207 {
-        return Err(UnkaiError::Nextcloud(format!(
-            "task-list PROPFIND returned HTTP {}",
-            resp.status()
-        )));
-    }
-
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("reading PROPFIND body: {e}")))?;
-
-    parse_task_list_propfind(&body, &origin_of(home_url)?, nc_id)
+    let service = DavService::CalDav;
+    let found = list_collections(service, home_url, username, app_password, trusted_certs).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|c| to_task_list(c, nc_id))
+        .collect())
 }
 
-fn parse_task_list_propfind(
-    xml: &str,
-    server_url: &str,
-    nc_id: &str,
-) -> Result<Vec<TaskList>, UnkaiError> {
-    let mut reader = Reader::from_str(xml);
-    let mut lists = Vec::new();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(s)) if local_name(&s) == "response" => {
-                if let Some(list) = parse_task_list_response(&mut reader, server_url, nc_id)
-                    .map_err(|e| UnkaiError::Protocol(format!("task-list XML: {e}")))?
-                {
-                    lists.push(list);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(UnkaiError::Protocol(format!("task-list XML: {e}"))),
-            _ => {}
-        }
-    }
-
-    lists.retain(|l| !is_pseudo_collection(&l.name));
-    tracing::info!("CalDAV: discovered {} task list(s)", lists.len());
-    Ok(lists)
-}
-
-fn parse_task_list_response(
-    reader: &mut Reader<&[u8]>,
-    server_url: &str,
-    nc_id: &str,
-) -> Result<Option<TaskList>, quick_xml::Error> {
-    let mut href: Option<String> = None;
-    let mut display_name: Option<String> = None;
-    let mut color: Option<String> = None;
-    let mut is_calendar = false;
-    // Servers that don't say what a collection accepts take everything.
-    let mut supports_vtodo = true;
-    // Pre-#236 happy path: collections without `current-user-privilege-set`
-    // are assumed writable so existing behaviour holds when a server
-    // doesn't advertise the prop.
-    let mut read_only: Option<bool> = None;
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(s) => match local_name(&s).as_str() {
-                "propstat" | "prop" | "status" => {}
-                "href" => href = Some(read_scalar_until(reader, "href")?),
-                "resourcetype" => loop {
-                    match reader.read_event()? {
-                        Event::Empty(e) | Event::Start(e) if local_name(&e) == "calendar" => {
-                            is_calendar = true;
-                        }
-                        Event::End(e) if local_name_end(&e) == "resourcetype" => break,
-                        Event::Eof => break,
-                        _ => {}
-                    }
-                },
-                "supported-calendar-component-set" => {
-                    supports_vtodo = read_accepts(reader, "VTODO")?;
-                }
-                "current-user-privilege-set" => {
-                    read_only = Some(!read_can_write(reader)?);
-                }
-                "displayname" => display_name = Some(read_scalar_until(reader, "displayname")?),
-                "calendar-color" => color = Some(read_scalar_until(reader, "calendar-color")?),
-                other => skip_subtree(reader, other)?,
-            },
-            Event::End(e) if local_name_end(&e) == "response" => break,
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-
-    let Some(href) = href else { return Ok(None) };
-    if !is_calendar || !supports_vtodo {
-        return Ok(None);
-    }
-    // The home collection has `<resourcetype>` without `<calendar/>`
-    // — the `is_calendar` guard above already filters it.  We
-    // additionally require VTODO support: the calendars Nextcloud
-    // creates take only events, and refuse tasks.
-    //
-    // RFC 4791 §5.2.3: when the `supported-calendar-component-set`
-    // prop is absent, all component types are accepted.
-
-    let path = absolute_url(server_url, &href);
-    let trimmed = path.trim_end_matches('/');
-    let name = trimmed.rsplit('/').next().unwrap_or(trimmed).to_string();
-    let id = format!("{nc_id}::{path}");
-    Ok(Some(TaskList {
-        id,
+/// `None` for a collection that refuses tasks, like the calendars
+/// Nextcloud creates.
+fn to_task_list(found: Collection, nc_id: &str) -> Option<TaskList> {
+    found.accepts("VTODO").then(|| TaskList {
+        id: format!("{nc_id}::{}", found.url),
         nextcloud_account_id: nc_id.to_string(),
-        path,
-        name,
-        display_name: display_name.unwrap_or_default(),
-        color: color.filter(|s| !s.is_empty()),
-        read_only: read_only.unwrap_or(false),
+        path: found.url,
+        name: found.name,
+        display_name: found.display_name.unwrap_or_default(),
+        color: found.color,
+        read_only: !found.can_write,
         // Local-only flags — discovery never writes them, the
         // cache overlays the user's persisted values when reading
         // back.
         hidden: false,
         muted: false,
-    }))
+    })
 }
 
 // ── Sync ───────────────────────────────────────────────────────────
@@ -229,16 +97,7 @@ pub struct RawTask {
     pub ics_raw: String,
 }
 
-/// Result of one task-list sync round.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TaskSyncDelta {
-    pub upserts: Vec<RawTask>,
-    pub deleted_hrefs: Vec<String>,
-    pub new_sync_token: Option<String>,
-    /// See `unkai_dav::sync::CollectionChanges::unsupported`.
-    #[serde(default)]
-    pub unsupported: bool,
-}
+pub type TaskSyncDelta = SyncDelta<RawTask>;
 
 /// Sync one task list via RFC 6578 sync-collection + calendar-multiget.
 ///
@@ -263,16 +122,7 @@ pub async fn sync_tasks(
         trusted_certs,
     )
     .await?;
-    Ok(TaskSyncDelta {
-        upserts: changes
-            .changed
-            .into_iter()
-            .filter_map(|resource| to_task(resource, task_list_id))
-            .collect(),
-        deleted_hrefs: changes.deleted_hrefs,
-        new_sync_token: changes.new_sync_token,
-        unsupported: changes.unsupported,
-    })
+    Ok(changes.filter_map(|resource| to_task(resource, task_list_id)))
 }
 
 /// `None` for objects that don't parse, and for those with events only:
@@ -655,16 +505,8 @@ pub async fn create_task(
     ics: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<WriteOutcome, UnkaiError> {
-    create_object(
-        "task",
-        task_list_url,
-        username,
-        app_password,
-        uid,
-        ics,
-        trusted_certs,
-    )
-    .await
+    let (user, password) = (username, app_password);
+    write::create(TASK, task_list_url, user, password, uid, ics, trusted_certs).await
 }
 
 /// Update an existing task at `href`, gated on `if_match_etag`.
@@ -676,16 +518,8 @@ pub async fn update_task(
     ics: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<WriteOutcome, UnkaiError> {
-    update_object(
-        "task",
-        href,
-        username,
-        app_password,
-        if_match_etag,
-        ics,
-        trusted_certs,
-    )
-    .await
+    let (user, password, etag) = (username, app_password, if_match_etag);
+    write::update(TASK, href, user, password, etag, ics, trusted_certs).await
 }
 
 /// Delete a task at `href`, gated on `if_match_etag`.
@@ -696,13 +530,14 @@ pub async fn delete_task(
     if_match_etag: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    delete_object(
-        "task",
+    let (user, password, etag) = (username, app_password, if_match_etag);
+    write::delete(
+        TASK,
         href,
-        username,
-        app_password,
-        if_match_etag,
-        false,
+        user,
+        password,
+        etag,
+        Reply::Default,
         trusted_certs,
     )
     .await
@@ -711,6 +546,7 @@ pub async fn delete_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unkai_dav::collection::parse_collections;
 
     const SIMPLE_VTODO: &str = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -914,7 +750,12 @@ END:VCALENDAR\r\n";
             collection("shared", &(accepts("VTODO") + &may("write-properties"))),
             collection("unknown", ""),
         );
-        let lists = parse_task_list_propfind(&xml, "https://x", "nc1").unwrap();
+        let lists: Vec<_> = parse_collections(DavService::CalDav, &xml, "https://x")
+            .unwrap()
+            .into_iter()
+            .filter_map(|c| to_task_list(c, "nc1"))
+            .collect();
+        assert_eq!(lists[0].id, "nc1::https://x/cal/tasks/");
         let found: Vec<_> = lists
             .iter()
             .map(|l| (l.name.as_str(), l.read_only))
@@ -922,45 +763,6 @@ END:VCALENDAR\r\n";
         assert_eq!(
             found,
             [("tasks", false), ("shared", true), ("unknown", false)]
-        );
-    }
-
-    #[test]
-    fn vtodo_propfind_filters_pseudo_collections() {
-        let xml = r#"<?xml version="1.0"?>
-<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
-  <d:response>
-    <d:href>/remote.php/dav/calendars/alice/personal/</d:href>
-    <d:propstat>
-      <d:prop>
-        <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
-        <d:displayname>Personal</d:displayname>
-        <c:supported-calendar-component-set>
-          <c:comp name="VEVENT"/>
-          <c:comp name="VTODO"/>
-        </c:supported-calendar-component-set>
-      </d:prop>
-      <d:status>HTTP/1.1 200 OK</d:status>
-    </d:propstat>
-  </d:response>
-  <d:response>
-    <d:href>/remote.php/dav/calendars/alice/trashbin/</d:href>
-    <d:propstat>
-      <d:prop>
-        <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
-        <d:displayname>Trash</d:displayname>
-      </d:prop>
-      <d:status>HTTP/1.1 200 OK</d:status>
-    </d:propstat>
-  </d:response>
-</d:multistatus>"#;
-        let lists = parse_task_list_propfind(xml, "https://cloud.example.com", "nc1").unwrap();
-        assert_eq!(lists.len(), 1);
-        assert_eq!(lists[0].name, "personal");
-        assert_eq!(lists[0].display_name, "Personal");
-        assert_eq!(
-            lists[0].id,
-            "nc1::https://cloud.example.com/remote.php/dav/calendars/alice/personal/"
         );
     }
 }

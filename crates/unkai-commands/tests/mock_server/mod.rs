@@ -13,6 +13,8 @@ pub struct Request {
     pub path: String,
     /// The `Authorization` header.
     pub login: String,
+    /// The `If-Match` header.
+    pub if_match: String,
     pub body: String,
 }
 
@@ -55,6 +57,7 @@ async fn serve(mut stream: TcpStream, answer: &(impl Fn(&Request) -> Answer + Se
         method: words.next().unwrap(),
         path: words.next().unwrap(),
         login: header(&head, "authorization"),
+        if_match: header(&head, "if-match"),
         body,
     });
     let reply = format!(

@@ -225,6 +225,21 @@ impl Cache {
         Ok(())
     }
 
+    /// The href of everything cached here, to find out what the server
+    /// no longer has.
+    pub fn contact_hrefs(
+        &self,
+        nc_account_id: &str,
+        addressbook: &str,
+    ) -> Result<Vec<String>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT href FROM contacts WHERE nextcloud_account_id = ?1 AND addressbook = ?2",
+        )?;
+        let hrefs = stmt.query_map(params![nc_account_id, addressbook], |r| r.get(0))?;
+        Ok(hrefs.collect::<Result<_, _>>()?)
+    }
+
     /// Most-recent `last_synced_at` across every addressbook for the
     /// given Nextcloud account, in UTC. `Ok(None)` means we've never
     /// completed a sync for this account — the settings UI uses that
