@@ -851,7 +851,7 @@
       ).filter(isNextcloudSource)
       for (const a of accounts) {
         try {
-          await api.system.officeSweepTemp({ ncId: a.id })
+          await api.system.viewerSweepTemp({ ncId: a.id })
         } catch (e) {
           console.warn('office_sweep_temp failed for', a.id, e)
         }

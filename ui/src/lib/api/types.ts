@@ -250,12 +250,10 @@ export type NextcloudShareResult = any
 export type NextcloudShareRow = any
 export type NextcloudUserLookup = any
 export type Note = any
-export type OfficeOpenResult = any
 export type OutboxRowDto = any
 export type OutboxSourceRef = any
 export type OutgoingEmail = any
 export type ParticipantSource = any
-export type PdfOpenResult = any
 export type PgpKeyStatus = any
 export type PgpPublicKeyDto = any
 export interface ProbedCert {
@@ -350,3 +348,9 @@ export interface UrlhausStatus {
   usable: boolean
 }
 export type WipePolicyView = any
+
+/** An attachment uploaded for the viewer. */
+export interface ViewerFile {
+  url: string
+  tempPath: string
+}

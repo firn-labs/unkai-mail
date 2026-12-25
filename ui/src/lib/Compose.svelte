@@ -2119,7 +2119,7 @@
       )
     } catch (e: any) {
       console.warn('preview attachment failed', e)
-      error = e?.message ?? 'Failed to open attachment'
+      error = formatError(e) || 'Failed to open attachment'
     }
   }
 

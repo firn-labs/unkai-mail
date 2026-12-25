@@ -82,6 +82,11 @@ pub enum UnkaiError {
     #[error("Not found on the Nextcloud: {0}")]
     NotFound(String),
 
+    /// Opening this file could start a program, so we don't.  The value
+    /// is its name.
+    #[error("'{0}' could start a program. Save it instead if you trust it.")]
+    UnsafeFile(String),
+
     #[error("{0}")]
     Other(String),
 }
