@@ -19,6 +19,7 @@ use ical::parser::vcard::VcardParser;
 use ical::property::Property;
 
 use unkai_core::UnkaiError;
+use unkai_core::merge;
 
 /// The fields we lift out of a vCard. `uid` is required by RFC 6350,
 /// so a missing UID makes the vCard unusable for sync (we have no
@@ -83,10 +84,55 @@ pub struct ParsedVcard {
     pub keys: Vec<String>,
 }
 
+impl ParsedVcard {
+    /// Bring the user's edit, from `base` to `mine`, into a card that
+    /// changed on the server, see [`merge`].
+    pub fn merge(base: Self, mine: Self, theirs: Self) -> Self {
+        macro_rules! merged {
+            ($how:ident: $field:ident) => {
+                merge::$how(base.$field, mine.$field, theirs.$field)
+            };
+        }
+        // The bytes of a photo mean nothing without their type.
+        let (photo_mime, photo_data) = merge::value(
+            (base.photo_mime, base.photo_data),
+            (mine.photo_mime, mine.photo_data),
+            (theirs.photo_mime, theirs.photo_data),
+        );
+        Self {
+            uid: theirs.uid,
+            display_name: merged!(value: display_name),
+            emails: merged!(list: emails),
+            phones: merged!(list: phones),
+            organization: merged!(value: organization),
+            title: merged!(value: title),
+            addresses: merged!(list: addresses),
+            birthday: merged!(value: birthday),
+            urls: merged!(list: urls),
+            note: merged!(value: note),
+            photo_mime,
+            photo_data,
+            kind: merged!(value: kind),
+            members: merged!(list: members),
+            categories: merged!(list: categories),
+            structured_name: merged!(value: structured_name),
+            nickname: merged!(value: nickname),
+            anniversary: merged!(value: anniversary),
+            gender: merged!(value: gender),
+            impp: merged!(list: impp),
+            role: merged!(value: role),
+            languages: merged!(list: languages),
+            geo: merged!(value: geo),
+            timezone: merged!(value: timezone),
+            keys: merged!(list: keys),
+        }
+    }
+}
+
 /// One vCard `N` structured-name property.  Mirrors
 /// `unkai_core::models::StructuredName` so the carddav crate can
 /// stay free of the core models dependency.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VcardStructuredName {
     pub family: String,
     pub given: String,
@@ -108,7 +154,7 @@ impl VcardStructuredName {
 /// One vCard `IMPP` property — IM URI plus a kind hint pulled
 /// from `TYPE=` or inferred from the URI scheme.  Mirrors
 /// `unkai_core::models::ContactImpp`.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VcardImpp {
     pub kind: String,
     pub value: String,
@@ -118,7 +164,7 @@ pub struct VcardImpp {
 /// so the carddav crate can stay free of the core models dependency.
 /// `Serialize + Deserialize` so it round-trips inside `RawContact`
 /// over the Tauri IPC boundary.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VcardAddress {
     pub kind: String,
     pub street: String,
@@ -131,7 +177,7 @@ pub struct VcardAddress {
 /// One vCard `TEL` property — the number plus a kind hint pulled
 /// from `TYPE=`. Mirrors `unkai_core::models::ContactPhone`; same
 /// dependency-direction reasoning as `VcardAddress`.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VcardPhone {
     pub kind: String,
     pub value: String,
@@ -140,7 +186,7 @@ pub struct VcardPhone {
 /// One vCard `EMAIL` property. Same shape as `VcardPhone`; the
 /// kind hint comes from `TYPE=home` / `TYPE=work` (with the legacy
 /// `INTERNET` collapsed into `"other"`).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VcardEmail {
     pub kind: String,
     pub value: String,

@@ -616,6 +616,16 @@ impl Cache {
         Ok(())
     }
 
+    /// The href of everything cached here, to find out what the server
+    /// no longer has.
+    pub fn event_hrefs(&self, calendar_id: &str) -> Result<Vec<String>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT href FROM calendar_events WHERE calendar_id = ?1")?;
+        let hrefs = stmt.query_map(params![calendar_id], |r| r.get(0))?;
+        Ok(hrefs.collect::<Result<_, _>>()?)
+    }
+
     /// All events in `[range_start, range_end)` across the supplied
     /// calendars, ordered by start time ascending. Returns both
     /// masters and recurrence-id overrides as stored — callers that

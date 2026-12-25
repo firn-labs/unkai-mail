@@ -11,6 +11,7 @@ use unkai_caldav::list_task_lists as caldav_list_task_lists;
 use unkai_caldav::sync_tasks as caldav_sync_tasks;
 use unkai_caldav::update_task as caldav_update_task;
 use unkai_core::UnkaiError;
+use unkai_core::merge;
 use unkai_core::models::NextcloudAccount;
 use unkai_core::models::Task;
 use unkai_core::models::TaskList;
@@ -133,7 +134,7 @@ pub async fn sync_task_list_of(
         return Ok(());
     }
     let prev = cached.sync_token.as_deref();
-    let delta = caldav_sync_tasks(
+    let mut delta = caldav_sync_tasks(
         list_id,
         url,
         &account.username,
@@ -143,6 +144,7 @@ pub async fn sync_task_list_of(
     )
     .await?;
     server_answers::note_sync(cache, &account.id, url, delta.unsupported);
+    delta.add_missing(|| cache.task_hrefs(list_id))?;
     let upserts: Vec<Task> = delta.upserts.iter().flat_map(|r| r.tasks.clone()).collect();
     cache.apply_tasks_delta(
         list_id,
@@ -253,9 +255,8 @@ pub async fn update_nextcloud_task(
 ) -> Result<Task, UnkaiError> {
     let account = load_nextcloud_account(cache, &nc_id)?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let mut task = cache
-        .get_task(&list_id, &uid)?
-        .ok_or_else(|| UnkaiError::Other(format!("no cached task '{uid}' in list '{list_id}'")))?;
+    let base = load_task(cache, &list_id, &uid)?;
+    let mut task = base.clone();
 
     if let Some(v) = summary {
         task.summary = v;
@@ -295,20 +296,86 @@ pub async fn update_nextcloud_task(
     }
     task.last_modified = Some(chrono::Utc::now());
 
-    let ics = caldav_build_vtodo_ics(&task, due_tz.as_deref());
-    let outcome = caldav_update_task(
-        &task.href,
-        &account.username,
-        &app_password,
-        &etag,
-        &ics,
-        &account.trusted_certs,
-    )
-    .await?;
-    task.etag = outcome.etag;
-    task.ics_raw = ics;
-    cache.upsert_task(&list_id, &task)?;
-    Ok(task)
+    let edit = TaskEdit {
+        base,
+        task,
+        etag,
+        due_tz,
+    };
+    save_task_edit(&account, &app_password, edit, cache).await
+}
+
+/// What the user changed about a task.
+pub struct TaskEdit {
+    /// The task in the cache before the edit.
+    pub base: Task,
+    pub task: Task,
+    /// Etag of the version the user saw.
+    pub etag: String,
+    pub due_tz: Option<String>,
+}
+
+/// The part of [`update_nextcloud_task`] that talks to the server.
+///
+/// If the task changed there since the last sync, we fetch it, merge both
+/// changes and try once more. That needs the version the user saw. If a
+/// sync has replaced it in the cache, the error stays an `EtagMismatch`.
+pub async fn save_task_edit(
+    account: &NextcloudAccount,
+    app_password: &str,
+    edit: TaskEdit,
+    cache: &Cache,
+) -> Result<Task, UnkaiError> {
+    let put = async |mut task: Task, etag: &str| {
+        let ics = caldav_build_vtodo_ics(&task, edit.due_tz.as_deref());
+        let (user, certs) = (&account.username, &account.trusted_certs);
+        let outcome = caldav_update_task(&task.href, user, app_password, etag, &ics, certs).await?;
+        task.etag = outcome.etag;
+        task.ics_raw = ics;
+        cache.upsert_task(&task.task_list_id, &task)?;
+        Ok(task)
+    };
+    match put(edit.task.clone(), &edit.etag).await {
+        Err(UnkaiError::EtagMismatch(_)) if edit.etag == edit.base.etag => {
+            let (list_id, uid) = (&edit.base.task_list_id, &edit.base.uid);
+            tracing::info!("task {uid} changed on the server; merging");
+            sync_task_list_of(account, app_password, list_id, cache).await?;
+            let theirs = load_task(cache, list_id, uid)?;
+            let etag = theirs.etag.clone();
+            put(merge_task(&edit.base, &edit.task, theirs), &etag).await
+        }
+        done => done,
+    }
+}
+
+/// See `unkai_core::merge`.
+fn merge_task(base: &Task, mine: &Task, theirs: Task) -> Task {
+    // The date of completion belongs to the status.
+    let done = |task: &Task| (task.status.clone(), task.completed);
+    let (status, completed) = merge::value(done(base), done(mine), done(&theirs));
+    macro_rules! merged {
+        ($how:ident: $field:ident) => {
+            merge::$how(base.$field.clone(), mine.$field.clone(), theirs.$field)
+        };
+    }
+    Task {
+        summary: merged!(value: summary),
+        description: merged!(value: description),
+        status,
+        completed,
+        priority: merged!(value: priority),
+        due: merged!(value: due),
+        url: merged!(value: url),
+        categories: merged!(list: categories),
+        last_modified: mine.last_modified,
+        ..theirs
+    }
+}
+
+fn load_task(cache: &Cache, list_id: &str, uid: &str) -> Result<Task, UnkaiError> {
+    cache
+        .get_task(list_id, uid)?
+        .ok_or_else(|| UnkaiError::Other(format!("no cached task '{uid}' in list '{list_id}'")))
 }
 
 /// Delete a task.  Server first (4xx surfaces before we touch local
@@ -321,18 +388,33 @@ pub async fn delete_nextcloud_task(
 ) -> Result<(), UnkaiError> {
     let account = load_nextcloud_account(cache, &nc_id)?;
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let task = cache
-        .get_task(&list_id, &uid)?
-        .ok_or_else(|| UnkaiError::Other(format!("no cached task '{uid}' in list '{list_id}'")))?;
-    caldav_delete_task(
-        &task.href,
-        &account.username,
-        &app_password,
-        &task.etag,
-        &account.trusted_certs,
-    )
-    .await?;
-    cache.delete_task(&list_id, &uid)?;
+    delete_task_of(&account, &app_password, &list_id, &uid, cache).await
+}
+
+/// The part of [`delete_nextcloud_task`] that talks to the server. It
+/// tries again if the task changed there.
+pub async fn delete_task_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    list_id: &str,
+    uid: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    let delete = async |task: &Task| {
+        let (user, certs) = (&account.username, &account.trusted_certs);
+        caldav_delete_task(&task.href, user, app_password, &task.etag, certs).await
+    };
+    match delete(&load_task(cache, list_id, uid)?).await {
+        Err(UnkaiError::EtagMismatch(_)) => {
+            sync_task_list_of(account, app_password, list_id, cache).await?;
+            // Someone else may have deleted it.
+            if let Some(task) = cache.get_task(list_id, uid)? {
+                delete(&task).await?;
+            }
+        }
+        done => done?,
+    }
+    cache.delete_task(list_id, uid)?;
     Ok(())
 }
 

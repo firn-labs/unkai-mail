@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use unkai_core::UnkaiError;
 use unkai_core::url::percent_encode;
 use unkai_dav::client::origin_of;
-use unkai_dav::xml::{local_name, local_name_end, read_scalar_until};
+use unkai_dav::xml::{contains_any, read_multistatus, read_scalar_until};
 
 use crate::session::{Session, send};
 
@@ -212,9 +212,7 @@ pub async fn list_directory(session: &Session, path: &str) -> Result<Vec<FileEnt
     let base = format!("{}{}", session.server(), session.files_path());
     let origin = origin_of(&base)?;
     let user_prefix = base.strip_prefix(&origin).unwrap_or(&base);
-    let entries = parse_multistatus(&body, user_prefix, &folder_path)
-        .map_err(|e| UnkaiError::Protocol(format!("PROPFIND XML parse failed: {e}")))?;
-    Ok(entries)
+    parse_listing(&body, user_prefix, &folder_path)
 }
 
 /// Download a file's raw bytes.
@@ -464,19 +462,19 @@ pub async fn propfind_fileid(session: &Session, path: &str) -> Result<String, Un
         .await
         .map_err(|e| UnkaiError::Network(format!("PROPFIND body read failed: {e}")))?;
 
-    // Cheap text scan rather than a full quick-xml read — the
-    // response is ~600 bytes and we only want one element.
-    let open = body.find("<oc:fileid>").or_else(|| body.find("<fileid>"));
-    let close = body.find("</oc:fileid>").or_else(|| body.find("</fileid>"));
-    match (open, close) {
-        (Some(o), Some(c)) if c > o => {
-            let start = o + body[o..].find('>').unwrap_or(0) + 1;
-            Ok(body[start..c].trim().to_string())
+    let answer = read_multistatus(&body, |id: &mut String, name, reader| {
+        if name != "fileid" {
+            return Ok(false);
         }
-        _ => Err(UnkaiError::Protocol(
-            "PROPFIND response missing <oc:fileid>".into(),
-        )),
-    }
+        *id = read_scalar_until(reader, name)?;
+        Ok(true)
+    })?;
+    answer
+        .responses
+        .into_iter()
+        .map(|r| r.props)
+        .find(|id| !id.is_empty())
+        .ok_or_else(|| UnkaiError::Protocol("PROPFIND response missing <oc:fileid>".into()))
 }
 
 // ── Multistatus parser ─────────────────────────────────────────
@@ -506,109 +504,44 @@ pub async fn propfind_fileid(session: &Session, path: &str) -> Result<String, Un
 ///
 /// We drop the response whose href matches the request target (the
 /// folder itself) so callers only see children.
-///
-/// Implementation note: we reuse the same "strip namespace prefix,
-/// match local name" approach as `unkai_dav::xml`. This
-/// crate is small enough that inlining the two helpers we need keeps
-/// `unkai-nextcloud` free of an internal dep on carddav.
-fn parse_multistatus(
+fn parse_listing(
     body: &str,
     user_prefix: &str,
     request_path: &str,
-) -> Result<Vec<FileEntry>, quick_xml::Error> {
-    use quick_xml::Reader;
-    use quick_xml::events::Event;
-
-    let mut reader = Reader::from_str(body);
-
+) -> Result<Vec<FileEntry>, UnkaiError> {
+    let answer = read_multistatus(body, |entry: &mut PartialEntry, name, reader| {
+        match name {
+            "displayname" => entry.displayname = Some(read_scalar_until(reader, name)?),
+            "getcontentlength" => entry.size = read_scalar_until(reader, name)?.parse().ok(),
+            "getcontenttype" => {
+                entry.content_type = Some(read_scalar_until(reader, name)?);
+            }
+            "getlastmodified" => {
+                // RFC 1123 / HTTP-date, e.g.
+                // "Tue, 21 Apr 2026 10:00:00 GMT"
+                entry.modified = DateTime::parse_from_rfc2822(&read_scalar_until(reader, name)?)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&Utc));
+            }
+            "resourcetype" => entry.is_dir = contains_any(reader, name, &["collection"])?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
     // Encoded form of the request target under the user root.
     let request_prefix_encoded = encode_path(request_path); // e.g. "/Documents/"
-
-    let mut entries = Vec::new();
-    let mut current: Option<PartialEntry> = None;
-
-    loop {
-        match reader.read_event()? {
-            Event::Start(e) => {
-                let local = local_name(&e);
-                match local.as_str() {
-                    "response" => current = Some(PartialEntry::default()),
-                    "href" => {
-                        if let Some(entry) = current.as_mut() {
-                            entry.href = read_scalar_until(&mut reader, "href")?;
-                        }
-                    }
-                    "displayname" => {
-                        if let Some(entry) = current.as_mut() {
-                            entry.displayname = Some(read_scalar_until(&mut reader, "displayname")?);
-                        }
-                    }
-                    "getcontentlength" => {
-                        if let Some(entry) = current.as_mut() {
-                            let raw = read_scalar_until(&mut reader, "getcontentlength")?;
-                            entry.size = raw.trim().parse::<u64>().ok();
-                        }
-                    }
-                    "getcontenttype" => {
-                        if let Some(entry) = current.as_mut() {
-                            let raw = read_scalar_until(&mut reader, "getcontenttype")?;
-                            let trimmed = raw.trim();
-                            if !trimmed.is_empty() {
-                                entry.content_type = Some(trimmed.to_string());
-                            }
-                        }
-                    }
-                    "getlastmodified" => {
-                        if let Some(entry) = current.as_mut() {
-                            let raw = read_scalar_until(&mut reader, "getlastmodified")?;
-                            // RFC 1123 / HTTP-date, e.g.
-                            // "Tue, 21 Apr 2026 10:00:00 GMT"
-                            entry.modified = DateTime::parse_from_rfc2822(raw.trim())
-                                .ok()
-                                .map(|dt| dt.with_timezone(&Utc));
-                        }
-                    }
-                    "resourcetype" => {
-                        // If the subtree contains <collection/>, this is a
-                        // folder. We walk the subtree event-by-event rather
-                        // than skipping it, so we can inspect children.
-                        if let Some(entry) = current.as_mut() {
-                            entry.is_dir = resourcetype_is_collection(&mut reader)?;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Event::Empty(e)
-                // Empty-tag form of the same elements. `<d:collection/>`
-                // only matters *inside* resourcetype, which we handle via
-                // the Start branch above.
-                if local_name(&e) == "resourcetype" => {
-                    // Empty resourcetype = not a collection.
-                    if let Some(entry) = current.as_mut() {
-                        entry.is_dir = false;
-                    }
-                }
-            Event::End(e) => {
-                if local_name_end(&e) == "response"
-                    && let Some(partial) = current.take()
-                    && let Some(entry) =
-                        partial.into_entry(user_prefix, &request_prefix_encoded)
-                {
-                    entries.push(entry);
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-
-    Ok(entries)
+    Ok(answer
+        .responses
+        .into_iter()
+        .filter_map(|r| {
+            r.props
+                .into_entry(&r.href, user_prefix, &request_prefix_encoded)
+        })
+        .collect())
 }
 
 #[derive(Default)]
 struct PartialEntry {
-    href: String,
     displayname: Option<String>,
     is_dir: bool,
     size: Option<u64>,
@@ -619,11 +552,15 @@ struct PartialEntry {
 impl PartialEntry {
     /// Convert into a `FileEntry`, or `None` if this response describes
     /// the request target itself (folder being listed), which we skip.
-    fn into_entry(self, user_prefix: &str, request_prefix_encoded: &str) -> Option<FileEntry> {
+    fn into_entry(
+        self,
+        href: &str,
+        user_prefix: &str,
+        request_prefix_encoded: &str,
+    ) -> Option<FileEntry> {
         // Nextcloud hrefs are absolute paths, e.g.
         // "/remote.php/dav/files/alice/Documents/report.pdf".
         // Trim them down to the portion under the user root.
-        let href = self.href.trim();
         let under_user = href.strip_prefix(user_prefix).unwrap_or(href);
         // The request target echoes itself — skip it.
         if under_user == request_prefix_encoded
@@ -653,28 +590,11 @@ impl PartialEntry {
             path: decoded,
             is_dir: self.is_dir,
             size: if self.is_dir { None } else { self.size },
-            content_type: if self.is_dir { None } else { self.content_type },
+            content_type: self
+                .content_type
+                .filter(|kind| !self.is_dir && !kind.is_empty()),
             modified: self.modified,
         })
-    }
-}
-
-fn resourcetype_is_collection(
-    reader: &mut quick_xml::Reader<&[u8]>,
-) -> Result<bool, quick_xml::Error> {
-    use quick_xml::events::Event;
-    let mut is_collection = false;
-    loop {
-        match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if local_name(&e) == "collection" => {
-                is_collection = true;
-            }
-            Event::End(e) if local_name_end(&e) == "resourcetype" => {
-                return Ok(is_collection);
-            }
-            Event::Eof => return Ok(is_collection),
-            _ => {}
-        }
     }
 }
 
@@ -763,7 +683,7 @@ mod tests {
 
     #[test]
     fn parses_propfind_listing() {
-        let entries = parse_multistatus(
+        let entries = parse_listing(
             PROPFIND_SAMPLE,
             "/remote.php/dav/files/alice",
             "/Documents/",
@@ -816,7 +736,7 @@ mod tests {
   </D:response>
 </D:multistatus>"#;
 
-        let entries = parse_multistatus(xml, "/remote.php/dav/files/alice", "/").unwrap();
+        let entries = parse_listing(xml, "/remote.php/dav/files/alice", "/").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "Readme.md");
         assert_eq!(entries[0].path, "/Readme.md");
@@ -839,7 +759,7 @@ mod tests {
     </d:propstat>
   </d:response>
 </d:multistatus>"#;
-        let entries = parse_multistatus(xml, "/remote.php/dav/files/alice", "/Empty/").unwrap();
+        let entries = parse_listing(xml, "/remote.php/dav/files/alice", "/Empty/").unwrap();
         assert!(entries.is_empty());
     }
 }

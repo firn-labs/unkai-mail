@@ -7368,7 +7368,6 @@ version = "0.7.2"
 dependencies = [
  "base64 0.23.1",
  "ical",
- "quick-xml",
  "reqwest 0.12.28",
  "serde",
  "thiserror 2.0.21",
@@ -7543,7 +7542,6 @@ name = "unkai-nextcloud"
 version = "0.7.2"
 dependencies = [
  "chrono",
- "quick-xml",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

@@ -12,8 +12,6 @@ pub use unkai_backend::nextcloud::{
 use unkai_caldav::create_event as caldav_create_event;
 use unkai_caldav::update_event as caldav_update_event;
 use unkai_carddav::create_contact as carddav_create_contact;
-use unkai_carddav::delete_contact as carddav_delete_contact;
-use unkai_carddav::update_contact as carddav_update_contact;
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_core::models::NextcloudAccount;
@@ -83,53 +81,6 @@ pub async fn dav_create_contact_for(
         &app_password,
         uid,
         vcard,
-        &account.trusted_certs,
-    )
-    .await
-}
-
-pub async fn dav_update_contact_for(
-    account: &NextcloudAccount,
-    href: &str,
-    etag: &str,
-    vcard: &str,
-) -> Result<unkai_carddav::WriteOutcome, UnkaiError> {
-    if account.is_local() {
-        // Same href, fresh etag — the revision marker only matters
-        // for optimistic concurrency, which a single local store
-        // doesn't need, but keeping it fresh keeps the cache rows
-        // shaped exactly like remote ones.
-        return Ok(unkai_carddav::WriteOutcome {
-            href: href.to_string(),
-            etag: uuid::Uuid::new_v4().to_string(),
-        });
-    }
-    let app_password = credentials::get_nextcloud_password(&account.id)?;
-    carddav_update_contact(
-        href,
-        &account.username,
-        &app_password,
-        etag,
-        vcard,
-        &account.trusted_certs,
-    )
-    .await
-}
-
-pub async fn dav_delete_contact_for(
-    account: &NextcloudAccount,
-    href: &str,
-    etag: &str,
-) -> Result<(), UnkaiError> {
-    if account.is_local() {
-        return Ok(());
-    }
-    let app_password = credentials::get_nextcloud_password(&account.id)?;
-    carddav_delete_contact(
-        href,
-        &account.username,
-        &app_password,
-        etag,
         &account.trusted_certs,
     )
     .await

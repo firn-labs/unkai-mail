@@ -303,62 +303,67 @@ pub async fn sync_calendars_of(
         // `apply_event_delta` will find/target the right row.
         let cal_id = format!("{nc_id}::{}", cal.path);
 
-        let prev_token = cache
-            .get_calendar_sync_state(&cal_id)
-            .ok()
-            .flatten()
-            .and_then(|s| s.sync_token);
-
-        if server_answers::sync_unsupported(cache, &nc_id, &cal.path) {
-            report.calendars_synced += 1;
-            continue;
-        }
-
-        let delta = match caldav_sync_calendar(
-            &cal.path,
-            &account.username,
-            app_password,
-            prev_token.as_deref(),
-            &account.trusted_certs,
-        )
-        .await
-        {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!("CalDAV sync failed for calendar '{}': {e}", cal.path);
-                report.errors.push(format!("{}: {e}", cal.path));
-                continue;
+        let (path, ctag) = (&cal.path, cal.ctag.as_deref());
+        match sync_calendar_of(account, app_password, &cal_id, path, ctag, cache).await {
+            Ok((upserted, deleted)) => {
+                report.calendars_synced += 1;
+                report.upserted += upserted;
+                report.deleted += deleted;
             }
-        };
-        server_answers::note_sync(cache, &nc_id, &cal.path, delta.unsupported);
-
-        // One `RawEvent` can carry several VEVENTs (master + overrides
-        // at the same href). Flatten into one store row per VEVENT so
-        // the range query sees them individually. `ics_raw` is cloned
-        // onto every row from the same href — the raw blob stays
-        // identical, and the store is optimised for per-row reads,
-        // not per-href grouping.
-        let upserts: Vec<CalendarEventRow> =
-            delta.upserts.iter().flat_map(raw_event_to_rows).collect();
-
-        if let Err(e) = cache.apply_event_delta(
-            &cal_id,
-            &upserts,
-            &delta.deleted_hrefs,
-            delta.new_sync_token.as_deref(),
-            cal.ctag.as_deref(),
-        ) {
-            tracing::warn!("apply_event_delta failed for '{}': {e}", cal.path);
-            report.errors.push(format!("{}: {e}", cal.path));
-            continue;
+            Err(e) => {
+                tracing::warn!("CalDAV sync failed for calendar '{path}': {e}");
+                report.errors.push(format!("{path}: {e}"));
+            }
         }
-
-        report.calendars_synced += 1;
-        report.upserted += upserts.len() as u32;
-        report.deleted += delta.deleted_hrefs.len() as u32;
     }
 
     Ok(report)
+}
+
+/// Bring one cached calendar up to date. Returns how many events are new
+/// or changed, and how many are gone.
+async fn sync_calendar_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    calendar_id: &str,
+    path: &str,
+    ctag: Option<&str>,
+    cache: &Cache,
+) -> Result<(u32, u32), UnkaiError> {
+    if server_answers::sync_unsupported(cache, &account.id, path) {
+        return Ok((0, 0));
+    }
+    let prev_token = cache
+        .get_calendar_sync_state(calendar_id)
+        .ok()
+        .flatten()
+        .and_then(|s| s.sync_token);
+    let mut delta = caldav_sync_calendar(
+        path,
+        &account.username,
+        app_password,
+        prev_token.as_deref(),
+        &account.trusted_certs,
+    )
+    .await?;
+    server_answers::note_sync(cache, &account.id, path, delta.unsupported);
+    delta.add_missing(|| cache.event_hrefs(calendar_id))?;
+
+    // One `RawEvent` can carry several VEVENTs (master + overrides
+    // at the same href). Flatten into one store row per VEVENT so
+    // the range query sees them individually. `ics_raw` is cloned
+    // onto every row from the same href — the raw blob stays
+    // identical, and the store is optimised for per-row reads,
+    // not per-href grouping.
+    let upserts: Vec<CalendarEventRow> = delta.upserts.iter().flat_map(raw_event_to_rows).collect();
+    cache.apply_event_delta(
+        calendar_id,
+        &upserts,
+        &delta.deleted_hrefs,
+        delta.new_sync_token.as_deref(),
+        ctag,
+    )?;
+    Ok((upserts.len() as u32, delta.deleted_hrefs.len() as u32))
 }
 
 /// Can the user add events to this calendar?
@@ -2094,31 +2099,8 @@ pub async fn refresh_calendar_cache(
                 "calendar '{calendar_path}' is not in the local cache"
             ))
         })?;
-    if server_answers::sync_unsupported(cache, nc_id, &cal.path) {
-        return Ok(());
-    }
-    let prev_token = cache
-        .get_calendar_sync_state(&cal.id)
-        .ok()
-        .flatten()
-        .and_then(|s| s.sync_token);
-    let delta = caldav_sync_calendar(
-        &cal.path,
-        &account.username,
-        &app_password,
-        prev_token.as_deref(),
-        &account.trusted_certs,
-    )
-    .await?;
-    server_answers::note_sync(cache, nc_id, &cal.path, delta.unsupported);
-    let upserts: Vec<CalendarEventRow> = delta.upserts.iter().flat_map(raw_event_to_rows).collect();
-    cache.apply_event_delta(
-        &cal.id,
-        &upserts,
-        &delta.deleted_hrefs,
-        delta.new_sync_token.as_deref(),
-        cal.ctag.as_deref(),
-    )?;
+    let ctag = cal.ctag.as_deref();
+    sync_calendar_of(&account, &app_password, &cal.id, &cal.path, ctag, cache).await?;
     Ok(())
 }
 

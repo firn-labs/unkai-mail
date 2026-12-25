@@ -22,15 +22,11 @@
 //! the new etag in the response headers; we don't need a follow-up
 //! PROPFIND.
 
-use reqwest::StatusCode;
-
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
 
-use unkai_dav::DavService;
-use unkai_dav::client::{Precondition, build, delete_resource, put};
 pub use unkai_dav::write::WriteOutcome;
-use unkai_dav::write::{read_etag, resource_url};
+use unkai_dav::write::{CONTACT, Reply, create, delete, update};
 
 /// Create a new contact in `addressbook_url`. We pick the href as
 /// `{addressbook_url}/{uid}.vcf` and PUT with `If-None-Match: *`
@@ -44,36 +40,8 @@ pub async fn create_contact(
     vcard: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<WriteOutcome, UnkaiError> {
-    let http = build(trusted_certs)?;
-    let href = resource_url(DavService::CardDav, addressbook_url, uid);
-
-    let resp = put(
-        DavService::CardDav,
-        &http,
-        &href,
-        username,
-        app_password,
-        vcard,
-        Precondition::Absent,
-    )
-    .await?;
-    let status = resp.status();
-    if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::AlreadyExists(format!("contact with UID {uid}")));
-    }
-    if status == StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(format!(
-            "PUT new contact returned HTTP {status}"
-        )));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "PUT new contact returned HTTP {status}"
-        )));
-    }
-
-    let etag = read_etag(&resp).unwrap_or_default();
-    Ok(WriteOutcome { href, etag })
+    let (url, user, password) = (addressbook_url, username, app_password);
+    create(CONTACT, url, user, password, uid, vcard, trusted_certs).await
 }
 
 /// Update an existing contact at `href`, gated on `if_match_etag`.
@@ -90,34 +58,8 @@ pub async fn update_contact(
     vcard: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<WriteOutcome, UnkaiError> {
-    let http = build(trusted_certs)?;
-    let resp = put(
-        DavService::CardDav,
-        &http,
-        href,
-        username,
-        app_password,
-        vcard,
-        Precondition::Unchanged(if_match_etag),
-    )
-    .await?;
-    let status = resp.status();
-    if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::Nextcloud(
-            "contact was modified on the server since last sync — refresh and try again"
-                .to_string(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "PUT contact returned HTTP {status}"
-        )));
-    }
-    let etag = read_etag(&resp).unwrap_or_default();
-    Ok(WriteOutcome {
-        href: href.to_string(),
-        etag,
-    })
+    let (user, password, etag) = (username, app_password, if_match_etag);
+    update(CONTACT, href, user, password, etag, vcard, trusted_certs).await
 }
 
 /// Delete a contact at `href`, gated on `if_match_etag`.
@@ -128,20 +70,15 @@ pub async fn delete_contact(
     if_match_etag: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let http = build(trusted_certs)?;
-    let resp = delete_resource(&http, href, username, app_password, Some(if_match_etag)).await?;
-    let status = resp.status();
-    if status == StatusCode::PRECONDITION_FAILED {
-        return Err(UnkaiError::Nextcloud(
-            "contact was modified on the server since last sync — refresh and try again"
-                .to_string(),
-        ));
-    }
-    // 404 is fine — already gone is the state we wanted.
-    if !status.is_success() && status != StatusCode::NOT_FOUND {
-        return Err(UnkaiError::Nextcloud(format!(
-            "DELETE contact returned HTTP {status}"
-        )));
-    }
-    Ok(())
+    let (user, password, etag) = (username, app_password, if_match_etag);
+    delete(
+        CONTACT,
+        href,
+        user,
+        password,
+        etag,
+        Reply::Default,
+        trusted_certs,
+    )
+    .await
 }
