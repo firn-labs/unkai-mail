@@ -19,7 +19,7 @@
 //     `text/markdown` to its Text app, which renders + edits
 //     `.md` natively.  The temp file is DAV-deleted when the
 //     viewer window closes, so any edits the user made are
-//     discarded — `office_open_attachment` is the right
+//     discarded — `viewer_open_attachment` is the right
 //     primitive because the URL it returns
 //     (`index.php/f/<fileid>`) is "open with NC's default app
 //     for this MIME type", which lights up Text for markdown
@@ -98,17 +98,11 @@ export function attachmentPrimaryActionLabel(att: AttachmentLike): {
   return { label: 'Open', iconName: 'open-on-desktop' }
 }
 
-interface OpenResult {
-  url: string
-  tempPath: string
-}
-
 /** Common upload-to-NC + open-in-webview machinery used by the
  *  Office and PDF (and now Markdown-via-NC if we ever put it
  *  there) flows.  Picks the first connected NC; surfaces a
  *  user-actionable error if none is connected. */
 async function openViaNcViewer(
-  command: 'office_open_attachment' | 'pdf_open_attachment',
   filename: string,
   contentType: string | null,
   bytes: number[],
@@ -124,10 +118,12 @@ async function openViaNcViewer(
     )
   }
   const ncId = ncAccounts[0].id
-  const result: OpenResult =
-    command === 'pdf_open_attachment'
-      ? await api.system.pdfOpenAttachment({ ncId, filename, data: bytes, contentType })
-      : await api.system.officeOpenAttachment({ ncId, filename, data: bytes, contentType })
+  const result = await api.system.viewerOpenAttachment({
+    ncId,
+    filename,
+    data: bytes,
+    contentType,
+  })
 
   const win = openExternalPopout('att', result.url, {
     title: filename,
@@ -140,9 +136,7 @@ async function openViaNcViewer(
   // swallowed; the startup sweeper handles orphans.
   void win.once('tauri://destroyed', async () => {
     try {
-      await (command === 'pdf_open_attachment'
-        ? api.system.pdfCloseAttachment({ ncId, tempPath: result.tempPath })
-        : api.system.officeCloseAttachment({ ncId, tempPath: result.tempPath }))
+      await api.system.viewerCloseAttachment({ ncId, tempPath: result.tempPath })
     } catch (e) {
       console.warn('attachment close cleanup failed:', e)
     }
@@ -171,26 +165,16 @@ export async function openAttachment(
   att: AttachmentLike,
   getBytes: () => Promise<number[]>,
 ): Promise<void> {
-  if (isOfficeAttachment(att)) {
-    const bytes = await getBytes()
-    await openViaNcViewer('office_open_attachment', att.filename, att.content_type || null, bytes)
-    return
-  }
-  if (isPdfAttachment(att)) {
-    const bytes = await getBytes()
-    await openViaNcViewer('pdf_open_attachment', att.filename, att.content_type || null, bytes)
-    return
-  }
-  if (isMarkdownAttachment(att)) {
-    // Same NC path as Office — `index.php/f/<fileid>` routes
-    // text/markdown to the Text app automatically.  Tell the
-    // server the upload is `text/markdown` so the routing is
-    // unambiguous even when the email's Content-Type was a
-    // generic application/octet-stream.
-    const bytes = await getBytes()
-    await openViaNcViewer('office_open_attachment', att.filename, 'text/markdown', bytes)
-    return
-  }
   const bytes = await getBytes()
-  await openInDesktopApp(att.filename, bytes)
+  if (isOfficeAttachment(att) || isPdfAttachment(att)) {
+    await openViaNcViewer(att.filename, att.content_type || null, bytes)
+  } else if (isMarkdownAttachment(att)) {
+    // `index.php/f/<fileid>` routes text/markdown to the Text app
+    // automatically.  Tell the server the upload is `text/markdown`
+    // so the routing is unambiguous even when the email's
+    // Content-Type was a generic application/octet-stream.
+    await openViaNcViewer(att.filename, 'text/markdown', bytes)
+  } else {
+    await openInDesktopApp(att.filename, bytes)
+  }
 }

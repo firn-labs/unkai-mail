@@ -82,7 +82,8 @@ use unkai_commands::settings::{
 };
 use unkai_commands::state::SystemFontsCache;
 use unkai_commands::support::SyncStatus;
-use unkai_commands::system::{OfficeOpenResult, PdfOpenResult};
+use unkai_commands::system::ViewerFile;
+use unkai_core::file_name::safe_file_name;
 
 /// Absolute filesystem path to a PNG of our app icon, written at
 /// startup. Returned to the frontend via `get_notification_icon_path`
@@ -231,6 +232,17 @@ fn send_native_notification(
     // The hint must name the desktop file the session knows us by, and
     // a Flatpak exports that under its own app id (#604).
     let desktop_entry = flatpak::app_id().unwrap_or_else(|| "com.unkai.mail".to_string());
+    // Sender and subject are in there, and most notification services
+    // read the body as markup, with links and images.
+    let takes_markup = notify_rust::get_capabilities()
+        .is_ok_and(|all| all.iter().any(|c| c.starts_with("body-markup")));
+    let body = if takes_markup {
+        body.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    } else {
+        body
+    };
     let mut n = Notification::new();
     n.summary(&title)
         .body(&body)
@@ -2866,37 +2878,37 @@ async fn notify_settings_changed(
 }
 
 #[tauri::command]
-async fn office_close_attachment(
+async fn viewer_close_attachment(
     nc_id: String,
     temp_path: String,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::system::office_close_attachment(nc_id, temp_path, &h.ctx.cache).await
+    cmds::system::viewer_close_attachment(nc_id, temp_path, &h.ctx.cache).await
 }
 
 #[tauri::command]
-async fn office_open_attachment(
+async fn viewer_open_attachment(
     nc_id: String,
     filename: String,
     data: Vec<u8>,
     content_type: Option<String>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<OfficeOpenResult, UnkaiError> {
+) -> Result<ViewerFile, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::system::office_open_attachment(nc_id, filename, data, content_type, &h.ctx.cache).await
+    cmds::system::viewer_open_attachment(nc_id, filename, data, content_type, &h.ctx.cache).await
 }
 
 #[tauri::command]
-async fn office_sweep_temp(
+async fn viewer_sweep_temp(
     nc_id: String,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<u32, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::system::office_sweep_temp(nc_id, &h.ctx.cache).await
+    cmds::system::viewer_sweep_temp(nc_id, &h.ctx.cache).await
 }
 
 #[tauri::command]
@@ -2922,30 +2934,6 @@ fn parse_event_invite(bytes: Vec<u8>) -> Result<InviteSummary, UnkaiError> {
 #[tauri::command]
 fn parse_ics_file(path: String) -> Result<Vec<unkai_core::models::CalendarEvent>, UnkaiError> {
     cmds::calendar::parse_ics_file(granted_paths::check(path)?)
-}
-
-#[tauri::command]
-async fn pdf_close_attachment(
-    nc_id: String,
-    temp_path: String,
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<(), UnkaiError> {
-    let h = profile_ctx(&window, &reg)?;
-    cmds::system::pdf_close_attachment(nc_id, temp_path, &h.ctx.cache).await
-}
-
-#[tauri::command]
-async fn pdf_open_attachment(
-    nc_id: String,
-    filename: String,
-    data: Vec<u8>,
-    content_type: Option<String>,
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<PdfOpenResult, UnkaiError> {
-    let h = profile_ctx(&window, &reg)?;
-    cmds::system::pdf_open_attachment(nc_id, filename, data, content_type, &h.ctx.cache).await
 }
 
 #[tauri::command]
@@ -3310,7 +3298,9 @@ async fn save_attachment_as(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Option<String>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    let Some(path) = pick_save_path(&app, "Save attachment", &file_name, None).await? else {
+    let Some(path) =
+        pick_save_path(&app, "Save attachment", &safe_file_name(&file_name), None).await?
+    else {
         return Ok(None);
     };
     let cache = h.ctx.cache_for(&account_id)?;
@@ -4427,6 +4417,8 @@ fn main() {
             };
             let ctx = profile_handle.ctx.clone();
 
+            std::thread::spawn(cmds::system::sweep_opened_attachments);
+
             // Warm the system-fonts cache off the main thread so
             // the first compose-toolbar font-dropdown open is
             // instant.  Two-tier strategy:
@@ -4849,11 +4841,9 @@ fn main() {
             set_nextcloud_task_list_muted,
             get_tasks_sync_status,
             upload_to_nextcloud,
-            office_open_attachment,
-            office_close_attachment,
-            office_sweep_temp,
-            pdf_open_attachment,
-            pdf_close_attachment,
+            viewer_open_attachment,
+            viewer_close_attachment,
+            viewer_sweep_temp,
             print_attachment,
             open_nextcloud_file_in_desktop_app,
             save_attachment_as,

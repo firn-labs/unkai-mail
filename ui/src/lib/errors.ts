@@ -1,3 +1,5 @@
+import { m } from '../paraglide/messages'
+
 /**
  * Turn a Tauri-side error into a human-readable string.
  *
@@ -20,6 +22,7 @@ export function formatError(e: unknown): string {
     const entries = Object.entries(obj)
     if (entries.length === 1) {
       const [variant, value] = entries[0]
+      if (variant === 'UnsafeFile') return m.error_unsafe_file({ name: String(value) })
       if (typeof value === 'string') return `${variant}: ${value}`
     }
 

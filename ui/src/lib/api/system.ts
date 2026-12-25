@@ -10,8 +10,7 @@
 
 import { call } from './core'
 import type {
-  OfficeOpenResult,
-  PdfOpenResult,
+  ViewerFile,
 } from './types'
 
 export function sendNativeNotification(args: {
@@ -116,34 +115,21 @@ export function openNextcloudFileInDesktopApp(args: {
   return call('open_nextcloud_file_in_desktop_app', args)
 }
 
-export function officeOpenAttachment(args: {
+export function viewerOpenAttachment(args: {
   ncId: string
   filename: string
   data: number[]
   contentType?: string | null
-}): Promise<OfficeOpenResult> {
-  return call('office_open_attachment', args)
+}): Promise<ViewerFile> {
+  return call('viewer_open_attachment', args)
 }
 
-export function officeCloseAttachment(args: { ncId: string; tempPath: string }): Promise<void> {
-  return call('office_close_attachment', args)
+export function viewerCloseAttachment(args: { ncId: string; tempPath: string }): Promise<void> {
+  return call('viewer_close_attachment', args)
 }
 
-export function officeSweepTemp(args: { ncId: string }): Promise<number> {
-  return call('office_sweep_temp', args)
-}
-
-export function pdfOpenAttachment(args: {
-  ncId: string
-  filename: string
-  data: number[]
-  contentType?: string | null
-}): Promise<PdfOpenResult> {
-  return call('pdf_open_attachment', args)
-}
-
-export function pdfCloseAttachment(args: { ncId: string; tempPath: string }): Promise<void> {
-  return call('pdf_close_attachment', args)
+export function viewerSweepTemp(args: { ncId: string }): Promise<number> {
+  return call('viewer_sweep_temp', args)
 }
 
 /**

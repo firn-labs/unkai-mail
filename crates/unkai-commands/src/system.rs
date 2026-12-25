@@ -5,6 +5,7 @@
 
 use serde::Serialize;
 use unkai_core::UnkaiError;
+use unkai_core::file_name::{can_start_program, safe_file_name};
 use unkai_nextcloud::Session;
 use unkai_store::Cache;
 
@@ -72,16 +73,33 @@ pub async fn save_attachment_to_path(
     // the Tauri command runtime already runs us on a worker thread,
     // so we don't need to spawn_blocking.
     std::fs::write(path, &data)
-        .map_err(|e| UnkaiError::Other(format!("Failed to write {}: {e}", path.display())))
+        .map_err(|e| UnkaiError::Other(format!("Failed to write {}: {e}", path.display())))?;
+    mark_as_downloaded(path);
+    Ok(())
 }
 
-// ── Office viewer (issue #65) ────────────────────────────────
+/// Tell Windows that a file comes from the internet, as browsers do.  It
+/// then warns before starting it, and documents open protected.
+#[cfg(windows)]
+fn mark_as_downloaded(path: &std::path::Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    // Not every file system can do it, FAT for example.
+    if let Err(e) = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        tracing::debug!("a saved attachment has no download mark: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn mark_as_downloaded(_path: &std::path::Path) {}
+
+// ── Viewer in the Nextcloud (issue #65) ───────────────────────
 //
-// Click an Office-compatible attachment in MailView → upload its
+// Click an Office, PDF or Markdown attachment → upload its
 // bytes to a per-user temp folder in the user's Nextcloud → return
 // the deep-link URL the frontend opens in a Tauri webview window.
-// On close, the frontend fires `office_close_attachment` which
-// expunges the temp file. A separate `office_sweep_temp` runs at
+// On close, the frontend fires `viewer_close_attachment` which
+// expunges the temp file. A separate `viewer_sweep_temp` runs at
 // connect-time to clean up anything left behind by a crash mid-edit.
 //
 // Folder layout:
@@ -99,19 +117,19 @@ pub const UNKAI_TEMP_ROOT: &str = "/Unkai Mail";
 
 pub const UNKAI_TEMP_DIR: &str = "/Unkai Mail/temp";
 
-/// Result of `office_open_attachment` — the URL the frontend opens
+/// Result of `viewer_open_attachment` — the URL the frontend opens
 /// in a fresh webview window plus the temp path it should pass back
-/// to `office_close_attachment` on close.
+/// to `viewer_close_attachment` on close.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OfficeOpenResult {
+pub struct ViewerFile {
     /// Absolute URL into Nextcloud's Files app, which routes the
     /// file id to whichever app is registered as its handler —
     /// Collabora for Office docs, the PDF viewer for `.pdf`. Pasted
     /// directly into a `WebviewWindow` `url` arg.
     pub url: String,
     /// Path on the user's Nextcloud (relative to the user root).
-    /// Round-trips back to `office_close_attachment` so the cleanup
+    /// Round-trips back to `viewer_close_attachment` so the cleanup
     /// targets the file we just uploaded, not "all temp files".
     pub temp_path: String,
 }
@@ -125,16 +143,14 @@ pub async fn ensure_temp_dir(session: &Session) -> Result<(), UnkaiError> {
 }
 
 /// Upload an attachment to the user's Nextcloud temp folder and
-/// return the URL to open it in. Used by MailView when the user
-/// clicks a `cid:` link or a tray button on an Office-compatible
-/// attachment.
-pub async fn office_open_attachment(
+/// return the URL to open it in.
+pub async fn viewer_open_attachment(
     nc_id: String,
     filename: String,
     data: Vec<u8>,
     content_type: Option<String>,
     cache: &Cache,
-) -> Result<OfficeOpenResult, UnkaiError> {
+) -> Result<ViewerFile, UnkaiError> {
     let session = nextcloud_session(cache, &nc_id).await?;
 
     ensure_temp_dir(&session).await?;
@@ -142,7 +158,7 @@ pub async fn office_open_attachment(
     // UUID prefix dodges filename collisions between concurrent
     // viewer windows, and gives the sweeper a way to recognise our
     // own files without a metadata round-trip.
-    let safe_name = filename.replace(['/', '\\'], "_");
+    let safe_name = safe_file_name(&filename);
     let temp_path = format!("{}/{}-{}", UNKAI_TEMP_DIR, uuid::Uuid::new_v4(), safe_name);
 
     unkai_nextcloud::upload_file(&session, &temp_path, data, content_type.as_deref()).await?;
@@ -157,87 +173,39 @@ pub async fn office_open_attachment(
 
     let url = format!("{}/index.php/f/{file_id}", session.server());
 
-    Ok(OfficeOpenResult { url, temp_path })
+    Ok(ViewerFile { url, temp_path })
 }
 
 /// Delete a temp file the frontend opened earlier. Best-effort:
 /// 404 is swallowed by `delete_path`, network blips bubble up but
 /// the frontend logs and moves on — leftover files get caught by
-/// `office_sweep_temp` at next connect.
-pub async fn office_close_attachment(
+/// `viewer_sweep_temp` at next connect.
+pub async fn viewer_close_attachment(
     nc_id: String,
     temp_path: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
+    if !is_temp_file(&temp_path) {
+        return Err(UnkaiError::Other("This is no file of the viewer.".into()));
+    }
     let session = nextcloud_session(cache, &nc_id).await?;
     unkai_nextcloud::delete_path(&session, &temp_path).await
 }
 
-/// Result of `pdf_open_attachment`. Mirrors `OfficeOpenResult` so
-/// the frontend can treat both viewers identically — same webview-
-/// open + cleanup-on-close shape, the only difference is which URL
-/// it points at.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfOpenResult {
-    pub url: String,
-    pub temp_path: String,
-}
-
-/// Open a PDF attachment in Nextcloud's built-in PDF viewer.
-/// Same temp-upload + cleanup-on-close machinery as the Office flow:
-///
-///   - Bytes go to `/Unkai Mail/temp/<uuid>-<filename>` on the user's
-///     Nextcloud.
-///   - We use the same `index.php/f/<fileid>` deep link the Office
-///     viewer uses; Files routes the fileid to its registered
-///     handler, which for `.pdf` is Nextcloud's built-in PDF
-///     viewer.
-///
-/// On `pdf_close_attachment` (or the startup sweep) the temp file
-/// is DAV-DELETED so the viewer URL stops resolving once the
-/// viewer window closes.
-pub async fn pdf_open_attachment(
-    nc_id: String,
-    filename: String,
-    data: Vec<u8>,
-    content_type: Option<String>,
-    cache: &Cache,
-) -> Result<PdfOpenResult, UnkaiError> {
-    let session = nextcloud_session(cache, &nc_id).await?;
-
-    ensure_temp_dir(&session).await?;
-
-    let safe_name = filename.replace(['/', '\\'], "_");
-    let temp_path = format!("{}/{}-{}", UNKAI_TEMP_DIR, uuid::Uuid::new_v4(), safe_name);
-
-    unkai_nextcloud::upload_file(&session, &temp_path, data, content_type.as_deref()).await?;
-
-    let file_id = unkai_nextcloud::propfind_fileid(&session, &temp_path).await?;
-    let url = format!("{}/index.php/f/{file_id}", session.server());
-
-    Ok(PdfOpenResult { url, temp_path })
-}
-
-/// DELETE the temp PDF the frontend opened. Same cleanup path as
-/// Office — kept as its own command so the frontend's per-viewer
-/// dispatch stays straightforward.
-pub async fn pdf_close_attachment(
-    nc_id: String,
-    temp_path: String,
-    cache: &Cache,
-) -> Result<(), UnkaiError> {
-    let session = nextcloud_session(cache, &nc_id).await?;
-    unkai_nextcloud::delete_path(&session, &temp_path).await
+/// Whether `path` is a file directly in our temp folder.
+fn is_temp_file(path: &str) -> bool {
+    path.strip_prefix(UNKAI_TEMP_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|name| !matches!(name, "" | "." | "..") && !name.contains(['/', '\\']))
 }
 
 /// Clean up anything stuck in `/Unkai Mail/temp` from a previous
-/// session — say the user closed Unkai mid-edit, or `office_close_
+/// session — say the user closed Unkai mid-edit, or `viewer_close_
 /// attachment` errored on the way out. We list the directory and
 /// DELETE every entry whose `last_modified` is older than the cutoff,
 /// so an in-flight viewer window in another Unkai instance doesn't
 /// have its file pulled out from under it.
-pub async fn office_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, UnkaiError> {
+pub async fn viewer_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, UnkaiError> {
     let session = nextcloud_session(cache, &nc_id).await?;
 
     // If the temp dir doesn't exist yet (fresh install / first
@@ -259,11 +227,11 @@ pub async fn office_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, Unka
         let target = format!("{UNKAI_TEMP_DIR}/{}", entry.name);
         match unkai_nextcloud::delete_path(&session, &target).await {
             Ok(()) => swept += 1,
-            Err(e) => tracing::warn!("office_sweep_temp: failed to delete {target}: {e}"),
+            Err(e) => tracing::warn!("viewer_sweep_temp: failed to delete {target}: {e}"),
         }
     }
     if swept > 0 {
-        tracing::info!("office_sweep_temp: cleaned {swept} stale file(s)");
+        tracing::info!("viewer_sweep_temp: cleaned {swept} stale file(s)");
     }
     Ok(swept)
 }
@@ -291,11 +259,9 @@ pub async fn office_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, Unka
 /// The temp file is kept for 10 minutes so the user has time
 /// to actually print before we clean up.
 pub async fn print_attachment(file_name: String, bytes: Vec<u8>) -> Result<(), UnkaiError> {
-    let dir = drop_and_open_in_default_app("unkai-print", &file_name, &bytes)?;
-
-    let cleanup_dir = dir;
+    let cleanup_dir = drop_and_open_in_default_app(PRINT_TEMP_PREFIX, &file_name, &bytes)?;
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        tokio::time::sleep(PRINT_TEMP_TTL).await;
         if let Err(e) = tokio::fs::remove_dir_all(&cleanup_dir).await {
             tracing::debug!(
                 "print_attachment cleanup: failed to remove {}: {e}",
@@ -305,6 +271,16 @@ pub async fn print_attachment(file_name: String, bytes: Vec<u8>) -> Result<(), U
     });
 
     Ok(())
+}
+
+/// Temp-dir prefix of opened attachments, and how long they stay.
+const PRINT_TEMP_PREFIX: &str = "unkai-print";
+const PRINT_TEMP_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Delete opened attachments of an earlier run, which ended before it
+/// could do that.  They can be the decrypted parts of a mail.
+pub fn sweep_opened_attachments() {
+    sweep_stale_temp_dirs(PRINT_TEMP_PREFIX, PRINT_TEMP_TTL);
 }
 
 /// Temp-dir prefix for files opened from the Share Links view in
@@ -356,36 +332,28 @@ pub async fn open_nextcloud_file_in_desktop_app(
 /// directory so the caller can decide its cleanup policy — the
 /// print flow deletes it on a timer, the share-open flow sweeps by
 /// age.  On launch failure the directory is removed again.
+///
+/// Sender or server chose the name and the content, so a file that could
+/// start a program is refused.
 fn drop_and_open_in_default_app(
     prefix: &str,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<std::path::PathBuf, UnkaiError> {
+    let safe_name = safe_file_name(file_name);
+    if can_start_program(&safe_name) {
+        return Err(UnkaiError::UnsafeFile(safe_name));
+    }
     // Per-call subdir name is a UUID v4 — not a predictable
     // path, which is exactly what the lint is meant to catch.
     // nosemgrep: rust.lang.security.temp-dir.temp-dir
     let mut dir = std::env::temp_dir();
     dir.push(format!("{prefix}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| UnkaiError::Other(format!("create temp dir: {e}")))?;
+    create_private_dir(&dir).map_err(|e| UnkaiError::Other(format!("create temp dir: {e}")))?;
 
-    // Strip path separators / NUL from the filename so the shell
-    // sees a flat name in our temp dir, not a path traversal.
-    let safe_name: String = file_name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | '\0' => '_',
-            _ => c,
-        })
-        .collect();
-    let safe_name = if safe_name.trim().is_empty() {
-        "attachment".to_string()
-    } else {
-        safe_name
-    };
-    let mut path = dir.clone();
-    path.push(&safe_name);
+    let path = dir.join(&safe_name);
     std::fs::write(&path, bytes).map_err(|e| UnkaiError::Other(format!("write temp file: {e}")))?;
+    mark_as_downloaded(&path);
 
     // `open::that_detached` is the cross-platform "default verb"
     // launcher: ShellExecute open on Windows, `open` on macOS,
@@ -399,6 +367,15 @@ fn drop_and_open_in_default_app(
         )));
     }
     Ok(dir)
+}
+
+/// Create a folder other users of the machine can't read.  On Windows
+/// the temp folder already belongs to the user.
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 /// Remove `<temp>/<prefix>-*` directories whose modification time
@@ -603,6 +580,43 @@ pub async fn list_system_fonts(cache: &SystemFontsCache) -> Result<Vec<String>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_never_opened() {
+        let refused = drop_and_open_in_default_app("unkai-test", "invoice.pdf.exe", b"MZ");
+        assert!(matches!(refused, Err(UnkaiError::UnsafeFile(_))));
+    }
+
+    #[test]
+    fn only_files_of_the_viewer_are_deleted() {
+        assert!(is_temp_file("/Unkai Mail/temp/1-a.docx"));
+        for other in [
+            "/Unkai Mail/temp",
+            "/Unkai Mail/temp/",
+            "/Unkai Mail/temp/..",
+            "/Unkai Mail/temp/../settings/x",
+            "/Unkai Mail/temporary",
+            "/Documents/a.docx",
+        ] {
+            assert!(!is_temp_file(other), "{other}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_files_carry_the_download_mark() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let dir = std::env::temp_dir().join(format!("unkai-mark-{}", uuid::Uuid::new_v4()));
+        create_private_dir(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "hello").unwrap();
+        mark_as_downloaded(&file);
+        let mark = std::fs::read_to_string(dir.join("a.txt:Zone.Identifier"));
+        let content = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(content, "hello");
+        assert!(mark.unwrap().contains("ZoneId=3"));
+    }
 
     #[test]
     fn opens_only_web_and_phone_links() {

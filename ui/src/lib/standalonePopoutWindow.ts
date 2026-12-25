@@ -106,12 +106,16 @@ export async function openPopout(spec: PopoutSpec): Promise<WebviewWindow> {
  * same window plumbing, no app bundle, no payload.  The label
  * still gets a fresh UUID under the given prefix; no profile
  * registration, because the external page never issues IPC.
+ *
+ * Throws unless it is a web address: a server can put anything into the
+ * links it sends us.
  */
 export function openExternalPopout(
   labelPrefix: string,
   url: string,
   options: PopoutWindowOptions,
 ): WebviewWindow {
+  if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(`Not a web address: ${url}`)
   const label = `${labelPrefix}-${crypto.randomUUID().replaceAll('-', '')}`
   return new WebviewWindow(label, { url, ...options })
 }
