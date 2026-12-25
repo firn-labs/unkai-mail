@@ -2,7 +2,7 @@
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use std::{
-    collections::{btree_map, BTreeMap, VecDeque},
+    collections::{btree_map, BTreeMap, HashSet, VecDeque},
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
     iter,
 };
@@ -636,7 +636,7 @@ where
                     <<Pst as PstFile>::DataTreeBlock as IntermediateTreeBlockReadWrite>::from_4k(
                         &data, trailer,
                     )?;
-                Ok(Self::Intermediate(Box::new(block)))
+                Self::Intermediate(Box::new(block)).checked()
             } else {
                 let block = <<Pst as PstFile>::DataBlock as BlockReadWrite>::read(
                     f,
@@ -672,7 +672,15 @@ where
             Self::Leaf(Box::new(block))
         };
 
-        Ok(block)
+        block.checked()
+    }
+
+    /// An XBLOCK has level 1, an XXBLOCK level 2, and there is nothing above.
+    fn checked(self) -> io::Result<Self> {
+        match (&self, self.level()) {
+            (Self::Leaf(_), _) | (_, 1..=2) => Ok(self),
+            (_, level) => Err(NdbError::InvalidInternalBlockLevel(level).into()),
+        }
     }
 
     pub fn write<W: Write + Seek>(
@@ -715,31 +723,27 @@ where
         <<Pst as PstFile>::BlockBTree as RootBTree>::LeafPage:
             RootBTreeLeafPageReadWrite<Pst> + BTreePageReadWrite,
     {
-        match self {
-            Self::Intermediate(block, ..) => {
-                let mut blocks = Vec::with_capacity(block.entries().len());
-                for entry in block.entries() {
-                    let data_tree = match block_cache.remove(&entry.block()) {
-                        Some(entry) => entry,
-                        None => {
-                            let data_block = block_btree.find_entry(
-                                f,
-                                entry.block().search_key(),
-                                page_cache,
-                            )?;
-                            Self::read(&mut *f, encoding, &data_block)?
-                        }
-                    };
-                    let entries = data_tree
-                        .blocks(f, encoding, block_btree, page_cache, block_cache)
-                        .map(|blocks| blocks.collect::<Vec<_>>());
-                    block_cache.insert(entry.block(), data_tree);
-                    blocks.push(entries?);
-                }
-                Ok(Box::new(blocks.into_iter().flatten()))
-            }
-            Self::Leaf(block) => Ok(Box::new(Some(block.as_ref()).cloned().into_iter())),
+        if let Self::Leaf(block) = self {
+            return Ok(Box::new(iter::once(block.as_ref().clone())));
         }
+
+        let entries: Vec<_> = self
+            .sub_entries(f, encoding, block_btree, page_cache, block_cache)?
+            .collect();
+        let mut blocks = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = entry.block().block();
+            let data_tree = match block_cache.remove(&id) {
+                Some(data_tree) => data_tree,
+                None => Self::read(&mut *f, encoding, &entry)?,
+            };
+            let Self::Leaf(block) = &data_tree else {
+                return Err(NdbError::InvalidInternalBlockLevel(data_tree.level()).into());
+            };
+            blocks.push(block.as_ref().clone());
+            block_cache.insert(id, data_tree);
+        }
+        Ok(Box::new(blocks.into_iter()))
     }
 
     pub fn nth<R>(
@@ -836,6 +840,16 @@ where
         Ok(reader)
     }
 
+    /// Level of this block, 0 for data.
+    fn level(&self) -> u8 {
+        match self {
+            Self::Intermediate(block) => block.header().level(),
+            Self::Leaf(_) => 0,
+        }
+    }
+
+    /// The data blocks in this tree, in order. Fails if one is there twice: no writer does
+    /// that, and a small file could claim to hold gigabytes.
     fn sub_entries<'a, R>(
         &self,
         f: &mut R,
@@ -863,37 +877,76 @@ where
         <<Pst as PstFile>::BlockBTree as RootBTree>::LeafPage:
             RootBTreeLeafPageReadWrite<Pst> + BTreePageReadWrite,
     {
-        match self {
-            Self::Intermediate(block, ..) => {
-                let mut blocks = Vec::with_capacity(block.entries().len());
-                for entry in block.entries() {
-                    if entry.block().is_internal() {
-                        let data_tree = match block_cache.remove(&entry.block()) {
-                            Some(entry) => entry,
-                            None => {
-                                let data_block = block_btree.find_entry(
-                                    f,
-                                    entry.block().search_key(),
-                                    page_cache,
-                                )?;
-                                Self::read(&mut *f, encoding, &data_block)?
-                            }
-                        };
-                        let entries = data_tree
-                            .sub_entries(f, encoding, block_btree, page_cache, block_cache)
-                            .map(|entries| entries.collect::<Vec<_>>());
-                        block_cache.insert(entry.block(), data_tree);
-                        blocks.push(entries?);
-                    } else {
-                        let data_block =
-                            block_btree.find_entry(f, entry.block().search_key(), page_cache)?;
-                        blocks.push(vec![data_block]);
-                    }
-                }
-                Ok(Box::new(blocks.into_iter().flatten()))
+        let mut found = Vec::new();
+        self.collect_entries(
+            f,
+            encoding,
+            block_btree,
+            page_cache,
+            block_cache,
+            &mut found,
+        )?;
+        let mut offsets = HashSet::with_capacity(found.len());
+        for entry in &found {
+            let offset: u64 = entry.block().index().index().into();
+            if !offsets.insert(offset) {
+                return Err(NdbError::RepeatedBlock(offset).into());
             }
-            Self::Leaf(_) => Ok(Box::new(iter::empty())),
         }
+        Ok(Box::new(found.into_iter()))
+    }
+
+    fn collect_entries<R>(
+        &self,
+        f: &mut R,
+        encoding: NdbCryptMethod,
+        block_btree: &PstFileReadWriteBlockBTree<Pst>,
+        page_cache: &mut RootBTreePageCache<<Pst as PstFile>::BlockBTree>,
+        block_cache: &mut DataBlockCache<Pst>,
+        found: &mut Vec<<Pst as PstFile>::BlockBTreeEntry>,
+    ) -> io::Result<()>
+    where
+        R: PstReader,
+        <Pst as PstFile>::BlockId: BlockId<Index = <Pst as PstFile>::BTreeKey> + BlockIdReadWrite,
+        <Pst as PstFile>::ByteIndex: ByteIndexReadWrite,
+        <Pst as PstFile>::BlockRef: BlockRefReadWrite,
+        <Pst as PstFile>::PageTrailer: PageTrailerReadWrite,
+        <Pst as PstFile>::BTreeKey: BTreePageKeyReadWrite,
+        <Pst as PstFile>::BlockBTree: RootBTreeReadWrite,
+        <<Pst as PstFile>::BlockBTree as RootBTree>::Entry: BTreeEntryReadWrite,
+        <<Pst as PstFile>::BlockBTree as RootBTree>::IntermediatePage:
+            RootBTreeIntermediatePageReadWrite<
+                Pst,
+                <<Pst as PstFile>::BlockBTree as RootBTree>::Entry,
+                <<Pst as PstFile>::BlockBTree as RootBTree>::LeafPage,
+            >,
+        <<Pst as PstFile>::BlockBTree as RootBTree>::LeafPage:
+            RootBTreeLeafPageReadWrite<Pst> + BTreePageReadWrite,
+    {
+        let Self::Intermediate(block) = self else {
+            return Ok(());
+        };
+        for entry in block.entries() {
+            if !entry.block().is_internal() {
+                found.push(block_btree.find_entry(f, entry.block().search_key(), page_cache)?);
+                continue;
+            }
+            let data_tree = match block_cache.remove(&entry.block()) {
+                Some(entry) => entry,
+                None => {
+                    let data_block =
+                        block_btree.find_entry(f, entry.block().search_key(), page_cache)?;
+                    Self::read(&mut *f, encoding, &data_block)?
+                }
+            };
+            // A block that contains itself would never end.
+            if data_tree.level() >= self.level() {
+                return Err(NdbError::InvalidInternalBlockLevel(data_tree.level()).into());
+            }
+            data_tree.collect_entries(f, encoding, block_btree, page_cache, block_cache, found)?;
+            block_cache.insert(entry.block(), data_tree);
+        }
+        Ok(())
     }
 }
 
@@ -1387,6 +1440,25 @@ where
     <<Pst as PstFile>::SubNodeBlock as IntermediateTreeBlock>::Entry:
         IntermediateTreeEntryReadWrite,
 {
+    /// An SIBLOCK has level 1 and lists SLBLOCKs.
+    fn check_level(level: u8) -> io::Result<()> {
+        match level {
+            1 => Ok(()),
+            _ => Err(NdbError::InvalidInternalBlockLevel(level).into()),
+        }
+    }
+
+    /// Read a block that an SIBLOCK lists. Another SIBLOCK could be the same one again.
+    fn read_leaf<R: PstReader>(
+        f: &mut R,
+        block: &<Pst as PstFile>::BlockBTreeEntry,
+    ) -> io::Result<Self> {
+        match Self::read(f, block)? {
+            Self::Intermediate(_) => Err(NdbError::InvalidInternalBlockLevel(1).into()),
+            leaf => Ok(leaf),
+        }
+    }
+
     pub fn read<R: PstReader>(
         f: &mut R,
         block: &<Pst as PstFile>::BlockBTreeEntry,
@@ -1396,7 +1468,9 @@ where
         if f.layout() == Layout::Ost4k {
             let (data, trailer) = read_4k_block(f, block.size(), true)?;
             // cLevel
-            return if data.get(1).is_some_and(|level| *level > 0) {
+            let level = data.get(1).copied().unwrap_or_default();
+            return if level > 0 {
+                Self::check_level(level)?;
                 let block = <<Pst as PstFile>::SubNodeTreeBlock as IntermediateTreeBlockReadWrite>::from_4k(
                     &data, trailer,
                 )?;
@@ -1423,6 +1497,7 @@ where
         cursor.seek(SeekFrom::Start(0))?;
 
         if header.level() > 0 {
+            Self::check_level(header.level())?;
             let block =
                 <<Pst as PstFile>::SubNodeTreeBlock as IntermediateTreeBlockReadWrite>::read(
                     &mut cursor,
@@ -1488,7 +1563,7 @@ where
                     .and_then(|index| entries.get(index))
                     .ok_or(NdbError::SubNodeNotFound(node))?;
                 let block = block_btree.find_entry(f, entry.block().search_key(), page_cache)?;
-                let page = Self::read(f, &block)?;
+                let page = Self::read_leaf(f, &block)?;
                 page.find_entry(f, block_btree, node, page_cache)
             }
             Self::Leaf(block) => {
@@ -1536,7 +1611,7 @@ where
                     .map(|entry| {
                         let block =
                             block_btree.find_entry(f, entry.block().search_key(), page_cache)?;
-                        let sub_nodes = Self::read(f, &block)?;
+                        let sub_nodes = Self::read_leaf(f, &block)?;
                         sub_nodes.entries(f, block_btree, page_cache)
                     })
                     .collect::<io::Result<Vec<_>>>()?;
@@ -1552,3 +1627,167 @@ where
 
 pub type UnicodeSubNodeTree = SubNodeTree<UnicodePstFile>;
 pub type AnsiSubNodeTree = SubNodeTree<AnsiPstFile>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENCODING: NdbCryptMethod = NdbCryptMethod::None;
+
+    /// A file with blocks at multiples of 1024 bytes, and the B-tree that lists them.
+    struct TestFile {
+        file: Cursor<Vec<u8>>,
+        entries: Vec<UnicodeBlockBTreeEntry>,
+    }
+
+    impl TestFile {
+        fn new() -> Self {
+            Self {
+                file: Cursor::new(vec![0; 16 * 1024]),
+                entries: Vec::new(),
+            }
+        }
+
+        fn id(is_internal: bool, index: u64) -> UnicodeBlockId {
+            UnicodeBlockId::new(is_internal, index).unwrap()
+        }
+
+        fn entry(&mut self, id: UnicodeBlockId, index: u64, size: u16) -> UnicodeBlockBTreeEntry {
+            let offset = UnicodeByteIndex::new(index * 1024);
+            let entry = UnicodeBlockBTreeEntry::new(UnicodeBlockRef::new(id, offset), size);
+            self.entries.push(entry);
+            entry
+        }
+
+        fn data(&mut self, index: u64, data: &[u8]) -> UnicodeBlockId {
+            let id = Self::id(false, index);
+            let size = data.len() as u16;
+            let trailer = UnicodeBlockTrailer::new(size, 0, 0, id).unwrap();
+            let block = UnicodeDataBlock::new(ENCODING, data.to_vec(), trailer).unwrap();
+            let entry = self.entry(id, index, size);
+            UnicodeDataTree::Leaf(Box::new(block))
+                .write(&mut self.file, &entry)
+                .unwrap();
+            id
+        }
+
+        fn tree(&mut self, index: u64, level: u8, blocks: &[UnicodeBlockId]) -> UnicodeDataTree {
+            let id = Self::id(true, index);
+            let size = 8 + 8 * blocks.len() as u16;
+            let entry = self.entry(id, index, size);
+            let block = UnicodeDataTreeBlock::new(
+                DataTreeBlockHeader::new(level, blocks.len() as u16, 0),
+                blocks.iter().copied().map(Into::into).collect(),
+                UnicodeBlockTrailer::new(size, 0, 0, id).unwrap(),
+            )
+            .unwrap();
+            let tree = UnicodeDataTree::Intermediate(Box::new(block));
+            tree.write(&mut self.file, &entry).unwrap();
+            tree
+        }
+
+        fn sub_nodes(&mut self, index: u64, level: u8, block: UnicodeBlockId) {
+            let id = Self::id(true, index);
+            let entry = self.entry(id, index, 24);
+            let block = UnicodeIntermediateSubNodeTreeBlock::new(
+                UnicodeSubNodeTreeBlockHeader::new(level, 1),
+                vec![UnicodeIntermediateSubNodeTreeEntry::new(
+                    NodeId::from(0x21),
+                    block,
+                )],
+                UnicodeBlockTrailer::new(24, 0, 0, id).unwrap(),
+            )
+            .unwrap();
+            UnicodeSubNodeTree::Intermediate(Box::new(block))
+                .write(&mut self.file, &entry)
+                .unwrap();
+        }
+
+        fn btree(&self) -> UnicodeBlockBTree {
+            let mut entries = self.entries.clone();
+            entries.sort_by_key(|entry| entry.key());
+            let trailer = UnicodePageTrailer::new(PageType::BlockBTree, 0, Default::default(), 0);
+            let page = UnicodeBlockBTreePage::new(0, 20, 24, &entries, trailer).unwrap();
+            UnicodeBlockBTree::Leaf(Box::new(page))
+        }
+
+        fn read(&mut self, tree: &UnicodeDataTree) -> io::Result<Vec<u8>> {
+            let btree = self.btree();
+            let (mut pages, mut blocks) = Default::default();
+            let mut data = Vec::new();
+            tree.reader(&mut self.file, ENCODING, &btree, &mut pages, &mut blocks)?
+                .read_to_end(&mut data)?;
+
+            let joined: Vec<u8> = tree
+                .blocks(&mut self.file, ENCODING, &btree, &mut pages, &mut blocks)?
+                .flat_map(Vec::from)
+                .collect();
+            assert_eq!(joined, data);
+            Ok(data)
+        }
+    }
+
+    #[test]
+    fn test_data_tree_keeps_the_order_of_its_blocks() {
+        let mut file = TestFile::new();
+        let ids = [
+            file.data(3, b"one "),
+            file.data(1, b"two "),
+            file.data(2, b"three"),
+        ];
+        file.tree(4, 1, &ids[..2]);
+        file.tree(5, 1, &ids[2..]);
+        let top = file.tree(6, 2, &[TestFile::id(true, 4), TestFile::id(true, 5)]);
+        assert_eq!(file.read(&top).unwrap(), b"one two three");
+    }
+
+    #[test]
+    fn test_data_tree_that_contains_itself() {
+        for level in [1, 2] {
+            let mut file = TestFile::new();
+            let tree = file.tree(1, level, &[TestFile::id(true, 1)]);
+            assert!(file.read(&tree).is_err());
+        }
+    }
+
+    #[test]
+    fn test_data_tree_that_repeats_a_block() {
+        let mut file = TestFile::new();
+        let id = file.data(1, b"small");
+        let tree = file.tree(2, 1, &[id, id]);
+        assert!(file.read(&tree).is_err());
+    }
+
+    #[test]
+    fn test_sub_node_tree_that_contains_itself() {
+        let mut file = TestFile::new();
+        file.sub_nodes(1, 1, TestFile::id(true, 1));
+        file.sub_nodes(2, 2, TestFile::id(true, 1));
+        let btree = file.btree();
+        let entries = file.entries.clone();
+
+        let tree = UnicodeSubNodeTree::read(&mut file.file, &entries[0]).unwrap();
+        let mut pages = Default::default();
+        assert!(tree.entries(&mut file.file, &btree, &mut pages).is_err());
+        assert!(tree
+            .find_entry(&mut file.file, &btree, NodeId::from(0x21), &mut pages)
+            .is_err());
+        assert!(UnicodeSubNodeTree::read(&mut file.file, &entries[1]).is_err());
+    }
+
+    #[test]
+    fn test_btree_page_that_contains_itself() {
+        let place = UnicodePageRef::new(Default::default(), UnicodeByteIndex::new(512));
+        let entry = <UnicodeBTreePageEntry as BTreePageEntryReadWrite>::new(0, place);
+        let trailer = UnicodePageTrailer::new(PageType::BlockBTree, 0, Default::default(), 0);
+        let page = UnicodeBTreeEntryPage::new(1, 20, 24, &[entry], trailer).unwrap();
+        let tree = UnicodeBlockBTree::Intermediate(Box::new(page), Default::default());
+        let mut file = Cursor::new(vec![0; 2048]);
+        tree.write(&mut file, place).unwrap();
+
+        let tree = UnicodeBlockBTree::read(&mut file, place).unwrap();
+        assert!(tree
+            .find_entry(&mut file, 4, &mut Default::default())
+            .is_err());
+    }
+}

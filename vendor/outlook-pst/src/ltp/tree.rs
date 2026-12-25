@@ -3,6 +3,7 @@
 use byteorder::{ReadBytesExt, WriteBytesExt};
 use core::mem;
 use std::{
+    collections::HashSet,
     io::{self, Cursor, Read, Write},
     marker::PhantomData,
 };
@@ -241,11 +242,17 @@ where
 
         let mut level = header.levels();
         let mut next_level = vec![header.root()];
+        // Pages that list each other would grow with every level.
+        let mut seen = HashSet::new();
 
         while level > 0 {
             for heap_id in mem::take(&mut next_level).into_iter() {
                 let mut cursor = Cursor::new(self.heap.find_entry(heap_id)?);
                 while let Ok(row) = HeapTreeIntermediateEntry::<K>::read(&mut cursor) {
+                    let page = u32::from(row.next_level());
+                    if !seen.insert(page) {
+                        return Err(LtpError::RepeatedHeapTreePage(page).into());
+                    }
                     next_level.push(row.next_level());
                 }
             }

@@ -5,6 +5,17 @@ use std::io::{self, Read, Write};
 use super::{prop_type::*, table_context::*, *};
 use crate::*;
 
+/// Read `len` bytes. The length comes from the file, so the memory for it is only reserved
+/// as far as there is data.
+pub fn read_vec(f: &mut dyn Read, len: usize) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    f.take(len as u64).read_to_end(&mut data)?;
+    if data.len() != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(data)
+}
+
 pub trait HeapIdReadWrite: Copy + Sized {
     fn new(index: u16, block_index: u16) -> LtpResult<Self>;
     fn read(f: &mut dyn Read) -> io::Result<Self>;

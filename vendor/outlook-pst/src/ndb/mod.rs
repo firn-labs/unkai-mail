@@ -111,6 +111,8 @@ pub enum NdbError {
     InvalidInternalBlockType(u8),
     #[error("Invalid internal block cLevel: 0x{0:02X}")]
     InvalidInternalBlockLevel(u8),
+    #[error("Data tree contains the block at 0x{0:X} twice")]
+    RepeatedBlock(u64),
     #[error("Invalid internal block cEnt: 0x{0:X}")]
     InvalidInternalBlockEntryCount(u16),
     #[error("Invalid sub-node tree block dwPadding: 0x{0:08X}")]

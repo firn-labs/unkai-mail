@@ -146,8 +146,7 @@ impl NamedPropReadWrite for StringEntry {
             );
         }
 
-        let mut buffer = vec![0; size as usize];
-        f.read_exact(&mut buffer)?;
+        let buffer = read_vec(f, size as usize)?;
 
         Ok(Self::new(size, buffer)?)
     }
