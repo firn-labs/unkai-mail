@@ -73,6 +73,7 @@ export function testJmapConnection(args: {
   jmapUrl: string
   username: string
   password: string
+  trustedCerts?: TrustedCert[] | null
 }): Promise<string> {
   return call('test_jmap_connection', args)
 }

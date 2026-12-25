@@ -291,6 +291,7 @@ fn cached_message(uid: u32, subject: &str, body: &str, protection: Option<&str>)
         from: "Alex Morgan <alex@example.com>".into(),
         to: vec!["you@example.com".into()],
         cc: vec![],
+        bcc: Vec::new(),
         subject: subject.into(),
         body_text: Some(body.into()),
         body_html: None,

@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use unkai_core::UnkaiError;
 
 // ── Session (RFC 8620 §2) ──────────────────────────────────────
 
@@ -184,28 +185,15 @@ pub struct JmapEmail {
     #[serde(default)]
     pub to: Option<Vec<EmailAddress>>,
     #[serde(default)]
-    pub cc: Option<Vec<EmailAddress>>,
+    pub message_id: Option<Vec<String>>,
+    #[serde(default)]
+    pub in_reply_to: Option<Vec<String>>,
+    #[serde(default)]
+    pub references: Option<Vec<String>>,
     #[serde(default)]
     pub subject: Option<String>,
     #[serde(default)]
     pub received_at: Option<String>,
-    #[serde(default)]
-    pub has_attachment: bool,
-    /// Preview text — a short plain-text snippet of the body.
-    #[serde(default)]
-    pub preview: Option<String>,
-    /// Full body values keyed by part ID.
-    #[serde(default)]
-    pub body_values: HashMap<String, BodyValue>,
-    /// The text body parts (references into body_values).
-    #[serde(default)]
-    pub text_body: Vec<BodyPart>,
-    /// The HTML body parts (references into body_values).
-    #[serde(default)]
-    pub html_body: Vec<BodyPart>,
-    /// Attachment parts.
-    #[serde(default)]
-    pub attachments: Vec<BodyPart>,
     /// Raw priority headers (#414), requested via RFC 8621 §4.1.3
     /// header-form properties (`header:X-Priority:asText` etc.).
     /// The wire key is the full property name, so these need
@@ -216,10 +204,6 @@ pub struct JmapEmail {
     pub header_importance: Option<String>,
     #[serde(default, rename = "header:X-MSMail-Priority:asText")]
     pub header_msmail_priority: Option<String>,
-    /// Read-receipt request header (RFC 8098, #416) — requested by
-    /// the full-message fetch only.
-    #[serde(default, rename = "header:Disposition-Notification-To:asText")]
-    pub header_disposition_notification_to: Option<String>,
     /// Raw top-level `Content-Type:` (#416) — requested by the
     /// envelope fetch so incoming `multipart/report;
     /// report-type=disposition-notification` receipts can be
@@ -249,30 +233,6 @@ impl EmailAddress {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyValue {
-    pub value: String,
-    #[serde(default)]
-    pub is_encoding_problem: bool,
-    #[serde(default)]
-    pub is_truncated: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyPart {
-    pub part_id: Option<String>,
-    #[serde(default)]
-    pub blob_id: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(rename = "type", default)]
-    pub content_type: Option<String>,
-    #[serde(default)]
-    pub size: u64,
-}
-
 // ── Email/query result ─────────────────────────────────────────
 
 #[derive(Debug, Clone, Deserialize)]
@@ -283,7 +243,7 @@ pub struct EmailQueryResult {
     #[serde(default)]
     pub total: Option<u64>,
     #[serde(default)]
-    pub position: u64,
+    pub query_state: String,
 }
 
 /// The `list` inside an `Email/get` or `Mailbox/get` response.
@@ -297,67 +257,68 @@ pub struct GetResult<T> {
     pub not_found: Vec<String>,
 }
 
-// ── EmailSubmission (RFC 8621 §7) ──────────────────────────────
+// ── Changing things (RFC 8620 §5.3) ────────────────────────────
 
-/// An email to be created on the server via `Email/set`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailCreate {
-    pub mailbox_ids: HashMap<String, bool>,
-    pub from: Vec<EmailAddress>,
-    pub to: Vec<EmailAddress>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub cc: Vec<EmailAddress>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub bcc: Vec<EmailAddress>,
-    pub subject: String,
-    pub body_values: HashMap<String, BodyValueCreate>,
-    pub text_body: Vec<BodyPartCreate>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub html_body: Vec<BodyPartCreate>,
-    pub keywords: HashMap<String, bool>,
+/// The answer to a `…/set` or `Email/import` call.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetResult {
+    pub created: Option<HashMap<String, CreatedObject>>,
+    pub not_created: Option<HashMap<String, SetError>>,
+    pub not_updated: Option<HashMap<String, SetError>>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyValueCreate {
-    pub value: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_type: Option<String>,
+impl SetResult {
+    /// The ID of the object we called `key`.  `action` is for the error.
+    pub fn created(&self, key: &str, action: &str) -> Result<String, UnkaiError> {
+        if let Some(created) = self.created.as_ref().and_then(|c| c.get(key)) {
+            return Ok(created.id.clone());
+        }
+        Err(self
+            .not_created
+            .as_ref()
+            .and_then(|errors| errors.get(key))
+            .cloned()
+            .unwrap_or_default()
+            .refused(action))
+    }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyPartCreate {
-    pub part_id: String,
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreatedObject {
+    pub id: String,
+}
+
+/// Why the server didn't create or change an object.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetError {
     #[serde(rename = "type")]
-    pub content_type: String,
+    pub kind: String,
+    pub description: Option<String>,
+    /// With `alreadyExists`: the object that is there.
+    pub existing_id: Option<String>,
 }
 
-/// A submission record that tells the server to actually send the email.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmailSubmissionCreate {
-    /// Reference to the email ID (use `#emailCreate` for back-reference).
-    pub email_id: String,
-    pub identity_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub envelope: Option<SubmissionEnvelope>,
+impl SetError {
+    pub fn refused(&self, action: &str) -> UnkaiError {
+        UnkaiError::Protocol(format!(
+            "The JMAP server didn't {action}: {} {}",
+            if self.kind.is_empty() {
+                "no reason given"
+            } else {
+                &self.kind
+            },
+            self.description.as_deref().unwrap_or_default()
+        ))
+    }
 }
 
-#[derive(Debug, Serialize)]
+/// The answer to an upload (RFC 8620 §6.1).
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubmissionEnvelope {
-    pub mail_from: SubmissionAddress,
-    pub rcpt_to: Vec<SubmissionAddress>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubmissionAddress {
-    pub email: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<serde_json::Value>,
+pub struct UploadResult {
+    pub blob_id: String,
 }
 
 // ── Identity (for EmailSubmission) ─────────────────────────────

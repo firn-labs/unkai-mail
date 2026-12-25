@@ -9,6 +9,7 @@ mod inline_images;
 mod mime_parts;
 mod mutf7;
 mod raw_message;
+mod stream;
 
 pub use client::{
     EnvelopeBatch, FlagSnapshot, ImapClient, MdnReportData, OlderEnvelopeBatch,
@@ -16,4 +17,4 @@ pub use client::{
     parse_mdn_report, probe_server_certificate, verify_signed_message,
 };
 pub use inline_images::{InlineImage, collect_inline_images, extract_decrypted_inline_images};
-pub use raw_message::{attachment, calendar_payload, parse_stored_message};
+pub use raw_message::{attachment, calendar_payload, parse_received_message, parse_stored_message};

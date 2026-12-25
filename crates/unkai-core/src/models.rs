@@ -844,6 +844,9 @@ pub struct Email {
     pub from: String,
     pub to: Vec<String>,
     pub cc: Vec<String>,
+    /// Only in our own drafts and sent mail.
+    #[serde(default)]
+    pub bcc: Vec<String>,
     pub subject: String,
     pub body_text: Option<String>,
     pub body_html: Option<String>,
@@ -1011,6 +1014,11 @@ impl Folder {
 /// body (plain text and/or HTML), and optional attachments.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutgoingEmail {
+    /// `Message-ID` without angle brackets.  Set once when the mail is
+    /// queued, so every attempt and every stored copy has the same one.
+    /// `None` lets the builder make one up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     /// Sender address (e.g. "alice@example.com")
     pub from: String,
     /// Primary recipients

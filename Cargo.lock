@@ -7332,6 +7332,7 @@ name = "unkai-backend"
 version = "0.7.2"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "serde_json",
  "tokio",

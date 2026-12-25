@@ -21,3 +21,5 @@ tracing.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The mock JMAP server shared with unkai-jmap's tests.
+axum.workspace = true

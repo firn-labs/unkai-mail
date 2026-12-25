@@ -76,6 +76,13 @@ impl std::fmt::Debug for PrivateKey {
 }
 
 impl PrivateKey {
+    /// The half others encrypt to.  Needs no passphrase.
+    pub fn public_key(&self) -> PublicKey {
+        PublicKey {
+            inner: self.inner.to_public_key(),
+        }
+    }
+
     /// Hex-encoded uppercase fingerprint of the primary key.  Pairs with
     /// stored public-key metadata in the UI.
     pub fn fingerprint(&self) -> String {

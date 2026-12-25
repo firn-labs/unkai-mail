@@ -5,5 +5,7 @@
 
 pub mod client;
 pub use client::{
-    MdnReply, SmtpClient, build_mdn_report_bytes, build_outgoing_message, probe_server_certificate,
+    MdnReply, PlannedEnvelope, PreparedEmail, Protection, SmtpClient, build_draft,
+    build_mdn_report_bytes, build_outgoing_message, new_message_id, prepare,
+    probe_server_certificate,
 };

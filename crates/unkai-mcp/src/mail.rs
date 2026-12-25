@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use unkai_backend::{BackendKind, Connector, Operation};
 use unkai_core::mail_util;
 use unkai_core::models::{Account, Email, OutgoingEmail};
-use unkai_smtp::build_outgoing_message;
+use unkai_smtp::build_draft;
 use unkai_store::cache::{SearchFilters, SearchScope};
 
 use crate::registry::{ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
@@ -531,9 +531,8 @@ pub(crate) async fn append_draft(
     account: &Account,
     outgoing: &OutgoingEmail,
 ) -> Result<SavedDraft, ErrorData> {
-    let message = build_outgoing_message(outgoing)
+    let raw = build_draft(outgoing)
         .map_err(|e| invalid(format!("could not build the draft message: {e}")))?;
-    let raw = message.formatted();
     let message_id = mail_util::extract_message_id(&raw);
 
     let folders = ctx
@@ -626,6 +625,7 @@ pub(crate) fn build_draft_outgoing(
     };
 
     OutgoingEmail {
+        message_id: None,
         from,
         to,
         cc,
@@ -854,6 +854,7 @@ mod tests {
             from: "Alex Morgan <alex@example.com>".into(),
             to: vec!["you@example.com".into()],
             cc: vec![],
+            bcc: Vec::new(),
             subject: subject.into(),
             body_text: Some(body.into()),
             body_html: None,
@@ -1305,7 +1306,7 @@ mod tests {
         // Through the real MIME builder: the wire form gets its
         // angle brackets back and a fresh Message-ID we can later
         // find the APPENDed copy by.
-        let raw = build_outgoing_message(&outgoing).unwrap().formatted();
+        let raw = build_draft(&outgoing).unwrap();
         let raw = String::from_utf8_lossy(&raw).to_string();
         assert!(raw.contains("In-Reply-To: <root@example.com>"));
         assert!(raw.contains("<grand@example.com> <root@example.com>"));

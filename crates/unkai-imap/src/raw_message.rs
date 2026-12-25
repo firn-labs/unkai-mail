@@ -1,14 +1,15 @@
 //! Reading parts of a message whose complete bytes are at hand: just
 //! fetched from a server, or stored in a local archive (#658).
 
+use chrono::{DateTime, Utc};
 use mail_parser::MessageParser;
 use unkai_core::UnkaiError;
 use unkai_core::models::Email;
 
-use crate::client::{envelope_protection, parse_eml_bytes};
+use crate::client::{envelope_protection, parse_readable_message};
 use crate::mime_parts;
 
-/// Parse a message for storing.  Like [`parse_eml_bytes`], but also
+/// Parse a message for storing.  Like [`crate::parse_eml_bytes`], but also
 /// tells whether it is signed or encrypted.
 pub fn parse_stored_message(
     raw: &[u8],
@@ -16,7 +17,20 @@ pub fn parse_stored_message(
     folder: &str,
     uid: u32,
 ) -> Result<Email, UnkaiError> {
-    let mut email = parse_eml_bytes(raw, &format!("{folder}:{uid}"), account_id, folder)?;
+    parse_received_message(raw, account_id, folder, uid, None)
+}
+
+/// [`parse_stored_message`] for mail from a server.  `received` is the
+/// server's date, for messages that have none.
+pub fn parse_received_message(
+    raw: &[u8],
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    received: Option<DateTime<Utc>>,
+) -> Result<Email, UnkaiError> {
+    let id = format!("{folder}:{uid}");
+    let mut email = parse_readable_message(raw, &id, account_id, folder, received)?;
     email.protection = envelope_protection(raw).map(str::to_string);
     Ok(email)
 }

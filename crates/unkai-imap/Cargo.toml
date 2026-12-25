@@ -26,3 +26,6 @@ tokio-util.workspace = true
 # Base64 with custom-alphabet support — IMAP's Modified UTF-7 swaps
 # `/` for `,` in the alphabet and omits padding. Used by `mutf7.rs`.
 base64.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

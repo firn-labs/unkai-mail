@@ -12,6 +12,7 @@
 //! it to `AppCryptoBridge`.
 
 use unkai_core::UnkaiError;
+use unkai_core::models::Account;
 use unkai_store::Cache;
 use unkai_store::cache::PgpKeySource;
 use unkai_store::cache::PgpPublicKeyRow;
@@ -129,6 +130,9 @@ pub struct AppCryptoBridge {
     /// time and trusted-signer keys at verify time.  Cheap to clone
     /// because `Cache` is an `Arc` internally.
     pub cache: Cache,
+    /// The address the keys above belong to.  Only set for sending, so
+    /// that mail to ourselves can use them.
+    own_address: Option<String>,
 }
 
 impl AppCryptoBridge {
@@ -146,11 +150,11 @@ impl AppCryptoBridge {
     /// [`Self::for_receive`] instead, which loads whichever
     /// stacks the account has and tolerates either being absent.
     pub fn for_account(
-        account_id: &str,
+        account: &Account,
         passphrase: &str,
         cache: Cache,
     ) -> Result<Self, UnkaiError> {
-        let armored = credentials::get_pgp_private_key(account_id)?;
+        let armored = credentials::get_pgp_private_key(&account.id)?;
         let private_key = unkai_crypto::parse_private_key(armored.as_bytes(), Some(passphrase))
             .map_err(|e| UnkaiError::Crypto(format!("Stored PGP key won't parse: {e}")))?;
         Ok(Self {
@@ -158,6 +162,7 @@ impl AppCryptoBridge {
             smime_identities: Vec::new(),
             smime_locked: false,
             cache,
+            own_address: Some(account.email.clone()),
         })
     }
 
@@ -170,27 +175,29 @@ impl AppCryptoBridge {
     /// keychain and unlocked, with a wrong/missing passphrase surfacing
     /// as the usual `parse_pkcs12` error so the IPC layer can re-prompt.
     /// `None` is the **encrypt-only** case (`encryption_mode == "smime"`),
-    /// which needs only the recipients' public certs — we don't load (or
-    /// require) the account's own identity at all, so an account can
-    /// encrypt to others before it has imported its own cert.
+    /// which needs only the recipients' public certs.  Our own identity is
+    /// then only used for the Sent copy and may be missing, so an account
+    /// can encrypt to others before it has imported its own cert.
     pub fn for_account_smime_send(
-        account_id: &str,
+        account: &Account,
         passphrase: Option<&str>,
         cache: Cache,
     ) -> Result<Self, UnkaiError> {
+        let load = |supplied: &str| {
+            let p12 = credentials::get_smime_private_cert(&account.id)?;
+            let resolved = resolve_smime_passphrase(&account.id, supplied)?;
+            unkai_crypto::parse_pkcs12(&p12, &resolved)
+        };
         let smime_identity = match passphrase {
-            Some(supplied) => {
-                let p12 = credentials::get_smime_private_cert(account_id)?;
-                let resolved = resolve_smime_passphrase(account_id, supplied)?;
-                Some(unkai_crypto::parse_pkcs12(&p12, &resolved)?)
-            }
-            None => None,
+            Some(supplied) => Some(load(supplied)?),
+            None => load("").ok(),
         };
         Ok(Self {
             private_keys: Vec::new(),
             smime_identities: smime_identity.into_iter().collect(),
             smime_locked: false,
             cache,
+            own_address: Some(account.email.clone()),
         })
     }
 
@@ -264,7 +271,14 @@ impl AppCryptoBridge {
             smime_identities: Vec::new(),
             smime_locked: false,
             cache,
+            own_address: None,
         }
+    }
+
+    fn is_own_address(&self, email: &str) -> bool {
+        self.own_address
+            .as_deref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(email.trim()))
     }
 
     /// `true` when at least one encryption stack loaded — used by the
@@ -323,6 +337,12 @@ impl AppCryptoBridge {
     ) -> Result<Vec<unkai_crypto::PublicKey>, UnkaiError> {
         let mut out = Vec::with_capacity(recipient_emails.len());
         for email in recipient_emails {
+            if self.is_own_address(email)
+                && let Some(key) = self.private_keys.first()
+            {
+                out.push(key.public_key());
+                continue;
+            }
             // Stage 1 — fast path against pgp_public_keys.
             let rows = self
                 .cache
@@ -415,6 +435,12 @@ impl AppCryptoBridge {
     ) -> Result<Vec<unkai_crypto::Certificate>, UnkaiError> {
         let mut out = Vec::with_capacity(recipient_emails.len());
         for email in recipient_emails {
+            if self.is_own_address(email)
+                && let Some(identity) = self.smime_identities.first()
+            {
+                out.push(identity.leaf_certificate());
+                continue;
+            }
             // Stage 1 — fast path against smime_certs.
             let rows = self
                 .cache

@@ -45,6 +45,7 @@ use unkai_core::UnkaiError;
 use unkai_core::models::{Email, EmailEnvelope, Folder};
 
 pub use connect::{Connector, connect};
+pub use jmap::JmapBackend;
 pub use kind::{BackendKind, Operation};
 pub use unkai_imap::{EnvelopeBatch, FlagSnapshot, OlderEnvelopeBatch};
 

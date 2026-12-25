@@ -3812,8 +3812,9 @@ async fn test_jmap_connection(
     jmap_url: String,
     username: String,
     password: String,
+    trusted_certs: Option<Vec<unkai_core::models::TrustedCert>>,
 ) -> Result<String, UnkaiError> {
-    cmds::accounts::test_jmap_connection(jmap_url, username, password).await
+    cmds::accounts::test_jmap_connection(jmap_url, username, password, trusted_certs).await
 }
 
 #[tauri::command]
