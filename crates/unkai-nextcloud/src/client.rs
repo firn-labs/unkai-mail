@@ -1,27 +1,5 @@
-//! Shared HTTP client configuration for Nextcloud OCS calls.
-//!
-//! # Why a shared constructor
-//!
-//! All OCS (Open Collaboration Services) endpoints on Nextcloud require
-//! two bits of etiquette:
-//!
-//! - **`OCS-APIRequest: true`** — Nextcloud rejects OCS calls without
-//!   this header as a CSRF guard. Missing it is the #1 reason "my curl
-//!   command works but my code doesn't" tickets exist.
-//! - **`Accept: application/json`** — OCS speaks XML by default, which
-//!   is horrible to parse. Flipping this header gets JSON back.
-//!
-//! Keeping the constructor in one place means we can't forget either
-//! header when we add the next endpoint (Talk, Files, …).
-//!
-//! # Why not a `Client` struct
-//!
-//! Nextcloud endpoints need different authentication depending on the
-//! phase of life: Login Flow v2 is unauthenticated, `cloud/capabilities`
-//! takes Basic auth with the app password, and the user-info endpoint
-//! same. Rather than a stateful client that has to juggle that, we
-//! hand out a configured `reqwest::Client` and let each call attach its
-//! own auth header — closer to how the underlying HTTP actually works.
+//! HTTP client for Nextcloud. Signed-in calls go through
+//! [`crate::session::Session`]; only the login uses the client directly.
 
 use reqwest::Client;
 use std::sync::Arc;
@@ -36,9 +14,6 @@ use unkai_core::url::ensure_https;
 ///
 /// Fails if `url` isn't HTTPS: every request carries the app password or
 /// a login token. Taking the URL here means no endpoint can forget it.
-///
-/// A single shared client is cheap to clone (`Arc` inside) and reuses
-/// the TCP connection pool, so we pay the TLS handshake once per host.
 ///
 /// `trusted_certs` is the per-account pre-trusted self-signed list.
 /// Empty for the common public-CA case; populated for self-hosted NC

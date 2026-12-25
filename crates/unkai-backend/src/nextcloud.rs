@@ -2,6 +2,7 @@
 
 use unkai_core::UnkaiError;
 use unkai_core::models::NextcloudAccount;
+use unkai_nextcloud::Session;
 use unkai_store::{Cache, credentials, nextcloud_store};
 
 pub fn load_nextcloud_account(cache: &Cache, nc_id: &str) -> Result<NextcloudAccount, UnkaiError> {
@@ -23,6 +24,12 @@ pub async fn load_dav_account(cache: &Cache, nc_id: &str) -> Result<NextcloudAcc
     Ok(account)
 }
 
+/// A signed-in connection to one of the user's Nextclouds.
+pub async fn nextcloud_session(cache: &Cache, nc_id: &str) -> Result<Session, UnkaiError> {
+    let account = load_dav_account(cache, nc_id).await?;
+    Session::new(&account, &credentials::get_nextcloud_password(nc_id)?)
+}
+
 /// The lookup behind [`load_dav_account`], for callers that already
 /// hold the account.
 pub async fn ensure_user_id(cache: &Cache, account: &mut NextcloudAccount) {
@@ -31,13 +38,8 @@ pub async fn ensure_user_id(cache: &Cache, account: &mut NextcloudAccount) {
     }
     let looked_up = async {
         let app_password = credentials::get_nextcloud_password(&account.id)?;
-        let profile = unkai_nextcloud::fetch_current_user(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &account.trusted_certs,
-        )
-        .await?;
+        let session = Session::new(account, &app_password)?;
+        let profile = unkai_nextcloud::fetch_current_user(&session).await?;
         let user_id = profile
             .user_id
             .ok_or_else(|| UnkaiError::Protocol("user info has no id".into()))?;

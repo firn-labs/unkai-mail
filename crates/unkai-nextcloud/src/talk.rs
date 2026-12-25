@@ -4,18 +4,7 @@
 //! # Endpoint shape
 //!
 //! Talk lives under the OCS API at `/ocs/v2.php/apps/spreed/api/v4/`.
-//! All calls share the same OCS etiquette as `shares.rs`:
-//! `OCS-APIRequest: true` + `Accept: application/json`, Basic auth
-//! with the app password, and an envelope of the form
-//!
-//! ```json
-//! { "ocs": { "meta": { ... }, "data": { ... } } }
-//! ```
-//!
-//! On success `data` is the payload object (or array, for `list_rooms`).
-//! On failure `data` is typically `[]` and the failure code lives in
-//! `meta.statuscode` *even though HTTP itself returned 200* — same
-//! pattern shares.rs has to handle.
+//! [`crate::session`] handles sign-in and the OCS envelope.
 //!
 //! # MVP scope (issue #13)
 //!
@@ -36,13 +25,13 @@
 //! moderator) is left to a future issue — the Talk web UI handles
 //! those and Unkai opens rooms in the browser anyway.
 
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
-use unkai_core::models::TrustedCert;
 use unkai_core::url::path_segment;
 
-use crate::client;
+use crate::session::{Session, ocs};
 
 // ── Talk's wire-level room-type enum ───────────────────────────
 //
@@ -50,6 +39,13 @@ use crate::client;
 // for the POST payload but expose a readable enum to the rest of the
 // app — the UI shouldn't have to remember that "2 = group".
 const ROOM_TYPE_GROUP: u8 = 2;
+
+const ROOMS: &str = "/ocs/v2.php/apps/spreed/api/v4/room";
+
+/// Path of a room, or of something below it (`"/public"`).
+fn room_path(token: &str, below: &str) -> Result<String, UnkaiError> {
+    Ok(format!("{ROOMS}/{}{below}", path_segment(token)?))
+}
 
 /// Kind of Talk room. We only ever *create* groups, but we list and
 /// display all four standard types — `Other` is a forwards-compat
@@ -122,30 +118,6 @@ pub enum ParticipantSource {
 }
 
 // ── Wire format ────────────────────────────────────────────────
-//
-// Same two-phase pattern as `shares.rs`: meta first (always an object),
-// then `data` parsed into the concrete shape only after we've confirmed
-// the server didn't reply with `data: []` on failure.
-
-#[derive(Debug, Deserialize)]
-struct OcsRaw {
-    ocs: OcsBodyRaw,
-}
-
-#[derive(Debug, Deserialize)]
-struct OcsBodyRaw {
-    meta: OcsMeta,
-    #[serde(default)]
-    data: serde_json::Value,
-}
-
-#[derive(Debug, Deserialize)]
-struct OcsMeta {
-    status: String,
-    statuscode: u16,
-    #[serde(default)]
-    message: Option<String>,
-}
 
 /// Spreed's room object as it appears on the wire — only the fields
 /// we surface to the UI. The real object has 30+ fields (callFlags,
@@ -194,29 +166,13 @@ impl WireRoom {
 /// Returns an empty list (not an error) on a freshly installed Talk
 /// where the user hasn't joined any rooms yet — the UI renders the
 /// "Create your first room" empty state in that case.
-pub async fn list_rooms(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<TalkRoom>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room?format=json");
-
-    tracing::debug!("GET {url}");
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("talk list request failed: {e}")))?;
-
-    let body = ocs_text(resp, "talk list rooms").await?;
-    let rooms: Vec<WireRoom> = parse_ocs_data(&body, "talk list rooms")?;
-    Ok(rooms.into_iter().map(|r| r.into_room(&server)).collect())
+pub async fn list_rooms(session: &Session) -> Result<Vec<TalkRoom>, UnkaiError> {
+    let req = session.request(Method::GET, ROOMS);
+    let rooms: Vec<WireRoom> = ocs(req, "talk list rooms").await?.data()?;
+    Ok(rooms
+        .into_iter()
+        .map(|r| r.into_room(session.server()))
+        .collect())
 }
 
 /// Create a new group Talk room and add `participants` to it.
@@ -256,19 +212,11 @@ pub struct CreateRoomOptions<'a> {
 }
 
 pub async fn create_room(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     room_name: &str,
     participants: &[ParticipantSource],
     options: CreateRoomOptions<'_>,
-    trusted_certs: &[TrustedCert],
 ) -> Result<TalkRoom, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room?format=json");
-
-    tracing::debug!("POST {url} (room_name={room_name:?})");
-    let http = client::build(server_url, trusted_certs)?;
     let room_type = options.room_type.unwrap_or(ROOM_TYPE_GROUP).to_string();
     let mut form: Vec<(&str, &str)> =
         vec![("roomType", room_type.as_str()), ("roomName", room_name)];
@@ -278,34 +226,16 @@ pub async fn create_room(
     if let Some(id) = options.object_id {
         form.push(("objectId", id));
     }
-    let resp = http
-        .post(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("talk create request failed: {e}")))?;
-
-    let body = ocs_text(resp, "talk create room").await?;
-    let wire: WireRoom = parse_ocs_data(&body, "talk create room")?;
-    let room = wire.into_room(&server);
+    let req = session.request(Method::POST, ROOMS).form(&form);
+    let wire: WireRoom = ocs(req, "talk create room").await?.data()?;
+    let room = wire.into_room(session.server());
 
     // Add participants serially. Talk rooms are typically small (single
     // digits of participants) so wall-clock cost is negligible, and a
     // serial loop keeps the error path simple — first failure wins,
     // already-added participants stay added.
     for p in participants {
-        add_participant(
-            server_url,
-            username,
-            app_password,
-            &room.token,
-            p,
-            trusted_certs,
-        )
-        .await?;
+        add_participant(session, &room.token, p).await?;
     }
 
     Ok(room)
@@ -315,41 +245,19 @@ pub async fn create_room(
 /// [`create_room`] to fill out the participant list, and exposed
 /// publicly so a future "Add participant" action can reuse it.
 pub async fn add_participant(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     room_token: &str,
     participant: &ParticipantSource,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let room_token = path_segment(room_token)?;
-    let server = client::normalize_server_url(server_url);
-    let url = format!(
-        "{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}/participants?format=json"
-    );
-
+    let path = room_path(room_token, "/participants")?;
     let (new_participant, source) = match participant {
         ParticipantSource::User(id) => (id.as_str(), "users"),
         ParticipantSource::Email(addr) => (addr.as_str(), "emails"),
     };
-
-    tracing::debug!("POST {url} (source={source})");
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .post(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .form(&[("newParticipant", new_participant), ("source", source)])
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("talk add-participant request failed: {e}")))?;
-
-    let body = ocs_text(resp, "talk add participant").await?;
-    // Discard the participant payload — we just need the meta-level
-    // success signal to know the add stuck.
-    let _: serde_json::Value = parse_ocs_data(&body, "talk add participant")?;
-    Ok(())
+    let req = session
+        .request(Method::POST, &path)
+        .form(&[("newParticipant", new_participant), ("source", source)]);
+    ocs(req, "talk add participant").await?.done()
 }
 
 /// Rename an existing Talk room. Used by the Compose "Add Event"
@@ -359,34 +267,14 @@ pub async fn add_participant(
 /// saves the event. The endpoint is the same `PUT /room/{token}` the
 /// Talk web UI hits when editing the room name.
 pub async fn rename_room(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     room_token: &str,
     new_name: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let room_token = path_segment(room_token)?;
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}?format=json");
-
-    tracing::debug!("PUT {url} (new_name={new_name:?})");
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .put(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .form(&[("roomName", new_name)])
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("talk rename request failed: {e}")))?;
-
-    let body = ocs_text(resp, "talk rename room").await?;
-    // Discard the updated-room payload — we already track the room
-    // locally and a rename doesn't change anything else we care about.
-    let _: serde_json::Value = parse_ocs_data(&body, "talk rename room")?;
-    Ok(())
+    let req = session
+        .request(Method::PUT, &room_path(room_token, "")?)
+        .form(&[("roomName", new_name)]);
+    ocs(req, "talk rename room").await?.done()
 }
 
 /// Toggle a Talk room's public-vs-group state.  `true` makes
@@ -401,37 +289,13 @@ pub async fn rename_room(
 /// `/room/{token}/public` — POST to enable, DELETE to disable.
 /// We pick based on the boolean and emit the matching request.
 pub async fn set_room_public(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     room_token: &str,
     public: bool,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let room_token = path_segment(room_token)?;
-    let server = client::normalize_server_url(server_url);
-    let url =
-        format!("{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}/public?format=json");
-
-    let http = client::build(server_url, trusted_certs)?;
-    let req = if public {
-        tracing::debug!("POST {url} (-> public)");
-        http.post(&url)
-    } else {
-        tracing::debug!("DELETE {url} (-> private)");
-        http.delete(&url)
-    };
-    let resp = req
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("talk set-public request failed: {e}")))?;
-
-    let body = ocs_text(resp, "talk set room public").await?;
-    let _: serde_json::Value = parse_ocs_data(&body, "talk set room public")?;
-    Ok(())
+    let method = if public { Method::POST } else { Method::DELETE };
+    let req = session.request(method, &room_path(room_token, "/public")?);
+    ocs(req, "talk set room public").await?.done()
 }
 
 /// Delete a Talk room.  Used by Compose's "discard draft" flow
@@ -440,78 +304,9 @@ pub async fn set_room_public(
 /// orphaned empty rooms.  The endpoint is the same `DELETE
 /// /room/{token}` the Talk web UI hits when the moderator clicks
 /// "Delete conversation".
-pub async fn delete_room(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    room_token: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<(), UnkaiError> {
-    let room_token = path_segment(room_token)?;
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}?format=json");
-
-    tracing::debug!("DELETE {url}");
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .delete(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("talk delete request failed: {e}")))?;
-
-    // Talk returns the (now-deleted) room shape on success and an
-    // OCS error envelope on failure; we just need the meta-level
-    // success check `ocs_text` provides.
-    let _ = ocs_text(resp, "talk delete room").await?;
-    Ok(())
-}
-
-// ── HTTP / parsing helpers ─────────────────────────────────────
-
-/// Centralise the auth-failure / non-2xx handling so the three call
-/// sites above stay focused on their request shape.
-async fn ocs_text(resp: reqwest::Response, ctx: &str) -> Result<String, UnkaiError> {
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "{ctx} returned HTTP {status}"
-        )));
-    }
-    resp.text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("{ctx} body read failed: {e}")))
-}
-
-/// Parse the OCS envelope and surface either the typed payload or a
-/// meaningful error. Mirrors `shares::parse_share_response` — meta is
-/// inspected first because on OCS-level failures `data` may be `[]`,
-/// which would never deserialize into a payload struct.
-fn parse_ocs_data<T: serde::de::DeserializeOwned>(body: &str, ctx: &str) -> Result<T, UnkaiError> {
-    let raw: OcsRaw = serde_json::from_str(body)
-        .map_err(|e| UnkaiError::Protocol(format!("{ctx} bad JSON: {e}")))?;
-
-    if raw.ocs.meta.status != "ok" || raw.ocs.meta.statuscode >= 400 {
-        let msg = raw
-            .ocs
-            .meta
-            .message
-            .unwrap_or_else(|| "rejected by server".to_string());
-        return Err(UnkaiError::Nextcloud(format!(
-            "{ctx} failed (OCS {}): {}",
-            raw.ocs.meta.statuscode, msg
-        )));
-    }
-
-    serde_json::from_value(raw.ocs.data)
-        .map_err(|e| UnkaiError::Protocol(format!("{ctx} data bad shape: {e}")))
+pub async fn delete_room(session: &Session, room_token: &str) -> Result<(), UnkaiError> {
+    let req = session.request(Method::DELETE, &room_path(room_token, "")?);
+    ocs(req, "talk delete room").await?.done()
 }
 
 // ── Tests ──────────────────────────────────────────────────────
@@ -519,6 +314,7 @@ fn parse_ocs_data<T: serde::de::DeserializeOwned>(body: &str, ctx: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::OcsAnswer;
 
     /// Real-shape (trimmed) Nextcloud 28 list-rooms response. The actual
     /// per-room object has 30+ fields; we only assert on the ones we
@@ -549,7 +345,7 @@ mod tests {
 
     #[test]
     fn parses_list_rooms() {
-        let rooms: Vec<WireRoom> = parse_ocs_data(LIST_OK, "test").unwrap();
+        let rooms: Vec<WireRoom> = OcsAnswer::fake(200, LIST_OK).data().unwrap();
         assert_eq!(rooms.len(), 2);
 
         let r0 = &rooms[0];
@@ -581,45 +377,11 @@ mod tests {
             }
           }
         }"#;
-        let wire: WireRoom = parse_ocs_data(body, "test").unwrap();
+        let wire: WireRoom = OcsAnswer::fake(200, body).data().unwrap();
         let room = wire.into_room("https://cloud.example.com");
         assert_eq!(room.token, "newtok");
         assert_eq!(room.web_url, "https://cloud.example.com/call/newtok");
         assert_eq!(room.room_type, RoomType::Group);
-    }
-
-    /// Talk denied the create (e.g. user lacks the `talk:create` right):
-    /// HTTP 200 but `statuscode: 403` and `data: []`. Surface as a
-    /// Nextcloud error with the server's message.
-    #[test]
-    fn surfaces_ocs_failure() {
-        let body = r#"{
-          "ocs": {
-            "meta": {
-              "status": "failure",
-              "statuscode": 403,
-              "message": "Permission denied"
-            },
-            "data": []
-          }
-        }"#;
-        let err = parse_ocs_data::<WireRoom>(body, "test create").unwrap_err();
-        match err {
-            UnkaiError::Nextcloud(msg) => {
-                assert!(msg.contains("403"), "expected status 403 in error: {msg}");
-                assert!(
-                    msg.contains("Permission denied"),
-                    "expected server msg: {msg}"
-                );
-            }
-            other => panic!("expected Nextcloud error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn surfaces_bad_json_as_protocol_error() {
-        let err = parse_ocs_data::<WireRoom>("not json", "test").unwrap_err();
-        assert!(matches!(err, UnkaiError::Protocol(_)));
     }
 
     #[test]

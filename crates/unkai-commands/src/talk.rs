@@ -3,16 +3,15 @@
 //! Mirrors `ui/src/lib/api/talk.ts`.
 
 use unkai_core::UnkaiError;
-use unkai_core::models::NextcloudAccount;
+use unkai_nextcloud::Session;
 use unkai_store::Cache;
-use unkai_store::credentials;
 
-use crate::support::load_nextcloud_account;
+use crate::support::nextcloud_session;
 
 // ── Nextcloud Talk ──────────────────────────────────────────────
 //
 // Three commands, mirroring the file/share pattern: each call loads
-// the account + app password from local state and forwards to the
+// a session from local state and forwards to the
 // matching `unkai_nextcloud::talk::*` function. We don't cache the
 // room list — Talk's `/room` is cheap and unread counts go stale the
 // moment a colleague sends a message anyway. The sidebar polls on a
@@ -24,15 +23,8 @@ pub async fn list_talk_rooms(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<unkai_nextcloud::TalkRoom>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::list_rooms(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::list_rooms(&session).await
 }
 
 /// Create a new group Talk room and invite `participants` to it.
@@ -64,12 +56,9 @@ pub async fn create_talk_room(
     room_type: Option<u8>,
     cache: &Cache,
 ) -> Result<unkai_nextcloud::TalkRoom, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     unkai_nextcloud::create_room(
-        &account.server_url,
-        &account.username,
-        &app_password,
+        &session,
         &room_name,
         &participants,
         unkai_nextcloud::CreateRoomOptions {
@@ -77,7 +66,6 @@ pub async fn create_talk_room(
             object_type: object_type.as_deref(),
             object_id: object_id.as_deref(),
         },
-        &account.trusted_certs,
     )
     .await
 }
@@ -94,17 +82,8 @@ pub async fn set_talk_room_public(
     public: bool,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::set_room_public(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &room_token,
-        public,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::set_room_public(&session, &room_token, public).await
 }
 
 /// Promote an `Email`-source participant to a `User`-source one
@@ -121,8 +100,7 @@ pub async fn set_talk_room_public(
 /// keeps duplicate addresses across the To/Cc list to a single
 /// OCS round-trip.
 pub async fn promote_email_to_user_if_internal(
-    account: &NextcloudAccount,
-    app_password: &str,
+    session: &Session,
     src: &unkai_nextcloud::ParticipantSource,
     cache: &mut std::collections::HashMap<String, unkai_nextcloud::ParticipantSource>,
 ) -> unkai_nextcloud::ParticipantSource {
@@ -135,15 +113,7 @@ pub async fn promote_email_to_user_if_internal(
     if let Some(hit) = cache.get(&key) {
         return hit.clone();
     }
-    let resolved = match unkai_nextcloud::find_user_by_email(
-        &account.server_url,
-        &account.username,
-        app_password,
-        addr,
-        &account.trusted_certs,
-    )
-    .await
-    {
+    let resolved = match unkai_nextcloud::find_user_by_email(session, addr).await {
         Ok(Some(m)) => ParticipantSource::User(m.user_id),
         Ok(None) => src.clone(),
         Err(e) => {
@@ -169,23 +139,13 @@ pub async fn add_talk_participant(
     participant: unkai_nextcloud::ParticipantSource,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     // Lookup memo for the promotion helper — deliberately not
     // named `cache` so it can't be mistaken for the DB handle.
     let mut lookup_memo = std::collections::HashMap::new();
     let resolved =
-        promote_email_to_user_if_internal(&account, &app_password, &participant, &mut lookup_memo)
-            .await;
-    unkai_nextcloud::add_participant(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &room_token,
-        &resolved,
-        &account.trusted_certs,
-    )
-    .await
+        promote_email_to_user_if_internal(&session, &participant, &mut lookup_memo).await;
+    unkai_nextcloud::add_participant(&session, &room_token, &resolved).await
 }
 
 /// Batched add — invite a whole list of participants on a single
@@ -204,23 +164,13 @@ pub async fn add_talk_participants(
     participants: Vec<unkai_nextcloud::ParticipantSource>,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     // Lookup memo for the promotion helper — deliberately not
     // named `cache` so it can't be mistaken for the DB handle.
     let mut lookup_memo = std::collections::HashMap::new();
     for p in &participants {
-        let resolved =
-            promote_email_to_user_if_internal(&account, &app_password, p, &mut lookup_memo).await;
-        unkai_nextcloud::add_participant(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &room_token,
-            &resolved,
-            &account.trusted_certs,
-        )
-        .await?;
+        let resolved = promote_email_to_user_if_internal(&session, p, &mut lookup_memo).await;
+        unkai_nextcloud::add_participant(&session, &room_token, &resolved).await?;
     }
     Ok(())
 }
@@ -234,16 +184,8 @@ pub async fn delete_talk_room(
     room_token: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::delete_room(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &room_token,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::delete_room(&session, &room_token).await
 }
 
 /// Rename an existing Talk room. Used by the Compose "Add Event"
@@ -255,15 +197,6 @@ pub async fn rename_talk_room(
     new_name: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::rename_room(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &room_token,
-        &new_name,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::rename_room(&session, &room_token, &new_name).await
 }

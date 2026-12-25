@@ -6,23 +6,14 @@
 //! character-for-character — get this wrong and iMIP silently
 //! falls back to the system mailer with `From: invitations-noreply@…`.
 
+use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 
 use unkai_core::UnkaiError;
-use unkai_core::models::{NextcloudAccount, TrustedCert};
-use unkai_core::url::percent_encode;
+use unkai_core::models::NextcloudAccount;
+use unkai_core::url::{path_segment, percent_encode};
 
-use crate::client;
-
-#[derive(Debug, Deserialize)]
-struct OcsEnvelope<T> {
-    ocs: OcsBody<T>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OcsBody<T> {
-    data: T,
-}
+use crate::session::{Session, ocs};
 
 #[derive(Debug, Deserialize)]
 struct UserData {
@@ -52,45 +43,13 @@ pub struct NextcloudUserProfile {
 /// Fetch the authenticated user's profile from
 /// `/ocs/v2.php/cloud/user` (the "current user" endpoint, no
 /// username path component required).
-pub async fn fetch_current_user(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<NextcloudUserProfile, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/cloud/user?format=json");
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("user request failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "user info returned HTTP {status}"
-        )));
-    }
-
-    let env: OcsEnvelope<UserData> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("user info bad JSON: {e}")))?;
-
+pub async fn fetch_current_user(session: &Session) -> Result<NextcloudUserProfile, UnkaiError> {
+    let req = session.request(Method::GET, "/ocs/v2.php/cloud/user");
+    let user: UserData = ocs(req, "user info").await?.data()?;
     Ok(NextcloudUserProfile {
-        user_id: env.ocs.data.id.filter(|s| !s.trim().is_empty()),
-        email: env.ocs.data.email.filter(|s| !s.trim().is_empty()),
-        display_name: env.ocs.data.displayname.filter(|s| !s.trim().is_empty()),
+        user_id: user.id.filter(|s| !s.trim().is_empty()),
+        email: user.email.filter(|s| !s.trim().is_empty()),
+        display_name: user.displayname.filter(|s| !s.trim().is_empty()),
     })
 }
 
@@ -110,14 +69,8 @@ pub async fn resolve_organizer(
     if !has_attendees || !account.is_nextcloud() {
         return account.fallback_organizer();
     }
-    match fetch_current_user(
-        &account.server_url,
-        &account.username,
-        app_password,
-        &account.trusted_certs,
-    )
-    .await
-    {
+    let profile = async { fetch_current_user(&Session::new(account, app_password)?).await };
+    match profile.await {
         Ok(NextcloudUserProfile {
             email: Some(email),
             display_name,
@@ -213,46 +166,18 @@ pub struct NextcloudUserMatch {
 /// own attendee picker passes; using the same hint keeps the
 /// server's filtering logic aligned.
 pub async fn find_user_by_email(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     email: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<Option<NextcloudUserMatch>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!(
-        "{server}/ocs/v2.php/apps/files_sharing/api/v1/sharees\
-         ?format=json&itemType=calendar&search={}&shareType[]=0",
+    let path = format!(
+        "/ocs/v2.php/apps/files_sharing/api/v1/sharees\
+         ?itemType=calendar&search={}&shareType[]=0",
         percent_encode(email),
     );
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("sharees request failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "sharees returned HTTP {status}"
-        )));
-    }
-
-    let env: OcsEnvelope<ShareesResponse> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("sharees bad JSON: {e}")))?;
-
-    Ok(env.ocs.data.owner_of(email).map(|m| NextcloudUserMatch {
+    let found: ShareesResponse = ocs(session.request(Method::GET, &path), "sharees")
+        .await?
+        .data()?;
+    Ok(found.owner_of(email).map(|m| NextcloudUserMatch {
         user_id: m.value.share_with,
         display_name: m.label,
     }))
@@ -286,81 +211,37 @@ struct GroupMembersData {
 /// endpoint is permitted for the user themselves on every NC
 /// instance — no admin needed. The path needs the user ID, signing
 /// in needs the login name (#679).
-pub async fn fetch_my_groups(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    user_id: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<String>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!(
-        "{server}/ocs/v2.php/cloud/users/{}/groups?format=json",
-        percent_encode(user_id),
+pub async fn fetch_my_groups(session: &Session) -> Result<Vec<String>, UnkaiError> {
+    let path = format!(
+        "/ocs/v2.php/cloud/users/{}/groups",
+        path_segment(session.user_id())?
     );
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("user-groups request failed: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "user-groups returned HTTP {status}"
-        )));
-    }
-    let env: OcsEnvelope<GroupsListData> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("user-groups bad JSON: {e}")))?;
-    Ok(env.ocs.data.groups)
+    let answer = ocs(session.request(Method::GET, &path), "user groups").await?;
+    Ok(answer.data::<GroupsListData>()?.groups)
 }
 
 /// Members of one NC user group. `None` if the server doesn't tell:
 /// some restrict this to admins. Callers should remember that instead
 /// of asking on every load (#683).
 pub async fn fetch_group_member_ids(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     group_id: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<Option<Vec<String>>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!(
-        "{server}/ocs/v2.php/cloud/groups/{}?format=json",
-        percent_encode(group_id),
-    );
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("group-members request failed: {e}")))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
+    // Group names may contain slashes, so this isn't `path_segment`.
+    let path = format!("/ocs/v2.php/cloud/groups/{}", percent_encode(group_id));
+    let answer = ocs(session.request(Method::GET, &path), "group members").await?;
+    if is_closed(answer.status) {
         return Ok(None);
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "group-members returned HTTP {status}"
-        )));
-    }
-    let env: OcsEnvelope<GroupMembersData> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("group-members bad JSON: {e}")))?;
-    Ok(Some(env.ocs.data.users))
+    Ok(Some(answer.data::<GroupMembersData>()?.users))
 }
 
-#[derive(Debug, Deserialize)]
+/// The server hides this from the user, or doesn't have it.
+fn is_closed(status: StatusCode) -> bool {
+    status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct UserProfileData {
     #[serde(default)]
     displayname: Option<String>,
@@ -379,59 +260,26 @@ pub struct NextcloudUserSummary {
 /// `users` list returned by `fetch_group_member_ids` to
 /// (display name, email) tuples for the contacts UI.
 pub async fn fetch_user_profile(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     target_user_id: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<NextcloudUserSummary, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!(
-        "{server}/ocs/v2.php/cloud/users/{}?format=json",
-        percent_encode(target_user_id),
-    );
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("user-profile request failed: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Ok(NextcloudUserSummary {
-            user_id: target_user_id.to_string(),
-            display_name: target_user_id.to_string(),
-            email: None,
-        });
-    }
-    let env: OcsEnvelope<UserProfileData> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("user-profile bad JSON: {e}")))?;
+    let path = format!("/ocs/v2.php/cloud/users/{}", path_segment(target_user_id)?);
+    let answer = ocs(session.request(Method::GET, &path), "user profile").await?;
+    let profile = if answer.status.is_success() {
+        answer.data()?
+    } else {
+        UserProfileData::default()
+    };
     Ok(NextcloudUserSummary {
         user_id: target_user_id.to_string(),
-        display_name: env
-            .ocs
-            .data
+        display_name: profile
             .displayname
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| target_user_id.to_string()),
-        email: env.ocs.data.email.filter(|s| !s.trim().is_empty()),
+        email: profile.email.filter(|s| !s.trim().is_empty()),
     })
 }
 
-#[derive(Debug, Deserialize)]
-struct CirclesEnvelope {
-    ocs: CirclesOcs,
-}
-#[derive(Debug, Deserialize)]
-struct CirclesOcs {
-    #[serde(default)]
-    data: Vec<CircleData>,
-}
 #[derive(Debug, Deserialize)]
 struct CircleData {
     #[serde(rename = "singleId", default)]
@@ -446,43 +294,19 @@ pub struct NextcloudCircle {
     pub display_name: String,
 }
 
+const CIRCLES: &str = "/ocs/v2.php/apps/circles/circles";
+
 /// Circles / Teams the authenticated user belongs to, via the
 /// Circles app's OCS API.  Returns an empty list (Ok) when the
 /// app isn't installed — the endpoint 404s, and the contacts
 /// UI just doesn't render a Teams section.
-pub async fn fetch_my_circles(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<NextcloudCircle>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/circles/circles?format=json");
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("circles request failed: {e}")))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+pub async fn fetch_my_circles(session: &Session) -> Result<Vec<NextcloudCircle>, UnkaiError> {
+    let answer = ocs(session.request(Method::GET, CIRCLES), "circles").await?;
+    if is_closed(answer.status) {
         return Ok(Vec::new());
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "circles returned HTTP {status}"
-        )));
-    }
-    let env: CirclesEnvelope = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("circles bad JSON: {e}")))?;
-    Ok(env
-        .ocs
-        .data
+    Ok(answer
+        .data::<Vec<CircleData>>()?
         .into_iter()
         .filter(|c| !c.single_id.is_empty())
         .map(|c| NextcloudCircle {
@@ -496,15 +320,6 @@ pub async fn fetch_my_circles(
         .collect())
 }
 
-#[derive(Debug, Deserialize)]
-struct CircleMembersEnvelope {
-    ocs: CircleMembersOcs,
-}
-#[derive(Debug, Deserialize)]
-struct CircleMembersOcs {
-    #[serde(default)]
-    data: Vec<CircleMemberData>,
-}
 #[derive(Debug, Deserialize)]
 struct CircleMemberData {
     /// Internal user id when `userType == 1` (NC user).
@@ -520,42 +335,16 @@ struct CircleMemberData {
 /// contact-typed members don't round-trip through the same
 /// profile lookup.
 pub async fn fetch_circle_member_ids(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     circle_id: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<Vec<String>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!(
-        "{server}/ocs/v2.php/apps/circles/circles/{}/members?format=json",
-        percent_encode(circle_id),
-    );
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("circle members request failed: {e}")))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+    let path = format!("{CIRCLES}/{}/members", path_segment(circle_id)?);
+    let answer = ocs(session.request(Method::GET, &path), "circle members").await?;
+    if is_closed(answer.status) {
         return Ok(Vec::new());
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "circle members returned HTTP {status}"
-        )));
-    }
-    let env: CircleMembersEnvelope = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("circle members bad JSON: {e}")))?;
-    Ok(env
-        .ocs
-        .data
+    Ok(answer
+        .data::<Vec<CircleMemberData>>()?
         .into_iter()
         .filter(|m| m.user_type == 1 && !m.user_id.is_empty())
         .map(|m| m.user_id)
@@ -565,6 +354,7 @@ pub async fn fetch_circle_member_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::OcsAnswer;
 
     fn owner(data: &str, email: &str) -> Option<String> {
         let found: ShareesResponse = serde_json::from_str(data).unwrap();
@@ -595,9 +385,9 @@ mod tests {
     #[test]
     fn current_user_carries_the_internal_id() {
         let body = r#"{"ocs":{"meta":{"status":"ok"},"data":{"id":"F9F3D124-0000-4000-8000-000000000000","email":"jane@example.com","displayname":"Jane Smith"}}}"#;
-        let env: OcsEnvelope<UserData> = serde_json::from_str(body).unwrap();
+        let user: UserData = OcsAnswer::fake(200, body).data().unwrap();
         assert_eq!(
-            env.ocs.data.id.as_deref(),
+            user.id.as_deref(),
             Some("F9F3D124-0000-4000-8000-000000000000")
         );
     }

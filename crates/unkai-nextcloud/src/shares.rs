@@ -50,13 +50,13 @@
 //! the function signature; we'd just expand `ShareOptions` and pass it
 //! through.
 
+use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 
 use unkai_core::UnkaiError;
-use unkai_core::models::TrustedCert;
 use unkai_core::url::path_segment;
 
-use crate::client;
+use crate::session::{OcsAnswer, Session, ocs};
 
 /// Nextcloud share-type discriminator. We only ever create type 3
 /// (public link) here — user/group/team shares are a different feature
@@ -81,40 +81,25 @@ pub struct PublicShare {
     pub url: String,
 }
 
+const SHARES: &str = "/ocs/v2.php/apps/files_sharing/api/v1/shares";
+
+fn share_path(share_id: &str) -> Result<String, UnkaiError> {
+    Ok(format!("{SHARES}/{}", path_segment(share_id)?))
+}
+
+/// Turn an HTTP error into a sentence for the user. Password rules, for
+/// one, come back as HTTP 400 with the reason in the answer.
+fn accepted(answer: OcsAnswer) -> Result<OcsAnswer, UnkaiError> {
+    if answer.status.is_success() {
+        return Ok(answer);
+    }
+    Err(UnkaiError::Nextcloud(match answer.message() {
+        Some(message) => friendly_share_error(&message),
+        None => answer.reason(),
+    }))
+}
+
 // ── Wire format ────────────────────────────────────────────────
-//
-// We can't use a single `OcsEnvelope<ShareData>` like capabilities.rs
-// does, because on failure Nextcloud sends `"data": []` (an array, not
-// the expected object) — strict serde fails on the data field before
-// we ever get to inspect meta. So we deserialize meta first, then
-// conditionally pull data into the right shape.
-
-#[derive(Debug, Deserialize)]
-struct OcsRaw {
-    ocs: OcsBodyRaw,
-}
-
-#[derive(Debug, Deserialize)]
-struct OcsBodyRaw {
-    meta: OcsMeta,
-    /// Held as opaque JSON until we know meta said "ok"; then we
-    /// re-deserialize into the concrete payload type.
-    #[serde(default)]
-    data: serde_json::Value,
-}
-
-/// `statuscode` is the OCS-level status (separate from HTTP status).
-/// On a successful share, `status == "ok"` and `statuscode == 200`.
-/// On a denied share (e.g. sharing disabled by admin) Nextcloud may
-/// still return HTTP 200 but `statuscode == 403` — so we have to
-/// inspect this even after a 2xx HTTP response.
-#[derive(Debug, Deserialize)]
-struct OcsMeta {
-    status: String,
-    statuscode: u16,
-    #[serde(default)]
-    message: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 struct ShareData {
@@ -137,30 +122,14 @@ struct ShareData {
 ///   user's scope). The OCS message is included where available so
 ///   the UI can show something specific.
 /// - `UnkaiError::Protocol` — JSON didn't match the expected shape.
-#[allow(clippy::too_many_arguments)] // mirrors the OCS Share API's field set
 pub async fn create_public_share(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     path: &str,
     password: Option<&str>,
     label: Option<&str>,
     permissions: u8,
     expire_date: Option<&str>,
-    trusted_certs: &[TrustedCert],
 ) -> Result<PublicShare, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json");
-
-    tracing::debug!(
-        "POST {url} for path {path} (password: {}, label: {}, permissions: {}, expiry: {})",
-        if password.is_some() { "yes" } else { "no" },
-        if label.is_some() { "yes" } else { "no" },
-        permissions,
-        if expire_date.is_some() { "yes" } else { "no" }
-    );
-
-    let http = client::build(server_url, trusted_certs)?;
     // Build the form pairs dynamically — `password` and `label` are
     // only added when the caller actually supplied them.  Passing an
     // empty `password=` makes Nextcloud reject the request with
@@ -196,53 +165,8 @@ pub async fn create_public_share(
         form.push(("expireDate", exp));
     }
 
-    let resp = http
-        .post(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        // The form encoder URL-encodes for us, so we pass the raw path
-        // (with spaces / unicode) and Nextcloud receives the right thing.
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share request failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-
-    // Read the body up front (success or failure) so a 4xx still
-    // surfaces Nextcloud's actual reason. Password-policy rejections
-    // come back as HTTP 400 with an OCS envelope whose `meta.message`
-    // says e.g. "Password is too short" — pulling that into the
-    // error makes the bad-password case actionable instead of "share
-    // returned HTTP 400".
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share body read failed: {e}")))?;
-
-    if !status.is_success() {
-        let detail = ocs_message(&body)
-            .map(|m| friendly_share_error(&m))
-            .unwrap_or_else(|| client::error_excerpt(&body));
-        return Err(UnkaiError::Nextcloud(detail));
-    }
-
-    parse_share_response(&body)
-}
-
-/// Try to lift the human-readable `meta.message` out of an OCS
-/// response body. Returns `None` if the body isn't OCS-shaped JSON
-/// or doesn't carry a message — caller falls back to the raw body
-/// in that case.
-fn ocs_message(body: &str) -> Option<String> {
-    let raw: OcsRaw = serde_json::from_str(body).ok()?;
-    raw.ocs.meta.message.filter(|m| !m.is_empty())
+    let req = session.request(Method::POST, SHARES).form(&form);
+    created_share(accepted(ocs(req, "share").await?)?.data()?)
 }
 
 /// Map well-known Nextcloud password-policy / share-creation
@@ -317,30 +241,7 @@ fn first_number(s: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Parse the OCS envelope and surface either the URL or a meaningful
-/// error. Split out so tests can drive it with canned JSON.
-fn parse_share_response(body: &str) -> Result<PublicShare, UnkaiError> {
-    let raw: OcsRaw = serde_json::from_str(body)
-        .map_err(|e| UnkaiError::Protocol(format!("share bad JSON: {e}")))?;
-
-    // OCS-level failure even though HTTP was 2xx — surface the server's
-    // message so the user sees "Sharing is disabled" rather than a
-    // generic error. Check meta first; on failure `data` is an empty
-    // array and would never deserialize into ShareData.
-    if raw.ocs.meta.status != "ok" || raw.ocs.meta.statuscode >= 400 {
-        let msg = raw
-            .ocs
-            .meta
-            .message
-            .unwrap_or_else(|| "share rejected by server".to_string());
-        return Err(UnkaiError::Nextcloud(format!(
-            "share failed (OCS {}): {}",
-            raw.ocs.meta.statuscode, msg
-        )));
-    }
-
-    let data: ShareData = serde_json::from_value(raw.ocs.data)
-        .map_err(|e| UnkaiError::Protocol(format!("share data bad shape: {e}")))?;
+fn created_share(data: ShareData) -> Result<PublicShare, UnkaiError> {
     let id = match data.id {
         serde_json::Value::String(s) => s,
         serde_json::Value::Number(n) => n.to_string(),
@@ -371,62 +272,14 @@ fn parse_share_response(body: &str) -> Result<PublicShare, UnkaiError> {
 /// they have nothing to write rather than relying on an empty-
 /// string short-circuit here.
 pub async fn update_share_label(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     share_id: &str,
     label: &str,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let share_id = path_segment(share_id)?;
-    let server = client::normalize_server_url(server_url);
-    let url =
-        format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json");
-
-    tracing::debug!("PUT {url} for share {share_id} (label len {})", label.len());
-
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .put(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .form(&[("label", label)])
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share label update failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share label body read failed: {e}")))?;
-
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(
-            ocs_message(&body)
-                .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| client::error_excerpt(&body)),
-        ));
-    }
-
-    // Same OCS-success-but-failure check as create_public_share.
-    if let Ok(raw) = serde_json::from_str::<OcsRaw>(&body)
-        && (raw.ocs.meta.status != "ok" || raw.ocs.meta.statuscode >= 400)
-    {
-        return Err(UnkaiError::Nextcloud(format!(
-            "share label update failed (OCS {}): {}",
-            raw.ocs.meta.statuscode,
-            raw.ocs.meta.message.unwrap_or_default()
-        )));
-    }
-    Ok(())
+    let req = session
+        .request(Method::PUT, &share_path(share_id)?)
+        .form(&[("label", label)]);
+    accepted(ocs(req, "share label update").await?)?.done()
 }
 
 /// Delete an existing public share by id (#193).
@@ -442,65 +295,15 @@ pub async fn update_share_label(
 ///   OCS-APIRequest: true
 /// ```
 ///
-/// The OCS DELETE returns 200 + `meta.statuscode = 200` on
-/// success.  A `meta.statuscode = 404` (share already gone — race
-/// with another deleter, manual cleanup, etc.) is treated as a
-/// non-error: the caller wanted the share gone and it is.
-pub async fn delete_share(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    share_id: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<(), UnkaiError> {
-    let share_id = path_segment(share_id)?;
-    let server = client::normalize_server_url(server_url);
-    let url =
-        format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json");
-
-    tracing::debug!("DELETE {url} for share {share_id}");
-
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .delete(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share delete failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
+/// A 404 (share already gone) is not an error: the caller wanted the
+/// share gone and it is.
+pub async fn delete_share(session: &Session, share_id: &str) -> Result<(), UnkaiError> {
+    let req = session.request(Method::DELETE, &share_path(share_id)?);
+    let answer = ocs(req, "share delete").await?;
+    if answer.status == StatusCode::NOT_FOUND {
+        return Ok(());
     }
-
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share delete body read failed: {e}")))?;
-
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(
-            ocs_message(&body)
-                .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| client::error_excerpt(&body)),
-        ));
-    }
-
-    if let Ok(raw) = serde_json::from_str::<OcsRaw>(&body)
-        && raw.ocs.meta.status != "ok"
-        && raw.ocs.meta.statuscode != 404
-    {
-        return Err(UnkaiError::Nextcloud(format!(
-            "share delete failed (OCS {}): {}",
-            raw.ocs.meta.statuscode,
-            raw.ocs.meta.message.unwrap_or_default()
-        )));
-    }
-    Ok(())
+    accepted(answer)?.done()
 }
 
 /// Snapshot of a single public share returned by `list_public_shares`
@@ -611,63 +414,14 @@ struct ListShareItem {
 /// the OCS endpoint returns user / group / circle shares mixed in,
 /// but the management UI is scoped to link shares since those are the
 /// ones where password / expiry / permission tweaks make sense.
-pub async fn list_public_shares(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<PublicShareInfo>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json");
-
-    tracing::debug!("GET {url}");
-
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share list failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share list body read failed: {e}")))?;
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(
-            ocs_message(&body)
-                .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| client::error_excerpt(&body)),
-        ));
-    }
-    parse_list_response(&body)
+pub async fn list_public_shares(session: &Session) -> Result<Vec<PublicShareInfo>, UnkaiError> {
+    let req = session.request(Method::GET, SHARES);
+    Ok(public_links(
+        accepted(ocs(req, "share list").await?)?.data()?,
+    ))
 }
 
-fn parse_list_response(body: &str) -> Result<Vec<PublicShareInfo>, UnkaiError> {
-    let raw: OcsRaw = serde_json::from_str(body)
-        .map_err(|e| UnkaiError::Protocol(format!("share list bad JSON: {e}")))?;
-    if raw.ocs.meta.status != "ok" || raw.ocs.meta.statuscode >= 400 {
-        let msg = raw
-            .ocs
-            .meta
-            .message
-            .unwrap_or_else(|| "share list rejected by server".to_string());
-        return Err(UnkaiError::Nextcloud(format!(
-            "share list failed (OCS {}): {}",
-            raw.ocs.meta.statuscode, msg
-        )));
-    }
-    let items: Vec<ListShareItem> = serde_json::from_value(raw.ocs.data)
-        .map_err(|e| UnkaiError::Protocol(format!("share list data bad shape: {e}")))?;
+fn public_links(items: Vec<ListShareItem>) -> Vec<PublicShareInfo> {
     let mut out: Vec<PublicShareInfo> = Vec::with_capacity(items.len());
     for it in items {
         // Filter to public-link shares only — user / group / circle
@@ -716,7 +470,7 @@ fn parse_list_response(body: &str) -> Result<Vec<PublicShareInfo>, UnkaiError> {
             }),
         });
     }
-    Ok(out)
+    out
 }
 
 /// Update the mutable properties of an existing public share (#117).
@@ -736,36 +490,18 @@ fn parse_list_response(body: &str) -> Result<Vec<PublicShareInfo>, UnkaiError> {
 ///
 /// Permission updates pass the raw bitmask Nextcloud uses
 /// (1 read, 2 update, 4 create, 8 delete, 16 share).
-#[allow(clippy::too_many_arguments)] // mirrors the OCS Share API's field set
 pub async fn update_public_share(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     share_id: &str,
     password: Option<&str>,
     permissions: Option<u8>,
     expire_date: Option<&str>,
-    trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    let share_id = path_segment(share_id)?;
     if password.is_none() && permissions.is_none() && expire_date.is_none() {
         // Nothing to update — short-circuit so we don't burn a round
         // trip on an empty PUT.
         return Ok(());
     }
-    let server = client::normalize_server_url(server_url);
-    let url =
-        format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json");
-
-    tracing::debug!(
-        "PUT {url} (password: {}, permissions: {}, expiry: {})",
-        if password.is_some() { "yes" } else { "no" },
-        permissions
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "n/a".to_string()),
-        if expire_date.is_some() { "yes" } else { "no" }
-    );
-
     let permissions_s = permissions.map(|p| p.to_string());
     let mut form: Vec<(&str, &str)> = Vec::new();
     if let Some(pw) = password {
@@ -782,44 +518,10 @@ pub async fn update_public_share(
         form.push(("expireDate", exp));
     }
 
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .put(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share update failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("share update body read failed: {e}")))?;
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(
-            ocs_message(&body)
-                .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| client::error_excerpt(&body)),
-        ));
-    }
-    if let Ok(raw) = serde_json::from_str::<OcsRaw>(&body)
-        && (raw.ocs.meta.status != "ok" || raw.ocs.meta.statuscode >= 400)
-    {
-        return Err(UnkaiError::Nextcloud(format!(
-            "share update failed (OCS {}): {}",
-            raw.ocs.meta.statuscode,
-            raw.ocs.meta.message.unwrap_or_default()
-        )));
-    }
-    Ok(())
+    let req = session
+        .request(Method::PUT, &share_path(share_id)?)
+        .form(&form);
+    accepted(ocs(req, "share update").await?)?.done()
 }
 
 // ── Tests ──────────────────────────────────────────────────────
@@ -827,6 +529,21 @@ pub async fn update_public_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn share(body: &str) -> PublicShare {
+        created_share(OcsAnswer::fake(200, body).data().unwrap()).unwrap()
+    }
+
+    fn links(body: &str) -> Vec<PublicShareInfo> {
+        public_links(OcsAnswer::fake(200, body).data().unwrap())
+    }
+
+    #[test]
+    fn password_rules_are_explained() {
+        let body = r#"{"ocs":{"meta":{"status":"failure","statuscode":400,"message":"Password needs to be at least 10 characters long."},"data":[]}}"#;
+        let error = accepted(OcsAnswer::fake(400, body)).unwrap_err();
+        assert!(error.to_string().contains("at least 10 characters"));
+    }
 
     /// Minimal slice of a real Nextcloud 28 share response. The actual
     /// `data` object has 30+ fields; we only care about `url`.
@@ -849,7 +566,7 @@ mod tests {
 
     #[test]
     fn parses_successful_share() {
-        let share = parse_share_response(OK_RESPONSE).unwrap();
+        let share = share(OK_RESPONSE);
         assert_eq!(share.url, "https://cloud.example.com/s/abc123");
         assert_eq!(share.id, "42");
     }
@@ -863,40 +580,8 @@ mod tests {
             "data": { "id": 99, "url": "https://cloud.example.com/s/x" }
           }
         }"#;
-        let share = parse_share_response(body).unwrap();
+        let share = share(body);
         assert_eq!(share.id, "99");
-    }
-
-    /// Sharing globally disabled — Nextcloud returns HTTP 200 but
-    /// `statuscode: 403`. We must surface that as a Nextcloud error so
-    /// the user sees something actionable.
-    #[test]
-    fn surfaces_ocs_level_failure() {
-        let body = r#"{
-          "ocs": {
-            "meta": {
-              "status": "failure",
-              "statuscode": 403,
-              "message": "Public upload disabled by the administrator"
-            },
-            "data": []
-          }
-        }"#;
-        let err = parse_share_response(body).unwrap_err();
-        match err {
-            UnkaiError::Nextcloud(msg) => {
-                assert!(msg.contains("403"));
-                assert!(msg.contains("Public upload disabled"));
-            }
-            other => panic!("expected Nextcloud error, got {other:?}"),
-        }
-    }
-
-    /// Malformed JSON — should land in Protocol, not Network/Nextcloud.
-    #[test]
-    fn surfaces_bad_json_as_protocol_error() {
-        let err = parse_share_response("not json at all").unwrap_err();
-        assert!(matches!(err, UnkaiError::Protocol(_)));
     }
 
     /// Real-world Nextcloud responses contain user/group/circle
@@ -942,7 +627,7 @@ mod tests {
             ]
           }
         }"#;
-        let out = parse_list_response(body).unwrap();
+        let out = links(body);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "11");
         assert_eq!(out[0].path, "/Documents/keep.pdf");
@@ -1005,7 +690,7 @@ mod tests {
             ]
           }
         }"#;
-        let out = parse_list_response(body).unwrap();
+        let out = links(body);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].id, "1");
         assert_eq!(out[0].path, "/Documents/foo.pdf");

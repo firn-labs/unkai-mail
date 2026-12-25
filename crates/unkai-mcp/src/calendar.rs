@@ -31,6 +31,7 @@ use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
 use unkai_core::UnkaiError;
 use unkai_core::models::{CalendarEvent, EventAttendee, NextcloudAccount};
+use unkai_nextcloud::Session;
 use unkai_store::Cache;
 use unkai_store::cache::CalendarEventRow;
 
@@ -387,6 +388,8 @@ async fn get_availability(
         .collect();
     let local_events = expand_events_in_range(&ctx.cache, &calendar_ids, range_start, range_end)?;
 
+    // `None` for sources that aren't a Nextcloud.
+    let session = Session::new(&account, &app_password).ok();
     let mut out: Vec<Value> = Vec::with_capacity(attendee_emails.len());
     for email in attendee_emails {
         let lower = email.trim().to_ascii_lowercase();
@@ -396,24 +399,15 @@ async fn get_availability(
 
         // Step 1: is this an account on the user's Nextcloud?
         // Soft-fail so one bad lookup doesn't blank the answer.
-        let nc_match = if !account.is_nextcloud() {
-            None
-        } else {
-            match unkai_nextcloud::find_user_by_email(
-                &account.server_url,
-                &account.username,
-                &app_password,
-                &email,
-                &account.trusted_certs,
-            )
-            .await
-            {
+        let nc_match = match &session {
+            None => None,
+            Some(session) => match unkai_nextcloud::find_user_by_email(session, &email).await {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::info!("MCP: sharees lookup for '{email}' failed: {e}");
                     None
                 }
-            }
+            },
         };
 
         // Events in the user's own calendars that list this person
@@ -813,14 +807,11 @@ async fn rsvp_event(
     // user's principal and dispatches the REPLY iMIP.
     let mut candidates: Vec<String> = Vec::new();
     let nc_profile_email = if account.is_nextcloud() {
-        match unkai_nextcloud::fetch_current_user(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &account.trusted_certs,
-        )
-        .await
-        {
+        let profile = async {
+            let session = Session::new(&account, &app_password)?;
+            unkai_nextcloud::fetch_current_user(&session).await
+        };
+        match profile.await {
             Ok(p) => p.email,
             Err(e) => {
                 tracing::warn!("MCP RSVP: NC user-profile lookup failed ({e})");

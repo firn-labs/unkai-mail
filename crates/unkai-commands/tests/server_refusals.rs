@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use mock_server::{Answer, Request, multistatus, response};
 use unkai_commands::{calendar, nextcloud, tasks};
 use unkai_core::models::NextcloudAccount;
+use unkai_nextcloud::Session;
 use unkai_store::{Cache, nextcloud_store};
 
 const DAV: &str = "/remote.php/dav/calendars/jane/";
@@ -257,9 +258,10 @@ async fn a_task_list_that_does_not_sync_is_left_alone() {
 #[tokio::test]
 async fn a_group_that_hides_its_members_is_asked_once() {
     let server = Server::start().await;
+    let session = Session::new(&server.account, PASSWORD).unwrap();
     let load = async |group| {
-        let (cache, account) = (&server.cache, &server.account);
-        nextcloud::collect_group_members(cache, account, PASSWORD, group, &HashMap::new()).await
+        let (cache, id) = (&server.cache, &server.account.id);
+        nextcloud::collect_group_members(cache, id, &session, group, &HashMap::new()).await
     };
     for _ in 0..3 {
         assert!(load("admin").await.is_empty());

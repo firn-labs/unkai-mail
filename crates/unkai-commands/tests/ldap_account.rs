@@ -9,6 +9,7 @@ mod mock_server;
 
 use mock_server::{Answer, Request, multistatus, response};
 use unkai_core::models::NextcloudAccount;
+use unkai_nextcloud::Session;
 
 const LOGIN: &str = "jane";
 const USER_ID: &str = "F9F3D124-0000-4000-8000-000000000000";
@@ -121,10 +122,9 @@ async fn connect() -> NextcloudAccount {
 
 async fn connect_with_user_id() -> NextcloudAccount {
     let mut account = connect().await;
-    let profile =
-        unkai_nextcloud::fetch_current_user(&account.server_url, &account.username, PASSWORD, &[])
-            .await
-            .unwrap();
+    let profile = unkai_nextcloud::fetch_current_user(&Session::new(&account, PASSWORD).unwrap())
+        .await
+        .unwrap();
     account.user_id = profile.user_id;
     account
 }
@@ -196,7 +196,7 @@ async fn contacts_sync() {
 #[tokio::test]
 async fn files_are_listed_relative_to_the_user() {
     let account = connect_with_user_id().await;
-    let files = unkai_nextcloud::list_directory(&account, PASSWORD, "/")
+    let files = unkai_nextcloud::list_directory(&Session::new(&account, PASSWORD).unwrap(), "/")
         .await
         .unwrap();
     assert_eq!(files.len(), 1);

@@ -6,7 +6,9 @@
 //! the folder-role pickers compose and mail both need.
 
 use serde::Serialize;
-pub use unkai_backend::nextcloud::{ensure_user_id, load_dav_account, load_nextcloud_account};
+pub use unkai_backend::nextcloud::{
+    ensure_user_id, load_dav_account, load_nextcloud_account, nextcloud_session,
+};
 use unkai_caldav::create_event as caldav_create_event;
 use unkai_caldav::update_event as caldav_update_event;
 use unkai_carddav::create_contact as carddav_create_contact;

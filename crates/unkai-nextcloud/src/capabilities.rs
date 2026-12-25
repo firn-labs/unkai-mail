@@ -21,27 +21,17 @@
 //! future issue needs stricter detection (e.g. probing the DAV
 //! endpoints), we can refine here without touching the UI.
 
+use reqwest::Method;
 use serde::Deserialize;
 
 use unkai_core::UnkaiError;
 use unkai_core::models::NextcloudCapabilities;
-use unkai_core::models::TrustedCert;
 
-use crate::client;
+use crate::session::{OcsAnswer, Session, ocs, send};
 
 // ── Wire format ────────────────────────────────────────────────
 // These mirror Nextcloud's JSON literally. Everything is Option so a
 // missing field is just "not supported", never an error.
-
-#[derive(Debug, Deserialize)]
-struct OcsEnvelope<T> {
-    ocs: OcsBody<T>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OcsBody<T> {
-    data: T,
-}
 
 #[derive(Debug, Deserialize)]
 struct CapabilitiesData {
@@ -83,46 +73,25 @@ struct Capabilities {
     forms: Option<serde_json::Value>,
 }
 
+async fn ask(session: &Session) -> Result<OcsAnswer, UnkaiError> {
+    let req = session.request(Method::GET, "/ocs/v2.php/cloud/capabilities");
+    ocs(req, "capabilities").await
+}
+
+/// Does the server have the Maps app? Its capability block has no fixed
+/// place, so any key named `maps` counts.
+pub async fn has_maps(session: &Session) -> Result<bool, UnkaiError> {
+    let tree: serde_json::Value = ask(session).await?.data()?;
+    Ok(tree.to_string().to_ascii_lowercase().contains("\"maps\""))
+}
+
 /// Query `/ocs/v2.php/cloud/capabilities` and map it to our flat
 /// `NextcloudCapabilities` shape.
-///
-/// Uses Basic auth with the app password obtained from Login Flow v2.
-pub async fn fetch_capabilities(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<NextcloudCapabilities, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
-    let url = format!("{server}/ocs/v2.php/cloud/capabilities?format=json");
-    tracing::debug!("Fetching Nextcloud capabilities from {url}");
-
-    let http = client::build(&server, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("capabilities request failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "capabilities returned HTTP {status}"
-        )));
-    }
-
-    let env: OcsEnvelope<CapabilitiesData> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("capabilities bad JSON: {e}")))?;
+pub async fn fetch_capabilities(session: &Session) -> Result<NextcloudCapabilities, UnkaiError> {
+    let CapabilitiesData {
+        version,
+        capabilities,
+    } = ask(session).await?.data()?;
 
     // Tasks (and older Notes) don't publish capability blocks under
     // /cloud/capabilities — they only register a navigation entry
@@ -132,9 +101,7 @@ pub async fn fetch_capabilities(
     // an ancient NC version we just leave the navigation set empty
     // and fall back to whatever the capabilities tree already told
     // us.
-    let nav_apps = fetch_navigation_apps(&server, username, app_password, trusted_certs)
-        .await
-        .unwrap_or_default();
+    let nav_apps = fetch_navigation_apps(session).await.unwrap_or_default();
     tracing::debug!("Nextcloud navigation/apps ids: {nav_apps:?}");
     // Match navigation entries case-insensitively and on
     // substring — the Tasks app has been registered under at
@@ -153,27 +120,23 @@ pub async fn fetch_capabilities(
     // they publish a capability block or a navigation entry.  A
     // 200 / 302 / 401 means "the route exists" — which is enough
     // to claim the chip; 404 is the only definitive negative.
-    let notes_present = env.ocs.data.capabilities.notes.is_some()
+    let notes_present = capabilities.notes.is_some()
         || nav_match("notes")
-        || probe_app_route(&server, username, app_password, "notes", trusted_certs)
-            .await
-            .unwrap_or(false);
-    let tasks_present = env.ocs.data.capabilities.tasks.is_some()
+        || probe_app_route(session, "notes").await;
+    let tasks_present = capabilities.tasks.is_some()
         || nav_match("tasks")
-        || probe_app_route(&server, username, app_password, "tasks", trusted_certs)
-            .await
-            .unwrap_or(false);
+        || probe_app_route(session, "tasks").await;
 
-    let forms_present = env.ocs.data.capabilities.forms.is_some() || nav_match("forms");
+    let forms_present = capabilities.forms.is_some() || nav_match("forms");
 
-    let dav_present = env.ocs.data.capabilities.dav.is_some();
+    let dav_present = capabilities.dav.is_some();
     let caps = NextcloudCapabilities {
-        version: env.ocs.data.version.and_then(|v| v.string),
-        talk: env.ocs.data.capabilities.spreed.is_some(),
-        files: env.ocs.data.capabilities.files.is_some(),
+        version: version.and_then(|v| v.string),
+        talk: capabilities.spreed.is_some(),
+        files: capabilities.files.is_some(),
         caldav: dav_present,
         carddav: dav_present,
-        office: env.ocs.data.capabilities.richdocuments.is_some(),
+        office: capabilities.richdocuments.is_some(),
         notes: notes_present,
         tasks: tasks_present,
         forms: forms_present,
@@ -196,33 +159,11 @@ pub async fn fetch_capabilities(
 /// the `id` of every navigation entry the user can see.  Used as a
 /// fallback signal for apps that don't publish a `capabilities`
 /// block (notably Tasks, which only registers a CalDAV VTODO
-/// provider + a nav entry).  A 404 / non-success / parse error
-/// resolves to an empty list — the caller treats that as "no
-/// extra signal", not as a hard auth failure.
-async fn fetch_navigation_apps(
-    server: &str,
-    username: &str,
-    app_password: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<Vec<String>, UnkaiError> {
-    let url = format!("{server}/ocs/v2.php/cloud/navigation/apps?format=json");
-    let http = client::build(server, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("navigation/apps request failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Ok(Vec::new());
-    }
-    let env: OcsEnvelope<Vec<NavApp>> = resp
-        .json()
-        .await
-        .map_err(|e| UnkaiError::Protocol(format!("navigation/apps bad JSON: {e}")))?;
-    Ok(env.ocs.data.into_iter().filter_map(|a| a.id).collect())
+/// provider + a nav entry).
+async fn fetch_navigation_apps(session: &Session) -> Result<Vec<String>, UnkaiError> {
+    let req = session.request(Method::GET, "/ocs/v2.php/cloud/navigation/apps");
+    let apps: Vec<NavApp> = ocs(req, "navigation apps").await?.data()?;
+    Ok(apps.into_iter().filter_map(|a| a.id).collect())
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,24 +181,12 @@ struct NavApp {
 /// apps that don't expose a capability block AND aren't in the
 /// navigation list (Tasks under some Hub releases, custom NC
 /// configurations that hide nav entries).
-async fn probe_app_route(
-    server: &str,
-    username: &str,
-    app_password: &str,
-    app_id: &str,
-    trusted_certs: &[TrustedCert],
-) -> Result<bool, UnkaiError> {
-    let url = format!("{server}/index.php/apps/{app_id}/");
-    let http = client::build(server, trusted_certs)?;
-    let resp = http
-        .head(&url)
-        .header("OCS-APIRequest", "true")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("app probe failed: {e}")))?;
-    let s = resp.status().as_u16();
-    Ok(matches!(s, 200 | 302 | 303 | 401))
+async fn probe_app_route(session: &Session, app_id: &str) -> bool {
+    let req = session.request(Method::HEAD, &format!("/index.php/apps/{app_id}/"));
+    match send(req, "app probe").await {
+        Ok(resp) => matches!(resp.status().as_u16(), 200 | 302 | 303),
+        Err(e) => matches!(e, UnkaiError::Auth(_)),
+    }
 }
 
 // ── Tests ──────────────────────────────────────────────────────
@@ -285,13 +214,13 @@ mod tests {
 
     #[test]
     fn parses_full_caps() {
-        let env: OcsEnvelope<CapabilitiesData> = serde_json::from_str(SAMPLE).unwrap();
-        assert!(env.ocs.data.capabilities.spreed.is_some());
-        assert!(env.ocs.data.capabilities.files.is_some());
-        assert!(env.ocs.data.capabilities.dav.is_some());
-        assert!(env.ocs.data.capabilities.notes.is_some());
-        assert!(env.ocs.data.capabilities.tasks.is_some());
-        assert!(env.ocs.data.capabilities.forms.is_some());
+        let data: CapabilitiesData = OcsAnswer::fake(200, SAMPLE).data().unwrap();
+        assert!(data.capabilities.spreed.is_some());
+        assert!(data.capabilities.files.is_some());
+        assert!(data.capabilities.dav.is_some());
+        assert!(data.capabilities.notes.is_some());
+        assert!(data.capabilities.tasks.is_some());
+        assert!(data.capabilities.forms.is_some());
     }
 
     #[test]
@@ -299,12 +228,12 @@ mod tests {
         let json = r#"{
           "ocs": { "data": { "capabilities": {} } }
         }"#;
-        let env: OcsEnvelope<CapabilitiesData> = serde_json::from_str(json).unwrap();
-        assert!(env.ocs.data.capabilities.spreed.is_none());
-        assert!(env.ocs.data.capabilities.files.is_none());
-        assert!(env.ocs.data.capabilities.dav.is_none());
-        assert!(env.ocs.data.capabilities.notes.is_none());
-        assert!(env.ocs.data.capabilities.tasks.is_none());
-        assert!(env.ocs.data.capabilities.forms.is_none());
+        let data: CapabilitiesData = OcsAnswer::fake(200, json).data().unwrap();
+        assert!(data.capabilities.spreed.is_none());
+        assert!(data.capabilities.files.is_none());
+        assert!(data.capabilities.dav.is_none());
+        assert!(data.capabilities.notes.is_none());
+        assert!(data.capabilities.tasks.is_none());
+        assert!(data.capabilities.forms.is_none());
     }
 }

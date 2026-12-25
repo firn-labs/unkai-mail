@@ -41,7 +41,7 @@ use crate::calendar::{
 };
 use crate::invite_html::{MeetingInviteCard, format_range, meeting_invite_html};
 use crate::mail::{append_draft, build_draft_outgoing};
-use crate::nc::{account_has_feature, load_nc_accounts, nc_password};
+use crate::nc::{account_has_feature, load_nc_accounts, nc_session};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
     internal, invalid, json_result, load_accounts, optional_bool, optional_str, required_datetime,
@@ -281,14 +281,12 @@ impl LiveSteps<'_> {
 
 impl MeetingSteps for LiveSteps<'_> {
     async fn create_room(&mut self) -> Result<RoomInfo, String> {
-        let app_password = nc_password(&self.nc_account).map_err(|e| e.message.to_string())?;
+        let session = nc_session(&self.nc_account).map_err(|e| e.message.to_string())?;
         // Public room (wire value 3), no participants: attendees
         // reach it via the link in the event and the card, so Talk
         // sends no guest-invite emails of its own here.
         let room = unkai_nextcloud::create_room(
-            &self.nc_account.server_url,
-            &self.nc_account.username,
-            &app_password,
+            &session,
             &self.room_name,
             &[],
             CreateRoomOptions {
@@ -296,7 +294,6 @@ impl MeetingSteps for LiveSteps<'_> {
                 object_type: None,
                 object_id: None,
             },
-            &self.nc_account.trusted_certs,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -308,16 +305,10 @@ impl MeetingSteps for LiveSteps<'_> {
     }
 
     async fn rollback_room(&mut self, room: &RoomInfo) -> Result<(), String> {
-        let app_password = nc_password(&self.nc_account).map_err(|e| e.message.to_string())?;
-        unkai_nextcloud::delete_room(
-            &self.nc_account.server_url,
-            &self.nc_account.username,
-            &app_password,
-            &room.token,
-            &self.nc_account.trusted_certs,
-        )
-        .await
-        .map_err(|e| e.to_string())
+        let session = nc_session(&self.nc_account).map_err(|e| e.message.to_string())?;
+        unkai_nextcloud::delete_room(&session, &room.token)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn create_event(&mut self, talk_url: Option<&str>) -> Result<String, String> {

@@ -12,7 +12,6 @@ use unkai_core::models::CalendarEvent;
 use unkai_store::Cache;
 use unkai_store::SharedCache;
 use unkai_store::account_store;
-use unkai_store::credentials;
 use unkai_store::link_check;
 use unkai_store::nextcloud_store;
 use unkai_store::settings_bundle;
@@ -27,7 +26,7 @@ use crate::notify::{EventReminderPayload, MessageReminderPayload};
 use crate::settings::{UNKAI_SETTINGS_DIR, UNKAI_SETTINGS_FILE};
 use crate::state::AppContext;
 use crate::state::{SharedLocalStorage, SharedSettings};
-use crate::support::load_dav_account;
+use crate::support::nextcloud_session;
 use crate::system::UNKAI_TEMP_ROOT;
 
 /// Minimum enforced sync interval — guards against a hand-edited
@@ -578,8 +577,7 @@ pub async fn push_settings_to_nc(
     let bundle = settings_bundle::build_bundle(cache, app_settings_file, local_storage)?;
     let json = settings_bundle::serialise(&bundle)?;
 
-    let account = load_dav_account(cache, nc_id).await?;
-    let app_password = credentials::get_nextcloud_password(nc_id)?;
+    let session = nextcloud_session(cache, nc_id).await?;
 
     // Idempotent folder creates.  The Office viewer code already
     // ensures `/Unkai Mail` for the temp area, but a user who
@@ -587,19 +585,11 @@ pub async fn push_settings_to_nc(
     // that path yet — we make sure both rungs of the hierarchy
     // exist before the PUT.
     for dir in [UNKAI_TEMP_ROOT, UNKAI_SETTINGS_DIR] {
-        if let Err(e) = unkai_nextcloud::create_directory(&account, &app_password, dir).await {
-            // 405 / "already exists" is the happy path; only the
-            // network/auth/quota classes need to bubble up.
-            let msg = e.to_string();
-            if !msg.contains("already") && !msg.contains("405") && !msg.contains("HTTP 405") {
-                return Err(e);
-            }
-        }
+        unkai_nextcloud::ensure_directory(&session, dir).await?;
     }
 
     unkai_nextcloud::upload_file(
-        &account,
-        &app_password,
+        &session,
         UNKAI_SETTINGS_FILE,
         json.into_bytes(),
         Some("application/json"),

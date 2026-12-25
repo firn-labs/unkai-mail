@@ -22,10 +22,9 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
-use unkai_core::models::NextcloudAccount;
-use unkai_nextcloud::{CreateRoomOptions, ParticipantSource, RoomType, TalkRoom};
+use unkai_nextcloud::{CreateRoomOptions, ParticipantSource, RoomType, Session, TalkRoom};
 
-use crate::nc::{nc_password, resolve_nc_account};
+use crate::nc::{nc_session, resolve_nc_account};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{internal, json_result, optional_bool, optional_str_list, required_str, schema};
 
@@ -114,8 +113,7 @@ fn room_json(room: &TalkRoom) -> Value {
 /// email.  Fail-soft: an unreachable lookup degrades to the guest
 /// path rather than failing the room.
 pub(crate) async fn classify_participants(
-    account: &NextcloudAccount,
-    app_password: &str,
+    session: &Session,
     emails: &[String],
 ) -> Vec<ParticipantSource> {
     let mut cache: HashMap<String, Option<String>> = HashMap::new();
@@ -128,15 +126,7 @@ pub(crate) async fn classify_participants(
         let user_id = match cache.get(&key) {
             Some(hit) => hit.clone(),
             None => {
-                let looked_up = match unkai_nextcloud::find_user_by_email(
-                    &account.server_url,
-                    &account.username,
-                    app_password,
-                    email,
-                    &account.trusted_certs,
-                )
-                .await
-                {
+                let looked_up = match unkai_nextcloud::find_user_by_email(session, email).await {
                     Ok(m) => m.map(|m| m.user_id),
                     Err(e) => {
                         tracing::info!("MCP: sharees lookup for '{email}' failed: {e}");
@@ -162,15 +152,10 @@ async fn list_talk_rooms(
     args: Option<JsonObject>,
 ) -> Result<CallToolResult, ErrorData> {
     let account = resolve_nc_account(&ctx, &args, NextcloudFeature::Talk)?;
-    let app_password = nc_password(&account)?;
-    let rooms = unkai_nextcloud::list_rooms(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await
-    .map_err(|e| internal(format!("Talk room listing failed: {e}")))?;
+    let session = nc_session(&account)?;
+    let rooms = unkai_nextcloud::list_rooms(&session)
+        .await
+        .map_err(|e| internal(format!("Talk room listing failed: {e}")))?;
 
     Ok(json_result(json!({
         "nextcloud_account_id": account.id,
@@ -187,18 +172,16 @@ async fn create_talk_room(
     let participant_emails = optional_str_list(&args, "participant_emails")?;
     let public = optional_bool(&args, "public")?.unwrap_or(false);
     let account = resolve_nc_account(&ctx, &args, NextcloudFeature::Talk)?;
-    let app_password = nc_password(&account)?;
+    let session = nc_session(&account)?;
 
-    let participants = classify_participants(&account, &app_password, &participant_emails).await;
+    let participants = classify_participants(&session, &participant_emails).await;
     let guest_count = participants
         .iter()
         .filter(|p| matches!(p, ParticipantSource::Email(_)))
         .count();
 
     let room = unkai_nextcloud::create_room(
-        &account.server_url,
-        &account.username,
-        &app_password,
+        &session,
         &name,
         &participants,
         CreateRoomOptions {
@@ -208,7 +191,6 @@ async fn create_talk_room(
             object_type: None,
             object_id: None,
         },
-        &account.trusted_certs,
     )
     .await
     .map_err(|e| internal(format!("Talk room creation failed: {e}")))?;
