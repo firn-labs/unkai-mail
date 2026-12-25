@@ -232,7 +232,8 @@
    *  fall back to the standard fire-and-forget Retry. */
   let pgpActive = $derived(
     parsed
-      ? parsed.encryption_mode === 'pgp' || parsed.signing_enabled === true
+      ? ['pgp', 'smime-sign'].includes(parsed.encryption_mode ?? '') ||
+          parsed.signing_enabled === true
       : false,
   )
 

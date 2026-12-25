@@ -380,21 +380,28 @@ fn encrypted_sent_copy(
     protection: Protection,
     bridge: &dyn CryptoBridge,
 ) -> Result<Option<Vec<u8>>, UnkaiError> {
-    let mut email = email.clone();
-    email.bcc.clear();
-    let me = [address_only(&email.from)];
-    let copy = if protection == Protection::SmimeEncrypted {
-        wrap_as_smime_enveloped_for_recipients(&email, bridge, &me)
-    } else {
-        wrap_as_pgp_mime_for_recipients(&email, bridge, &me)
-    };
-    match copy {
+    match encrypt_to_sender(email, protection, bridge) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(UnkaiError::CryptoKeyNotFound(_)) => {
             warn!("no own key to encrypt the Sent copy with, it won't be readable");
             Ok(None)
         }
         Err(e) => Err(e),
+    }
+}
+
+fn encrypt_to_sender(
+    email: &OutgoingEmail,
+    protection: Protection,
+    bridge: &dyn CryptoBridge,
+) -> Result<Vec<u8>, UnkaiError> {
+    let mut email = email.clone();
+    email.bcc.clear();
+    let me = [address_only(&email.from)];
+    if protection == Protection::SmimeEncrypted {
+        wrap_as_smime_enveloped_for_recipients(&email, bridge, &me)
+    } else {
+        wrap_as_pgp_mime_for_recipients(&email, bridge, &me)
     }
 }
 
@@ -416,8 +423,34 @@ fn with_bcc_header(email: &OutgoingEmail, message: &[u8]) -> Result<Vec<u8>, Unk
 }
 
 /// The bytes to store in the Drafts folder, with the BCC recipients.
-pub fn build_draft(email: &OutgoingEmail) -> Result<Vec<u8>, UnkaiError> {
-    with_bcc_header(email, &build_outgoing_message(email)?.formatted())
+///
+/// The draft of a mail that will be encrypted is encrypted to the sender,
+/// for which `bridge` is needed.  It isn't signed, as that would need the
+/// passphrase on every save.  Without a key this fails: the server must
+/// not get to read what the user wants to keep secret.
+pub fn build_draft(
+    email: &OutgoingEmail,
+    bridge: Option<&dyn CryptoBridge>,
+) -> Result<Vec<u8>, UnkaiError> {
+    let protection = Protection::of(email)?;
+    let message = match protection {
+        Protection::PgpEncrypted | Protection::SmimeEncrypted => {
+            let bridge = bridge.ok_or_else(|| {
+                UnkaiError::Crypto("Encrypting a draft needs the keys of the account".into())
+            })?;
+            let mut email = email.clone();
+            email.signing_enabled = false;
+            // The same in the encrypted part and around it.
+            email
+                .message_id
+                .get_or_insert_with(|| new_message_id(&email.from));
+            encrypt_to_sender(&email, protection, bridge)?
+        }
+        Protection::None | Protection::PgpSigned | Protection::SmimeSigned => {
+            build_outgoing_message(email)?.formatted()
+        }
+    };
+    with_bcc_header(email, &message)
 }
 
 /// A new `Message-ID` without angle brackets, in the domain of the sender.
@@ -2729,14 +2762,14 @@ mod tests {
                 .recipients()
                 .contains(&"secret@example.com".to_string())
         );
-        for own in [mail.sent_copy, build_draft(&email).unwrap()] {
+        for own in [mail.sent_copy, build_draft(&email, None).unwrap()] {
             assert_eq!(header(&text(&own), "bcc"), ["Bcc: secret@example.com"]);
         }
     }
 
     #[test]
     fn a_draft_needs_no_recipients() {
-        build_draft(&outgoing("later", &[])).unwrap();
+        build_draft(&plain("later", &[]), None).unwrap();
         assert!(prepare(&outgoing("now", &[]), None).is_err());
     }
 
@@ -2774,6 +2807,24 @@ mod tests {
             bridge.recorded().last().unwrap(),
             &vec![address_only(&email.from)]
         );
+    }
+
+    #[test]
+    fn the_draft_of_encrypted_mail_is_encrypted_to_the_sender() {
+        for mode in ["pgp", "smime"] {
+            let mut email = outgoing("x", &[]);
+            email.bcc = vec!["later@example.com".into()];
+            email.body_text = Some("top secret".into());
+            email.encryption_mode = Some(mode.into());
+            email.signing_enabled = mode == "pgp";
+            assert!(build_draft(&email, None).is_err());
+
+            let bridge = RecordingEncryptBridge::new();
+            let raw = build_draft(&email, Some(&bridge)).unwrap();
+            assert!(!text(&raw).contains("top secret"));
+            assert_eq!(header(&text(&raw), "bcc"), ["Bcc: later@example.com"]);
+            assert_eq!(bridge.recorded(), [vec![address_only(&email.from)]]);
+        }
     }
 
     #[test]

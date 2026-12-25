@@ -536,8 +536,8 @@ struct Mailer<'a> {
 
 enum Route {
     /// `None` when a failed copy has closed the connection.
-    Smtp(Option<SmtpClient>),
-    Jmap(JmapClient),
+    Smtp(Option<Box<SmtpClient>>),
+    Jmap(Box<JmapClient>),
 }
 
 impl<'a> Mailer<'a> {
@@ -547,7 +547,7 @@ impl<'a> Mailer<'a> {
         request_delivery_receipt: bool,
     ) -> Result<Self, UnkaiError> {
         let route = if BackendKind::of(account) == BackendKind::Jmap {
-            Route::Jmap(Connector::new(account, cache)?.jmap().await?)
+            Route::Jmap(Box::new(Connector::new(account, cache)?.jmap().await?))
         } else {
             Route::Smtp(Some(connect_smtp(account).await?))
         };
@@ -593,7 +593,7 @@ impl Deliver for Mailer<'_> {
     }
 }
 
-async fn connect_smtp(account: &Account) -> Result<SmtpClient, UnkaiError> {
+async fn connect_smtp(account: &Account) -> Result<Box<SmtpClient>, UnkaiError> {
     let password = credentials::get_imap_password(&account.id)?;
     SmtpClient::connect(
         &account.smtp_host,
@@ -603,6 +603,7 @@ async fn connect_smtp(account: &Account) -> Result<SmtpClient, UnkaiError> {
         &account.trusted_certs,
     )
     .await
+    .map(Box::new)
 }
 
 /// Fire `outbox-updated` so the frontend re-reads the queue.
@@ -900,7 +901,13 @@ pub async fn save_draft(
 
     BackendKind::of(&account).require(Operation::SaveDraft)?;
 
-    let raw = build_draft(&email)?;
+    let bridge = AppCryptoBridge::for_draft(&account, &email, cache)?;
+    let raw = build_draft(
+        &email,
+        bridge
+            .as_ref()
+            .map(|b| b as &dyn unkai_core::crypto::CryptoBridge),
+    )?;
     // Pulled before APPEND so the post-APPEND SEARCH has a value
     // to match against even if some later step (e.g. the replace
     // delete) panics — `None` here just means we can't dedup the

@@ -531,7 +531,7 @@ pub(crate) async fn append_draft(
     account: &Account,
     outgoing: &OutgoingEmail,
 ) -> Result<SavedDraft, ErrorData> {
-    let raw = build_draft(outgoing)
+    let raw = build_draft(outgoing, None)
         .map_err(|e| invalid(format!("could not build the draft message: {e}")))?;
     let message_id = mail_util::extract_message_id(&raw);
 
@@ -1306,7 +1306,7 @@ mod tests {
         // Through the real MIME builder: the wire form gets its
         // angle brackets back and a fresh Message-ID we can later
         // find the APPENDed copy by.
-        let raw = build_draft(&outgoing).unwrap();
+        let raw = build_draft(&outgoing, None).unwrap();
         let raw = String::from_utf8_lossy(&raw).to_string();
         assert!(raw.contains("In-Reply-To: <root@example.com>"));
         assert!(raw.contains("<grand@example.com> <root@example.com>"));

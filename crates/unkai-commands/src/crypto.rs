@@ -14,7 +14,7 @@ use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
 use zeroize::Zeroizing;
 
-use crate::crypto_bridge::{AppCryptoBridge, KeySource};
+use crate::crypto_bridge::{AppCryptoBridge, KeySource, remember_own_certificate};
 use crate::state::SettingsSyncNotify;
 use crate::support::load_account;
 
@@ -691,6 +691,7 @@ pub fn smime_import_pkcs12(
     // breaking every later operation on the account.
     let parsed = unkai_crypto::parse_pkcs12(&p12_bytes, passphrase.as_str())?;
     let fingerprint = parsed.fingerprint();
+    remember_own_certificate(cache, &account_id, &parsed);
     drop(parsed);
 
     credentials::store_smime_private_cert(&account_id, &p12_bytes)?;
@@ -741,11 +742,13 @@ pub fn smime_remove_private_cert(
 pub fn smime_enable_unlock_automatically(
     account_id: String,
     passphrase: String,
+    cache: &Cache,
 ) -> Result<(), UnkaiError> {
     // Scrub the cleartext passphrase on drop (#370).
     let passphrase = Zeroizing::new(passphrase);
     let p12_bytes = credentials::get_smime_private_cert(&account_id)?;
     let parsed = unkai_crypto::parse_pkcs12(&p12_bytes, passphrase.as_str())?;
+    remember_own_certificate(cache, &account_id, &parsed);
     drop(parsed);
     credentials::store_smime_passphrase(&account_id, passphrase.as_str())?;
     Ok(())

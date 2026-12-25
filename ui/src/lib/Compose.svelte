@@ -205,6 +205,15 @@
      *  active so the passphrase input is the first thing the
      *  user sees. */
     encryptByDefault?: boolean
+    /** How a mail that is edited again was protected.  Without it an
+     *  encrypted mail would go out as plain text. */
+    protection?: Protection
+  }
+
+  /** `encryption_mode` and `signing_enabled` of an outgoing mail. */
+  export interface Protection {
+    encryption_mode?: string | null
+    signing_enabled?: boolean
   }
 
   /** Payload handed back to the parent when a background send
@@ -1027,20 +1036,27 @@
   // click the Encryption tab toggle on every reply in a secured
   // thread.
   // svelte-ignore state_referenced_locally
-  let encryptEnabled = $state(initial?.encryptByDefault === true)
+  const restored = initial?.protection
+  const restoredMode = restored?.encryption_mode ?? ''
+  // svelte-ignore state_referenced_locally
+  let encryptEnabled = $state(
+    initial?.encryptByDefault === true || ['pgp', 'smime'].includes(restoredMode),
+  )
   // Sign-only toggle (#341 — `multipart/signed` outbound).  Mutually
   // exclusive with `encryptEnabled` because "encrypt" already implies
   // a signature inside the encryption envelope — picking both would
   // be redundant and would force the UI to clarify which mode wins.
   // The two toggles share the passphrase prompt and the keychain
   // auto-unlock path: both unlock the same account private key.
-  let signOnlyEnabled = $state(false)
+  let signOnlyEnabled = $state(
+    restoredMode === 'smime-sign' || (!restoredMode && restored?.signing_enabled === true),
+  )
   // #338 — which crypto stack the Encrypt / Sign toggles drive.  The
   // toggles themselves are stack-neutral ("encrypt" / "sign"); this
   // picks PGP vs S/MIME.  Defaults to 'pgp'; the per-account effect
   // below flips it to 'smime' for an account that only has an S/MIME
   // certificate, so a single-stack account never sees the switch.
-  let cryptoStack = $state<'pgp' | 'smime'>('pgp')
+  let cryptoStack = $state<'pgp' | 'smime'>(restoredMode.startsWith('smime') ? 'smime' : 'pgp')
   /** Whether the From account has a usable private identity in each
    *  stack — drives both the default `cryptoStack` and whether the
    *  PGP | S/MIME switch is offered at all. */
@@ -1738,7 +1754,7 @@
       createdFormId = null
       onclose()
     } catch (e: any) {
-      error = formatError(e) || 'Failed to save draft'
+      error = (formatError(e) || 'Failed to save draft').replace(/^Crypto:\s*/i, '')
     } finally {
       sending = false
     }
@@ -1817,6 +1833,20 @@
     }
   }
 
+  /** The mode the backend protects the mail with (#57 / #341 / #338):
+   *    PGP encrypt    → 'pgp'        + signing_enabled
+   *    PGP sign-only  → null         + signing_enabled
+   *    S/MIME encrypt → 'smime'
+   *    S/MIME sign    → 'smime-sign'
+   *    nothing on     → null + false */
+  function protectionFields(): Protection {
+    const smimeMode = encryptEnabled ? 'smime' : signOnlyEnabled ? 'smime-sign' : null
+    return {
+      encryption_mode: cryptoStack === 'smime' ? smimeMode : encryptEnabled ? 'pgp' : null,
+      signing_enabled: cryptoStack === 'pgp' && (encryptEnabled || signOnlyEnabled),
+    }
+  }
+
   async function persistDraftToImapInner(): Promise<void> {
     const src = currentDraftSource
     // Optimistically tell the parent the old Drafts row is gone
@@ -1842,6 +1872,8 @@
           body_text: htmlToPlainBody(bodyHtmlForSubmission()),
           body_html: bodyHtmlForSubmission() || null,
           attachments,
+          // The backend encrypts the draft of an encrypted mail.
+          ...protectionFields(),
         },
         replaceSource: src ? { folder: src.folder, uid: src.uid } : null,
       },
@@ -2340,26 +2372,7 @@
           attachments: snap.attachments,
           in_reply_to: parentMessageId,
           references: newReferences,
-          // #57 / #341 / #338: the (mode, signing_enabled) pair the
-          // SMTP layer dispatches on.
-          //   PGP encrypt    → 'pgp'        + signing_enabled (multipart/encrypted)
-          //   PGP sign-only  → null         + signing_enabled (RFC 3156 multipart/signed)
-          //   S/MIME encrypt → 'smime'      (pkcs7-mime enveloped-data)
-          //   S/MIME sign    → 'smime-sign' (multipart/signed, pkcs7-signature)
-          //   nothing on     → null + false (historical plaintext send)
-          // `signing_enabled` stays PGP-implied; the S/MIME modes
-          // carry their own stack via the explicit mode string.
-          encryption_mode:
-            cryptoStack === 'smime'
-              ? encryptEnabled
-                ? 'smime'
-                : signOnlyEnabled
-                  ? 'smime-sign'
-                  : null
-              : encryptEnabled
-                ? 'pgp'
-                : null,
-          signing_enabled: cryptoStack === 'pgp' && (encryptEnabled || signOnlyEnabled),
+          ...protectionFields(),
           // #416: ask the recipient's client to send a read receipt.
           request_read_receipt: requestReadReceipt,
           // #461: ask the receiving server for a delivery confirmation.
@@ -2430,6 +2443,7 @@
           nextcloudLinks: snap.initialAtSend?.nextcloudLinks,
           talkLink: snap.initialAtSend?.talkLink,
           formLink: snap.initialAtSend?.formLink,
+          protection: protectionFields(),
           draftSource: snap.draftSource ?? undefined,
           remoteImagesShown: snap.initialAtSend?.remoteImagesShown,
         },

@@ -3626,8 +3626,11 @@ fn smime_disable_unlock_automatically(account_id: String) -> Result<(), UnkaiErr
 fn smime_enable_unlock_automatically(
     account_id: String,
     passphrase: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
-    cmds::crypto::smime_enable_unlock_automatically(account_id, passphrase)
+    let h = profile_ctx(&window, &reg)?;
+    cmds::crypto::smime_enable_unlock_automatically(account_id, passphrase, &h.ctx.cache)
 }
 
 #[tauri::command]
