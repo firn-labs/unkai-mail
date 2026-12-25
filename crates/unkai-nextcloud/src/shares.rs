@@ -54,6 +54,7 @@ use serde::Deserialize;
 
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::path_segment;
 
 use crate::client;
 
@@ -159,7 +160,7 @@ pub async fn create_public_share(
         if expire_date.is_some() { "yes" } else { "no" }
     );
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     // Build the form pairs dynamically — `password` and `label` are
     // only added when the caller actually supplied them.  Passing an
     // empty `password=` makes Nextcloud reject the request with
@@ -228,17 +229,7 @@ pub async fn create_public_share(
     if !status.is_success() {
         let detail = ocs_message(&body)
             .map(|m| friendly_share_error(&m))
-            .unwrap_or_else(|| {
-                // Truncate so a verbose HTML error page doesn't blow
-                // up the toast — 240 chars is enough to expose the
-                // gist.
-                let trimmed = body.trim();
-                if trimmed.len() > 240 {
-                    format!("{}…", &trimmed[..240])
-                } else {
-                    trimmed.to_string()
-                }
-            });
+            .unwrap_or_else(|| client::error_excerpt(&body));
         return Err(UnkaiError::Nextcloud(detail));
     }
 
@@ -387,16 +378,14 @@ pub async fn update_share_label(
     label: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    if share_id.is_empty() {
-        return Err(UnkaiError::Other("share_id is empty".into()));
-    }
+    let share_id = path_segment(share_id)?;
     let server = client::normalize_server_url(server_url);
     let url =
         format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json");
 
     tracing::debug!("PUT {url} for share {share_id} (label len {})", label.len());
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .put(&url)
         .header("OCS-APIRequest", "true")
@@ -423,7 +412,7 @@ pub async fn update_share_label(
         return Err(UnkaiError::Nextcloud(
             ocs_message(&body)
                 .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| body.trim().to_string()),
+                .unwrap_or_else(|| client::error_excerpt(&body)),
         ));
     }
 
@@ -464,16 +453,14 @@ pub async fn delete_share(
     share_id: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    if share_id.is_empty() {
-        return Err(UnkaiError::Other("share_id is empty".into()));
-    }
+    let share_id = path_segment(share_id)?;
     let server = client::normalize_server_url(server_url);
     let url =
         format!("{server}/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json");
 
     tracing::debug!("DELETE {url} for share {share_id}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .delete(&url)
         .header("OCS-APIRequest", "true")
@@ -499,7 +486,7 @@ pub async fn delete_share(
         return Err(UnkaiError::Nextcloud(
             ocs_message(&body)
                 .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| body.trim().to_string()),
+                .unwrap_or_else(|| client::error_excerpt(&body)),
         ));
     }
 
@@ -536,9 +523,7 @@ pub struct PublicShareInfo {
     pub item_type: String,
     /// Public URL the recipient opens.
     pub url: String,
-    /// Bare token (the trailing `/s/<token>` segment); handy for
-    /// cross-referencing with `data-unkai-share-id` markers in
-    /// draft bodies even if the share id round-trips elsewhere.
+    /// Bare token (the trailing `/s/<token>` segment).
     pub token: String,
     /// Human-readable label set on the share (#91).  `None` when the
     /// user never set one.
@@ -637,7 +622,7 @@ pub async fn list_public_shares(
 
     tracing::debug!("GET {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -661,7 +646,7 @@ pub async fn list_public_shares(
         return Err(UnkaiError::Nextcloud(
             ocs_message(&body)
                 .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| body.trim().to_string()),
+                .unwrap_or_else(|| client::error_excerpt(&body)),
         ));
     }
     parse_list_response(&body)
@@ -762,9 +747,7 @@ pub async fn update_public_share(
     expire_date: Option<&str>,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
-    if share_id.is_empty() {
-        return Err(UnkaiError::Other("share_id is empty".into()));
-    }
+    let share_id = path_segment(share_id)?;
     if password.is_none() && permissions.is_none() && expire_date.is_none() {
         // Nothing to update — short-circuit so we don't burn a round
         // trip on an empty PUT.
@@ -799,7 +782,7 @@ pub async fn update_public_share(
         form.push(("expireDate", exp));
     }
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .put(&url)
         .header("OCS-APIRequest", "true")
@@ -824,7 +807,7 @@ pub async fn update_public_share(
         return Err(UnkaiError::Nextcloud(
             ocs_message(&body)
                 .map(|m| friendly_share_error(&m))
-                .unwrap_or_else(|| body.trim().to_string()),
+                .unwrap_or_else(|| client::error_excerpt(&body)),
         ));
     }
     if let Ok(raw) = serde_json::from_str::<OcsRaw>(&body)

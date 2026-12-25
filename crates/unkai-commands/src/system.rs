@@ -13,14 +13,22 @@ use crate::crypto_bridge::KeySource;
 use crate::state::SystemFontsCache;
 use crate::support::load_dav_account;
 
-/// Open an arbitrary URL in the system's default browser.
+/// Open a web page or phone number with the system's default app.
 ///
-/// Used by the Nextcloud login flow to hand the user off to their NC
-/// server's login page, which happens outside our webview so the
-/// browser can handle any SSO / IdP redirects the user's NC is wired
-/// up with (Keycloak, OIDC, SAML, etc.).
+/// The URL can come from a mail or a server. The system would start a
+/// program just as happily, so everything but [`external_url`] is refused.
 pub fn open_url(url: String) -> Result<(), UnkaiError> {
-    open::that(&url).map_err(|e| UnkaiError::Other(format!("failed to open '{url}': {e}")))
+    let url = external_url(&url)?;
+    open::that(url.as_str()).map_err(|e| UnkaiError::Other(format!("failed to open '{url}': {e}")))
+}
+
+/// Parse a URL that is safe to hand to the system: `http`, `https` or
+/// `tel`. File paths, network shares and other schemes are not.
+fn external_url(url: &str) -> Result<reqwest::Url, UnkaiError> {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https" | "tel"))
+        .ok_or_else(|| UnkaiError::Other(format!("not a web address: '{url}'")))
 }
 
 /// Fetch an attachment's bytes and write them to `path`.
@@ -625,4 +633,34 @@ pub async fn list_system_fonts(cache: &SystemFontsCache) -> Result<Vec<String>, 
         .map_err(|e| UnkaiError::Other(format!("font enumeration join: {e}")))?;
     *cache.write().await = fonts.clone();
     Ok(fonts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_only_web_and_phone_links() {
+        for ok in [
+            "https://example.com/a?b=c",
+            "HTTP://example.com",
+            "tel:+4930123456",
+        ] {
+            assert!(external_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "program.exe",
+            r"\\host\share\program.exe",
+            "//host/share/program.exe",
+            r"C:\program.exe",
+            "file:///C:/program.exe",
+            "/usr/bin/program",
+            "-option",
+            "some-scheme:/id",
+            "javascript:alert(1)",
+        ] {
+            assert!(external_url(bad).is_err(), "{bad}");
+        }
+    }
 }

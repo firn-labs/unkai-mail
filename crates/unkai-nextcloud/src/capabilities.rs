@@ -97,7 +97,7 @@ pub async fn fetch_capabilities(
     let url = format!("{server}/ocs/v2.php/cloud/capabilities?format=json");
     tracing::debug!("Fetching Nextcloud capabilities from {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&server, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -206,7 +206,7 @@ async fn fetch_navigation_apps(
     trusted_certs: &[TrustedCert],
 ) -> Result<Vec<String>, UnkaiError> {
     let url = format!("{server}/ocs/v2.php/cloud/navigation/apps?format=json");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -248,7 +248,7 @@ async fn probe_app_route(
     trusted_certs: &[TrustedCert],
 ) -> Result<bool, UnkaiError> {
     let url = format!("{server}/index.php/apps/{app_id}/");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server, trusted_certs)?;
     let resp = http
         .head(&url)
         .header("OCS-APIRequest", "true")

@@ -237,6 +237,7 @@ The webview can call the backend, so script from a mail would run with the right
 ### Remote content and hostile text
 
 - **`ui/src/lib/remoteContent.ts` is the only place that blocks remote content** (images, CSS, video posters, SVG, ...). Every view of a mail uses it together with `RemoteImagesBanner.svelte`: the reader, opened files, the outbox and the quote in Compose. It works on a parsed document that is not on screen, because an element in the page starts loading at once. Block in the view only: the document in the editor and the sent mail keep the original addresses, and the editor's HTML comes from `currentHtml()`, never `getHTML()`, which would load the images of a quote.
+- **IDs and links from a mail are never trusted.** `open_url` only opens `http`, `https` and `tel`; don't call `open::that` with anything else a mail or server supplied. Never act on IDs found in a mail body, not even in our own `data-unkai-*` attributes: a quote is written by a stranger. IDs in a URL path go through `unkai_core::url::path_segment`.
 - **Text from strangers must be parsed in linear time.** A regular expression that can start anywhere and scan far (`<([^>]+)>`, `-{5,}x`) freezes the app on 100,000 brackets. Use `fromHeader.ts` for `Name <address>` and `linkify.ts` for URLs in text, and add a test with huge input for new parsers.
 
 ### Inline body images — `cid:` (#471)

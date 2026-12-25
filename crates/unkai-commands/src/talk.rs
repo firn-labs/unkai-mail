@@ -3,6 +3,7 @@
 //! Mirrors `ui/src/lib/api/talk.ts`.
 
 use unkai_core::UnkaiError;
+use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::credentials;
 
@@ -120,8 +121,7 @@ pub async fn set_talk_room_public(
 /// keeps duplicate addresses across the To/Cc list to a single
 /// OCS round-trip.
 pub async fn promote_email_to_user_if_internal(
-    server_url: &str,
-    username: &str,
+    account: &NextcloudAccount,
     app_password: &str,
     src: &unkai_nextcloud::ParticipantSource,
     cache: &mut std::collections::HashMap<String, unkai_nextcloud::ParticipantSource>,
@@ -135,20 +135,25 @@ pub async fn promote_email_to_user_if_internal(
     if let Some(hit) = cache.get(&key) {
         return hit.clone();
     }
-    let resolved =
-        match unkai_nextcloud::find_user_by_email(server_url, username, app_password, addr, &[])
-            .await
-        {
-            Ok(Some(m)) => ParticipantSource::User(m.user_id),
-            Ok(None) => src.clone(),
-            Err(e) => {
-                tracing::warn!(
-                    "talk-invite: NC user lookup failed for {addr}: {e}; \
+    let resolved = match unkai_nextcloud::find_user_by_email(
+        &account.server_url,
+        &account.username,
+        app_password,
+        addr,
+        &account.trusted_certs,
+    )
+    .await
+    {
+        Ok(Some(m)) => ParticipantSource::User(m.user_id),
+        Ok(None) => src.clone(),
+        Err(e) => {
+            tracing::warn!(
+                "talk-invite: NC user lookup failed for {addr}: {e}; \
                  falling back to email guest"
-                );
-                src.clone()
-            }
-        };
+            );
+            src.clone()
+        }
+    };
     cache.insert(key, resolved.clone());
     resolved
 }
@@ -169,14 +174,9 @@ pub async fn add_talk_participant(
     // Lookup memo for the promotion helper — deliberately not
     // named `cache` so it can't be mistaken for the DB handle.
     let mut lookup_memo = std::collections::HashMap::new();
-    let resolved = promote_email_to_user_if_internal(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &participant,
-        &mut lookup_memo,
-    )
-    .await;
+    let resolved =
+        promote_email_to_user_if_internal(&account, &app_password, &participant, &mut lookup_memo)
+            .await;
     unkai_nextcloud::add_participant(
         &account.server_url,
         &account.username,
@@ -210,14 +210,8 @@ pub async fn add_talk_participants(
     // named `cache` so it can't be mistaken for the DB handle.
     let mut lookup_memo = std::collections::HashMap::new();
     for p in &participants {
-        let resolved = promote_email_to_user_if_internal(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            p,
-            &mut lookup_memo,
-        )
-        .await;
+        let resolved =
+            promote_email_to_user_if_internal(&account, &app_password, p, &mut lookup_memo).await;
         unkai_nextcloud::add_participant(
             &account.server_url,
             &account.username,

@@ -60,7 +60,7 @@ pub async fn fetch_current_user(
 ) -> Result<NextcloudUserProfile, UnkaiError> {
     let server = client::normalize_server_url(server_url);
     let url = format!("{server}/ocs/v2.php/cloud/user?format=json");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -160,6 +160,9 @@ struct ShareeMatch {
     /// user's full name.
     label: String,
     value: ShareeMatchValue,
+    /// Usually the email address of the user. Older servers omit it.
+    #[serde(default, rename = "shareWithDisplayNameUnique")]
+    unique_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +170,26 @@ struct ShareeMatchValue {
     /// `shareWith` is the userId for `shareType=0` (local user).
     #[serde(rename = "shareWith")]
     share_with: String,
+}
+
+impl ShareesResponse {
+    /// The user this address belongs to.
+    ///
+    /// `users` also holds partial matches: a search for `anna@…` finds
+    /// `joanna@…`. Those count only if the server names the very same
+    /// address, or a stranger gets the invitation.
+    fn owner_of(self, email: &str) -> Option<ShareeMatch> {
+        let same = |m: &ShareeMatch| {
+            m.unique_name
+                .as_deref()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case(email.trim()))
+        };
+        self.exact
+            .users
+            .into_iter()
+            .next()
+            .or_else(|| self.users.into_iter().find(same))
+    }
 }
 
 /// Match returned by [`find_user_by_email`] — the user-side
@@ -202,7 +225,7 @@ pub async fn find_user_by_email(
          ?format=json&itemType=calendar&search={}&shareType[]=0",
         percent_encode(email),
     );
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -229,21 +252,9 @@ pub async fn find_user_by_email(
         .await
         .map_err(|e| UnkaiError::Protocol(format!("sharees bad JSON: {e}")))?;
 
-    // Prefer the `exact` bucket — it's what Nextcloud uses to
-    // signal "this is the same address you typed".  Fall back
-    // to the partial-match `users` list and pick a row whose
-    // userId equals the email's local part as a last resort
-    // (some NC instances store full email as userId).
-    let pick = env
-        .ocs
-        .data
-        .exact
-        .users
-        .first()
-        .or_else(|| env.ocs.data.users.first());
-    Ok(pick.map(|m| NextcloudUserMatch {
-        user_id: m.value.share_with.clone(),
-        display_name: m.label.clone(),
+    Ok(env.ocs.data.owner_of(email).map(|m| NextcloudUserMatch {
+        user_id: m.value.share_with,
+        display_name: m.label,
     }))
 }
 
@@ -287,7 +298,7 @@ pub async fn fetch_my_groups(
         "{server}/ocs/v2.php/cloud/users/{}/groups?format=json",
         percent_encode(user_id),
     );
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -324,7 +335,7 @@ pub async fn fetch_group_member_ids(
         "{server}/ocs/v2.php/cloud/groups/{}?format=json",
         percent_encode(group_id),
     );
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -379,7 +390,7 @@ pub async fn fetch_user_profile(
         "{server}/ocs/v2.php/cloud/users/{}?format=json",
         percent_encode(target_user_id),
     );
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -447,7 +458,7 @@ pub async fn fetch_my_circles(
 ) -> Result<Vec<NextcloudCircle>, UnkaiError> {
     let server = client::normalize_server_url(server_url);
     let url = format!("{server}/ocs/v2.php/apps/circles/circles?format=json");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -520,7 +531,7 @@ pub async fn fetch_circle_member_ids(
         "{server}/ocs/v2.php/apps/circles/circles/{}/members?format=json",
         percent_encode(circle_id),
     );
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -554,6 +565,32 @@ pub async fn fetch_circle_member_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn owner(data: &str, email: &str) -> Option<String> {
+        let found: ShareesResponse = serde_json::from_str(data).unwrap();
+        found.owner_of(email).map(|m| m.value.share_with)
+    }
+
+    #[test]
+    fn a_similar_address_is_someone_else() {
+        let partial = r#"{"exact":{"users":[]},"users":[
+            {"label":"Joanna","value":{"shareWith":"joanna"},"shareWithDisplayNameUnique":"joanna@example.com"}]}"#;
+        assert_eq!(owner(partial, "anna@example.com"), None);
+        assert_eq!(
+            owner(partial, "Joanna@example.com").as_deref(),
+            Some("joanna")
+        );
+
+        let unnamed = r#"{"users":[{"label":"Joanna","value":{"shareWith":"joanna"}}]}"#;
+        assert_eq!(owner(unnamed, "joanna@example.com"), None);
+    }
+
+    #[test]
+    fn an_exact_match_wins() {
+        let data = r#"{"exact":{"users":[{"label":"Anna","value":{"shareWith":"anna"}}]},
+            "users":[{"label":"Joanna","value":{"shareWith":"joanna"}}]}"#;
+        assert_eq!(owner(data, "anna@example.com").as_deref(), Some("anna"));
+    }
 
     #[test]
     fn current_user_carries_the_internal_id() {

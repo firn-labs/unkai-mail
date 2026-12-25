@@ -1599,11 +1599,6 @@ fn delete_urlhaus_auth_key(reg: State<'_, ProfileRegistry>) -> Result<(), Urlhau
 }
 
 #[tauri::command]
-async fn detect_jmap(host: String) -> Result<Option<String>, UnkaiError> {
-    cmds::accounts::detect_jmap(host).await
-}
-
-#[tauri::command]
 async fn detect_nc_maps(
     nc_id: String,
     window: tauri::Window,
@@ -4744,7 +4739,6 @@ fn main() {
             get_cached_message,
             get_cached_folders,
             test_jmap_connection,
-            detect_jmap,
             search_emails,
             search_imap_server,
             search_imap_server_older,

@@ -1,5 +1,5 @@
 //! Small URL helpers used by the protocol crates: a guard for
-//! credentials, and percent-encoding.
+//! credentials, percent-encoding, and safe path segments.
 //!
 //! These exist to make sure we never accidentally send credentials
 //! over an unencrypted transport.  IMAP, SMTP, JMAP, CalDAV and
@@ -73,9 +73,33 @@ pub fn percent_encode(value: &str) -> String {
     out
 }
 
+/// Encode an ID for use as one segment of a URL path.
+///
+/// `.` and `..` are refused: encoding doesn't change them, and the URL
+/// parser resolves them, so the request would go to another endpoint.
+/// Slashes are refused too: nginx and others decode `%2F` before they
+/// resolve `..`, and no ID we handle contains one.
+pub fn path_segment(value: &str) -> Result<String, UnkaiError> {
+    if matches!(value, "" | "." | "..") || value.contains(['/', '\\']) {
+        return Err(UnkaiError::Other(format!(
+            "'{value}' can't be part of a URL path"
+        )));
+    }
+    Ok(percent_encode(value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_segment_cannot_leave_its_place() {
+        assert_eq!(path_segment("42").unwrap(), "42");
+        assert_eq!(path_segment("a?b=#c").unwrap(), "a%3Fb%3D%23c");
+        for bad in ["", ".", "..", "../x", "a/b", "..\\x"] {
+            assert!(path_segment(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn percent_encode_keeps_only_unreserved() {

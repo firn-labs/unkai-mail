@@ -115,12 +115,18 @@ fn hex_val(b: u8) -> Option<u8> {
 /// to the server. Accepts `""`, `"/"`, `"Documents"`, `"/Documents/"` —
 /// all end up as valid paths. Trailing slash is *added* for folder
 /// PROPFINDs by the caller, not here.
-fn normalise_input_path(path: &str) -> String {
+///
+/// `.` and `..` are refused. The URL parser would resolve them, and the
+/// request would leave the user's files.
+fn normalise_input_path(path: &str) -> Result<String, UnkaiError> {
     let trimmed = path.trim_matches('/');
+    if trimmed.split('/').any(|s| matches!(s, "." | "..")) {
+        return Err(UnkaiError::Nextcloud(format!("invalid path: {path}")));
+    }
     if trimmed.is_empty() {
-        String::from("/")
+        Ok(String::from("/"))
     } else {
-        format!("/{trimmed}")
+        Ok(format!("/{trimmed}"))
     }
 }
 
@@ -157,7 +163,7 @@ pub async fn list_directory(
     path: &str,
 ) -> Result<Vec<FileEntry>, UnkaiError> {
     let base = account.nextcloud_dav_url("files");
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     // For folders we want a trailing slash; Nextcloud redirects
     // collection GET/PROPFIND on a path without it, which wastes a round
     // trip and confuses basic auth replay on some servers.
@@ -170,7 +176,7 @@ pub async fn list_directory(
 
     tracing::debug!("PROPFIND {url}");
 
-    let http = client::build(&account.trusted_certs)?;
+    let http = client::build(&account.server_url, &account.trusted_certs)?;
     let resp = http
         .request(
             reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method"),
@@ -229,12 +235,12 @@ pub async fn download_file(
     path: &str,
 ) -> Result<Vec<u8>, UnkaiError> {
     let base = account.nextcloud_dav_url("files");
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     let url = format!("{base}{}", encode_path(&inner));
 
     tracing::debug!("GET {url}");
 
-    let http = client::build(&account.trusted_certs)?;
+    let http = client::build(&account.server_url, &account.trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -293,7 +299,7 @@ pub async fn fetch_preview(
     trusted_certs: &[TrustedCert],
 ) -> Result<Vec<u8>, UnkaiError> {
     let server = client::normalize_server_url(server_url);
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     // The preview endpoint accepts the path relative to the
     // user's root in the `file` query parameter.  `forceIcon=0`
     // means "return 404 if no preview exists" rather than serving
@@ -310,7 +316,7 @@ pub async fn fetch_preview(
 
     tracing::debug!("GET preview {url}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -369,7 +375,7 @@ pub async fn upload_file(
     content_type: Option<&str>,
 ) -> Result<String, UnkaiError> {
     let base = account.nextcloud_dav_url("files");
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     if inner == "/" {
         return Err(UnkaiError::Nextcloud(
             "refusing to PUT to the user root".into(),
@@ -379,7 +385,7 @@ pub async fn upload_file(
 
     tracing::debug!("PUT {url} ({} bytes)", bytes.len());
 
-    let http = client::build(&account.trusted_certs)?;
+    let http = client::build(&account.server_url, &account.trusted_certs)?;
     let resp = http
         .put(&url)
         .header("OCS-APIRequest", "true")
@@ -437,7 +443,7 @@ pub async fn create_directory(
     path: &str,
 ) -> Result<(), UnkaiError> {
     let base = account.nextcloud_dav_url("files");
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     if inner == "/" {
         // Refuse to MKCOL the user root — Nextcloud already created it
         // at signup, and a 405 here would just be noise.
@@ -450,7 +456,7 @@ pub async fn create_directory(
 
     tracing::debug!("MKCOL {url}");
 
-    let http = client::build(&account.trusted_certs)?;
+    let http = client::build(&account.server_url, &account.trusted_certs)?;
     let resp = http
         .request(
             reqwest::Method::from_bytes(b"MKCOL").expect("MKCOL is a valid HTTP method"),
@@ -502,7 +508,7 @@ pub async fn delete_path(
     path: &str,
 ) -> Result<(), UnkaiError> {
     let base = account.nextcloud_dav_url("files");
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     if inner == "/" {
         return Err(UnkaiError::Nextcloud(
             "refusing to DELETE the user root".into(),
@@ -511,7 +517,7 @@ pub async fn delete_path(
     let url = format!("{base}{}", encode_path(&inner));
     tracing::debug!("DELETE {url}");
 
-    let http = client::build(&account.trusted_certs)?;
+    let http = client::build(&account.server_url, &account.trusted_certs)?;
     let resp = http
         .delete(&url)
         .header("OCS-APIRequest", "true")
@@ -549,7 +555,7 @@ pub async fn propfind_fileid(
     path: &str,
 ) -> Result<String, UnkaiError> {
     let base = account.nextcloud_dav_url("files");
-    let inner = normalise_input_path(path);
+    let inner = normalise_input_path(path)?;
     let url = format!("{base}{}", encode_path(&inner));
 
     // Depth 0 — we only care about the resource itself, not children.
@@ -562,7 +568,7 @@ pub async fn propfind_fileid(
   </d:prop>
 </d:propfind>"#;
 
-    let http = client::build(&account.trusted_certs)?;
+    let http = client::build(&account.server_url, &account.trusted_certs)?;
     let resp = http
         .request(
             reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method"),
@@ -836,11 +842,18 @@ mod tests {
 
     #[test]
     fn normalises_input_path() {
-        assert_eq!(normalise_input_path(""), "/");
-        assert_eq!(normalise_input_path("/"), "/");
-        assert_eq!(normalise_input_path("Documents"), "/Documents");
-        assert_eq!(normalise_input_path("/Documents/"), "/Documents");
-        assert_eq!(normalise_input_path("Documents/Work/"), "/Documents/Work");
+        assert_eq!(normalise_input_path("").unwrap(), "/");
+        assert_eq!(normalise_input_path("/").unwrap(), "/");
+        assert_eq!(normalise_input_path("Documents").unwrap(), "/Documents");
+        assert_eq!(normalise_input_path("/Documents/").unwrap(), "/Documents");
+        assert_eq!(
+            normalise_input_path("Documents/Work/").unwrap(),
+            "/Documents/Work"
+        );
+        for bad in ["..", "/../../calendars", "Documents/../x", "./a"] {
+            assert!(normalise_input_path(bad).is_err(), "{bad}");
+        }
+        assert!(normalise_input_path("Documents/..hidden").is_ok());
     }
 
     /// Realistic Nextcloud 28 PROPFIND response for `/Documents/` with

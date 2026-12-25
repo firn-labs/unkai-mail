@@ -22,7 +22,6 @@
   import { isNextcloudSource } from './ncSources'
   import { untrack } from 'svelte'
   import { formatError } from './errors'
-  import { extractManagedShares } from './managedShares'
   import { openExternalPopout } from './standalonePopoutWindow'
   import {
     meetingInviteHtml,
@@ -2678,58 +2677,19 @@
     // stray share in the user's "Shared with others" list, which
     // they can clean up manually but isn't worth blocking on.
     //
-    // We dedupe two sources:
-    //   * `createdShares` — minted *this* Compose session.
-    //   * `extractManagedShares(bodyHtml)` — markers stamped into
-    //     anchors by previous sessions (the user opened an
-    //     existing draft and is now cancelling it).
-    const shareKeys = new Set<string>()
-    const sharesToDelete: { ncId: string; shareId: string }[] = []
-    for (const s of createdShares) {
-      const key = `${s.ncId}::${s.id}`
-      if (shareKeys.has(key)) continue
-      shareKeys.add(key)
-      sharesToDelete.push({ ncId: s.ncId, shareId: s.id })
-    }
-    for (const m of extractManagedShares(bodyHtml)) {
-      const key = `${m.ncId}::${m.shareId}`
-      if (shareKeys.has(key)) continue
-      shareKeys.add(key)
-      sharesToDelete.push(m)
-    }
+    // Only shares this window created: anything read from the body
+    // could come from a quoted mail, so a stranger could choose it.
+    const sharesToDelete = createdShares
     createdShares = []
     for (const s of sharesToDelete) {
       api.nextcloud.deleteNextcloudShare({
         ncId: s.ncId,
-        shareId: s.shareId,
+        shareId: s.id,
       }).catch((e) => {
-        console.warn('delete_nextcloud_share on cancel failed for', s.shareId, e)
+        console.warn('delete_nextcloud_share on cancel failed for', s.id, e)
       })
     }
     onclose()
-  }
-
-  /** Expunge the server-side draft the user opened Compose from, if
-      any. Called after a successful send or re-save so a single
-      editing session can't leave orphan copies piling up in the
-      Drafts folder. A failure here means the new copy made it but the
-      old one didn't — we surface a clear hint so the user knows to
-      clean up manually (and so we notice the bug in testing) rather
-      than silently ending up with two copies. */
-  async function expungeDraftSource(): Promise<string | null> {
-    const src = initial?.draftSource
-    if (!src) return null
-    try {
-      await api.mail.deleteMessage({
-        accountId: src.accountId,
-        folder: src.folder,
-        uid: src.uid,
-      })
-      return null
-    } catch (e) {
-      console.warn('Failed to delete source draft:', e)
-      return formatError(e) || 'Failed to remove the old draft copy'
-    }
   }
 </script>
 
@@ -3356,17 +3316,10 @@
       // Drop a small "Shared via Nextcloud" block at the end of the
       // message body. Each link is its own paragraph so it survives
       // mail clients that strip styling.
-      // Tag each anchor with the share's id + owning Nextcloud
-      // account id (#193).  When the draft is later deleted (from
-      // the mail list, or via the explicit Cancel after reopen)
-      // the cleanup pass scans the body for these markers and
-      // calls `delete_nextcloud_share` for each one — without the
-      // markers there'd be no way to map a `https://…/s/<token>`
-      // URL back to the share record we need to delete.
       const items = links
         .map(
           (l) =>
-            `<p>🔗 <a href="${escapeAttribute(l.url)}" data-unkai-share-id="${escapeAttribute(l.id)}" data-unkai-share-nc="${escapeAttribute(l.ncId)}">${escapeHtml(l.filename)}</a></p>`,
+            `<p>🔗 <a href="${escapeAttribute(l.url)}">${escapeHtml(l.filename)}</a></p>`,
         )
         .join('')
       const block = `<p><strong>Shared via Nextcloud:</strong></p>${items}`
