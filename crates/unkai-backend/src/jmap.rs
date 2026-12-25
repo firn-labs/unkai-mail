@@ -1,12 +1,13 @@
-//! JMAP: reading, flags and attachments.  Everything else falls back to
-//! the trait's "not yet implemented" defaults.
+//! JMAP: everything but searching on the server and reading mail in the
+//! background, which fall back to the trait's "not yet implemented".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
-use unkai_core::models::{Email, Folder};
-use unkai_imap::{EnvelopeBatch, FlagSnapshot};
+use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_imap::{EnvelopeBatch, FlagSnapshot, OlderEnvelopeBatch};
 use unkai_jmap::{JmapClient, RawMessage};
 use unkai_store::Cache;
 
@@ -89,6 +90,77 @@ impl JmapBackend {
         Ok(self.cache.jmap_uids(&self.account_id, mailbox, ids)?)
     }
 
+    /// The JMAP IDs behind several UIDs, in the same order.  Messages that
+    /// are gone are left out.
+    async fn message_ids(&mut self, folder: &str, uids: &[u32]) -> Result<Vec<String>, UnkaiError> {
+        let mut ids = Vec::with_capacity(uids.len());
+        for &uid in uids {
+            match self.message_id(folder, uid).await {
+                Ok(id) => ids.push(id),
+                Err(UnkaiError::MessageGone) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(ids)
+    }
+
+    /// The envelopes of `rows` that are still in the mailbox, in the same
+    /// order.
+    async fn envelopes(
+        &self,
+        folder: &str,
+        mailbox: &str,
+        rows: &[(u32, String)],
+    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+        let ids: Vec<String> = rows.iter().map(|(_, id)| id.clone()).collect();
+        let mut found = self.client.envelopes(mailbox, &ids).await?;
+        Ok(rows
+            .iter()
+            .filter_map(|(uid, id)| {
+                let mut envelope = found.remove(id)?;
+                envelope.uid = *uid;
+                envelope.folder = folder.to_string();
+                Some(envelope)
+            })
+            .collect())
+    }
+
+    async fn move_uids(
+        &mut self,
+        from_folder: &str,
+        uids: &[u32],
+        to_folder: &str,
+    ) -> Result<usize, UnkaiError> {
+        let from = self.mailbox(from_folder).await?;
+        let to = self.mailbox(to_folder).await?;
+        // Newest first, which `uids` expects.
+        let mut uids = uids.to_vec();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        let ids = self.message_ids(from_folder, &uids).await?;
+        let moved: HashSet<String> = self
+            .client
+            .move_emails(&ids, &from, &to)
+            .await?
+            .into_iter()
+            .collect();
+        if from == to {
+            return Ok(moved.len());
+        }
+        let moved: Vec<String> = ids.into_iter().filter(|id| moved.contains(id)).collect();
+        // The messages are where they belong, so from here on nothing may
+        // look like a failure.  Their new UIDs make them show up in the
+        // other folder even if they are older than what is loaded there.
+        let noted = async {
+            self.cache
+                .forget_jmap_ids(&self.account_id, &from, &moved)?;
+            self.uids(&to, &moved).await
+        };
+        if let Err(e) = noted.await {
+            tracing::warn!("could not note where moved messages are: {e}");
+        }
+        Ok(moved.len())
+    }
+
     async fn set_keyword(
         &mut self,
         folder: &str,
@@ -123,27 +195,62 @@ impl MailBackend for JmapBackend {
         &mut self,
         folder: &str,
         limit: u32,
-        _since_uid: Option<u32>,
+        since_uid: Option<u32>,
     ) -> Result<EnvelopeBatch, UnkaiError> {
         // Another program may have replaced the folder since last time.
         self.mailboxes.remove(folder);
         let mailbox = self.mailbox(folder).await?;
+        // Old mail that was moved here isn't among the newest.
+        let mut rows = match since_uid {
+            Some(since) => {
+                self.cache
+                    .jmap_ids_between(&self.account_id, &mailbox, since, u32::MAX, None)?
+            }
+            None => Vec::new(),
+        };
         let ids = self.client.newest_ids(&mailbox, limit).await?;
         let uids = self.uids(&mailbox, &ids).await?;
-        let mut found = self.client.envelopes(&ids).await?;
-        let envelopes = ids
-            .iter()
-            .filter_map(|id| {
-                let mut envelope = found.remove(id)?;
-                envelope.uid = *uids.get(id)?;
-                envelope.folder = folder.to_string();
-                Some(envelope)
-            })
-            .collect();
+        rows.extend(uids.into_iter().map(|(id, uid)| (uid, id)));
+        rows.sort_unstable_by(|a, b| b.cmp(a));
+        rows.dedup();
         Ok(EnvelopeBatch {
             uidvalidity: Some(UIDVALIDITY),
-            envelopes,
+            envelopes: self.envelopes(folder, &mailbox, &rows).await?,
         })
+    }
+
+    async fn fetch_older_envelopes(
+        &mut self,
+        folder: &str,
+        before_uid: u32,
+        limit: u32,
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        // Every message in the folder has a UID after this.
+        let newest = self.client.newest_ids(&mailbox, 1).await?;
+        self.uids(&mailbox, &newest).await?;
+        let mut before = before_uid;
+        loop {
+            let rows = self.cache.jmap_ids_between(
+                &self.account_id,
+                &mailbox,
+                0,
+                before,
+                Some(limit.max(1)),
+            )?;
+            let envelopes = self.envelopes(folder, &mailbox, &rows).await?;
+            before = match rows.last() {
+                Some((lowest, _)) if rows.len() >= limit as usize => *lowest,
+                _ => 1,
+            };
+            // A page can consist of messages that are gone.
+            if !envelopes.is_empty() || before <= 1 {
+                return Ok(OlderEnvelopeBatch {
+                    envelopes,
+                    next_before_uid: before,
+                });
+            }
+        }
     }
 
     async fn fetch_message(
@@ -209,10 +316,29 @@ impl MailBackend for JmapBackend {
         self.set_keyword(folder, uid, "$answered", true).await
     }
 
+    async fn mark_all_as_read(&mut self, folder: &str) -> Result<(), UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        let unread = self.client.unread_ids(&mailbox).await?;
+        self.client.mark_read(&unread).await
+    }
+
     async fn list_all_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
         let mailbox = self.mailbox(folder).await?;
+        // Read before the listing, so that a message stored meanwhile
+        // isn't taken for one that disappeared.
+        let known = self
+            .cache
+            .jmap_ids_between(&self.account_id, &mailbox, 0, u32::MAX, None)?;
         let ids = self.client.all_ids(&mailbox).await?;
-        // Without a UID a message isn't in the cache either.
+        let there: HashSet<&String> = ids.iter().collect();
+        let gone = known.iter().map(|(_, id)| id);
+        self.cache.forget_jmap_ids(
+            &self.account_id,
+            &mailbox,
+            gone.filter(|id| !there.contains(id)),
+        )?;
+        self.cache
+            .assign_jmap_uids(&self.account_id, &mailbox, ids.iter().rev())?;
         let uids = self.cache.jmap_uids(&self.account_id, &mailbox, &ids)?;
         Ok(uids.into_values().collect())
     }
@@ -242,5 +368,92 @@ impl MailBackend for JmapBackend {
                 })
             })
             .collect())
+    }
+
+    async fn move_message(
+        &mut self,
+        from_folder: &str,
+        uid: u32,
+        to_folder: &str,
+    ) -> Result<(), UnkaiError> {
+        match self.move_uids(from_folder, &[uid], to_folder).await? {
+            0 => Err(UnkaiError::MessageGone),
+            _ => Ok(()),
+        }
+    }
+
+    async fn move_messages(
+        &mut self,
+        from_folder: &str,
+        uids: &[u32],
+        to_folder: &str,
+    ) -> Result<(), UnkaiError> {
+        self.move_uids(from_folder, uids, to_folder).await?;
+        Ok(())
+    }
+
+    async fn delete_message(&mut self, folder: &str, uid: u32) -> Result<(), UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        let id = self.message_id(folder, uid).await?;
+        if self.client.delete_emails(&[id], &mailbox).await?.is_empty() {
+            return Err(UnkaiError::MessageGone);
+        }
+        Ok(())
+    }
+
+    async fn delete_all_messages(&mut self, folder: &str) -> Result<u32, UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        let ids = self.client.all_ids(&mailbox).await?;
+        let deleted = self.client.delete_emails(&ids, &mailbox).await?;
+        Ok(deleted.len() as u32)
+    }
+
+    async fn create_folder(&mut self, name: &str) -> Result<(), UnkaiError> {
+        self.client.create_mailbox(name).await
+    }
+
+    async fn delete_folder(&mut self, name: &str) -> Result<(), UnkaiError> {
+        self.mailboxes.clear();
+        self.client.delete_mailbox(name).await
+    }
+
+    async fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), UnkaiError> {
+        self.mailboxes.clear();
+        self.client.rename_mailbox(from, to).await
+    }
+
+    async fn append_message(
+        &mut self,
+        folder: &str,
+        raw: &[u8],
+        flags: &[&str],
+        received: Option<DateTime<Utc>>,
+    ) -> Result<(), UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        // JMAP writes `\Seen` as `$seen` (RFC 8621 §4.1.1).
+        let keywords: Vec<String> = flags
+            .iter()
+            .map(|flag| flag.replace('\\', "$").to_ascii_lowercase())
+            .collect();
+        let keywords: Vec<&str> = keywords.iter().map(String::as_str).collect();
+        self.client.store(raw, &mailbox, &keywords, received).await
+    }
+
+    async fn find_uid_by_message_id(
+        &mut self,
+        folder: &str,
+        message_id: &str,
+    ) -> Result<Option<u32>, UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        let Some(id) = self.client.find_message(&mailbox, message_id).await? else {
+            return Ok(None);
+        };
+        let uids = self.uids(&mailbox, std::slice::from_ref(&id)).await?;
+        Ok(uids.get(&id).copied())
+    }
+
+    async fn list_message_ids(&mut self, folder: &str) -> Result<HashSet<String>, UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        self.client.message_ids(&mailbox).await
     }
 }

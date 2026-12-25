@@ -874,14 +874,15 @@ pub fn extract_message_id(raw: &[u8]) -> Option<String> {
     unkai_core::mail_util::extract_message_id(raw)
 }
 
-/// Save an in-progress message to the account's IMAP Drafts folder.
+/// Save an in-progress message to the account's Drafts folder.
 ///
 /// Mirrors `send_email` structurally (same `OutgoingEmail` input, same
 /// MIME builder) but skips SMTP entirely — the point is to hand the
 /// message to the server so it shows up in the Drafts mailbox across
-/// devices and the user can finish / send it later. IMAP-only for now;
-/// JMAP accounts get a clear error until the equivalent `Email/set`
-/// create-in-Drafts flow is wired up (tracked separately).
+/// devices and the user can finish / send it later.
+///
+/// The draft of a mail that will be encrypted is encrypted to the
+/// account's own key, see [`AppCryptoBridge::for_draft`].
 ///
 /// When `replace_source` is set, the save is treated as a
 /// continuation of an existing draft the user opened from Drafts:

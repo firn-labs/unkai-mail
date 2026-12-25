@@ -172,3 +172,155 @@ async fn an_unanswered_list_is_not_an_empty_folder() {
     mock.server().broken = vec!["Email/query"];
     assert!(jmap.list_all_uids("Inbox").await.is_err());
 }
+
+/// Subjects of a page of older mail, and where the next one starts.
+async fn older(jmap: &mut JmapBackend, before: u32, limit: u32) -> (Vec<String>, u32) {
+    let page = jmap
+        .fetch_older_envelopes("Inbox", before, limit)
+        .await
+        .unwrap();
+    let subjects = page.envelopes.into_iter().map(|e| e.subject).collect();
+    (subjects, page.next_before_uid)
+}
+
+#[tokio::test]
+async fn older_mail_comes_page_by_page() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 0..9 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    let mut jmap = backend(&mock, &cache).await;
+    let lowest = sync(&mut jmap, &cache, 2).await[1].0;
+    // A whole page of messages that disappeared.
+    for gone in ["m6", "m5", "m4"] {
+        mock.server().mails.remove(gone);
+    }
+    let (page, next) = older(&mut jmap, lowest, 3).await;
+    assert_eq!(page, ["m3", "m2", "m1"]);
+    let (page, next) = older(&mut jmap, next, 3).await;
+    assert_eq!((page, next), (vec!["m0".to_string()], 1));
+
+    // From the top, in a folder nobody opened before.
+    let cache = Cache::open_in_memory().unwrap();
+    let mut jmap = backend(&mock, &cache).await;
+    let (page, _) = older(&mut jmap, u32::MAX, 2).await;
+    assert_eq!(page, ["m8", "m7"]);
+}
+
+#[tokio::test]
+async fn moved_mail_shows_up_even_if_it_is_old() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 1..5 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    mock.server().deliver("old", "work", 0, &mail("old"));
+    let mut jmap = backend(&mock, &cache).await;
+    let before = sync(&mut jmap, &cache, 2).await;
+    let old = jmap.fetch_envelopes("Inbox/Work", 9, None).await.unwrap();
+    let uid = old.envelopes[0].uid;
+
+    jmap.move_message("Inbox/Work", uid, "Inbox").await.unwrap();
+    assert!(mock.server().mails["old"].is_only_in("in"));
+    let again = jmap.move_message("Inbox/Work", uid, "Inbox").await;
+    assert!(matches!(again, Err(UnkaiError::MessageGone)));
+
+    let new = jmap
+        .fetch_envelopes("Inbox", 2, Some(before[0].0))
+        .await
+        .unwrap();
+    assert_eq!(new.envelopes[0].subject, "old");
+    assert_eq!(new.envelopes.len(), 3);
+
+    // Another program moves one here.  The listing finds it.
+    mock.server().deliver("other", "in", 0, &mail("other"));
+    jmap.list_all_uids("Inbox").await.unwrap();
+    let new = jmap
+        .fetch_envelopes("Inbox", 2, Some(new.envelopes[0].uid))
+        .await
+        .unwrap();
+    assert_eq!(new.envelopes[0].subject, "other");
+
+    // There and back again.
+    let uid = before[0].0;
+    jmap.move_messages("Inbox", &[uid, 9999], "Inbox/Work")
+        .await
+        .unwrap();
+    let there = jmap.fetch_envelopes("Inbox/Work", 9, None).await.unwrap();
+    let uid = there.envelopes[0].uid;
+    jmap.move_message("Inbox/Work", uid, "Inbox").await.unwrap();
+    let back = jmap.fetch_envelopes("Inbox", 1, None).await.unwrap();
+    assert_eq!(back.envelopes[0].subject, "m4");
+    assert!(back.envelopes[0].uid > before[0].0);
+}
+
+#[tokio::test]
+async fn deleting_never_touches_mail_that_was_moved_away() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 0..3 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    let mut jmap = backend(&mock, &cache).await;
+    let uids = sync(&mut jmap, &cache, 9).await;
+    mock.server().mails.get_mut("m2").unwrap().mailboxes = ["work".to_string()].into();
+
+    let gone = jmap.delete_message("Inbox", uids[0].0).await;
+    assert!(matches!(gone, Err(UnkaiError::MessageGone)));
+    jmap.delete_message("Inbox", uids[1].0).await.unwrap();
+    assert_eq!(mock.server().mails.len(), 2);
+
+    jmap.mark_all_as_read("Inbox").await.unwrap();
+    assert!(mock.server().mails["m0"].keywords.contains_key("$seen"));
+    assert!(mock.server().mails["m2"].keywords.is_empty());
+    assert_eq!(jmap.delete_all_messages("Inbox").await.unwrap(), 1);
+    assert_eq!(mock.server().mails.len(), 1);
+}
+
+#[tokio::test]
+async fn a_draft_is_saved_found_and_replaced() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    let mut jmap = backend(&mock, &cache).await;
+    let mut last = None;
+    for n in 0..2 {
+        let raw = format!("Subject: d{n}\r\nMessage-ID: <d{n}@x>\r\n\r\ntext\r\n");
+        jmap.append_message("Drafts", raw.as_bytes(), &["\\Draft", "\\Seen"], None)
+            .await
+            .unwrap();
+        if let Some(uid) = last {
+            jmap.delete_message("Drafts", uid).await.unwrap();
+        }
+        last = jmap
+            .find_uid_by_message_id("Drafts", &format!("<d{n}@x>"))
+            .await
+            .unwrap();
+        assert!(last.is_some());
+    }
+    let missing = jmap.find_uid_by_message_id("Drafts", "d0@x").await;
+    assert_eq!(missing.unwrap(), None);
+    let known = jmap.list_message_ids("Drafts").await.unwrap();
+    assert_eq!(known.into_iter().collect::<Vec<_>>(), ["d1@x"]);
+    let server = mock.server();
+    let draft = server.mails.values().next().unwrap();
+    assert!(draft.is_only_in("drafts"));
+    let keywords: Vec<_> = draft.keywords.keys().collect();
+    assert_eq!(keywords, ["$draft", "$seen"]);
+}
+
+#[tokio::test]
+async fn stored_mail_keeps_its_date() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    let mut jmap = backend(&mock, &cache).await;
+    let received = "2020-02-03T04:05:06Z".parse().unwrap();
+    jmap.append_message("Inbox", b"Subject: x\r\n\r\n", &[], Some(received))
+        .await
+        .unwrap();
+    let batch = jmap.fetch_envelopes("Inbox", 9, None).await.unwrap();
+    assert_eq!(batch.envelopes[0].date, received);
+}

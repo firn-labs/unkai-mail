@@ -400,13 +400,9 @@ async fn create_meeting_invite(
                 "unknown account_id '{account_id}' — call list_accounts for valid ids"
             ))
         })?;
-    if !BackendKind::of(&mail_account).supports(Operation::SaveDraft) {
-        return Err(ErrorData::invalid_request(
-            "this account uses JMAP; creating drafts via MCP currently supports IMAP \
-             accounts only",
-            None,
-        ));
-    }
+    BackendKind::of(&mail_account)
+        .require(Operation::SaveDraft)
+        .map_err(|e| invalid(e.to_string()))?;
     let folders = ctx
         .cache
         .get_folders(&account_id)
@@ -745,16 +741,6 @@ mod precheck_tests {
             .await
             .expect_err("unknown mail account should error");
         assert!(err.message.contains("unknown account_id"));
-
-        // JMAP mail account is refused (drafts go via IMAP APPEND).
-        let mut jmap = mail_account("mail-1");
-        jmap.use_jmap = true;
-        jmap.jmap_url = Some("https://mail.example.com/jmap".into());
-        account_store::add_account(&ctx.cache, jmap).unwrap();
-        let err = invoke(&ctx, "create_meeting_invite", base_args("acc::x"))
-            .await
-            .expect_err("JMAP account should error");
-        assert!(err.message.contains("JMAP"));
     }
 
     #[tokio::test]

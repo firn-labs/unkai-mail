@@ -229,8 +229,7 @@ fn merge_older_pages(pages: Vec<AccountOlderPage>, limit: u32) -> OlderEnvelopes
 /// MailList's infinite scroll (#194). The regular `fetch_envelopes`
 /// only walks the tail of a folder, so this is what brings in the rest.
 ///
-/// `before_uid = None` starts from the top of the folder. JMAP isn't
-/// wired here yet; those accounts report nothing older.
+/// `before_uid = None` starts from the top of the folder.
 pub async fn fetch_older_envelopes(
     account_id: String,
     folder: String,
@@ -1102,8 +1101,7 @@ pub async fn background_decrypt_new(
 /// "Save to Nextcloud".
 ///
 /// Re-FETCHes the raw message body (PEEK, so unread stays unread) and
-/// extracts the attachment at `part_id`.  Backends that can't do this
-/// yet (JMAP) return an explicit error instead of empty bytes.
+/// extracts the attachment at `part_id`.
 pub async fn download_email_attachment(
     account_id: String,
     folder: String,
@@ -1739,8 +1737,7 @@ fn settle_move(cache: &Cache, account_id: &str, folder: &str, uids: &[u32], move
 /// straight from the caller — the picker UI in `MailView` and the
 /// drag-and-drop handler in the sidebar both feed through here.
 /// Move-to-self is a noop because some IMAP servers reject it and
-/// others treat it as a UID-changing roundtrip.  JMAP accounts
-/// return an error until JMAP MOVE lands.
+/// others treat it as a UID-changing roundtrip.
 pub async fn move_message(
     account_id: String,
     folder: String,
@@ -1922,9 +1919,8 @@ pub fn get_cached_folders(account_id: String, cache: &Cache) -> Result<Vec<Folde
 
 // ── Folder-management commands ──────────────────────────────────
 //
-// Thin wrappers around the IMAP CREATE / DELETE / RENAME primitives.
-// Backends that can't manage folders yet (JMAP, where it would be
-// `Mailbox/set`) get a not-yet-implemented error, never a silent no-op.
+// Thin wrappers around what the backends offer: CREATE / DELETE / RENAME
+// with IMAP, `Mailbox/set` with JMAP.
 
 /// Create a new mailbox. Hierarchy is expressed in the `name`
 /// argument itself (e.g. `"Projects/2026"` with the server's
@@ -2194,10 +2190,9 @@ pub fn search_emails(
         .map_err(Into::into)
 }
 
-/// Server-side IMAP SEARCH fallback. Only JMAP/IMAP — the JMAP
-/// client already pulls everything into the cache lazily, so users
-/// pointed at a JMAP server get instant results via the local FTS5
-/// index and don't need this path.
+/// Server-side IMAP SEARCH fallback.  JMAP accounts only have the local
+/// index so far: the criterion is an IMAP one and would have to become a
+/// filter for `Email/query`.
 ///
 /// Returns envelopes in the same shape as `fetch_envelopes` so the
 /// frontend can feed them into the existing mail-list renderer and
@@ -2212,9 +2207,6 @@ pub async fn search_imap_server(
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
     if !BackendKind::of(&account).supports(Operation::ServerSearch) {
-        // JMAP cache-first coverage is comprehensive; no separate
-        // server-side search path yet. Return empty so the UI
-        // silently no-ops the fallback button for JMAP accounts.
         return Ok(Vec::new());
     }
 
@@ -2244,9 +2236,7 @@ pub async fn search_imap_server(
 /// call and passes it here; we return up to `limit` envelopes
 /// matching the same criterion with UID < before_uid.
 ///
-/// JMAP returns empty (same posture as `search_imap_server`,
-/// since the JMAP cache-first path covers the user's needs
-/// without server pagination).
+/// JMAP returns empty, like `search_imap_server`.
 pub async fn search_imap_server_older(
     account_id: String,
     folder: String,

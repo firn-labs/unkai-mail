@@ -82,7 +82,7 @@ async fn envelopes_know_their_thread() {
     mock.server().deliver("m", "in", 1, MAIL);
     let client = connect(&mock).await;
     let ids = ["m".to_string(), "gone".to_string()];
-    let found = client.envelopes(&ids).await.unwrap();
+    let found = client.envelopes("in", &ids).await.unwrap();
     assert_eq!(found.len(), 1);
     let envelope = &found["m"];
     assert_eq!(envelope.subject, "Hi");
@@ -193,7 +193,7 @@ async fn the_sent_copy_is_stored_once_and_read() {
     let server = mock.server();
     assert_eq!(server.mails.len(), 1);
     let mail = server.mails.values().next().unwrap();
-    assert_eq!(mail.mailbox, "sent");
+    assert!(mail.is_only_in("sent"));
     assert_eq!(mail.keywords.keys().collect::<Vec<_>>(), ["$seen"]);
 }
 
@@ -205,4 +205,61 @@ async fn the_push_address_is_complete() {
     assert!(url.contains("types=*"));
     assert!(url.contains("closeafter=no"));
     assert!(url.contains("ping=30"));
+}
+
+#[tokio::test]
+async fn folders_are_created_renamed_and_deleted() {
+    let mock = Mock::start().await;
+    let client = connect(&mock).await;
+    let names = async || -> Vec<String> {
+        let folders = client.list_folders().await.unwrap();
+        folders.into_iter().map(|f| f.name).collect()
+    };
+    client.create_mailbox("Inbox/Work/2026/May").await.unwrap();
+    assert!(client.create_mailbox("Inbox/Work").await.is_err());
+    assert!(names().await.contains(&"Inbox/Work/2026/May".to_string()));
+    assert_eq!(mock.server().count("Mailbox/set"), 2);
+
+    let full = client.delete_mailbox("Inbox/Work/2026").await.unwrap_err();
+    assert!(full.to_string().contains("mailboxHasChild"), "{full}");
+
+    client
+        .rename_mailbox("Inbox/Work/2026/May", "June")
+        .await
+        .unwrap();
+    assert!(names().await.contains(&"June".to_string()));
+    client.rename_mailbox("June", "Inbox/July").await.unwrap();
+    assert!(names().await.contains(&"Inbox/July".to_string()));
+
+    // Only the exact name counts here.
+    assert!(client.delete_mailbox("inbox/work").await.is_err());
+    client.delete_mailbox("Inbox/July").await.unwrap();
+    assert!(!names().await.contains(&"Inbox/July".to_string()));
+}
+
+#[tokio::test]
+async fn a_message_in_two_mailboxes_is_only_deleted_from_one() {
+    let mock = Mock::start().await;
+    for id in ["both", "single", "elsewhere"] {
+        mock.server().deliver(id, "in", 1, MAIL);
+    }
+    {
+        let mut server = mock.server();
+        let mails = &mut server.mails;
+        mails
+            .get_mut("both")
+            .unwrap()
+            .mailboxes
+            .insert("work".into());
+        mails.get_mut("elsewhere").unwrap().mailboxes = ["sent".to_string()].into();
+    }
+    let client = connect(&mock).await;
+    let ids = ["both", "single", "elsewhere", "gone"].map(String::from);
+    let mut deleted = client.delete_emails(&ids, "in").await.unwrap();
+    deleted.sort();
+    assert_eq!(deleted, ["both", "single"]);
+    let server = mock.server();
+    assert!(server.mails["both"].is_only_in("work"));
+    assert!(server.mails["elsewhere"].is_only_in("sent"));
+    assert!(!server.mails.contains_key("single"));
 }
