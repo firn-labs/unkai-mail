@@ -12,6 +12,7 @@
 //! `_submissions`), STARTTLS second (`_imap`, `_submission`). The
 //! first record set that gives us an IMAP+SMTP pair wins.
 
+use std::cmp::Reverse;
 use std::time::Duration;
 
 use hickory_resolver::TokioResolver;
@@ -80,11 +81,9 @@ struct SrvEndpoint {
     port: u16,
 }
 
-/// Look up `<service>.<domain>` and return the lowest-priority,
-/// highest-weight record's host:port. RFC 2782 sort order would have
-/// us pick by priority then weight; for autoconfig the first
-/// answer is fine because providers rarely publish multiple servers
-/// here, and the user can always override.
+/// Look up `<service>.<domain>` and return the host and port of the
+/// record to try first. RFC 2782 picks at random by weight, to spread the
+/// load. One fixed answer is better here: the user sees and can change it.
 async fn lookup_first_srv(
     resolver: &TokioResolver,
     service: &str,
@@ -93,7 +92,7 @@ async fn lookup_first_srv(
     let name = format!("{service}.{domain}.");
     match resolver.srv_lookup(&name).await {
         Ok(lookup) => {
-            let mut best: Option<(u16, u16, SrvEndpoint)> = None;
+            let mut best: Option<(Preference, SrvEndpoint)> = None;
             for record in lookup.answers() {
                 let RData::SRV(ref srv) = record.data else {
                     continue;
@@ -106,16 +105,35 @@ async fn lookup_first_srv(
                     host,
                     port: srv.port,
                 };
-                let key = (srv.priority, u16::MAX - srv.weight);
-                if best.as_ref().map(|(p, _, _)| key < (*p, 0)).unwrap_or(true) {
-                    best = Some((key.0, key.1, candidate));
+                let key = preference(srv.priority, srv.weight);
+                if best.as_ref().is_none_or(|(known, _)| key < *known) {
+                    best = Some((key, candidate));
                 }
             }
-            best.map(|(_, _, ep)| ep)
+            best.map(|(_, endpoint)| endpoint)
         }
         Err(e) => {
             debug!("SRV lookup '{name}' failed: {e}");
             None
         }
+    }
+}
+
+/// Sorts SRV records, the best one first.
+type Preference = (u16, Reverse<u16>);
+
+/// The lowest priority wins, then the highest weight.
+fn preference(priority: u16, weight: u16) -> Preference {
+    (priority, Reverse(weight))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_weight_decides_between_equal_priorities() {
+        assert!(preference(0, 1) < preference(1, 100));
+        assert!(preference(0, 100) < preference(0, 1));
     }
 }

@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use quick_xml::events::Event;
 use tracing::debug;
+use unkai_core::url::percent_encode;
 
 use crate::{DiscoveredAccount, DiscoveryError, DiscoverySource};
 
@@ -43,6 +44,9 @@ pub async fn discover(domain: &str, email: &str) -> Result<DiscoveredAccount, Di
         .build()
         .map_err(|e| DiscoveryError::Network(format!("build http client: {e}")))?;
 
+    // The address is what the user typed: a `&` or `#` in it must not
+    // change the query.
+    let email = percent_encode(email);
     let candidates = [
         (
             format!("https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={email}"),

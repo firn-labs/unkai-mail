@@ -225,10 +225,7 @@ fn parse_iso_duration(s: &str) -> Option<Duration> {
         return None;
     }
     let chars = s[1..].chars().peekable();
-    let mut days = 0i64;
-    let mut hours = 0i64;
-    let mut minutes = 0i64;
-    let mut seconds = 0i64;
+    let mut total = 0i64;
     let mut in_time = false;
     let mut buf = String::new();
     for c in chars {
@@ -242,22 +239,23 @@ fn parse_iso_duration(s: &str) -> Option<Duration> {
         }
         let n: i64 = buf.parse().ok()?;
         buf.clear();
-        match (in_time, c) {
-            (false, 'D') => days = n,
-            (true, 'H') => hours = n,
-            (true, 'M') => minutes = n,
-            (true, 'S') => seconds = n,
+        let unit = match (in_time, c) {
+            (false, 'D') => 86_400,
+            (true, 'H') => 3600,
+            (true, 'M') => 60,
+            (true, 'S') => 1,
             // 'W' (weeks) is also valid but we never see it for
             // free-busy; ignore so we don't return an outright
             // error.
             _ => return None,
-        }
+        };
+        // The server can send any number.
+        total = total.checked_add(n.checked_mul(unit)?)?;
     }
-    let total = days * 86_400 + hours * 3600 + minutes * 60 + seconds;
     if total <= 0 {
         return None;
     }
-    Some(Duration::seconds(total))
+    Duration::try_seconds(total)
 }
 
 /// `2026-05-09T17:00:00Z` → `20260509T170000Z`.
@@ -369,6 +367,10 @@ mod tests {
         assert_eq!(parse_iso_duration("PT1H30M"), Some(Duration::seconds(5400)));
         assert_eq!(parse_iso_duration("P1D"), Some(Duration::seconds(86_400)));
         assert!(parse_iso_duration("P0D").is_none());
+        // More than fits into a number or a date.
+        for huge in ["P9223372036854775807D", "PT9223372036854775807S"] {
+            assert!(parse_iso_duration(huge).is_none());
+        }
     }
 
     #[test]
