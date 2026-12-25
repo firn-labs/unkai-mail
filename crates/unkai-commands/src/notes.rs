@@ -5,12 +5,12 @@
 use std::collections::HashSet;
 
 use unkai_core::UnkaiError;
-use unkai_core::models::NextcloudAccount;
+use unkai_nextcloud::Session;
 use unkai_store::Cache;
 use unkai_store::credentials;
 
 use crate::contacts::Written;
-use crate::support::load_nextcloud_account;
+use crate::support::{load_nextcloud_account, nextcloud_session};
 
 // ── Nextcloud Notes (issue #67) ────────────────────────────────
 //
@@ -63,15 +63,8 @@ pub async fn sync_nextcloud_notes(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<unkai_core::models::Note>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let server = unkai_nextcloud::list_notes(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let server = unkai_nextcloud::list_notes(&session).await?;
     let notes: Vec<unkai_core::models::Note> = server
         .into_iter()
         .map(|n| nc_note_to_core(&nc_id, n))
@@ -89,16 +82,8 @@ pub async fn get_nextcloud_note(
     note_id: u64,
     cache: &Cache,
 ) -> Result<unkai_core::models::Note, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let server = unkai_nextcloud::get_note(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        note_id,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let server = unkai_nextcloud::get_note(&session, note_id).await?;
     let note = nc_note_to_core(&nc_id, server);
     cache.upsert_note(&note)?;
     Ok(note)
@@ -115,34 +100,26 @@ pub async fn create_nextcloud_note(
     category: String,
     cache: &Cache,
 ) -> Result<unkai_core::models::Note, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     let note = unkai_nextcloud::NewNote {
         title: &title,
         content: &content,
         category: &category,
         modified: None,
     };
-    store_new_note(cache, &account, &app_password, &note).await
+    store_new_note(cache, &nc_id, &session, &note).await
 }
 
 /// Put a note on the server, then into the cache.  Every new note goes
 /// through here.
 async fn store_new_note(
     cache: &Cache,
-    account: &NextcloudAccount,
-    app_password: &str,
+    nc_id: &str,
+    session: &Session,
     note: &unkai_nextcloud::NewNote<'_>,
 ) -> Result<unkai_core::models::Note, UnkaiError> {
-    let server = unkai_nextcloud::create_note(
-        &account.server_url,
-        &account.username,
-        app_password,
-        note,
-        &account.trusted_certs,
-    )
-    .await?;
-    let note = nc_note_to_core(&account.id, server);
+    let server = unkai_nextcloud::create_note(session, note).await?;
+    let note = nc_note_to_core(nc_id, server);
     cache.upsert_note(&note)?;
     Ok(note)
 }
@@ -163,12 +140,9 @@ pub async fn update_nextcloud_note(
     favorite: Option<bool>,
     cache: &Cache,
 ) -> Result<unkai_core::models::Note, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     let server = unkai_nextcloud::update_note(
-        &account.server_url,
-        &account.username,
-        &app_password,
+        &session,
         note_id,
         &etag,
         &unkai_nextcloud::NoteUpdate {
@@ -177,7 +151,6 @@ pub async fn update_nextcloud_note(
             category: category.as_deref(),
             favorite,
         },
-        &account.trusted_certs,
     )
     .await?;
     let note = nc_note_to_core(&nc_id, server);
@@ -193,16 +166,8 @@ pub async fn delete_nextcloud_note(
     note_id: u64,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::delete_note(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        note_id,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::delete_note(&session, note_id).await?;
     cache.delete_note(&nc_id, note_id)?;
     Ok(())
 }
@@ -213,8 +178,8 @@ pub async fn delete_nextcloud_note(
 /// if there is one with the same text.
 pub(crate) struct NoteWriter<'a> {
     cache: &'a Cache,
-    account: NextcloudAccount,
-    app_password: String,
+    nc_id: String,
+    session: Session,
     /// The texts on the server.  `None` if they have to be looked up.
     known: Option<HashSet<String>>,
 }
@@ -227,8 +192,8 @@ impl<'a> NoteWriter<'a> {
         }
         Ok(Self {
             cache,
-            app_password: credentials::get_nextcloud_password(nc_id)?,
-            account,
+            session: Session::new(&account, &credentials::get_nextcloud_password(nc_id)?)?,
+            nc_id: nc_id.to_string(),
             known: None,
         })
     }
@@ -238,19 +203,13 @@ impl<'a> NoteWriter<'a> {
         &mut self,
         note: &unkai_nextcloud::NewNote<'_>,
     ) -> Result<Written, UnkaiError> {
-        let account = &self.account;
         let mut known = match self.known.take() {
             Some(known) => known,
-            None => unkai_nextcloud::list_notes(
-                &account.server_url,
-                &account.username,
-                &self.app_password,
-                &account.trusted_certs,
-            )
-            .await?
-            .iter()
-            .map(|note| text_key(&note.content))
-            .collect(),
+            None => unkai_nextcloud::list_notes(&self.session)
+                .await?
+                .iter()
+                .map(|note| text_key(&note.content))
+                .collect(),
         };
         let key = text_key(note.content);
         if known.contains(&key) {
@@ -259,7 +218,7 @@ impl<'a> NoteWriter<'a> {
         }
         // If the connection breaks, the note may have arrived anyway.
         // `known` stays empty then, so the next attempt looks again.
-        store_new_note(self.cache, account, &self.app_password, note).await?;
+        store_new_note(self.cache, &self.nc_id, &self.session, note).await?;
         known.insert(key);
         self.known = Some(known);
         Ok(Written::New)

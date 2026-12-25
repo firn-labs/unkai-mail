@@ -12,6 +12,7 @@ use unkai_core::models::NextcloudCapabilities;
 use unkai_nextcloud::FileEntry;
 use unkai_nextcloud::LoginFlowInit;
 use unkai_nextcloud::LoginFlowResult;
+use unkai_nextcloud::Session;
 use unkai_nextcloud::fetch_capabilities;
 use unkai_nextcloud::poll_login;
 use unkai_nextcloud::start_login;
@@ -23,7 +24,7 @@ use unkai_store::nextcloud_store;
 
 use crate::server_answers;
 use crate::support::{
-    LOCAL_ADDRESSBOOK_NAME, ensure_user_id, load_dav_account, load_nextcloud_account,
+    LOCAL_ADDRESSBOOK_NAME, ensure_user_id, load_nextcloud_account, nextcloud_session,
 };
 
 // ── Nextcloud ───────────────────────────────────────────────────
@@ -82,61 +83,48 @@ pub async fn poll_nextcloud_login(
         return Ok(None);
     };
 
-    // Stable id derived from server + user so reconnecting updates
-    // in place rather than duplicating. Escapes are unnecessary here —
-    // `#` can't appear in a hostname or a reasonable NC login name.
-    let id = format!("{server}#{login_name}");
-
-    // Store the app password before persisting the account record: if
-    // password storage fails the user gets a fresh error with no dead
-    // account record left behind.
-    credentials::store_nextcloud_password(&id, &app_password)?;
-
-    // Best-effort capability snapshot. A working login with a broken
-    // capabilities endpoint shouldn't block saving the account — we
-    // can always refetch later.
-    let capabilities =
-        match fetch_capabilities(&server, &login_name, &app_password, &trust_setup).await {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::warn!("capabilities fetch failed, saving without: {e}");
-                None
-            }
-        };
-
-    // The login name only signs in. URLs need the user ID, which is a
-    // different thing with LDAP (#679). If the lookup fails here,
-    // `load_dav_account` repeats it on first use.
-    let user_id = match unkai_nextcloud::fetch_current_user(
-        &server,
-        &login_name,
-        &app_password,
-        &trust_setup,
-    )
-    .await
-    {
-        Ok(profile) => profile.user_id,
-        Err(e) => {
-            tracing::warn!("user ID lookup failed, will retry later: {e}");
-            None
-        }
-    };
-
-    let account = NextcloudAccount {
-        id,
+    let mut account = NextcloudAccount {
+        // Derived from server + user so reconnecting updates in place
+        // rather than duplicating. Escapes are unnecessary here —
+        // `#` can't appear in a hostname or a reasonable NC login name.
+        id: format!("{server}#{login_name}"),
         server_url: server,
         username: login_name,
-        user_id,
+        user_id: None,
         display_name: None,
-        capabilities,
+        capabilities: None,
         // Persist the wizard-time trust list so every subsequent
         // sync hits the server with the same fingerprint pinning.
         // Empty by default for the public-CA case (#253).
         trusted_certs: trust_setup,
-        kind: unkai_core::models::DavSourceKind::Nextcloud,
+        kind: DavSourceKind::Nextcloud,
         carddav_home: None,
         caldav_home: None,
     };
+    // Fails for a server without HTTPS, before anything is stored.
+    let session = Session::new(&account, &app_password)?;
+
+    // Store the app password before persisting the account record: if
+    // password storage fails the user gets a fresh error with no dead
+    // account record left behind.
+    credentials::store_nextcloud_password(&account.id, &app_password)?;
+
+    // Best-effort capability snapshot. A working login with a broken
+    // capabilities endpoint shouldn't block saving the account — we
+    // can always refetch later.
+    match fetch_capabilities(&session).await {
+        Ok(c) => account.capabilities = Some(c),
+        Err(e) => tracing::warn!("capabilities fetch failed, saving without: {e}"),
+    }
+
+    // The login name only signs in. URLs need the user ID, which is a
+    // different thing with LDAP (#679). If the lookup fails here,
+    // `load_dav_account` repeats it on first use.
+    match unkai_nextcloud::fetch_current_user(&session).await {
+        Ok(profile) => account.user_id = profile.user_id,
+        Err(e) => tracing::warn!("user ID lookup failed, will retry later: {e}"),
+    }
+
     nextcloud_store::upsert_account(cache, account.clone())?;
     Ok(Some(account))
 }
@@ -164,15 +152,8 @@ pub async fn refresh_nextcloud_capabilities(
     if !account.is_nextcloud() {
         return Ok(account);
     }
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    match fetch_capabilities(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await
-    {
+    let session = Session::new(&account, &credentials::get_nextcloud_password(&nc_id)?)?;
+    match fetch_capabilities(&session).await {
         Ok(caps) => {
             account.capabilities = Some(caps);
             nextcloud_store::upsert_account(cache, account.clone())?;
@@ -204,15 +185,8 @@ pub async fn get_nextcloud_user_email(
     if !account.is_nextcloud() {
         return Ok(None);
     }
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    match unkai_nextcloud::user::fetch_current_user(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await
-    {
+    let session = Session::new(&account, &credentials::get_nextcloud_password(&nc_id)?)?;
+    match unkai_nextcloud::user::fetch_current_user(&session).await {
         Ok(profile) => Ok(profile.email),
         Err(e) => {
             tracing::warn!("get_nextcloud_user_email for {nc_id}: {e}");
@@ -229,9 +203,8 @@ pub async fn get_nextcloud_user_email(
 /// the UI calls `probe_server_certificate` to capture the chain, asks
 /// the user, and on confirm ships the new fingerprints back through
 /// here.  Subsequent OCS / CalDAV / CardDAV / Notes / Talk / Files
-/// requests pick the new list up automatically — every protocol-crate
-/// API rebuilds its `reqwest::Client` per call from the account's
-/// `trusted_certs`.
+/// requests pick the new list up automatically: every command builds its
+/// HTTP client from the account's `trusted_certs`.
 pub fn update_nextcloud_account_trusted_certs(
     nc_id: String,
     trusted_certs: Vec<unkai_core::models::TrustedCert>,
@@ -464,9 +437,8 @@ pub async fn list_nextcloud_files(
     path: String,
     cache: &Cache,
 ) -> Result<Vec<FileEntry>, UnkaiError> {
-    let account = load_dav_account(cache, &nc_id).await?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::list_directory(&account, &app_password, &path).await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::list_directory(&session, &path).await
 }
 
 /// Download a single file from Nextcloud.
@@ -480,9 +452,8 @@ pub async fn download_nextcloud_file(
     path: String,
     cache: &Cache,
 ) -> Result<Vec<u8>, UnkaiError> {
-    let account = load_dav_account(cache, &nc_id).await?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::download_file(&account, &app_password, &path).await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::download_file(&session, &path).await
 }
 
 /// Fetch a server-rendered preview thumbnail for a Nextcloud
@@ -497,19 +468,9 @@ pub async fn nextcloud_file_preview(
     size: Option<u32>,
     cache: &Cache,
 ) -> Result<Option<Vec<u8>>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     let s = size.unwrap_or(96);
-    match unkai_nextcloud::fetch_preview(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &path,
-        s,
-        &account.trusted_certs,
-    )
-    .await
-    {
+    match unkai_nextcloud::fetch_preview(&session, &path, s).await {
         Ok(bytes) => Ok(Some(bytes)),
         // The 404 ("no preview available") path is legitimate —
         // surface as None so the picker just shows the icon.
@@ -557,18 +518,14 @@ pub async fn create_nextcloud_share(
     expire_date: Option<String>,
     cache: &Cache,
 ) -> Result<NextcloudShareResult, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     let share = unkai_nextcloud::create_public_share(
-        &account.server_url,
-        &account.username,
-        &app_password,
+        &session,
         &path,
         password.as_deref(),
         label.as_deref(),
         permissions.unwrap_or(unkai_nextcloud::shares::PERM_READ_ONLY),
         expire_date.as_deref(),
-        &account.trusted_certs,
     )
     .await?;
     Ok(NextcloudShareResult {
@@ -588,17 +545,8 @@ pub async fn update_nextcloud_share_label(
     label: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::update_share_label(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &share_id,
-        &label,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::update_share_label(&session, &share_id, &label).await
 }
 
 /// Snapshot of a single public share for the management UI (#117).
@@ -633,15 +581,8 @@ pub async fn list_nextcloud_shares(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<NextcloudShareRow>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let shares = unkai_nextcloud::list_public_shares(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let shares = unkai_nextcloud::list_public_shares(&session).await?;
     Ok(shares
         .into_iter()
         .map(|s| NextcloudShareRow {
@@ -675,17 +616,13 @@ pub async fn update_nextcloud_share(
     expire_date: Option<String>,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
+    let session = nextcloud_session(cache, &nc_id).await?;
     unkai_nextcloud::update_public_share(
-        &account.server_url,
-        &account.username,
-        &app_password,
+        &session,
         &share_id,
         password.as_deref(),
         permissions,
         expire_date.as_deref(),
-        &account.trusted_certs,
     )
     .await
 }
@@ -702,16 +639,8 @@ pub async fn delete_nextcloud_share(
     share_id: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::delete_share(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &share_id,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::delete_share(&session, &share_id).await
 }
 
 /// Upload raw bytes to a file in the user's Nextcloud.
@@ -727,16 +656,8 @@ pub async fn upload_to_nextcloud(
     content_type: Option<String>,
     cache: &Cache,
 ) -> Result<String, UnkaiError> {
-    let account = load_dav_account(cache, &nc_id).await?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::upload_file(
-        &account,
-        &app_password,
-        &path,
-        data,
-        content_type.as_deref(),
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::upload_file(&session, &path, data, content_type.as_deref()).await
 }
 
 /// Create a new (empty) folder in the user's Nextcloud.
@@ -751,9 +672,8 @@ pub async fn create_nextcloud_directory(
     path: String,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_dav_account(cache, &nc_id).await?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::create_directory(&account, &app_password, &path).await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::create_directory(&session, &path).await
 }
 
 /// Look up a Nextcloud user by email address.  Returns the
@@ -776,16 +696,8 @@ pub async fn find_nextcloud_user_by_email(
     email: String,
     cache: &Cache,
 ) -> Result<Option<NextcloudUserLookup>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let m = unkai_nextcloud::find_user_by_email(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &email,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let m = unkai_nextcloud::find_user_by_email(&session, &email).await?;
     Ok(m.map(|m| NextcloudUserLookup {
         user_id: m.user_id,
         display_name: m.display_name,
@@ -879,24 +791,21 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
         })
         .collect();
     for acc in &mut accounts {
+        if !acc.is_nextcloud() {
+            continue;
+        }
         ensure_user_id(cache, acc).await;
-        let app_password = match credentials::get_nextcloud_password(&acc.id) {
-            Ok(p) => p,
+        let session = credentials::get_nextcloud_password(&acc.id)
+            .and_then(|app_password| Session::new(acc, &app_password));
+        let session = match session {
+            Ok(s) => s,
             Err(e) => {
                 tracing::warn!("nc-groups: skipping {} ({e})", acc.id);
                 continue;
             }
         };
         // OCS user groups -------------------------------------------------
-        let group_ids = match unkai_nextcloud::fetch_my_groups(
-            &acc.server_url,
-            &acc.username,
-            &app_password,
-            acc.dav_user_id(),
-            &acc.trusted_certs,
-        )
-        .await
-        {
+        let group_ids = match unkai_nextcloud::fetch_my_groups(&session).await {
             Ok(g) => g,
             Err(e) => {
                 tracing::warn!("fetch_my_groups failed for {}: {e}", acc.id);
@@ -905,7 +814,7 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
         };
         for gid in group_ids {
             let members =
-                collect_group_members(cache, acc, &app_password, &gid, &cache_uid_email).await;
+                collect_group_members(cache, &acc.id, &session, &gid, &cache_uid_email).await;
             // OCS groups + Circles both surface as "team" so
             // the UI presents a single Teams section.  We keep
             // the raw `gid` in the unified id (`team:<gid>`) so
@@ -920,14 +829,7 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             });
         }
         // Circles / Teams ------------------------------------------------
-        let circles = match unkai_nextcloud::fetch_my_circles(
-            &acc.server_url,
-            &acc.username,
-            &app_password,
-            &acc.trusted_certs,
-        )
-        .await
-        {
+        let circles = match unkai_nextcloud::fetch_my_circles(&session).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("fetch_my_circles failed for {}: {e}", acc.id);
@@ -935,22 +837,14 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             }
         };
         for c in circles {
-            let mids = match unkai_nextcloud::fetch_circle_member_ids(
-                &acc.server_url,
-                &acc.username,
-                &app_password,
-                &c.id,
-                &acc.trusted_certs,
-            )
-            .await
-            {
+            let mids = match unkai_nextcloud::fetch_circle_member_ids(&session, &c.id).await {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::warn!("circle-members failed: {e}");
                     Vec::new()
                 }
             };
-            let members = resolve_member_profiles(acc, &app_password, mids, &cache_uid_email).await;
+            let members = resolve_member_profiles(&session, mids, &cache_uid_email).await;
             out.push(NextcloudGroupView {
                 nextcloud_account_id: acc.id.clone(),
                 id: format!("team:{}", c.id),
@@ -972,27 +866,19 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
 /// and we don't ask again on every load (#683).
 pub async fn collect_group_members(
     cache: &Cache,
-    acc: &NextcloudAccount,
-    app_password: &str,
+    nc_id: &str,
+    session: &Session,
     group_id: &str,
     cache_uid_email: &std::collections::HashMap<String, (String, String)>,
 ) -> Vec<NextcloudGroupMemberView> {
     let question = ServerQuestion::ListGroupMembers;
-    if server_answers::known(cache, &acc.id, question, group_id, "") == Some(false) {
+    if server_answers::known(cache, nc_id, question, group_id, "") == Some(false) {
         return Vec::new();
     }
-    let ids = match unkai_nextcloud::fetch_group_member_ids(
-        &acc.server_url,
-        &acc.username,
-        app_password,
-        group_id,
-        &acc.trusted_certs,
-    )
-    .await
-    {
+    let ids = match unkai_nextcloud::fetch_group_member_ids(session, group_id).await {
         Ok(Some(ids)) => ids,
         Ok(None) => {
-            server_answers::remember(cache, &acc.id, question, group_id, "", false);
+            server_answers::remember(cache, nc_id, question, group_id, "", false);
             return Vec::new();
         }
         Err(e) => {
@@ -1000,7 +886,7 @@ pub async fn collect_group_members(
             return Vec::new();
         }
     };
-    resolve_member_profiles(acc, app_password, ids, cache_uid_email).await
+    resolve_member_profiles(session, ids, cache_uid_email).await
 }
 
 /// Resolve a list of NC user-ids to (display_name, email) tuples
@@ -1008,20 +894,12 @@ pub async fn collect_group_members(
 /// addressbook) when OCS hides the email field — that's the
 /// default for non-admin users querying other accounts.
 pub async fn resolve_member_profiles(
-    acc: &NextcloudAccount,
-    app_password: &str,
+    session: &Session,
     ids: Vec<String>,
     cache_uid_email: &std::collections::HashMap<String, (String, String)>,
 ) -> Vec<NextcloudGroupMemberView> {
     let futs = ids.into_iter().map(|uid| async move {
-        let prof = unkai_nextcloud::fetch_user_profile(
-            &acc.server_url,
-            &acc.username,
-            app_password,
-            &uid,
-            &acc.trusted_certs,
-        )
-        .await;
+        let prof = unkai_nextcloud::fetch_user_profile(session, &uid).await;
         (uid, prof)
     });
     let results = futures::future::join_all(futs).await;
@@ -1130,25 +1008,14 @@ pub async fn list_nextcloud_forms(
     nc_id: String,
     cache: &Cache,
 ) -> Result<Vec<NextcloudFormRow>, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let summaries = unkai_nextcloud::list_forms(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let summaries = unkai_nextcloud::list_forms(&session).await?;
 
-    let details = futures::future::join_all(summaries.iter().map(|s| {
-        unkai_nextcloud::get_form(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            s.id,
-            &account.trusted_certs,
-        )
-    }))
+    let details = futures::future::join_all(
+        summaries
+            .iter()
+            .map(|s| unkai_nextcloud::get_form(&session, s.id)),
+    )
     .await;
 
     Ok(summaries
@@ -1162,7 +1029,7 @@ pub async fn list_nextcloud_forms(
                 if d.submission_count.is_none() {
                     d.submission_count = summary.submission_count;
                 }
-                form_row(&nc_id, &account.server_url, d)
+                form_row(&nc_id, session.server(), d)
             }
             Err(e) => {
                 tracing::warn!(
@@ -1171,7 +1038,7 @@ pub async fn list_nextcloud_forms(
                 );
                 form_row(
                     &nc_id,
-                    &account.server_url,
+                    session.server(),
                     unkai_nextcloud::FormDetails {
                         id: summary.id,
                         hash: summary.hash,
@@ -1199,26 +1066,11 @@ pub async fn create_nextcloud_form(
     title: String,
     cache: &Cache,
 ) -> Result<NextcloudFormRow, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let mut form = unkai_nextcloud::create_form(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        &title,
-        &account.trusted_certs,
-    )
-    .await?;
-    let share = unkai_nextcloud::create_link_share(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        form.id,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let mut form = unkai_nextcloud::create_form(&session, &title).await?;
+    let share = unkai_nextcloud::create_link_share(&session, form.id).await?;
     form.shares.push(share);
-    Ok(form_row(&nc_id, &account.server_url, form))
+    Ok(form_row(&nc_id, session.server(), form))
 }
 
 /// Return the form's public URL, minting a link share first when the
@@ -1229,32 +1081,17 @@ pub async fn ensure_nextcloud_form_link(
     form_id: i64,
     cache: &Cache,
 ) -> Result<String, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    let form = unkai_nextcloud::get_form(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        form_id,
-        &account.trusted_certs,
-    )
-    .await?;
+    let session = nextcloud_session(cache, &nc_id).await?;
+    let form = unkai_nextcloud::get_form(&session, form_id).await?;
     if let Some(existing) = form.link_share() {
         return Ok(unkai_nextcloud::form_public_url(
-            &account.server_url,
+            session.server(),
             &existing.share_with,
         ));
     }
-    let share = unkai_nextcloud::create_link_share(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        form_id,
-        &account.trusted_certs,
-    )
-    .await?;
+    let share = unkai_nextcloud::create_link_share(&session, form_id).await?;
     Ok(unkai_nextcloud::form_public_url(
-        &account.server_url,
+        session.server(),
         &share.share_with,
     ))
 }
@@ -1267,14 +1104,6 @@ pub async fn delete_nextcloud_form(
     form_id: i64,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-    unkai_nextcloud::delete_form(
-        &account.server_url,
-        &account.username,
-        &app_password,
-        form_id,
-        &account.trusted_certs,
-    )
-    .await
+    let session = nextcloud_session(cache, &nc_id).await?;
+    unkai_nextcloud::delete_form(&session, form_id).await
 }

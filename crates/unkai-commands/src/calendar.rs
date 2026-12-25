@@ -26,7 +26,7 @@ use unkai_core::models::CalendarEvent;
 use unkai_core::models::EventAttendee;
 use unkai_core::models::EventReminder;
 use unkai_core::models::NextcloudAccount;
-use unkai_nextcloud::resolve_organizer;
+use unkai_nextcloud::{Session, resolve_organizer};
 use unkai_store::Cache;
 use unkai_store::account_store;
 use unkai_store::cache::CalendarEventRow;
@@ -42,7 +42,7 @@ use crate::server_answers;
 use crate::state::{EventReminderState, SharedSettings};
 use crate::support::{
     SyncStatus, dav_create_event_for, dav_update_event_for, load_account, load_dav_account,
-    load_nextcloud_account,
+    load_nextcloud_account, nextcloud_session,
 };
 
 /// Surgical PARTSTAT update for an event already in the user's
@@ -1039,6 +1039,8 @@ pub async fn get_attendee_availability(
     let local_events =
         expand_calendar_events_in_range(cache, &calendar_ids, range_start, range_end)?;
 
+    // `None` for sources that aren't a Nextcloud.
+    let session = Session::new(&account, &app_password).ok();
     let mut out: Vec<AttendeeAvailability> = Vec::with_capacity(attendee_emails.len());
 
     for email in attendee_emails {
@@ -1050,24 +1052,15 @@ pub async fn get_attendee_availability(
         // Step 1: sharees lookup.  Soft-fail (None) on errors so a
         // single bad lookup doesn't blank out the planner.  Skipped
         // entirely for non-Nextcloud sources (#413) — no OCS there.
-        let nc_match = if !account.is_nextcloud() {
-            None
-        } else {
-            match unkai_nextcloud::find_user_by_email(
-                &account.server_url,
-                &account.username,
-                &app_password,
-                &email,
-                &account.trusted_certs,
-            )
-            .await
-            {
+        let nc_match = match &session {
+            None => None,
+            Some(session) => match unkai_nextcloud::find_user_by_email(session, &email).await {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::info!("sharees lookup for '{email}' failed: {e}");
                     None
                 }
-            }
+            },
         };
 
         // Always pre-compute the local-cache hits — events from
@@ -1281,36 +1274,16 @@ pub async fn detect_nc_maps(
     nc_id: String,
     cache: &Cache,
 ) -> Result<NextcloudMapsCapability, UnkaiError> {
-    let account = load_nextcloud_account(cache, &nc_id)?;
-    let app_password = credentials::get_nextcloud_password(&nc_id)?;
-
-    // The capabilities OCS endpoint returns an enabled-apps map
-    // we can scan for `maps` without needing to actually call
-    // any Maps-app endpoints.  Soft-fails to "not available"
-    // on any network blip — the UI just shows the generic
-    // OSM-attribution copy in that case.
-    let server = account.server_url.trim_end_matches('/');
-    let url = format!("{server}/ocs/v2.php/cloud/capabilities?format=json");
-    let client = unkai_nextcloud::client::build(server, &account.trusted_certs)?;
-    let resp = client
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .header("Accept", "application/json")
-        .basic_auth(&account.username, Some(&app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("capabilities request: {e}")))?;
-    if !resp.status().is_success() {
+    if !load_nextcloud_account(cache, &nc_id)?.is_nextcloud() {
         return Ok(NextcloudMapsCapability { available: false });
     }
-    // The capabilities body is deeply nested; we just look for
-    // any case-insensitive hint of "maps" inside the
-    // capabilities key.  More precise parsing would tie us to
-    // an NC version's exact JSON shape — this is informational
-    // anyway, and a false negative just means the UI doesn't
-    // show the "via NC Maps" hint.
-    let body = resp.text().await.unwrap_or_default();
-    let available = body.to_ascii_lowercase().contains("\"maps\"");
+    let session = nextcloud_session(cache, &nc_id).await?;
+    // Only for a hint in the UI, so an unwilling server counts as "no".
+    let available = match unkai_nextcloud::has_maps(&session).await {
+        Ok(available) => available,
+        Err(e @ UnkaiError::Network(_)) => return Err(e),
+        Err(_) => false,
+    };
     Ok(NextcloudMapsCapability { available })
 }
 
@@ -1609,14 +1582,11 @@ pub async fn respond_to_invite(
         }
     }
     let nc_profile_email = if account.is_nextcloud() {
-        match unkai_nextcloud::user::fetch_current_user(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &account.trusted_certs,
-        )
-        .await
-        {
+        let profile = async {
+            let session = Session::new(&account, &app_password)?;
+            unkai_nextcloud::fetch_current_user(&session).await
+        };
+        match profile.await {
             Ok(p) => p.email,
             Err(e) => {
                 tracing::warn!("RSVP: NC user-profile lookup failed ({e})");
@@ -1922,13 +1892,8 @@ pub async fn get_event_partstat_for_user(
     // identity matching.
     if account.is_nextcloud()
         && let Ok(app_password) = credentials::get_nextcloud_password(&handle.nextcloud_account_id)
-        && let Ok(profile) = unkai_nextcloud::user::fetch_current_user(
-            &account.server_url,
-            &account.username,
-            &app_password,
-            &account.trusted_certs,
-        )
-        .await
+        && let Ok(session) = Session::new(&account, &app_password)
+        && let Ok(profile) = unkai_nextcloud::fetch_current_user(&session).await
         && let Some(email) = profile.email
     {
         candidates.push(email);

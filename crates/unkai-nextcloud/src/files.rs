@@ -39,15 +39,15 @@
 
 use chrono::{DateTime, Utc};
 use reqwest::header::CONTENT_TYPE;
+use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
-use unkai_core::models::{NextcloudAccount, TrustedCert};
 use unkai_core::url::percent_encode;
 use unkai_dav::client::origin_of;
 use unkai_dav::xml::{local_name, local_name_end, read_scalar_until};
 
-use crate::client;
+use crate::session::{Session, send};
 
 /// One entry in a Nextcloud directory listing.
 ///
@@ -130,6 +130,22 @@ fn normalise_input_path(path: &str) -> Result<String, UnkaiError> {
     }
 }
 
+/// Path of a file or folder on the server, for a normalised `inner`.
+fn dav_path(session: &Session, inner: &str) -> String {
+    format!("{}{}", session.files_path(), encode_path(inner))
+}
+
+/// Every status that has no message of its own.
+fn expect_success(resp: &Response, what: &str) -> Result<(), UnkaiError> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    Err(UnkaiError::Nextcloud(format!(
+        "{what} returned HTTP {status}"
+    )))
+}
+
 // ── PROPFIND body ──────────────────────────────────────────────
 
 /// Minimal PROPFIND body asking only for the four props we actually
@@ -157,12 +173,7 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// - `UnkaiError::Auth` if the app password is rejected (401).
 /// - `UnkaiError::Nextcloud` for any other non-2xx response.
 /// - `UnkaiError::Protocol` if the XML doesn't parse.
-pub async fn list_directory(
-    account: &NextcloudAccount,
-    app_password: &str,
-    path: &str,
-) -> Result<Vec<FileEntry>, UnkaiError> {
-    let base = account.nextcloud_dav_url("files");
+pub async fn list_directory(session: &Session, path: &str) -> Result<Vec<FileEntry>, UnkaiError> {
     let inner = normalise_input_path(path)?;
     // For folders we want a trailing slash; Nextcloud redirects
     // collection GET/PROPFIND on a path without it, which wastes a round
@@ -172,43 +183,24 @@ pub async fn list_directory(
     } else {
         format!("{inner}/")
     };
-    let url = format!("{base}{}", encode_path(&folder_path));
+    let url = dav_path(session, &folder_path);
 
-    tracing::debug!("PROPFIND {url}");
-
-    let http = client::build(&account.server_url, &account.trusted_certs)?;
-    let resp = http
-        .request(
-            reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method"),
-            &url,
-        )
-        .header("OCS-APIRequest", "true")
+    let req = session
+        .dav_request("PROPFIND", &url)
         .header(CONTENT_TYPE, "application/xml; charset=utf-8")
         .header("Depth", "1")
-        .basic_auth(&account.username, Some(app_password))
-        .body(PROPFIND_BODY)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("PROPFIND request failed: {e}")))?;
+        .body(PROPFIND_BODY);
+    let resp = send(req, "PROPFIND").await?;
 
     let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == StatusCode::NOT_FOUND {
         return Err(UnkaiError::Nextcloud(format!(
             "Nextcloud path not found: {path}"
         )));
     }
     // 207 Multi-Status is the expected success code; some servers send
     // 200 on empty collections — accept anything 2xx.
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "PROPFIND returned HTTP {status}"
-        )));
-    }
+    expect_success(&resp, "PROPFIND")?;
 
     let body = resp
         .text()
@@ -217,6 +209,7 @@ pub async fn list_directory(
 
     // Hrefs in the answer are paths from the server's root. That is not
     // always `/remote.php/…`: Nextcloud can live in a subfolder.
+    let base = format!("{}{}", session.server(), session.files_path());
     let origin = origin_of(&base)?;
     let user_prefix = base.strip_prefix(&origin).unwrap_or(&base);
     let entries = parse_multistatus(&body, user_prefix, &folder_path)
@@ -229,42 +222,20 @@ pub async fn list_directory(
 /// `path` is the file path relative to the user's root. Folders will
 /// return a 405/207 depending on the server; callers should only
 /// invoke this on entries with `is_dir: false`.
-pub async fn download_file(
-    account: &NextcloudAccount,
-    app_password: &str,
-    path: &str,
-) -> Result<Vec<u8>, UnkaiError> {
-    let base = account.nextcloud_dav_url("files");
+pub async fn download_file(session: &Session, path: &str) -> Result<Vec<u8>, UnkaiError> {
     let inner = normalise_input_path(path)?;
-    let url = format!("{base}{}", encode_path(&inner));
+    let url = dav_path(session, &inner);
 
-    tracing::debug!("GET {url}");
-
-    let http = client::build(&account.server_url, &account.trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .basic_auth(&account.username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("file GET failed: {e}")))?;
+    let req = session.request(Method::GET, &url);
+    let resp = send(req, "file GET").await?;
 
     let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == StatusCode::NOT_FOUND {
         return Err(UnkaiError::Nextcloud(format!(
             "Nextcloud file not found: {path}"
         )));
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "file GET returned HTTP {status}"
-        )));
-    }
+    expect_success(&resp, "file GET")?;
 
     let bytes = resp
         .bytes()
@@ -291,14 +262,10 @@ pub async fn download_file(
 /// surface as 404 too; the caller treats that as "skip preview,
 /// fall back to the typed icon".
 pub async fn fetch_preview(
-    server_url: &str,
-    username: &str,
-    app_password: &str,
+    session: &Session,
     path: &str,
     size: u32,
-    trusted_certs: &[TrustedCert],
 ) -> Result<Vec<u8>, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
     let inner = normalise_input_path(path)?;
     // The preview endpoint accepts the path relative to the
     // user's root in the `file` query parameter.  `forceIcon=0`
@@ -310,38 +277,20 @@ pub async fn fetch_preview(
     // or a 404, never a mime-typed icon.  `forceIcon=0` belongs
     // to the same family.
     let url = format!(
-        "{server}/index.php/core/preview.png?file={}&x={size}&y={size}&a=1&forceIcon=0&mimeFallback=false",
+        "/index.php/core/preview.png?file={}&x={size}&y={size}&a=1&forceIcon=0&mimeFallback=false",
         encode_path(&inner),
     );
 
-    tracing::debug!("GET preview {url}");
-
-    let http = client::build(server_url, trusted_certs)?;
-    let resp = http
-        .get(&url)
-        .header("OCS-APIRequest", "true")
-        .basic_auth(username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("preview GET failed: {e}")))?;
+    let req = session.request(Method::GET, &url);
+    let resp = send(req, "preview GET").await?;
 
     let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == StatusCode::NOT_FOUND {
         return Err(UnkaiError::Nextcloud(format!(
             "no preview available for {path}"
         )));
     }
-    if !status.is_success() {
-        tracing::warn!("preview GET {url} returned HTTP {status}");
-        return Err(UnkaiError::Nextcloud(format!(
-            "preview GET returned HTTP {status}"
-        )));
-    }
+    expect_success(&resp, "preview GET")?;
 
     let bytes = resp
         .bytes()
@@ -368,44 +317,30 @@ pub async fn fetch_preview(
 /// - `UnkaiError::Nextcloud` — parent folder missing (409), quota
 ///   exceeded (507), or any other non-2xx response.
 pub async fn upload_file(
-    account: &NextcloudAccount,
-    app_password: &str,
+    session: &Session,
     path: &str,
     bytes: Vec<u8>,
     content_type: Option<&str>,
 ) -> Result<String, UnkaiError> {
-    let base = account.nextcloud_dav_url("files");
     let inner = normalise_input_path(path)?;
     if inner == "/" {
         return Err(UnkaiError::Nextcloud(
             "refusing to PUT to the user root".into(),
         ));
     }
-    let url = format!("{base}{}", encode_path(&inner));
+    let url = dav_path(session, &inner);
 
-    tracing::debug!("PUT {url} ({} bytes)", bytes.len());
-
-    let http = client::build(&account.server_url, &account.trusted_certs)?;
-    let resp = http
-        .put(&url)
-        .header("OCS-APIRequest", "true")
+    let req = session
+        .request(Method::PUT, &url)
         .header(
             CONTENT_TYPE,
             content_type.unwrap_or("application/octet-stream"),
         )
-        .basic_auth(&account.username, Some(app_password))
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("PUT request failed: {e}")))?;
+        .body(bytes);
+    let resp = send(req, "PUT").await?;
 
     let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if status == reqwest::StatusCode::CONFLICT {
+    if status == StatusCode::CONFLICT {
         return Err(UnkaiError::Nextcloud(format!(
             "parent folder missing for: {path}"
         )));
@@ -413,14 +348,12 @@ pub async fn upload_file(
     // 507 Insufficient Storage = user's Nextcloud quota is full. Worth
     // calling out specifically so the UI can say something more useful
     // than "HTTP 507".
-    if status == reqwest::StatusCode::INSUFFICIENT_STORAGE {
+    if status == StatusCode::INSUFFICIENT_STORAGE {
         return Err(UnkaiError::Nextcloud(
             "Nextcloud quota exceeded — file not saved".into(),
         ));
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!("PUT returned HTTP {status}")));
-    }
+    expect_success(&resp, "PUT")?;
     Ok(inner)
 }
 
@@ -437,12 +370,22 @@ pub async fn upload_file(
 /// - `UnkaiError::Nextcloud` — folder already exists (405), parent
 ///   missing (409), or any other non-2xx response. The HTTP status is
 ///   included so the UI can show something specific.
-pub async fn create_directory(
-    account: &NextcloudAccount,
-    app_password: &str,
-    path: &str,
-) -> Result<(), UnkaiError> {
-    let base = account.nextcloud_dav_url("files");
+pub async fn create_directory(session: &Session, path: &str) -> Result<(), UnkaiError> {
+    if make_directory(session, path).await? {
+        return Ok(());
+    }
+    Err(UnkaiError::Nextcloud(format!(
+        "folder already exists: {path}"
+    )))
+}
+
+/// Like [`create_directory`], but a folder that is already there is fine.
+pub async fn ensure_directory(session: &Session, path: &str) -> Result<(), UnkaiError> {
+    make_directory(session, path).await.map(|_| ())
+}
+
+/// `false` if the folder was already there.
+async fn make_directory(session: &Session, path: &str) -> Result<bool, UnkaiError> {
     let inner = normalise_input_path(path)?;
     if inner == "/" {
         // Refuse to MKCOL the user root — Nextcloud already created it
@@ -451,96 +394,40 @@ pub async fn create_directory(
             "cannot create the root folder".into(),
         ));
     }
-    let folder_path = format!("{inner}/");
-    let url = format!("{base}{}", encode_path(&folder_path));
-
-    tracing::debug!("MKCOL {url}");
-
-    let http = client::build(&account.server_url, &account.trusted_certs)?;
-    let resp = http
-        .request(
-            reqwest::Method::from_bytes(b"MKCOL").expect("MKCOL is a valid HTTP method"),
-            &url,
-        )
-        .header("OCS-APIRequest", "true")
-        .basic_auth(&account.username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("MKCOL request failed: {e}")))?;
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    // 405 = collection already exists at that path. Surface it as a
-    // distinct, recognisable message so the UI can prompt the user to
-    // pick a different name rather than a generic "HTTP 405".
-    if status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
-        return Err(UnkaiError::Nextcloud(format!(
-            "folder already exists: {path}"
-        )));
-    }
-    // 409 = parent missing. With the picker driving folder creation we
-    // shouldn't ever hit this (the user has just navigated *into* the
-    // parent), but a clear message helps if it does.
-    if status == reqwest::StatusCode::CONFLICT {
-        return Err(UnkaiError::Nextcloud(format!(
+    let url = dav_path(session, &format!("{inner}/"));
+    let resp = send(session.dav_request("MKCOL", &url), "MKCOL").await?;
+    match resp.status() {
+        // There is something at that path.
+        StatusCode::METHOD_NOT_ALLOWED => Ok(false),
+        StatusCode::CONFLICT => Err(UnkaiError::Nextcloud(format!(
             "parent folder missing for: {path}"
-        )));
+        ))),
+        _ => expect_success(&resp, "MKCOL").map(|()| true),
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "MKCOL returned HTTP {status}"
-        )));
-    }
-    Ok(())
 }
 
 /// DAV DELETE the resource at `path` — works for both files and
 /// folders. Used by the Office viewer cleanup flow + the temp-dir
 /// sweeper. Treats 404 as success (already gone), same forgiving
 /// policy `unkai-caldav::delete_calendar` uses.
-pub async fn delete_path(
-    account: &NextcloudAccount,
-    app_password: &str,
-    path: &str,
-) -> Result<(), UnkaiError> {
-    let base = account.nextcloud_dav_url("files");
+pub async fn delete_path(session: &Session, path: &str) -> Result<(), UnkaiError> {
     let inner = normalise_input_path(path)?;
     if inner == "/" {
         return Err(UnkaiError::Nextcloud(
             "refusing to DELETE the user root".into(),
         ));
     }
-    let url = format!("{base}{}", encode_path(&inner));
-    tracing::debug!("DELETE {url}");
+    let url = dav_path(session, &inner);
 
-    let http = client::build(&account.server_url, &account.trusted_certs)?;
-    let resp = http
-        .delete(&url)
-        .header("OCS-APIRequest", "true")
-        .basic_auth(&account.username, Some(app_password))
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("DELETE request failed: {e}")))?;
+    let req = session.request(Method::DELETE, &url);
+    let resp = send(req, "DELETE").await?;
 
     let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
     // 404 = already gone, 204/200 = success — all fine.
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == StatusCode::NOT_FOUND {
         return Ok(());
     }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "DELETE returned HTTP {status}"
-        )));
-    }
+    expect_success(&resp, "DELETE")?;
     Ok(())
 }
 
@@ -549,14 +436,9 @@ pub async fn delete_path(
 /// Office viewer flow to build the `index.php/f/<fileid>` deep-link
 /// URL after a fresh upload (the new file's fileid isn't returned
 /// by PUT).
-pub async fn propfind_fileid(
-    account: &NextcloudAccount,
-    app_password: &str,
-    path: &str,
-) -> Result<String, UnkaiError> {
-    let base = account.nextcloud_dav_url("files");
+pub async fn propfind_fileid(session: &Session, path: &str) -> Result<String, UnkaiError> {
     let inner = normalise_input_path(path)?;
-    let url = format!("{base}{}", encode_path(&inner));
+    let url = dav_path(session, &inner);
 
     // Depth 0 — we only care about the resource itself, not children.
     // The `oc:` namespace is Nextcloud's own; `oc:fileid` is the
@@ -568,32 +450,14 @@ pub async fn propfind_fileid(
   </d:prop>
 </d:propfind>"#;
 
-    let http = client::build(&account.server_url, &account.trusted_certs)?;
-    let resp = http
-        .request(
-            reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method"),
-            &url,
-        )
-        .header("OCS-APIRequest", "true")
+    let req = session
+        .dav_request("PROPFIND", &url)
         .header(CONTENT_TYPE, "application/xml; charset=utf-8")
         .header("Depth", "0")
-        .basic_auth(&account.username, Some(app_password))
-        .body(BODY)
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("PROPFIND fileid failed: {e}")))?;
+        .body(BODY);
+    let resp = send(req, "PROPFIND fileid").await?;
 
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(UnkaiError::Auth(
-            "Nextcloud rejected app password (revoked or expired)".into(),
-        ));
-    }
-    if !status.is_success() {
-        return Err(UnkaiError::Nextcloud(format!(
-            "PROPFIND fileid returned HTTP {status}"
-        )));
-    }
+    expect_success(&resp, "PROPFIND fileid")?;
 
     let body = resp
         .text()

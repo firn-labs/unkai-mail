@@ -1,9 +1,9 @@
 //! Shared Nextcloud / DAV-source glue for the groupware tools
 //! (#441).
 //!
-//! The crate-level APIs in `unkai-caldav` / `unkai-carddav` /
-//! `unkai-nextcloud` are stateless functions taking `(server_url,
-//! username, app_password, trusted_certs)`.  This module supplies
+//! The crate-level APIs in `unkai-caldav` / `unkai-carddav` are
+//! stateless functions taking `(server_url, username, app_password,
+//! trusted_certs)`; `unkai-nextcloud` takes a `Session`.  This module supplies
 //! the same credential glue the Tauri commands use — account
 //! records from the SQLCipher store (`nextcloud_store`), app
 //! passwords from the OS keychain (`credentials`) — plus the
@@ -22,6 +22,7 @@
 use rmcp::ErrorData;
 use rmcp::model::JsonObject;
 use unkai_core::models::{NextcloudAccount, NextcloudCapabilities};
+use unkai_nextcloud::Session;
 
 use crate::registry::{NextcloudFeature, ToolContext};
 use crate::util::{internal, invalid, optional_str};
@@ -125,6 +126,12 @@ pub(crate) fn nc_password(account: &NextcloudAccount) -> Result<String, ErrorDat
             "could not read the Nextcloud app password from the OS keychain: {e}"
         ))
     })
+}
+
+/// A signed-in connection to a Nextcloud.
+pub(crate) fn nc_session(account: &NextcloudAccount) -> Result<Session, ErrorData> {
+    Session::new(account, &nc_password(account)?)
+        .map_err(|e| internal(format!("could not connect to the Nextcloud: {e}")))
 }
 
 /// Test fixtures shared by the groupware tool modules' tests.
