@@ -2305,8 +2305,8 @@ where
     ) -> io::Result<Entry> {
         let search_key: u64 = key.into();
         match self {
-            Self::Intermediate(page, ..) => {
-                let entries = <Self::IntermediatePage as BTreePage>::entries(page);
+            Self::Intermediate(parent, ..) => {
+                let entries = <Self::IntermediatePage as BTreePage>::entries(parent);
                 let index = entries.partition_point(|entry| entry.key().into() <= search_key);
                 let entry = index
                     .checked_sub(1)
@@ -2317,6 +2317,12 @@ where
                     Some(page) => page,
                     None => <Self as RootBTreeReadWrite>::read(f, block)?,
                 };
+                // A page that contains itself would never end.
+                if let Self::Intermediate(child, ..) = &page {
+                    if child.level() >= parent.level() {
+                        return Err(NdbError::InvalidBTreePageLevel(child.level()).into());
+                    }
+                }
                 let entry = page.find_entry(f, key, page_cache);
                 page_cache.insert(block.block(), page);
                 entry

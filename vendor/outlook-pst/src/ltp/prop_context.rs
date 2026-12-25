@@ -611,7 +611,7 @@ impl PropertyValueReadWrite for PropertyValue {
                 let count = f.read_u32::<LittleEndian>()? as usize;
 
                 // rgulDataOffsets
-                let mut offsets = Vec::with_capacity(count);
+                let mut offsets = Vec::new();
                 for _ in 0..count {
                     offsets.push(f.read_u32::<LittleEndian>()? as usize);
                 }
@@ -632,9 +632,8 @@ impl PropertyValueReadWrite for PropertyValue {
                         }
 
                         if next > start {
-                            let mut buffer = vec![0; next - start];
+                            let buffer = read_vec(f, next - start)?;
                             start = next;
-                            f.read_exact(&mut buffer)?;
                             buffer
                         } else {
                             Default::default()
@@ -660,7 +659,7 @@ impl PropertyValueReadWrite for PropertyValue {
                 let count = f.read_u32::<LittleEndian>()? as usize;
 
                 // rgulDataOffsets
-                let mut offsets = Vec::with_capacity(count);
+                let mut offsets = Vec::new();
                 for _ in 0..count {
                     offsets.push(f.read_u32::<LittleEndian>()? as usize);
                 }
@@ -738,7 +737,7 @@ impl PropertyValueReadWrite for PropertyValue {
                 let count = f.read_u32::<LittleEndian>()? as usize;
 
                 // rgulDataOffsets
-                let mut offsets = Vec::with_capacity(count);
+                let mut offsets = Vec::new();
                 for _ in 0..count {
                     offsets.push(f.read_u32::<LittleEndian>()? as usize);
                 }
@@ -759,9 +758,8 @@ impl PropertyValueReadWrite for PropertyValue {
                         }
 
                         if next > start {
-                            let mut buffer = vec![0; next - start];
+                            let buffer = read_vec(f, next - start)?;
                             start = next;
-                            f.read_exact(&mut buffer)?;
                             buffer
                         } else {
                             Default::default()
@@ -1219,5 +1217,26 @@ mod tests {
         };
         assert_eq!(values.len(), 2);
         assert_eq!(values[1].data4[7], 2);
+    }
+
+    #[test]
+    fn test_multiple_values_that_claim_too_much() {
+        let types = [
+            PropertyType::MultipleString8,
+            PropertyType::MultipleUnicode,
+            PropertyType::MultipleBinary,
+        ];
+        for prop_type in types {
+            // Four billion values.
+            let data = [0xFF; 12];
+            assert!(PropertyValue::read(&mut data.as_slice(), prop_type).is_err());
+
+            // Two values, the first one with almost 4 GB.
+            let mut data = Vec::new();
+            for number in [2, 12, 0xFFFF_FFF0] {
+                data.write_u32::<LittleEndian>(number).unwrap();
+            }
+            assert!(PropertyValue::read(&mut data.as_slice(), prop_type).is_err());
+        }
     }
 }

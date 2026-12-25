@@ -13,6 +13,8 @@ pub(crate) mod read_write;
 
 #[derive(Error, Debug)]
 pub enum LtpError {
+    #[error("Heap tree contains the page 0x{0:08X} twice")]
+    RepeatedHeapTreePage(u32),
     #[error("Node Database error: {0}")]
     NodeDatabaseError(#[from] crate::ndb::NdbError),
     #[error("Invalid HID hidIndex: 0x{0:04X}")]

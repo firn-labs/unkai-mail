@@ -23,6 +23,12 @@ crates.io release once it contains the changes below.
    that are both compressed and encoded are decompressed first, as in
    libpff, but we had no such file to test with. Adds the dependency
    `flate2`.
+5. Damaged or hostile files can't crash the app. A stack overflow and a
+   failed allocation end the process, so `catch_unwind` around the
+   parser doesn't help. Trees whose pages or blocks contain themselves
+   are an error (levels have to go down, no block twice in a data
+   tree), and lengths from the file only reserve memory once the data
+   is there (`read_vec`).
 
 Open files with `UnicodePstFile::read_from` or `AnsiPstFile::read_from`.
 `open` and `open_store` also request write access to the user's file.
