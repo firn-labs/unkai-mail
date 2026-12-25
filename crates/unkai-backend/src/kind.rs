@@ -114,13 +114,9 @@ impl BackendKind {
     pub fn supports(self, op: Operation) -> bool {
         match self {
             BackendKind::Imap => true,
-            BackendKind::Jmap => matches!(
-                op,
-                Operation::SetFlags
-                    | Operation::Reconcile
-                    | Operation::FetchAttachment
-                    | Operation::FetchCalendar
-            ),
+            BackendKind::Jmap => {
+                !matches!(op, Operation::ServerSearch | Operation::BackgroundBodies)
+            }
             BackendKind::Archive => matches!(
                 op,
                 Operation::SetFlags
@@ -186,18 +182,12 @@ mod tests {
     }
 
     #[test]
-    fn imap_supports_everything_and_jmap_reading_and_flags() {
+    fn imap_supports_everything_and_jmap_most() {
         for op in Operation::ALL {
             assert!(BackendKind::Imap.require(op).is_ok(), "IMAP {op:?}");
             assert_eq!(
                 BackendKind::Jmap.supports(op),
-                matches!(
-                    op,
-                    Operation::SetFlags
-                        | Operation::Reconcile
-                        | Operation::FetchAttachment
-                        | Operation::FetchCalendar
-                ),
+                !matches!(op, Operation::ServerSearch | Operation::BackgroundBodies),
                 "JMAP {op:?}"
             );
         }
@@ -220,9 +210,12 @@ mod tests {
 
     #[test]
     fn unsupported_names_the_action_and_the_backend() {
-        let err = BackendKind::Jmap.require(Operation::Delete).unwrap_err();
-        assert!(err.to_string().contains(
-            "Deleting messages via JMAP is not yet implemented — this account uses JMAP"
-        ));
+        let err = BackendKind::Jmap
+            .require(Operation::ServerSearch)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Server search via JMAP is not yet implemented — this account uses JMAP")
+        );
     }
 }

@@ -63,6 +63,53 @@ impl Cache {
         Ok(())
     }
 
+    /// The messages between two UIDs (both excluded), highest UID first.
+    /// Some may no longer be in the mailbox.
+    pub fn jmap_ids_between(
+        &self,
+        account_id: &str,
+        mailbox_id: &str,
+        after_uid: u32,
+        before_uid: u32,
+        limit: Option<u32>,
+    ) -> Result<Vec<(u32, String)>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT uid, jmap_id FROM jmap_emails
+             WHERE account_id = ?1 AND mailbox_id = ?2 AND uid > ?3 AND uid < ?4
+             ORDER BY uid DESC LIMIT ?5",
+        )?;
+        let limit = limit.map_or(-1, i64::from);
+        let rows = stmt.query_map(
+            params![account_id, mailbox_id, after_uid, before_uid, limit],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Forget messages that left the mailbox.  If one comes back it gets
+    /// a new UID and shows up again, as with IMAP.
+    pub fn forget_jmap_ids<'a>(
+        &self,
+        account_id: &str,
+        mailbox_id: &str,
+        ids: impl IntoIterator<Item = &'a String>,
+    ) -> Result<(), CacheError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        {
+            let mut forget = tx.prepare_cached(
+                "DELETE FROM jmap_emails
+                 WHERE account_id = ?1 AND mailbox_id = ?2 AND jmap_id = ?3",
+            )?;
+            for id in ids {
+                forget.execute(params![account_id, mailbox_id, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The way back: which message has this UID?
     pub fn jmap_id(
         &self,
@@ -108,6 +155,30 @@ mod tests {
         assert!(after["z"] > after["y"]);
         let found = cache.jmap_id("a", "in", after["z"]).unwrap();
         assert_eq!(found.as_deref(), Some("z"));
+    }
+
+    #[test]
+    fn a_message_that_comes_back_gets_a_new_uid() {
+        let cache = open_test_cache();
+        let all = ids(&["x", "y", "z"]);
+        cache.assign_jmap_uids("a", "in", &all).unwrap();
+        cache.assign_jmap_uids("a", "sent", &all).unwrap();
+        let old = cache.jmap_uids("a", "in", &all).unwrap();
+        let between = |after, before, limit| {
+            let rows = cache
+                .jmap_ids_between("a", "in", after, before, limit)
+                .unwrap();
+            rows.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(between(0, u32::MAX, None), ["z", "y", "x"]);
+        assert_eq!(between(old["x"], old["z"], None), ["y"]);
+        assert_eq!(between(0, old["z"], Some(1)), ["y"]);
+
+        cache.forget_jmap_ids("a", "in", &ids(&["z"])).unwrap();
+        cache.assign_jmap_uids("a", "in", &all).unwrap();
+        let new = cache.jmap_uids("a", "in", &all).unwrap();
+        assert_eq!(new["y"], old["y"]);
+        assert!(new["z"] > old["z"]);
     }
 
     #[test]

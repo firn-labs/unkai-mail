@@ -3,7 +3,7 @@
 //! Everything here speaks in JMAP's own IDs.  The mapping to the numbers
 //! the rest of the app uses is `JmapBackend`'s job (in `unkai-backend`).
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -51,6 +51,7 @@ const IDS_PER_PAGE: usize = 5000;
 /// What [`JmapClient::envelopes`] needs.
 const ENVELOPE_PROPERTIES: &[&str] = &[
     "id",
+    "mailboxIds",
     "from",
     // #417: the conversation grouper compares participants.
     "to",
@@ -273,24 +274,77 @@ impl JmapClient {
     /// The ID of the mailbox [`Self::list_folders`] calls `folder`.
     pub async fn mailbox_id(&self, folder: &str) -> Result<String, UnkaiError> {
         let mailboxes = self.mailboxes().await?;
-        let by_id: HashMap<&str, &JmapMailbox> =
-            mailboxes.iter().map(|m| (m.id.as_str(), m)).collect();
-        let named = |same: fn(&str, &str) -> bool| {
-            mailboxes
-                .iter()
-                .find(|m| same(&build_full_name(m, &by_id), folder))
-        };
-        // Two names may differ only in case, so the exact one goes first.
-        named(|a, b| a == b)
-            .or_else(|| named(str::eq_ignore_ascii_case))
-            .or_else(|| {
-                // The inbox has the same name everywhere in the app.
-                mailboxes.iter().find(|m| {
-                    folder.eq_ignore_ascii_case("inbox") && m.role.as_deref() == Some("inbox")
-                })
-            })
+        find_mailbox(&mailboxes, folder)
             .map(|m| m.id.clone())
-            .ok_or_else(|| UnkaiError::Protocol(format!("No JMAP mailbox matching '{folder}'")))
+            .ok_or_else(|| no_mailbox(folder))
+    }
+
+    /// Create a mailbox, and those above it that are missing.
+    pub async fn create_mailbox(&self, path: &str) -> Result<(), UnkaiError> {
+        let mailboxes = self.mailboxes().await?;
+        if exact_mailbox(&mailboxes, path).is_some() {
+            return Err(UnkaiError::Protocol(format!(
+                "There already is a folder '{path}'"
+            )));
+        }
+        self.ensure_mailbox(&mailboxes, path).await?;
+        Ok(())
+    }
+
+    /// Delete a mailbox with its messages.  Those that are in other
+    /// mailboxes too stay there.
+    pub async fn delete_mailbox(&self, path: &str) -> Result<(), UnkaiError> {
+        let mailboxes = self.mailboxes().await?;
+        let mailbox = exact_mailbox(&mailboxes, path).ok_or_else(|| no_mailbox(path))?;
+        let args = json!({ "destroy": [mailbox.id], "onDestroyRemoveEmails": true });
+        let result: SetResult = self.call_one("Mailbox/set", args).await?;
+        result.all_done("delete the folder")
+    }
+
+    /// Rename a mailbox, or move it below another one.
+    pub async fn rename_mailbox(&self, from: &str, to: &str) -> Result<(), UnkaiError> {
+        let mailboxes = self.mailboxes().await?;
+        let mailbox = exact_mailbox(&mailboxes, from).ok_or_else(|| no_mailbox(from))?;
+        let old_parent = from.rsplit_once('/').map(|(parent, _)| parent);
+        let (parent, name) = match to.rsplit_once('/') {
+            Some((parent, name)) => (Some(parent), name),
+            None => (None, to),
+        };
+        let mut patch = json!({ "name": name });
+        if parent != old_parent {
+            patch["parentId"] = match parent {
+                Some(parent) => json!(self.ensure_mailbox(&mailboxes, parent).await?),
+                None => Value::Null,
+            };
+        }
+        let args = json!({ "update": { mailbox.id.as_str(): patch } });
+        let result: SetResult = self.call_one("Mailbox/set", args).await?;
+        result.all_done("rename the folder")
+    }
+
+    /// The ID of the mailbox with this path, created if it is missing.
+    async fn ensure_mailbox(
+        &self,
+        mailboxes: &[JmapMailbox],
+        path: &str,
+    ) -> Result<String, UnkaiError> {
+        if let Some(mailbox) = find_mailbox(mailboxes, path) {
+            return Ok(mailbox.id.clone());
+        }
+        // The longest part of the path that exists.
+        let above = path.rmatch_indices('/').find_map(|(at, _)| {
+            find_mailbox(mailboxes, &path[..at]).map(|m| (m.id.clone(), &path[at + 1..]))
+        });
+        let (mut parent, missing) = match above {
+            Some((id, rest)) => (Some(id), rest),
+            None => (None, path),
+        };
+        for name in missing.split('/') {
+            let args = json!({ "create": { "m": { "name": name, "parentId": parent } } });
+            let result: SetResult = self.call_one("Mailbox/set", args).await?;
+            parent = Some(result.created("m", "create the folder")?);
+        }
+        parent.ok_or_else(|| no_mailbox(path))
     }
 
     /// The IDs of the newest `limit` messages in a mailbox, newest first.
@@ -299,7 +353,8 @@ impl JmapClient {
         mailbox_id: &str,
         limit: u32,
     ) -> Result<Vec<String>, UnkaiError> {
-        Ok(self.query(mailbox_id, 0, limit as usize).await?.ids)
+        let filter = json!({ "inMailbox": mailbox_id });
+        Ok(self.query(&filter, 0, limit as usize).await?.ids)
     }
 
     /// The IDs of all messages in a mailbox, newest first.
@@ -307,12 +362,22 @@ impl JmapClient {
     /// Whatever is missing here gets removed from the cache.  So if the
     /// mailbox changes between two pages, this starts over.
     pub async fn all_ids(&self, mailbox_id: &str) -> Result<Vec<String>, UnkaiError> {
+        self.all_matching(json!({ "inMailbox": mailbox_id })).await
+    }
+
+    /// The IDs of all unread messages in a mailbox.
+    pub async fn unread_ids(&self, mailbox_id: &str) -> Result<Vec<String>, UnkaiError> {
+        self.all_matching(json!({ "inMailbox": mailbox_id, "notKeyword": "$seen" }))
+            .await
+    }
+
+    async fn all_matching(&self, filter: Value) -> Result<Vec<String>, UnkaiError> {
         'again: for _ in 0..3 {
-            let first = self.query(mailbox_id, 0, IDS_PER_PAGE).await?;
+            let first = self.query(&filter, 0, IDS_PER_PAGE).await?;
             let mut ids = first.ids;
             let mut last_page = ids.len();
             while last_page > 0 && first.total.is_none_or(|total| (ids.len() as u64) < total) {
-                let page = self.query(mailbox_id, ids.len(), IDS_PER_PAGE).await?;
+                let page = self.query(&filter, ids.len(), IDS_PER_PAGE).await?;
                 if page.query_state != first.query_state {
                     continue 'again;
                 }
@@ -333,14 +398,14 @@ impl JmapClient {
 
     async fn query(
         &self,
-        mailbox_id: &str,
+        filter: &Value,
         position: usize,
         limit: usize,
     ) -> Result<EmailQueryResult, UnkaiError> {
         self.call_one(
             "Email/query",
             json!({
-                "filter": { "inMailbox": mailbox_id },
+                "filter": filter,
                 "sort": [{ "property": "receivedAt", "isAscending": false }],
                 "position": position,
                 "limit": limit,
@@ -367,17 +432,53 @@ impl JmapClient {
         Ok(all)
     }
 
-    /// Envelopes by ID, in no particular order.  `uid`, `folder` and
-    /// `account_id` are for the caller to fill in.
+    /// Envelopes by ID, in no particular order, of the messages that are
+    /// still in the mailbox.  `uid`, `folder` and `account_id` are for the
+    /// caller to fill in.
     pub async fn envelopes(
         &self,
+        mailbox_id: &str,
         ids: &[String],
     ) -> Result<HashMap<String, EmailEnvelope>, UnkaiError> {
         let emails = self.get_emails(ids, ENVELOPE_PROPERTIES).await?;
         Ok(emails
             .into_iter()
+            .filter(|email| is_in(email, mailbox_id))
             .map(|email| (email.id.clone(), envelope(email)))
             .collect())
+    }
+
+    /// The Message-IDs in a mailbox, without angle brackets.
+    pub async fn message_ids(&self, mailbox_id: &str) -> Result<HashSet<String>, UnkaiError> {
+        let ids = self.all_ids(mailbox_id).await?;
+        let emails = self.get_emails(&ids, &["id", "messageId"]).await?;
+        Ok(emails
+            .into_iter()
+            .flat_map(|email| email.message_id.unwrap_or_default())
+            .collect())
+    }
+
+    /// Find a message in a mailbox by its Message-ID.
+    pub async fn find_message(
+        &self,
+        mailbox_id: &str,
+        message_id: &str,
+    ) -> Result<Option<String>, UnkaiError> {
+        let message_id = message_id.trim().trim_matches(['<', '>']);
+        let filter = json!({ "inMailbox": mailbox_id, "header": ["Message-ID", message_id] });
+        // Not every server can search for a header, but then a message we
+        // just stored is among the newest.
+        let mut ids = match self.query(&filter, 0, 10).await {
+            Ok(result) => result.ids,
+            Err(UnkaiError::Protocol(_)) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        ids.extend(self.newest_ids(mailbox_id, 50).await?);
+        let emails = self.get_emails(&ids, &["id", "messageId"]).await?;
+        Ok(emails
+            .into_iter()
+            .find(|email| email.message_id.iter().flatten().any(|id| id == message_id))
+            .map(|email| email.id))
     }
 
     /// The current keywords of messages that still exist.
@@ -449,6 +550,80 @@ impl JmapClient {
         }
     }
 
+    /// Mark any number of messages as read.
+    pub async fn mark_read(&self, ids: &[String]) -> Result<(), UnkaiError> {
+        self.update_emails(ids, &json!({ "keywords/$seen": true }))
+            .await
+    }
+
+    async fn update_emails(&self, ids: &[String], patch: &Value) -> Result<(), UnkaiError> {
+        for ids in ids.chunks(IDS_PER_CALL) {
+            let update: serde_json::Map<String, Value> =
+                ids.iter().map(|id| (id.clone(), patch.clone())).collect();
+            let result: SetResult = self
+                .call_one("Email/set", json!({ "update": update }))
+                .await?;
+            result.all_done("change the messages")?;
+        }
+        Ok(())
+    }
+
+    // ── Moving and deleting ────────────────────────────────────
+
+    /// Move messages from one mailbox to another.  Returns those that
+    /// were still there.
+    pub async fn move_emails(
+        &self,
+        ids: &[String],
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<String>, UnkaiError> {
+        let mut present = self.get_emails(ids, &["id", "mailboxIds"]).await?;
+        present.retain(|email| is_in(email, from));
+        let present: Vec<String> = present.into_iter().map(|email| email.id).collect();
+        if from != to {
+            let patch = json!({
+                format!("mailboxIds/{from}"): null,
+                format!("mailboxIds/{to}"): true,
+            });
+            self.update_emails(&present, &patch).await?;
+        }
+        Ok(present)
+    }
+
+    /// Delete messages for good.  One that is in other mailboxes too only
+    /// disappears from this one.  Returns those that were still there.
+    pub async fn delete_emails(
+        &self,
+        ids: &[String],
+        mailbox_id: &str,
+    ) -> Result<Vec<String>, UnkaiError> {
+        let mut deleted = Vec::new();
+        for ids in ids.chunks(IDS_PER_CALL) {
+            let mut destroy = Vec::new();
+            let mut update = serde_json::Map::new();
+            for email in self.get_emails(ids, &["id", "mailboxIds"]).await? {
+                if !is_in(&email, mailbox_id) {
+                    continue;
+                }
+                deleted.push(email.id.clone());
+                if email.mailbox_ids.values().filter(|there| **there).count() > 1 {
+                    let patch = json!({ format!("mailboxIds/{mailbox_id}"): null });
+                    update.insert(email.id, patch);
+                } else {
+                    destroy.push(email.id);
+                }
+            }
+            if destroy.is_empty() && update.is_empty() {
+                continue;
+            }
+            let args = json!({ "update": update, "destroy": destroy });
+            let result: SetResult = self.call_one("Email/set", args).await?;
+            result.all_done("delete the messages")?;
+        }
+        Ok(deleted)
+    }
+
     // ── Sending ────────────────────────────────────────────────
 
     /// Send a finished message to its recipients.  Keeps no copy.
@@ -460,11 +635,7 @@ impl JmapClient {
         let mailboxes = self.mailboxes().await?;
         let mailbox = with_role(&mailboxes, "drafts").or_else(|_| with_role(&mailboxes, "sent"))?;
         let email_id = self
-            .import(
-                submission.message,
-                mailbox,
-                json!({ "$draft": true, "$seen": true }),
-            )
+            .import(submission.message, mailbox, &["$draft", "$seen"], None)
             .await?
             .id();
         let result = self.submit_stored(&email_id, &identity, submission).await;
@@ -532,17 +703,30 @@ impl JmapClient {
     pub async fn store_in_sent(&self, message: &[u8]) -> Result<(), UnkaiError> {
         let mailboxes = self.mailboxes().await?;
         let sent = with_role(&mailboxes, "sent")?;
-        match self.import(message, sent, json!({ "$seen": true })).await? {
-            Imported::New(_) => Ok(()),
-            Imported::Existing(id) => {
-                let patch = json!({
-                    format!("mailboxIds/{sent}"): true,
-                    "keywords/$seen": true,
-                    "keywords/$draft": null,
-                });
-                self.update_email(&id, patch).await
-            }
+        self.store(message, sent, &["$seen"], None).await
+    }
+
+    /// Store a message in a mailbox.  `received` is when it originally
+    /// arrived, `None` means now.
+    pub async fn store(
+        &self,
+        message: &[u8],
+        mailbox_id: &str,
+        keywords: &[&str],
+        received: Option<DateTime<Utc>>,
+    ) -> Result<(), UnkaiError> {
+        let imported = self.import(message, mailbox_id, keywords, received).await?;
+        let Imported::Existing(id) = imported else {
+            return Ok(());
+        };
+        let mut patch = json!({ format!("mailboxIds/{mailbox_id}"): true });
+        if !keywords.contains(&"$draft") {
+            patch["keywords/$draft"] = Value::Null;
         }
+        for keyword in keywords {
+            patch[format!("keywords/{keyword}")] = json!(true);
+        }
+        self.update_email(&id, patch).await
     }
 
     /// Upload a message and add it to a mailbox (RFC 8621 §4.8).
@@ -550,7 +734,8 @@ impl JmapClient {
         &self,
         message: &[u8],
         mailbox_id: &str,
-        keywords: Value,
+        keywords: &[&str],
+        received: Option<DateTime<Utc>>,
     ) -> Result<Imported, UnkaiError> {
         let url = self.session_url(&self.session.upload_url, &[("accountId", &self.account_id)])?;
         let request = self
@@ -563,19 +748,20 @@ impl JmapClient {
             .json()
             .await
             .map_err(|e| UnkaiError::Protocol(format!("Failed to parse JMAP upload: {e}")))?;
+        let keywords: serde_json::Map<String, Value> = keywords
+            .iter()
+            .map(|keyword| (keyword.to_string(), json!(true)))
+            .collect();
+        let mut email = json!({
+            "blobId": blob.blob_id,
+            "mailboxIds": { mailbox_id: true },
+            "keywords": keywords,
+        });
+        if let Some(received) = received {
+            email["receivedAt"] = json!(received.to_rfc3339_opts(SecondsFormat::Secs, true));
+        }
         let mut result: SetResult = self
-            .call_one(
-                "Email/import",
-                json!({
-                    "emails": {
-                        "m": {
-                            "blobId": blob.blob_id,
-                            "mailboxIds": { mailbox_id: true },
-                            "keywords": keywords,
-                        },
-                    },
-                }),
-            )
+            .call_one("Email/import", json!({ "emails": { "m": email } }))
             .await?;
         // Some servers store equal messages only once.
         if let Some(existing) = result
@@ -769,6 +955,39 @@ impl Imported {
             Self::New(id) | Self::Existing(id) => id,
         }
     }
+}
+
+fn is_in(email: &JmapEmail, mailbox_id: &str) -> bool {
+    email.mailbox_ids.get(mailbox_id) == Some(&true)
+}
+
+fn no_mailbox(folder: &str) -> UnkaiError {
+    UnkaiError::Protocol(format!("No JMAP mailbox matching '{folder}'"))
+}
+
+/// The mailbox with exactly this path, for changes to the mailbox itself.
+fn exact_mailbox<'a>(mailboxes: &'a [JmapMailbox], path: &str) -> Option<&'a JmapMailbox> {
+    let by_id = mailboxes.iter().map(|m| (m.id.as_str(), m)).collect();
+    mailboxes
+        .iter()
+        .find(|m| build_full_name(m, &by_id) == path)
+}
+
+fn find_mailbox<'a>(mailboxes: &'a [JmapMailbox], path: &str) -> Option<&'a JmapMailbox> {
+    // Two names may differ only in case, so the exact one goes first.
+    exact_mailbox(mailboxes, path)
+        .or_else(|| {
+            let by_id = mailboxes.iter().map(|m| (m.id.as_str(), m)).collect();
+            mailboxes
+                .iter()
+                .find(|m| build_full_name(m, &by_id).eq_ignore_ascii_case(path))
+        })
+        .or_else(|| {
+            // The inbox has the same name everywhere in the app.
+            mailboxes
+                .iter()
+                .find(|m| path.eq_ignore_ascii_case("inbox") && m.role.as_deref() == Some("inbox"))
+        })
 }
 
 fn with_role<'a>(mailboxes: &'a [JmapMailbox], role: &str) -> Result<&'a str, UnkaiError> {

@@ -1,7 +1,7 @@
 //! A small JMAP server in memory, also used by the tests of
 //! `unkai-backend`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::Bytes;
@@ -13,14 +13,24 @@ use serde_json::{Value, json};
 
 pub struct Mail {
     pub raw: Vec<u8>,
-    pub mailbox: String,
+    pub mailboxes: BTreeSet<String>,
     pub keywords: BTreeMap<String, bool>,
     pub received: String,
 }
 
+impl Mail {
+    pub fn is_only_in(&self, mailbox: &str) -> bool {
+        self.mailboxes.iter().eq([mailbox])
+    }
+}
+
+/// ID, name, role and parent.
+type Mailbox = (String, String, Option<&'static str>, Option<String>);
+
 #[derive(Default)]
 pub struct Server {
     port: u16,
+    pub folders: Vec<Mailbox>,
     /// By JMAP ID.
     pub mails: BTreeMap<String, Mail>,
     blobs: HashMap<String, Vec<u8>>,
@@ -43,7 +53,7 @@ impl Server {
             id.into(),
             Mail {
                 raw: raw.replace('\n', "\r\n").into_bytes(),
-                mailbox: mailbox.into(),
+                mailboxes: BTreeSet::from([mailbox.into()]),
                 keywords: BTreeMap::new(),
                 received: format!("2026-01-01T{:02}:{:02}:00Z", minute / 60, minute % 60),
             },
@@ -63,6 +73,7 @@ impl Server {
         }
         match name {
             "Mailbox/get" => vec![("Mailbox/get", self.mailboxes())],
+            "Mailbox/set" => vec![("Mailbox/set", self.set_mailboxes(args))],
             "Identity/get" => vec![(
                 "Identity/get",
                 json!({ "accountId": "acc", "state": "1", "list": [
@@ -91,21 +102,70 @@ impl Server {
     }
 
     fn mailboxes(&self) -> Value {
-        json!({ "accountId": "acc", "state": "1", "list": [
-            { "id": "in", "name": "Inbox", "role": "inbox", "unreadEmails": 3 },
-            { "id": "drafts", "name": "Drafts", "role": "drafts" },
-            { "id": "sent", "name": "Sent", "role": "sent" },
-            { "id": "work", "name": "Work", "parentId": "in" },
-            { "id": "a", "name": "A", "parentId": "b" },
-            { "id": "b", "name": "B", "parentId": "a" },
-        ]})
+        let list: Vec<_> = self
+            .folders
+            .iter()
+            .map(|(id, name, role, parent)| {
+                let unread = if id == "in" { 3 } else { 0 };
+                json!({ "id": id, "name": name, "role": role, "parentId": parent,
+                        "unreadEmails": unread })
+            })
+            .collect();
+        json!({ "accountId": "acc", "state": "1", "list": list })
+    }
+
+    fn set_mailboxes(&mut self, args: &Value) -> Value {
+        let text = |value: &Value| value.as_str().map(str::to_string);
+        let mut created = json!({});
+        for (key, new) in args["create"].as_object().into_iter().flatten() {
+            self.next += 1;
+            let id = format!("new-{}", self.next);
+            created[key] = json!({ "id": id });
+            let name = text(&new["name"]).unwrap();
+            self.folders.push((id, name, None, text(&new["parentId"])));
+        }
+        for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            let folder = self.folders.iter_mut().find(|f| f.0 == *id).unwrap();
+            if let Some(name) = text(&patch["name"]) {
+                folder.1 = name;
+            }
+            if let Some(parent) = patch.get("parentId") {
+                folder.3 = text(parent);
+            }
+        }
+        let mut not_destroyed = json!({});
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap();
+            if self.folders.iter().any(|f| f.3.as_deref() == Some(id)) {
+                not_destroyed[id] = json!({ "type": "mailboxHasChild" });
+                continue;
+            }
+            assert_eq!(args["onDestroyRemoveEmails"], true);
+            self.folders.retain(|f| f.0 != id);
+            self.mails.retain(|_, m| !m.is_only_in(id));
+            for mail in self.mails.values_mut() {
+                mail.mailboxes.remove(id);
+            }
+        }
+        json!({ "accountId": "acc", "created": created, "notDestroyed": not_destroyed })
     }
 
     fn query(&self, args: &Value) -> Value {
         let mut hits: Vec<_> = self
             .mails
             .iter()
-            .filter(|(_, m)| args["filter"]["inMailbox"] == m.mailbox.as_str())
+            .filter(|(_, m)| {
+                m.mailboxes
+                    .contains(args["filter"]["inMailbox"].as_str().unwrap())
+            })
+            .filter(|(_, m)| match args["filter"]["notKeyword"].as_str() {
+                Some(keyword) => !m.keywords.contains_key(keyword),
+                None => true,
+            })
+            .filter(|(_, m)| match args["filter"]["header"][1].as_str() {
+                Some(text) => String::from_utf8_lossy(&m.raw).contains(text),
+                None => true,
+            })
             .map(|(id, m)| (&m.received, id))
             .collect();
         hits.sort();
@@ -144,6 +204,8 @@ impl Server {
             "to": [{ "name": "Me", "email": "me@example.com" }],
             "subject": header("Subject"),
             "receivedAt": mail.received,
+            "mailboxIds": mail.mailboxes.iter().map(|id| (id.clone(), json!(true)))
+                .collect::<serde_json::Map<_, _>>(),
             "keywords": mail.keywords,
             "messageId": ids("Message-ID"),
             "inReplyTo": ids("In-Reply-To"),
@@ -166,9 +228,15 @@ impl Server {
                     ("keywords", keyword) => {
                         mail.keywords.insert(keyword.into(), true);
                     }
-                    (_, mailbox) => mail.mailbox = mailbox.into(),
+                    (_, mailbox) if value.is_null() => {
+                        mail.mailboxes.remove(mailbox);
+                    }
+                    (_, mailbox) => {
+                        mail.mailboxes.insert(mailbox.into());
+                    }
                 }
             }
+            assert!(!mail.mailboxes.is_empty(), "a message has to be somewhere");
         }
         for id in args["destroy"].as_array().into_iter().flatten() {
             self.mails.remove(id.as_str().unwrap());
@@ -184,14 +252,17 @@ impl Server {
         }
         self.next += 1;
         let id = format!("imported-{}", self.next);
-        let mailbox = email["mailboxIds"].as_object().unwrap().keys().next();
+        let mailboxes = email["mailboxIds"].as_object().unwrap().keys();
         self.mails.insert(
             id.clone(),
             Mail {
                 raw,
-                mailbox: mailbox.unwrap().clone(),
+                mailboxes: mailboxes.cloned().collect(),
                 keywords: serde_json::from_value(email["keywords"].clone()).unwrap(),
-                received: "2026-01-02T00:00:00Z".into(),
+                received: email["receivedAt"]
+                    .as_str()
+                    .unwrap_or("2026-01-02T00:00:00Z")
+                    .into(),
             },
         );
         json!({ "accountId": "acc", "created": { "m": { "id": id } } })
@@ -309,6 +380,18 @@ impl Mock {
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(Server {
             port,
+            folders: [
+                ("in", "Inbox", Some("inbox"), None),
+                ("drafts", "Drafts", Some("drafts"), None),
+                ("sent", "Sent", Some("sent"), None),
+                ("work", "Work", None, Some("in")),
+                ("a", "A", None, Some("b")),
+                ("b", "B", None, Some("a")),
+            ]
+            .map(|(id, name, role, parent)| {
+                (id.into(), name.into(), role, parent.map(String::from))
+            })
+            .into(),
             ..Server::default()
         }));
         let app = Router::new()

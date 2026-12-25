@@ -266,9 +266,21 @@ pub struct SetResult {
     pub created: Option<HashMap<String, CreatedObject>>,
     pub not_created: Option<HashMap<String, SetError>>,
     pub not_updated: Option<HashMap<String, SetError>>,
+    pub not_destroyed: Option<HashMap<String, SetError>>,
 }
 
 impl SetResult {
+    /// An error if the server refused to change or destroy any object.
+    /// One that is already gone doesn't count.
+    pub fn all_done(&self, action: &str) -> Result<(), UnkaiError> {
+        let refused = [&self.not_updated, &self.not_destroyed]
+            .into_iter()
+            .flatten()
+            .flat_map(HashMap::values)
+            .find(|e| e.kind != "notFound");
+        refused.map_or(Ok(()), |e| Err(e.refused(action)))
+    }
+
     /// The ID of the object we called `key`.  `action` is for the error.
     pub fn created(&self, key: &str, action: &str) -> Result<String, UnkaiError> {
         if let Some(created) = self.created.as_ref().and_then(|c| c.get(key)) {

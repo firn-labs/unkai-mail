@@ -180,7 +180,7 @@ pub(crate) fn register_mail_tools(registry: &mut ToolRegistry) {
             access: ToolAccess::Write,
             requires: None,
             description:
-                "Create a draft in the account's Drafts folder (IMAP APPEND — the draft also \
+                "Create a draft in the account's Drafts folder on the server (the draft also \
                  appears on the user's other devices). The draft is NOT sent and there is no \
                  tool that sends mail: the user reviews and sends from Unkai Mail. To reply to \
                  a message, pass its folder/uid as reply_to — threading headers are set \
@@ -477,12 +477,9 @@ async fn create_draft(
                 "unknown account_id '{account_id}' — call list_accounts for valid ids"
             ))
         })?;
-    if !BackendKind::of(&account).supports(Operation::SaveDraft) {
-        return Err(ErrorData::invalid_request(
-            "this account uses JMAP; creating drafts via MCP currently supports IMAP accounts only",
-            None,
-        ));
-    }
+    BackendKind::of(&account)
+        .require(Operation::SaveDraft)
+        .map_err(|e| invalid(e.to_string()))?;
 
     // Reply threading: resolve the parent from the cache so the
     // agent never has to handle raw Message-IDs.
@@ -524,7 +521,7 @@ pub(crate) struct SavedDraft {
 /// Build the MIME message for `outgoing` and APPEND it to the
 /// account's Drafts folder — the shared write path behind
 /// `create_draft` and the `create_meeting_invite` composite
-/// (#441).  IMAP only; the caller has already screened out JMAP
+/// (#441).  The caller has already ruled out
 /// accounts.
 pub(crate) async fn append_draft(
     ctx: &ToolContext,
@@ -555,7 +552,7 @@ pub(crate) async fn append_draft(
     let mut client = connector
         .connect()
         .await
-        .map_err(|e| internal(format!("IMAP connect failed: {e}")))?;
+        .map_err(|e| internal(format!("connecting to the mail server failed: {e}")))?;
 
     // `\Draft` marks it as unfinished, `\Seen` keeps the user's
     // unread badge honest — same flags as the in-app save-draft
@@ -581,7 +578,7 @@ pub(crate) async fn append_draft(
     };
     let _ = client.logout().await;
 
-    append_result.map_err(|e| internal(format!("IMAP APPEND to '{drafts_folder}' failed: {e}")))?;
+    append_result.map_err(|e| internal(format!("storing it in '{drafts_folder}' failed: {e}")))?;
 
     Ok(SavedDraft {
         folder: drafts_folder,
@@ -1232,20 +1229,6 @@ mod tests {
             .await
             .expect_err("missing 'to' should error");
         assert!(err.message.contains("'to'"));
-
-        // JMAP accounts are refused with a clear message.
-        let mut jmap = account("jmap-acc");
-        jmap.use_jmap = true;
-        jmap.jmap_url = Some("https://mail.example.com/jmap".into());
-        account_store::add_account(&ctx.cache, jmap).unwrap();
-        let err = invoke(
-            &ctx,
-            "create_draft",
-            json!({"account_id": "jmap-acc", "to": ["r@example.com"]}),
-        )
-        .await
-        .expect_err("JMAP account should error");
-        assert!(err.message.contains("JMAP"));
 
         // No Drafts folder synced yet.
         let err = invoke(
