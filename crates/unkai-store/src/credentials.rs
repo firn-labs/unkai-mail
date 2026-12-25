@@ -11,9 +11,9 @@
 //! address, and avoids collisions when two accounts share an email.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use keyring::Entry;
-use tracing::{debug, info};
 use unkai_core::UnkaiError;
+
+use crate::secret::{Secret, SecretSlot, migrate_slot};
 
 /// Keychain service name for IMAP passwords.
 /// Shown to the user in Credential Manager / Keychain Access as the "service".
@@ -86,506 +86,195 @@ const URLHAUS_KEY_SERVICE: &str = "unkai-mail-urlhaus";
 /// so the key has the same scope.
 const URLHAUS_KEY_USER: &str = "auth-key";
 
-fn entry(account_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(IMAP_SERVICE, account_id)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
+fn imap_password(account_id: &str) -> Secret {
+    Secret::new(IMAP_SERVICE, account_id, "mail password")
 }
 
-fn nc_entry(account_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(NEXTCLOUD_SERVICE, account_id)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
+fn nextcloud_password(nc_id: &str) -> Secret {
+    Secret::new(NEXTCLOUD_SERVICE, nc_id, "Nextcloud app password")
 }
 
-/// Store (or overwrite) the IMAP password for an account.
+fn pgp_private_key(account_id: &str) -> Secret {
+    Secret::new(PGP_KEY_SERVICE, account_id, "PGP private key")
+}
+
+fn pgp_passphrase(account_id: &str) -> Secret {
+    Secret::new(PGP_PASSPHRASE_SERVICE, account_id, "PGP passphrase")
+}
+
+fn smime_private_cert(account_id: &str) -> Secret {
+    Secret::new(SMIME_CERT_SERVICE, account_id, "S/MIME identity")
+}
+
+fn smime_passphrase(account_id: &str) -> Secret {
+    Secret::new(SMIME_PASSPHRASE_SERVICE, account_id, "S/MIME passphrase")
+}
+
+fn mcp_token(profile_id: &str) -> Secret {
+    Secret::new(
+        MCP_TOKEN_SERVICE,
+        format!("{MCP_TOKEN_USER}:{profile_id}"),
+        "MCP bearer token",
+    )
+}
+
+fn urlhaus_auth_key() -> Secret {
+    Secret::new(URLHAUS_KEY_SERVICE, URLHAUS_KEY_USER, "abuse.ch Auth-Key")
+}
+
+/// Every secret of a mail account.  A new kind belongs in here, or it
+/// stays in the keychain when the account is removed.
+fn mail_account_secrets(account_id: &str) -> [Secret; 5] {
+    [
+        imap_password(account_id),
+        pgp_private_key(account_id),
+        pgp_passphrase(account_id),
+        smime_private_cert(account_id),
+        smime_passphrase(account_id),
+    ]
+}
+
+/// Delete every secret of a mail account.  Tries all of them and returns
+/// the first error.
+pub fn delete_mail_account_secrets(account_id: &str) -> Result<(), UnkaiError> {
+    mail_account_secrets(account_id)
+        .iter()
+        .map(Secret::delete)
+        .reduce(Result::and)
+        .unwrap_or(Ok(()))
+}
+
+// Storing overwrites, deleting a missing entry is fine.  A getter that
+// returns the plain value fails with `UnkaiError::Auth` if there is none,
+// so the UI can ask for it.
+
+/// The password for IMAP, SMTP and JMAP.
 pub fn store_imap_password(account_id: &str, password: &str) -> Result<(), UnkaiError> {
-    entry(account_id)?
-        .set_password(password)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store password: {e}")))?;
-    info!("Stored IMAP password for account '{account_id}' in OS keychain");
-    Ok(())
+    imap_password(account_id).write(password)
 }
 
-/// Retrieve the IMAP password for an account.
 pub fn get_imap_password(account_id: &str) -> Result<String, UnkaiError> {
-    entry(account_id)?
-        .get_password()
-        .map_err(|e| UnkaiError::Auth(format!("no password found for account '{account_id}': {e}")))
+    imap_password(account_id).require()
 }
 
-/// Remove the IMAP password for an account. Silently succeeds if the entry
-/// doesn't exist — useful during account removal where we can't be sure
-/// whether a password was ever stored.
-pub fn delete_imap_password(account_id: &str) -> Result<(), UnkaiError> {
-    match entry(account_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted IMAP password for account '{account_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No password to delete for account '{account_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete password: {e}"
-        ))),
-    }
-}
-
-// ── Nextcloud app password ──────────────────────────────────────
-//
-// Symmetric API to the IMAP functions above. Kept as separate
-// functions (rather than a generic one parameterised by service) so
-// the call sites read clearly — you can see at a glance which kind
-// of secret a caller is reaching for.
-
-/// Store (or overwrite) the Nextcloud app password for a connection.
 pub fn store_nextcloud_password(nc_id: &str, app_password: &str) -> Result<(), UnkaiError> {
-    nc_entry(nc_id)?
-        .set_password(app_password)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store NC password: {e}")))?;
-    info!("Stored Nextcloud app password for connection '{nc_id}'");
-    Ok(())
+    nextcloud_password(nc_id).write(app_password)
 }
 
-/// Retrieve the Nextcloud app password for a connection.
 pub fn get_nextcloud_password(nc_id: &str) -> Result<String, UnkaiError> {
-    nc_entry(nc_id)?.get_password().map_err(|e| {
-        UnkaiError::Auth(format!(
-            "no Nextcloud password found for connection '{nc_id}': {e}"
-        ))
-    })
+    nextcloud_password(nc_id).require()
 }
 
-/// Remove the Nextcloud app password for a connection; no-op if missing.
 pub fn delete_nextcloud_password(nc_id: &str) -> Result<(), UnkaiError> {
-    match nc_entry(nc_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted Nextcloud password for connection '{nc_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No NC password to delete for '{nc_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete NC password: {e}"
-        ))),
-    }
+    nextcloud_password(nc_id).delete()
 }
 
-// ── MCP server bearer token (#438) ─────────────────────────────
-//
-// Same shape as the password APIs above, keyed by *profile* id
-// (#533): each profile's MCP server has its own token, so no
-// token grants access across profile boundaries.
-
-fn mcp_token_entry(profile_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(MCP_TOKEN_SERVICE, &format!("{MCP_TOKEN_USER}:{profile_id}"))
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
-}
-
-/// Store (or overwrite) a profile's MCP bearer token.  Generating
-/// a new token invalidates the old one by definition — there is
-/// exactly one valid token per profile at a time.
+/// Generating a new token invalidates the old one: there is exactly one
+/// per profile (#533).
 pub fn store_mcp_token(profile_id: &str, token: &str) -> Result<(), UnkaiError> {
-    mcp_token_entry(profile_id)?
-        .set_password(token)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store MCP token: {e}")))?;
-    info!("Stored MCP bearer token in OS keychain");
-    Ok(())
+    mcp_token(profile_id).write(token)
 }
 
-/// Retrieve a profile's MCP bearer token, or `Ok(None)` when the
-/// user has never generated one (or has revoked it).  A missing
-/// token is a normal state — the server still runs but rejects
-/// every request with 401 until a token exists — so unlike the
-/// password getters this doesn't map "no entry" to an error.
+/// `Ok(None)` if the user never generated a token or revoked it.  The
+/// server then answers every request with 401.
 pub fn get_mcp_token(profile_id: &str) -> Result<Option<String>, UnkaiError> {
-    match mcp_token_entry(profile_id)?.get_password() {
-        Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to read MCP token: {e}"
-        ))),
-    }
+    mcp_token(profile_id).read()
 }
 
-/// Non-erroring existence probe for the settings UI — same shape
-/// as [`has_pgp_passphrase`].
 pub fn has_mcp_token(profile_id: &str) -> Result<bool, UnkaiError> {
     Ok(get_mcp_token(profile_id)?.is_some())
 }
 
-/// Move the pre-profile singleton `bearer-token` entry to this
-/// profile's `bearer-token:<id>` account (#533) — the MCP twin of
-/// [`crate::cache::key::migrate_legacy_master_key`].  Only called
-/// when the registry holds exactly one profile, so the target is
-/// unambiguous.  No-ops on a fresh install and on an already-
-/// migrated one; ordering is write-new → read-back-verify →
-/// delete-old so no failure mode drops the user's token.
-pub fn migrate_legacy_mcp_token(profile_id: &str) -> Result<(), UnkaiError> {
-    let legacy = Entry::new(MCP_TOKEN_SERVICE, MCP_TOKEN_USER)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))?;
-    let token = match legacy.get_password() {
-        Ok(t) => t,
-        Err(keyring::Error::NoEntry) => return Ok(()), // fresh, or already migrated
-        Err(e) => {
-            return Err(UnkaiError::Storage(format!(
-                "failed to read legacy MCP token: {e}"
-            )));
-        }
-    };
-    match get_mcp_token(profile_id)? {
-        None => {
-            store_mcp_token(profile_id, &token)?;
-            if get_mcp_token(profile_id)?.as_deref() != Some(token.as_str()) {
-                return Err(UnkaiError::Storage(
-                    "MCP token migration verification failed — keeping the legacy entry".into(),
-                ));
-            }
-            if let Err(e) = legacy.delete_credential() {
-                // Both copies exist and match; the next boot's
-                // re-run retries the delete.  Not fatal.
-                tracing::warn!("could not delete legacy MCP token entry: {e}");
-            }
-            info!("Migrated MCP bearer token to its per-profile entry");
-            Ok(())
-        }
-        // Crash leftover from a previous run that wrote the new
-        // entry but not the delete: the per-profile token wins,
-        // just retry clearing the legacy copy.
-        Some(_) => {
-            if let Err(e) = legacy.delete_credential() {
-                tracing::warn!("could not delete legacy MCP token entry: {e}");
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Remove the MCP bearer token; no-op if missing.  Revoking cuts
-/// off every connected client immediately (the server compares
-/// against the in-memory copy the caller clears alongside this).
+/// The running server compares with a copy in memory, which the caller
+/// has to clear too.
 pub fn delete_mcp_token(profile_id: &str) -> Result<(), UnkaiError> {
-    match mcp_token_entry(profile_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted MCP bearer token");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No MCP token to delete (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete MCP token: {e}"
-        ))),
-    }
+    mcp_token(profile_id).delete()
 }
 
-// ── abuse.ch Auth-Key (URLhaus export) ─────────────────────────
-//
-// One entry per machine / OS user, shared by every profile — see
-// `URLHAUS_KEY_USER`.  Deleting a profile therefore leaves it alone,
-// exactly like `shared.db`.
-
-fn urlhaus_key_entry() -> Result<Entry, UnkaiError> {
-    Entry::new(URLHAUS_KEY_SERVICE, URLHAUS_KEY_USER)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
+/// Move the token from before profiles existed to this profile (#533).
+/// Only call it while there is exactly one profile.
+pub fn migrate_legacy_mcp_token(profile_id: &str) -> Result<(), UnkaiError> {
+    migrate_slot(
+        &Secret::new(MCP_TOKEN_SERVICE, MCP_TOKEN_USER, "legacy MCP bearer token"),
+        &mcp_token(profile_id),
+    )
 }
 
-/// Store (or overwrite) the abuse.ch Auth-Key.
+/// The abuse.ch Auth-Key, shared by all profiles like `shared.db`.
 pub fn store_urlhaus_auth_key(key: &str) -> Result<(), UnkaiError> {
-    urlhaus_key_entry()?
-        .set_password(key)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store abuse.ch Auth-Key: {e}")))?;
-    info!("Stored abuse.ch Auth-Key in OS keychain");
-    Ok(())
+    urlhaus_auth_key().write(key)
 }
 
-/// Retrieve the abuse.ch Auth-Key, or `Ok(None)` when the user hasn't
-/// entered one — a normal state, not an error.
 pub fn get_urlhaus_auth_key() -> Result<Option<String>, UnkaiError> {
-    match urlhaus_key_entry()?.get_password() {
-        Ok(key) => Ok(Some(key)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to read abuse.ch Auth-Key: {e}"
-        ))),
-    }
+    urlhaus_auth_key().read()
 }
 
-/// Remove the abuse.ch Auth-Key; no-op if missing.
 pub fn delete_urlhaus_auth_key() -> Result<(), UnkaiError> {
-    match urlhaus_key_entry()?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted abuse.ch Auth-Key");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No abuse.ch Auth-Key to delete (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete abuse.ch Auth-Key: {e}"
-        ))),
-    }
+    urlhaus_auth_key().delete()
 }
 
-// ── OpenPGP private key + passphrase (#57) ─────────────────────
-//
-// Same shape as the IMAP / Nextcloud password APIs above.  Two
-// distinct keychain entries per account: one for the armored
-// `-----BEGIN PGP PRIVATE KEY BLOCK-----` ASCII (often several KiB),
-// one for the passphrase that unlocks it (typically a short string).
-//
-// Keying by `account_id` so a user with two accounts (work / personal)
-// can hold a separate signing key per account — matching how IMAP
-// passwords already work.  The keychain is the only place the
-// cleartext key material ever lives; the SQLCipher cache only carries
-// the *fingerprint* (a public identifier) for UI display.
-
-fn pgp_key_entry(account_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(PGP_KEY_SERVICE, account_id)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
-}
-
-fn pgp_pw_entry(account_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(PGP_PASSPHRASE_SERVICE, account_id)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
-}
-
-/// Store (or overwrite) the armored OpenPGP private key for an account.
-///
-/// `armored_key` is the full ASCII armored form starting with
-/// `-----BEGIN PGP PRIVATE KEY BLOCK-----`.  Callers should validate
-/// the key parses (via `unkai_crypto::parse_private_key`) *before*
-/// storing — we don't re-validate here because the keychain backend
-/// treats the value as an opaque string.
+/// `armored_key` is stored as it is: check first that it parses.  The
+/// keychain is the only place it lives in; the database only has the
+/// fingerprint.
 pub fn store_pgp_private_key(account_id: &str, armored_key: &str) -> Result<(), UnkaiError> {
-    pgp_key_entry(account_id)?
-        .set_password(armored_key)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store PGP private key: {e}")))?;
-    info!("Stored PGP private key for account '{account_id}' in OS keychain");
-    Ok(())
+    pgp_private_key(account_id).write(armored_key)
 }
 
-/// Retrieve the armored OpenPGP private key for an account.  Returns
-/// `UnkaiError::Auth` when the entry doesn't exist — same shape as
-/// the IMAP password getter so the IPC layer can route the missing
-/// case to a "set up encryption" prompt rather than a generic toast.
 pub fn get_pgp_private_key(account_id: &str) -> Result<String, UnkaiError> {
-    pgp_key_entry(account_id)?.get_password().map_err(|e| {
-        UnkaiError::Auth(format!(
-            "no PGP private key found for account '{account_id}': {e}"
-        ))
-    })
+    pgp_private_key(account_id).require()
 }
 
-/// Remove the PGP private key for an account; no-op if missing.  Always
-/// called from the account-removal path so revoking the key doesn't
-/// leave orphaned credentials in the OS keychain.
 pub fn delete_pgp_private_key(account_id: &str) -> Result<(), UnkaiError> {
-    match pgp_key_entry(account_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted PGP private key for account '{account_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No PGP private key to delete for account '{account_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete PGP private key: {e}"
-        ))),
-    }
+    pgp_private_key(account_id).delete()
 }
 
-/// Store (or overwrite) the passphrase that unlocks the PGP private
-/// key for an account.  Pass an empty string for an unprotected key.
-///
-/// Per the "re-prompt on every operation" decision in #57, the
-/// passphrase is *not* automatically replayed on every send/decrypt —
-/// the IPC layer reads it at use time so a leak of the cache doesn't
-/// also expose the unlocking secret.
+/// Only written if the user turned on "Unlock automatically".  Empty for
+/// a key without a passphrase.
 pub fn store_pgp_passphrase(account_id: &str, passphrase: &str) -> Result<(), UnkaiError> {
-    pgp_pw_entry(account_id)?
-        .set_password(passphrase)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store PGP passphrase: {e}")))?;
-    info!("Stored PGP passphrase for account '{account_id}' in OS keychain");
-    Ok(())
+    pgp_passphrase(account_id).write(passphrase)
 }
 
-/// Retrieve the PGP passphrase for an account.
 pub fn get_pgp_passphrase(account_id: &str) -> Result<String, UnkaiError> {
-    pgp_pw_entry(account_id)?.get_password().map_err(|e| {
-        UnkaiError::Auth(format!(
-            "no PGP passphrase found for account '{account_id}': {e}"
-        ))
-    })
+    pgp_passphrase(account_id).require()
 }
 
-/// Non-erroring sibling of [`get_pgp_passphrase`] — `Ok(true)` when a
-/// passphrase is stored for the account, `Ok(false)` when it isn't,
-/// and `Err` only when the keychain itself is misbehaving (the OS
-/// service is down, the credential entry is malformed, …).  Used by
-/// the per-account "Unlock automatically" toggle in Encryption
-/// Settings so the renderer can render the on/off state without
-/// having to treat a missing-entry error as the no-op it really is
-/// (#341).
+/// An error only if the keychain itself doesn't work.
 pub fn has_pgp_passphrase(account_id: &str) -> Result<bool, UnkaiError> {
-    match pgp_pw_entry(account_id)?.get_password() {
-        Ok(_) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to query PGP passphrase: {e}"
-        ))),
-    }
+    Ok(pgp_passphrase(account_id).read()?.is_some())
 }
 
-/// Remove the PGP passphrase for an account; no-op if missing.
 pub fn delete_pgp_passphrase(account_id: &str) -> Result<(), UnkaiError> {
-    match pgp_pw_entry(account_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted PGP passphrase for account '{account_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No PGP passphrase to delete for account '{account_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete PGP passphrase: {e}"
-        ))),
-    }
+    pgp_passphrase(account_id).delete()
 }
 
-// ── S/MIME identity (.p12 bundle) + passphrase (#338) ──────────
-//
-// X.509 counterpart to the OpenPGP private-key / passphrase APIs
-// above.  Two distinct keychain entries per account: one for the
-// PKCS#12 bundle (leaf cert + private key + optional chain, often a
-// few KiB, base64-encoded because `.p12` is binary and the keychain
-// holds strings), one for the passphrase that unlocks it.
-//
-// Keying by `account_id` so a user with two accounts (work / personal)
-// can hold a separate S/MIME identity per account — matching how the
-// IMAP password and OpenPGP key already work.  The keychain is the
-// only place the private-key material ever lives; the SQLCipher cache
-// only carries the *fingerprint* (a public identifier) for UI display.
-
-fn smime_cert_entry(account_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(SMIME_CERT_SERVICE, account_id)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
-}
-
-fn smime_pw_entry(account_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(SMIME_PASSPHRASE_SERVICE, account_id)
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
-}
-
-/// Store (or overwrite) the user's S/MIME PKCS#12 bundle for an
-/// account.  `p12_der` is the raw binary `.p12` as the user imported
-/// it; we base64-encode it for the (string-only) keychain backend.
-///
-/// Callers should validate the bundle parses (via
-/// `unkai_crypto::parse_pkcs12`) with the supplied passphrase *before*
-/// storing — we don't re-validate here because the keychain backend
-/// treats the value as an opaque string.
+/// The PKCS#12 file (certificate, private key, chain).  Check first that
+/// it parses.  Stored as Base64, as keychains only take text.
 pub fn store_smime_private_cert(account_id: &str, p12_der: &[u8]) -> Result<(), UnkaiError> {
-    let encoded = B64.encode(p12_der);
-    smime_cert_entry(account_id)?
-        .set_password(&encoded)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store S/MIME identity: {e}")))?;
-    info!("Stored S/MIME identity for account '{account_id}' in OS keychain");
-    Ok(())
+    smime_private_cert(account_id).write(&B64.encode(p12_der))
 }
 
-/// Retrieve the user's S/MIME PKCS#12 bundle for an account, decoded
-/// back to raw `.p12` bytes.  Returns `UnkaiError::Auth` when the entry
-/// doesn't exist — same shape as the PGP private-key getter so the IPC
-/// layer can route the missing case to a "set up encryption" prompt.
 pub fn get_smime_private_cert(account_id: &str) -> Result<Vec<u8>, UnkaiError> {
-    let encoded = smime_cert_entry(account_id)?.get_password().map_err(|e| {
-        UnkaiError::Auth(format!(
-            "no S/MIME identity found for account '{account_id}': {e}"
-        ))
-    })?;
-    B64.decode(encoded.as_bytes())
+    B64.decode(smime_private_cert(account_id).require()?)
         .map_err(|e| UnkaiError::Storage(format!("failed to decode stored S/MIME identity: {e}")))
 }
 
-/// Remove the S/MIME identity for an account; no-op if missing.  Always
-/// called from the account-removal path so revoking the identity
-/// doesn't leave orphaned credentials in the OS keychain.
 pub fn delete_smime_private_cert(account_id: &str) -> Result<(), UnkaiError> {
-    match smime_cert_entry(account_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted S/MIME identity for account '{account_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No S/MIME identity to delete for account '{account_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete S/MIME identity: {e}"
-        ))),
-    }
+    smime_private_cert(account_id).delete()
 }
 
-/// Store (or overwrite) the passphrase that unlocks the S/MIME `.p12`
-/// for an account.  Pass an empty string for an unprotected bundle.
-///
-/// As with PGP, the passphrase is *not* automatically replayed on
-/// every send / decrypt — the IPC layer reads it at use time so a leak
-/// of the cache doesn't also expose the unlocking secret.  Only the
-/// per-account "Unlock automatically" opt-in writes it here.
+/// Like [`store_pgp_passphrase`].
 pub fn store_smime_passphrase(account_id: &str, passphrase: &str) -> Result<(), UnkaiError> {
-    smime_pw_entry(account_id)?
-        .set_password(passphrase)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store S/MIME passphrase: {e}")))?;
-    info!("Stored S/MIME passphrase for account '{account_id}' in OS keychain");
-    Ok(())
+    smime_passphrase(account_id).write(passphrase)
 }
 
-/// Retrieve the S/MIME passphrase for an account.
 pub fn get_smime_passphrase(account_id: &str) -> Result<String, UnkaiError> {
-    smime_pw_entry(account_id)?.get_password().map_err(|e| {
-        UnkaiError::Auth(format!(
-            "no S/MIME passphrase found for account '{account_id}': {e}"
-        ))
-    })
+    smime_passphrase(account_id).require()
 }
 
-/// Non-erroring sibling of [`get_smime_passphrase`] — `Ok(true)` when a
-/// passphrase is stored for the account, `Ok(false)` when it isn't, and
-/// `Err` only when the keychain itself is misbehaving.  Drives the
-/// per-account "Unlock automatically" toggle in the S/MIME settings so
-/// the renderer can render the on/off state without treating a
-/// missing-entry error as the no-op it really is.
 pub fn has_smime_passphrase(account_id: &str) -> Result<bool, UnkaiError> {
-    match smime_pw_entry(account_id)?.get_password() {
-        Ok(_) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to query S/MIME passphrase: {e}"
-        ))),
-    }
+    Ok(smime_passphrase(account_id).read()?.is_some())
 }
 
-/// Remove the S/MIME passphrase for an account; no-op if missing.
 pub fn delete_smime_passphrase(account_id: &str) -> Result<(), UnkaiError> {
-    match smime_pw_entry(account_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted S/MIME passphrase for account '{account_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No S/MIME passphrase to delete for account '{account_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete S/MIME passphrase: {e}"
-        ))),
-    }
+    smime_passphrase(account_id).delete()
 }
