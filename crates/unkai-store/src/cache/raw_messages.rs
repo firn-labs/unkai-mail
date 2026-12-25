@@ -4,7 +4,7 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use unkai_core::models::{Email, EmailEnvelope};
 
-use crate::cache::{Cache, CacheError};
+use crate::cache::{Cache, CacheError, json, thread_id_of};
 
 /// A message as an archive stores it: parsed, plus its original bytes.
 #[derive(Debug, Clone)]
@@ -50,14 +50,13 @@ impl Cache {
                 let email = &m.email;
                 let uid = i64::from(m.uid);
                 let to = json(&email.to);
-                let thread_id = email
-                    .references_ids
-                    .first()
-                    .or(email.message_id.as_ref())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        format!("solo:{}:{}:{}", email.account_id, email.folder, m.uid)
-                    });
+                let thread_id = thread_id_of(
+                    &email.references_ids,
+                    email.message_id.as_deref(),
+                    &email.account_id,
+                    &email.folder,
+                    m.uid,
+                );
                 envelope.execute(params![
                     email.account_id,
                     email.folder,
@@ -151,8 +150,4 @@ impl Cache {
         )?;
         Ok(())
     }
-}
-
-fn json(list: &impl serde::Serialize) -> String {
-    serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
 }

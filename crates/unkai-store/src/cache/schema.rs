@@ -1771,6 +1771,48 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE outbox_messages ADD COLUMN delivered_to TEXT NOT NULL DEFAULT '[]';
     "#,
+    // v54 → v55: cleaning up what was left behind.
+    //
+    // Previews outlived their message, and after the folder's UIDs
+    // changed they could show up on another one.  Tasks outlived a
+    // removed Nextcloud account.  Every message gets its `thread_id`
+    // here once, all writers set it since; before, every read of the
+    // mail list ran this as an update and had to wait for the sync.
+    r#"
+    DELETE FROM attachment_previews
+    WHERE NOT EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.account_id = attachment_previews.account_id
+          AND m.folder = attachment_previews.folder
+          AND m.uid = attachment_previews.uid
+    );
+    -- The primary key starts with the same columns.
+    DROP INDEX idx_attachment_previews_msg;
+
+    DROP INDEX contacts_by_addressbook;
+    CREATE INDEX contacts_by_href
+        ON contacts (nextcloud_account_id, addressbook, href);
+
+    CREATE TRIGGER attachment_previews_delete
+    AFTER DELETE ON messages
+    BEGIN
+        DELETE FROM attachment_previews
+        WHERE account_id = OLD.account_id
+          AND folder = OLD.folder
+          AND uid = OLD.uid;
+    END;
+
+    DELETE FROM task_lists
+    WHERE nextcloud_account_id NOT IN (SELECT id FROM nextcloud_accounts);
+
+    UPDATE messages
+    SET thread_id = COALESCE(
+        json_extract(references_ids, '$[0]'),
+        message_id,
+        'solo:' || account_id || ':' || folder || ':' || uid
+    )
+    WHERE thread_id IS NULL;
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"
@@ -1865,6 +1907,46 @@ mod tests {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+    }
+
+    #[test]
+    fn v55_removes_leftovers() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate_to(&mut conn, 54).unwrap();
+        add_mail(&conn, 1, "alpha", "apple");
+        add_mail(&conn, 2, "bravo", "banana");
+        conn.execute_batch(
+            r#"UPDATE messages SET references_ids = '["root@x"]' WHERE uid = 2;
+               INSERT INTO attachment_previews VALUES
+                   ('acc', 'INBOX', 1, 0, 'image/png', x'00', 0),
+                   ('acc', 'INBOX', 9, 0, 'image/png', x'00', 0);
+               INSERT INTO nextcloud_accounts (id, server_url, username) VALUES ('nc', '', '');
+               INSERT INTO task_lists (id, nextcloud_account_id, path, name)
+                   VALUES ('kept', 'nc', '', ''), ('orphan', 'gone', '', '');
+               INSERT INTO tasks (task_list_id, uid, href, etag, cached_at)
+                   VALUES ('kept', 'a', '', '', 0), ('orphan', 'b', '', '', 0);"#,
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).unwrap();
+        let all = |sql: &str| -> Vec<String> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            all("SELECT thread_id FROM messages ORDER BY uid"),
+            ["solo:acc:INBOX:1", "root@x"]
+        );
+        assert_eq!(all("SELECT uid || '' FROM attachment_previews"), ["1"]);
+        assert_eq!(all("SELECT uid FROM tasks"), ["a"]);
+
+        conn.execute("DELETE FROM messages", []).unwrap();
+        assert!(all("SELECT uid || '' FROM attachment_previews").is_empty());
     }
 
     #[test]

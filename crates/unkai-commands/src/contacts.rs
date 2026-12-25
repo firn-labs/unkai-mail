@@ -559,11 +559,11 @@ pub async fn create_contact(
     let outcome = dav_create_contact_for(&account, &addressbook_url, &uid, &vcard).await?;
 
     let row = parsed_to_row(&outcome.href, &outcome.etag, &uid, &parsed, vcard);
-    cache
-        .upsert_single_contact(&nc_id, &addressbook_name, &row)
-        .map_err(UnkaiError::from)?;
-
-    Ok(row_to_contact(&nc_id, &addressbook_name, &row))
+    let id = cache.upsert_single_contact(&nc_id, &addressbook_name, &row)?;
+    Ok(Contact {
+        id,
+        ..row_to_contact(&nc_id, &addressbook_name, &row)
+    })
 }
 
 /// What became of an imported contact, event, task or note.
@@ -604,14 +604,13 @@ impl<'a> ContactWriter<'a> {
             uids: HashSet::new(),
             by_email: HashMap::new(),
         };
-        let bare = |id: &str| id.rsplit("::").next().unwrap_or("").to_string();
         for contact in cache.list_contacts(Some(nc_id), |_, _| {})? {
             let emails = contact.email.iter().map(|e| e.value.as_str());
-            writer.note(bare(&contact.id), emails);
+            writer.note(vcard_uid_of(&contact.id).into(), emails);
         }
         for group in cache.list_contact_groups()? {
             if group.nextcloud_account_id == nc_id {
-                writer.note(bare(&group.id), std::iter::empty());
+                writer.note(vcard_uid_of(&group.id).into(), std::iter::empty());
             }
         }
         writer.uids.remove("");
@@ -671,6 +670,12 @@ impl<'a> ContactWriter<'a> {
         self.note(card.uid, card.emails.iter().map(|e| e.value.as_str()));
         Ok(written)
     }
+}
+
+/// The vCard UID in a contact's app-side ID, which is
+/// `{nc_id}::{uid}` or `{nc_id}::{uid}::{addressbook}`.
+pub(crate) fn vcard_uid_of(contact_id: &str) -> &str {
+    contact_id.split("::").nth(1).unwrap_or(contact_id)
 }
 
 fn email_key(address: &str) -> String {
@@ -843,8 +848,11 @@ async fn put_contact(
     };
     let row = parsed_to_row(&handle.href, &etag, &handle.vcard_uid, card, vcard);
     let (nc_id, book) = (&handle.nextcloud_account_id, &handle.addressbook);
-    cache.upsert_single_contact(nc_id, book, &row)?;
-    Ok(row_to_contact(nc_id, book, &row))
+    let id = cache.upsert_single_contact(nc_id, book, &row)?;
+    Ok(Contact {
+        id,
+        ..row_to_contact(nc_id, book, &row)
+    })
 }
 
 /// A card that doesn't parse is replaced, only its UID stays.
@@ -1199,20 +1207,7 @@ pub async fn rename_contact_category(
             tracing::warn!("rename category on {}: {e}", c.id);
         }
     }
-    // Carry the suppressed flag over to the new id so the
-    // user's "use as mailing list" choice doesn't reset.
-    let suppressed = cache
-        .get_mailing_list_suppressed()
-        .map_err(UnkaiError::from)?;
-    if suppressed.contains(&format!("cat:{old}")) {
-        cache
-            .set_mailing_list_suppressed(&format!("cat:{old}"), false)
-            .map_err(UnkaiError::from)?;
-        cache
-            .set_mailing_list_suppressed(&format!("cat:{new}"), true)
-            .map_err(UnkaiError::from)?;
-    }
-    // Carry the per-list emoji overlay across the rename too.
+    // The hidden flag and the emoji follow the new name.
     cache
         .rename_mailing_list_setting(&format!("cat:{old}"), &format!("cat:{new}"))
         .map_err(UnkaiError::from)?;
@@ -1593,10 +1588,7 @@ pub async fn create_contact_group(
     let vcard = build_vcard(&parsed);
     let outcome = dav_create_contact_for(&account, &addressbook_url, &uid, &vcard).await?;
     let row = parsed_to_row(&outcome.href, &outcome.etag, &uid, &parsed, vcard);
-    cache
-        .upsert_single_contact(&nc_id, &addressbook_name, &row)
-        .map_err(UnkaiError::from)?;
-    let id = format!("{nc_id}::{uid}");
+    let id = cache.upsert_single_contact(&nc_id, &addressbook_name, &row)?;
     Ok(ContactGroupView {
         id,
         nextcloud_account_id: nc_id,

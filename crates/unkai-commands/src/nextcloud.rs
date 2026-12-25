@@ -219,8 +219,7 @@ pub fn update_nextcloud_account_trusted_certs(
 /// Forget a saved Nextcloud connection. The keychain entry goes too so the user
 /// can delete the app password from their NC security settings.
 ///
-/// Also drops cached contacts, calendars, and their DAV sync state for
-/// this account; a best-effort failure there is logged but doesn't
+/// Also drops everything cached for this account; a best-effort failure there is logged but doesn't
 /// block removal.
 pub fn remove_nextcloud_account(id: String, cache: &Cache) -> Result<(), UnkaiError> {
     // Best-effort: local-only sources (#413) never had a keychain
@@ -229,17 +228,8 @@ pub fn remove_nextcloud_account(id: String, cache: &Cache) -> Result<(), UnkaiEr
     if let Err(e) = credentials::delete_nextcloud_password(&id) {
         tracing::warn!("failed to delete keychain entry for '{id}' (continuing): {e}");
     }
-    if let Err(e) = cache.wipe_nextcloud_contacts(&id) {
-        tracing::warn!("failed to wipe contacts for NC account '{id}': {e}");
-    }
-    if let Err(e) = cache.wipe_nextcloud_calendars(&id) {
-        tracing::warn!("failed to wipe calendars for NC account '{id}': {e}");
-    }
-    if let Err(e) = cache.wipe_notes_for_account(&id) {
-        tracing::warn!("failed to wipe notes for NC account '{id}': {e}");
-    }
-    if let Err(e) = cache.forget_server_answers(&id) {
-        tracing::warn!("failed to forget the server's answers for NC account '{id}': {e}");
+    if let Err(e) = cache.wipe_nextcloud_account(&id) {
+        tracing::warn!("failed to wipe the cache of NC account '{id}': {e}");
     }
     nextcloud_store::remove_account(cache, &id)
 }
@@ -785,8 +775,7 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             if email.is_empty() {
                 return None;
             }
-            // Composite id is `nc::uid` — split off the bare UID.
-            let uid = c.id.split("::").nth(1).unwrap_or(&c.id).to_string();
+            let uid = crate::contacts::vcard_uid_of(&c.id).to_string();
             Some((uid, (c.display_name, email)))
         })
         .collect();

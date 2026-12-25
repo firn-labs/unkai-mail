@@ -26,7 +26,7 @@
 //! cross-check a row's parsed `rrule` / `exdate` against the raw
 //! source if anything ever looks off.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{OptionalExtension, params};
@@ -34,7 +34,7 @@ use rusqlite::{OptionalExtension, params};
 use unkai_core::content_line::{self, Property};
 use unkai_core::models::{CalendarEvent, EventAttendee, EventReminder};
 
-use crate::cache::{Cache, CacheError, ServerQuestion};
+use crate::cache::{Cache, CacheError, ServerQuestion, json};
 
 /// One discovered calendar ready for upsert.
 ///
@@ -538,65 +538,12 @@ impl Cache {
                 "DELETE FROM calendar_events
                  WHERE calendar_id = ?1 AND href = ?2",
             )?;
-            // Collect the distinct set of hrefs in this delta so we
-            // only clear each once, even if the batch contains
-            // master + overrides at the same href.
-            let mut seen_hrefs: Vec<&str> = Vec::new();
-            for e in upserts {
-                if !seen_hrefs.contains(&e.href.as_str()) {
-                    wipe.execute(params![calendar_id, e.href])?;
-                    seen_hrefs.push(e.href.as_str());
-                }
+            let hrefs: HashSet<&str> = upserts.iter().map(|e| e.href.as_str()).collect();
+            for href in hrefs {
+                wipe.execute(params![calendar_id, href])?;
             }
-
-            let mut stmt = tx.prepare(
-                "INSERT INTO calendar_events
-                    (id, calendar_id, uid, href, etag, summary, description,
-                     start_utc, end_utc, location, rrule, rdate_json, exdate_json,
-                     recurrence_id, ics_raw, cached_at,
-                     url, transparency, attendees_json, reminders_json,
-                     latitude, longitude)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
-            )?;
             for e in upserts {
-                let id = event_row_id(calendar_id, &e.uid, e.recurrence_id);
-                let rdate_json = serde_json::to_string(
-                    &e.rdate.iter().map(|d| d.timestamp()).collect::<Vec<_>>(),
-                )
-                .unwrap_or_else(|_| "[]".into());
-                let exdate_json = serde_json::to_string(
-                    &e.exdate.iter().map(|d| d.timestamp()).collect::<Vec<_>>(),
-                )
-                .unwrap_or_else(|_| "[]".into());
-                let attendees_json =
-                    serde_json::to_string(&e.attendees).unwrap_or_else(|_| "[]".into());
-                let reminders_json =
-                    serde_json::to_string(&e.reminders).unwrap_or_else(|_| "[]".into());
-                stmt.execute(params![
-                    id,
-                    calendar_id,
-                    e.uid,
-                    e.href,
-                    e.etag,
-                    e.summary,
-                    e.description,
-                    e.start.timestamp(),
-                    e.end.timestamp(),
-                    e.location,
-                    e.rrule,
-                    rdate_json,
-                    exdate_json,
-                    e.recurrence_id.map(|d| d.timestamp()),
-                    e.ics_raw,
-                    now,
-                    e.url,
-                    e.transparency,
-                    attendees_json,
-                    reminders_json,
-                    e.latitude,
-                    e.longitude,
-                ])?;
+                write_event(&tx, calendar_id, e, now)?;
             }
         }
 
@@ -728,28 +675,23 @@ impl Cache {
 
         // ── Recurring masters (all of them) ─────────────────────
         let masters_sql = format!(
-            "SELECT {EVENT_COLUMNS}
+            "SELECT {EVENT_COLUMNS}, ics_raw
              FROM calendar_events
              WHERE calendar_id IN ({placeholders})
                AND (rrule IS NOT NULL OR rdate_json != '[]')
                AND recurrence_id IS NULL
              ORDER BY start_utc ASC"
         );
-        let masters = self.run_event_query(&conn, &masters_sql, calendar_ids, None)?;
-
+        let mut masters = Vec::new();
         let mut time_zones = HashMap::new();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id, ics_raw
-             FROM calendar_events
-             WHERE calendar_id IN ({placeholders})
-               AND (rrule IS NOT NULL OR rdate_json != '[]')
-               AND recurrence_id IS NULL"
-        ))?;
+        let mut stmt = conn.prepare(&masters_sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(calendar_ids))?;
         while let Some(row) = rows.next()? {
-            if let Some(zone) = start_time_zone(&row.get::<_, String>(1)?) {
-                time_zones.insert(row.get(0)?, zone);
+            let master = row_to_calendar_event(row)?;
+            if let Some(zone) = start_time_zone(&row.get::<_, String>("ics_raw")?) {
+                time_zones.insert(master.id.clone(), zone);
             }
+            masters.push(master);
         }
 
         // ── All RECURRENCE-ID overrides ─────────────────────────
@@ -796,19 +738,6 @@ impl Cache {
             out.push(r?);
         }
         Ok(out)
-    }
-
-    /// Drop every calendar and event we have cached for a Nextcloud
-    /// account — called when the user disconnects that account.
-    /// `ON DELETE CASCADE` handles the events side, so this is one
-    /// statement.
-    pub fn wipe_nextcloud_calendars(&self, nc_account_id: &str) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM calendars WHERE nextcloud_account_id = ?1",
-            params![nc_account_id],
-        )?;
-        Ok(())
     }
 
     /// Look up the (server, calendar) coordinates for an event row by
@@ -877,71 +806,7 @@ impl Cache {
         calendar_id: &str,
         row: &CalendarEventRow,
     ) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        let id = event_row_id(calendar_id, &row.uid, row.recurrence_id);
-        let rdate_json =
-            serde_json::to_string(&row.rdate.iter().map(|d| d.timestamp()).collect::<Vec<_>>())
-                .unwrap_or_else(|_| "[]".into());
-        let exdate_json =
-            serde_json::to_string(&row.exdate.iter().map(|d| d.timestamp()).collect::<Vec<_>>())
-                .unwrap_or_else(|_| "[]".into());
-        let attendees_json = serde_json::to_string(&row.attendees).unwrap_or_else(|_| "[]".into());
-        let reminders_json = serde_json::to_string(&row.reminders).unwrap_or_else(|_| "[]".into());
-        let now = Utc::now().timestamp();
-        conn.execute(
-            "INSERT INTO calendar_events
-                (id, calendar_id, uid, href, etag, summary, description,
-                 start_utc, end_utc, location, rrule, rdate_json, exdate_json,
-                 recurrence_id, ics_raw, cached_at,
-                 url, transparency, attendees_json, reminders_json,
-                 latitude, longitude)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
-             ON CONFLICT (id) DO UPDATE SET
-                href           = excluded.href,
-                etag           = excluded.etag,
-                summary        = excluded.summary,
-                description    = excluded.description,
-                start_utc      = excluded.start_utc,
-                end_utc        = excluded.end_utc,
-                location       = excluded.location,
-                rrule          = excluded.rrule,
-                rdate_json     = excluded.rdate_json,
-                exdate_json    = excluded.exdate_json,
-                recurrence_id  = excluded.recurrence_id,
-                ics_raw        = excluded.ics_raw,
-                cached_at      = excluded.cached_at,
-                url            = excluded.url,
-                transparency   = excluded.transparency,
-                attendees_json = excluded.attendees_json,
-                reminders_json = excluded.reminders_json,
-                latitude       = excluded.latitude,
-                longitude      = excluded.longitude",
-            params![
-                id,
-                calendar_id,
-                row.uid,
-                row.href,
-                row.etag,
-                row.summary,
-                row.description,
-                row.start.timestamp(),
-                row.end.timestamp(),
-                row.location,
-                row.rrule,
-                rdate_json,
-                exdate_json,
-                row.recurrence_id.map(|d| d.timestamp()),
-                row.ics_raw,
-                now,
-                row.url,
-                row.transparency,
-                attendees_json,
-                reminders_json,
-                row.latitude,
-                row.longitude,
-            ],
-        )?;
+        write_event(&*self.conn()?, calendar_id, row, Utc::now().timestamp())?;
         Ok(())
     }
 
@@ -1092,6 +957,74 @@ fn start_time_zone(ics: &str) -> Option<String> {
         .skip_while(|line| !line.trim_end().eq_ignore_ascii_case("BEGIN:VEVENT"))
         .find(|line| content_line::name_of(line).eq_ignore_ascii_case("DTSTART"))?;
     Property::parse(&start)?.param("TZID").map(str::to_string)
+}
+
+/// Insert an event or replace the one with the same UID and occurrence.
+/// It can already exist: some servers have the same event under two
+/// hrefs, or twice in one file.
+fn write_event(
+    conn: &rusqlite::Connection,
+    calendar_id: &str,
+    e: &CalendarEventRow,
+    now: i64,
+) -> Result<(), CacheError> {
+    let epochs =
+        |dates: &[DateTime<Utc>]| json(&dates.iter().map(|d| d.timestamp()).collect::<Vec<_>>());
+    conn.prepare_cached(
+        "INSERT INTO calendar_events
+            (id, calendar_id, uid, href, etag, summary, description,
+             start_utc, end_utc, location, rrule, rdate_json, exdate_json,
+             recurrence_id, ics_raw, cached_at,
+             url, transparency, attendees_json, reminders_json,
+             latitude, longitude)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                 ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+         ON CONFLICT (id) DO UPDATE SET
+            href           = excluded.href,
+            etag           = excluded.etag,
+            summary        = excluded.summary,
+            description    = excluded.description,
+            start_utc      = excluded.start_utc,
+            end_utc        = excluded.end_utc,
+            location       = excluded.location,
+            rrule          = excluded.rrule,
+            rdate_json     = excluded.rdate_json,
+            exdate_json    = excluded.exdate_json,
+            recurrence_id  = excluded.recurrence_id,
+            ics_raw        = excluded.ics_raw,
+            cached_at      = excluded.cached_at,
+            url            = excluded.url,
+            transparency   = excluded.transparency,
+            attendees_json = excluded.attendees_json,
+            reminders_json = excluded.reminders_json,
+            latitude       = excluded.latitude,
+            longitude      = excluded.longitude",
+    )?
+    .execute(params![
+        event_row_id(calendar_id, &e.uid, e.recurrence_id),
+        calendar_id,
+        e.uid,
+        e.href,
+        e.etag,
+        e.summary,
+        e.description,
+        e.start.timestamp(),
+        e.end.timestamp(),
+        e.location,
+        e.rrule,
+        epochs(&e.rdate),
+        epochs(&e.exdate),
+        e.recurrence_id.map(|d| d.timestamp()),
+        e.ics_raw,
+        now,
+        e.url,
+        e.transparency,
+        json(&e.attendees),
+        json(&e.reminders),
+        e.latitude,
+        e.longitude,
+    ])?;
+    Ok(())
 }
 
 /// `?1, ?2, ?N` placeholder list for binding a slice of calendar ids
@@ -1567,7 +1500,7 @@ mod tests {
     }
 
     #[test]
-    fn wipe_nextcloud_calendars_clears_everything() {
+    fn wipe_nextcloud_account_clears_everything() {
         let cache = open_test_cache();
         cache
             .upsert_calendars(
@@ -1586,7 +1519,7 @@ mod tests {
             )
             .unwrap();
 
-        cache.wipe_nextcloud_calendars("nc1").unwrap();
+        cache.wipe_nextcloud_account("nc1").unwrap();
 
         assert!(cache.list_calendars("nc1").unwrap().is_empty());
         assert!(
@@ -1599,5 +1532,32 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_same_event_twice_does_not_stop_the_sync() {
+        let cache = open_test_cache();
+        cache.upsert_calendars("nc1", &[cal("/c/", "C")]).unwrap();
+        let id = "nc1::/c/";
+        let events = [
+            event("u", "/c/1.ics", 1),
+            event("u", "/c/2.ics", 1),
+            event("u", "/c/2.ics", 1),
+            event("v", "/c/3.ics", 1),
+        ];
+        for _ in 0..2 {
+            cache
+                .apply_event_delta(id, &events, &[], Some("t"), None)
+                .unwrap();
+        }
+        let conn = cache.conn().unwrap();
+        let hrefs: String = conn
+            .query_row(
+                "SELECT group_concat(href, ' ') FROM (SELECT href FROM calendar_events ORDER BY uid)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hrefs, "/c/2.ics /c/3.ics");
     }
 }

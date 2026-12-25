@@ -318,6 +318,17 @@ impl ParsedQuery {
 }
 
 impl ParsedQuery {
+    fn push_term(&mut self, word: &str) {
+        self.fts_atoms.push(fts_term(word));
+    }
+
+    /// `from:""` asks for nothing, and FTS5 has no syntax for it.
+    fn push_column(&mut self, column: &str, value: &str) {
+        if !value.trim().is_empty() {
+            self.fts_atoms.push(format!("{column}:{}", fts_term(value)));
+        }
+    }
+
     fn has_text(&self) -> bool {
         !self.fts_atoms.is_empty()
     }
@@ -357,7 +368,7 @@ pub(crate) fn parse_query(input: &str) -> ParsedQuery {
         if let Some((op, rest)) = split_operator(&word) {
             apply_operator(&mut out, op, rest, &mut chars);
         } else if !word.is_empty() {
-            out.fts_atoms.push(fts_term(&word));
+            out.push_term(&word);
         }
     }
 
@@ -436,11 +447,11 @@ fn apply_operator(
     };
 
     match op.to_ascii_lowercase().as_str() {
-        "from" => out.fts_atoms.push(fts_column("from_addr", &operand)),
-        "to" => out.fts_atoms.push(fts_column("to_addrs", &operand)),
-        "cc" => out.fts_atoms.push(fts_column("cc_addrs", &operand)),
-        "subject" | "title" => out.fts_atoms.push(fts_column("subject", &operand)),
-        "body" => out.fts_atoms.push(fts_column("body", &operand)),
+        "from" => out.push_column("from_addr", &operand),
+        "to" => out.push_column("to_addrs", &operand),
+        "cc" => out.push_column("cc_addrs", &operand),
+        "subject" | "title" => out.push_column("subject", &operand),
+        "body" => out.push_column("body", &operand),
         "has" | "hasattachment" | "hasattachments" => {
             if matches!(
                 operand.to_ascii_lowercase().as_str(),
@@ -496,8 +507,7 @@ fn apply_operator(
 /// unknown operators and for known operators with operands we can't
 /// interpret (e.g. a half-typed date) — we never reject user input.
 fn push_fallback(out: &mut ParsedQuery, op: &str, operand: &str) {
-    let rebuilt = format!("{op}:{operand}");
-    out.fts_atoms.push(fts_term(&rebuilt));
+    out.push_term(&format!("{op}:{operand}"));
 }
 
 // ── Date operands ───────────────────────────────────────────────
@@ -604,23 +614,17 @@ pub fn parse_date_period(s: &str) -> Option<DatePeriod> {
 ///
 /// We want "as-you-type" matching — a user typing `dam` should already
 /// see hits for `damm`, `damage`, etc. FTS5 expresses that with the
-/// `term*` prefix-match operator, but that operator is only valid on
-/// bare (unquoted) tokens.
+/// `"term"*` prefix-match operator.  The quotes are always there, or
+/// `OR` and `NOT` would be operators and a sentence with them an error.
 ///
-/// So: if the word is made of plain letters/digits we emit `word*`.
-/// If it contains anything else (punctuation, operators, URL bits),
-/// we fall back to a quoted phrase — no prefix, but FTS5 will still
-/// tokenize inside the quotes and find it.
+/// Only plain letters/digits get the `*`: with punctuation in it,
+/// `c++` would become `c*` and match nearly everything.
 fn fts_term(word: &str) -> String {
-    if word.is_empty() {
-        return String::new();
-    }
     let all_safe = word.chars().all(|c| c.is_alphanumeric() || c == '_');
     if all_safe {
-        format!("{word}*")
+        format!("\"{word}\"*")
     } else {
-        let escaped = word.replace('"', "\"\"");
-        format!("\"{escaped}\"")
+        fts_phrase(word)
     }
 }
 
@@ -629,13 +633,9 @@ fn fts_term(word: &str) -> String {
 /// typing the surrounding quotes, so we don't want to silently convert
 /// them into a prefix search.
 fn fts_phrase(phrase: &str) -> String {
-    let escaped = phrase.replace('"', "\"\"");
+    // FTS5 stops reading at a NUL.
+    let escaped = phrase.replace('"', "\"\"").replace('\0', " ");
     format!("\"{escaped}\"")
-}
-
-/// Column-scoped atom: `column : "value"`.
-fn fts_column(column: &str, value: &str) -> String {
-    format!("{column}:{}", fts_term(value))
 }
 
 // ── Tests ───────────────────────────────────────────────────────
@@ -688,7 +688,7 @@ mod tests {
         // Free-text words are emitted as FTS5 prefix atoms so typing
         // `dam` already matches `damm`, `damage`, etc.
         let p = parse_query("project budget");
-        assert_eq!(p.fts_atoms, vec!["project*", "budget*"]);
+        assert_eq!(p.fts_atoms, vec!["\"project\"*", "\"budget\"*"]);
         assert!(p.has_text());
     }
 
@@ -699,7 +699,7 @@ mod tests {
         // quoted phrase → stays an exact phrase.
         assert_eq!(
             p.fts_atoms,
-            vec!["from_addr:alice*", "subject:\"weekly update\"",]
+            vec!["from_addr:\"alice\"*", "subject:\"weekly update\"",]
         );
         assert_eq!(p.has_attachment, Some(true));
     }
@@ -727,7 +727,7 @@ mod tests {
         let p = parse_query("\"quarterly report\" urgent");
         // Quoted phrase stays exact; the bare word becomes prefix-match.
         assert_eq!(p.fts_atoms[0], "\"quarterly report\"");
-        assert_eq!(p.fts_atoms[1], "urgent*");
+        assert_eq!(p.fts_atoms[1], "\"urgent\"*");
     }
 
     /// Local noon on the given day, as the UTC instant the cache
@@ -820,7 +820,7 @@ mod tests {
 
         let p = parse_query("folder:\"Project X\" budget");
         assert_eq!(p.folder.as_deref(), Some("Project X"));
-        assert_eq!(p.fts_atoms, vec!["budget*"]);
+        assert_eq!(p.fts_atoms, vec!["\"budget\"*"]);
 
         let p = parse_query("in:anywhere");
         assert!(p.folder_any);
@@ -1059,6 +1059,38 @@ mod tests {
             .search_emails("", &SearchScope::default(), &SearchFilters::default())
             .unwrap();
         assert_eq!(hits.len(), 5);
+    }
+
+    /// Nothing the user can type may be an FTS5 syntax error.
+    #[test]
+    fn search_never_fails_on_the_input() {
+        let cache = open();
+        cache
+            .upsert_message(&email(1, "INBOX", "Now OR never", "text", "a@example.com"))
+            .unwrap();
+        let search = |query: &str| {
+            cache
+                .search_emails(query, &SearchScope::default(), &SearchFilters::default())
+                .unwrap_or_else(|e| panic!("{query:?}: {e}"))
+                .len()
+        };
+        for query in [
+            "now OR never",
+            "or",
+            "subject:OR",
+            "from:\"\" never",
+            "from:\" \"",
+        ] {
+            assert_eq!(search(query), 1, "{query:?}");
+        }
+        for query in ["NOT now AND", "NEAR(", "from:OR"] {
+            assert_eq!(search(query), 0, "{query:?}");
+        }
+        for query in [
+            "-", "*", "\"", "(", ")", "a:b:c", "^x", "from:-", "'", "{a}", "\"\"\"\"", "x\0y",
+        ] {
+            search(query);
+        }
     }
 
     #[test]

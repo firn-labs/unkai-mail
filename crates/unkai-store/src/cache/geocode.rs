@@ -65,7 +65,8 @@ impl Cache {
     /// caller wants to round-trip through the cache — normally a
     /// `Vec<GeocodeResult>` serialised with `serde_json`.  Replaces
     /// any existing row for the same `(query, lang)` so a refresh
-    /// after the TTL doesn't leave stale data behind.
+    /// after the TTL doesn't leave stale data behind.  Also deletes what
+    /// is out of date: the places somebody looked up are private.
     pub fn put_geocode_cache(
         &self,
         query: &str,
@@ -75,11 +76,16 @@ impl Cache {
         let conn = self.conn()?;
         let key_query = canonicalise_query(query);
         let key_lang = lang.trim().to_ascii_lowercase();
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "DELETE FROM geocode_cache WHERE cached_at < ?1",
+            params![now - CACHE_TTL_SECS],
+        )?;
         conn.execute(
             "INSERT OR REPLACE INTO geocode_cache
                 (query, lang, results_json, cached_at)
              VALUES (?1, ?2, ?3, ?4)",
-            params![key_query, key_lang, results_json, Utc::now().timestamp()],
+            params![key_query, key_lang, results_json, now],
         )?;
         Ok(())
     }
@@ -135,5 +141,21 @@ mod tests {
         cache.put_geocode_cache("Café", "en", r#"[]"#).expect("put");
         let got = cache.get_geocode_cache("Café", "de").expect("get");
         assert!(got.is_none());
+    }
+
+    #[test]
+    fn old_searches_are_deleted() {
+        let cache = Cache::open_in_memory().unwrap();
+        cache.put_geocode_cache("Old place", "en", "[]").unwrap();
+        let conn = cache.conn().unwrap();
+        conn.execute("UPDATE geocode_cache SET cached_at = 0", [])
+            .unwrap();
+        cache.put_geocode_cache("New place", "en", "[]").unwrap();
+        let left: String = conn
+            .query_row("SELECT group_concat(query) FROM geocode_cache", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, "new place");
     }
 }
