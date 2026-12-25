@@ -130,23 +130,21 @@ impl SmtpClient {
         Ok(())
     }
 
-    /// Send every copy of a mail made by [`prepare`].
+    /// Send one copy of a mail made by [`prepare`].  After an error the
+    /// connection is closed.
     pub async fn send(
         &mut self,
-        mail: &PreparedEmail,
+        copy: &PlannedEnvelope,
         request_delivery_receipt: bool,
     ) -> Result<(), UnkaiError> {
-        let count = mail.copies.len();
-        for (idx, copy) in mail.copies.iter().enumerate() {
-            self.submit_raw(
-                &copy.envelope,
-                &copy.wire_bytes,
-                request_delivery_receipt,
-                &format!("Failed to send email ({}/{count})", idx + 1),
-            )
-            .await?;
-        }
-        info!(copies = count, "Email sent");
+        self.submit_raw(
+            &copy.envelope,
+            &copy.wire_bytes,
+            request_delivery_receipt,
+            "Failed to send email",
+        )
+        .await?;
+        info!("Email sent");
         Ok(())
     }
 
@@ -712,6 +710,17 @@ pub struct PlannedEnvelope {
 }
 
 impl PlannedEnvelope {
+    pub fn new(
+        sender: &str,
+        recipients: &[String],
+        wire_bytes: Vec<u8>,
+    ) -> Result<Self, UnkaiError> {
+        Ok(Self {
+            envelope: build_envelope(sender, recipients)?,
+            wire_bytes,
+        })
+    }
+
     pub fn sender(&self) -> String {
         self.envelope
             .from()

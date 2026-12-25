@@ -1765,6 +1765,12 @@ const MIGRATIONS: &[&str] = &[
 
     UPDATE folder_sync_state SET uidvalidity = 0 WHERE uidvalidity IS NULL;
     "#,
+    // v53 → v54: who already got a queued mail, as a JSON list.  Encrypted
+    // mail goes out in several copies, and a retry must only send those
+    // that failed.
+    r#"
+    ALTER TABLE outbox_messages ADD COLUMN delivered_to TEXT NOT NULL DEFAULT '[]';
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"
