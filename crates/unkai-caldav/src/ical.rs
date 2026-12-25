@@ -855,11 +855,7 @@ fn push_vevent(
     if !event.attendees.is_empty()
         && let Some(email) = organizer_email
     {
-        let mut params = String::new();
-        if let Some(cn) = organizer_name {
-            params.push_str(&format!(";CN={cn}"));
-        }
-        lines.push(format!("ORGANIZER{params}:mailto:{email}"));
+        lines.push(organizer_line(email, organizer_name));
     }
     // For iMIP REQUESTs we enrich each ATTENDEE with the params
     // RFC-compliant clients need to surface RSVP UI: ROLE,
@@ -872,39 +868,7 @@ fn push_vevent(
     // the iMIP path to avoid disturbing existing data.
     let is_imip_request = matches!(method, Some("REQUEST"));
     for att in &event.attendees {
-        let mut params = String::new();
-        if let Some(cn) = &att.common_name {
-            params.push_str(&format!(";CN={}", cn));
-        }
-        // ROLE is emitted whenever the model carries one (so the
-        // EventEditor's Required / Optional / Chair selection
-        // round-trips through Nextcloud's Calendar UI).  iMIP
-        // REQUESTs additionally guarantee the RFC 5545 default of
-        // REQ-PARTICIPANT when the model is silent — some clients'
-        // RSVP detection requires ROLE + RSVP=TRUE to be present.
-        let role = att.role.as_deref().filter(|s| !s.is_empty());
-        match (role, is_imip_request) {
-            (Some(r), _) => params.push_str(&format!(";ROLE={r}")),
-            (None, true) => params.push_str(";ROLE=REQ-PARTICIPANT"),
-            (None, false) => {}
-        }
-        if is_imip_request {
-            params.push_str(";CUTYPE=INDIVIDUAL");
-            params.push_str(";RSVP=TRUE");
-        }
-        if att.force_send_reply {
-            // RFC 6638 §7.3 — tells Sabre's CalDAV-Schedule
-            // plugin to dispatch a METHOD:REPLY iMIP for this
-            // attendee unconditionally, bypassing its usual
-            // "is this change significant?" heuristics.  Set by
-            // the inbound-RSVP path on the responding
-            // attendee's row.  Other clients ignore the
-            // parameter; only the server reads it.
-            params.push_str(";SCHEDULE-FORCE-SEND=REPLY");
-        }
-        let status = att.status.as_deref().unwrap_or("NEEDS-ACTION");
-        params.push_str(&format!(";PARTSTAT={status}"));
-        lines.push(format!("ATTENDEE{params}:mailto:{}", att.email));
+        lines.push(attendee_line(att, is_imip_request));
     }
     // SEQUENCE is required by RFC 5546 on every METHOD-tagged
     // body.  STATUS reflects the REQUEST/CANCEL distinction —
@@ -921,21 +885,80 @@ fn push_vevent(
         _ => {}
     }
 
-    for r in &event.reminders {
-        lines.push("BEGIN:VALARM".into());
-        lines.push(format!(
-            "ACTION:{}",
-            r.action.as_deref().unwrap_or("DISPLAY")
-        ));
-        lines.push(format!(
-            "TRIGGER:{}",
-            duration_to_trigger(r.trigger_minutes_before)
-        ));
-        lines.push(format!("DESCRIPTION:{}", escape_text(&event.summary)));
-        lines.push("END:VALARM".into());
+    for reminder in &event.reminders {
+        lines.extend(reminder_lines(reminder, &event.summary));
     }
 
     lines.push("END:VEVENT".into());
+}
+
+/// A parameter value.  Names come from contacts and other people's
+/// events, so they may contain what separates parameters.
+pub(crate) fn param_value(value: &str) -> String {
+    let clean: String = value
+        .chars()
+        .filter(|c| *c != '"')
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.contains([',', ';', ':']) {
+        format!("\"{clean}\"")
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn organizer_line(email: &str, name: Option<&str>) -> String {
+    let name = name.map_or(String::new(), |cn| format!(";CN={}", param_value(cn)));
+    format!("ORGANIZER{name}:mailto:{email}")
+}
+
+pub(crate) fn attendee_line(att: &EventAttendee, is_imip_request: bool) -> String {
+    let mut params = String::new();
+    if let Some(cn) = &att.common_name {
+        params.push_str(&format!(";CN={}", param_value(cn)));
+    }
+    // ROLE is emitted whenever the model carries one (so the
+    // EventEditor's Required / Optional / Chair selection
+    // round-trips through Nextcloud's Calendar UI).  iMIP
+    // REQUESTs additionally guarantee the RFC 5545 default of
+    // REQ-PARTICIPANT when the model is silent — some clients'
+    // RSVP detection requires ROLE + RSVP=TRUE to be present.
+    let role = att.role.as_deref().filter(|s| !s.is_empty());
+    match (role, is_imip_request) {
+        (Some(r), _) => params.push_str(&format!(";ROLE={}", param_value(r))),
+        (None, true) => params.push_str(";ROLE=REQ-PARTICIPANT"),
+        (None, false) => {}
+    }
+    if is_imip_request {
+        params.push_str(";CUTYPE=INDIVIDUAL");
+        params.push_str(";RSVP=TRUE");
+    }
+    if att.force_send_reply {
+        // RFC 6638 §7.3 — tells Sabre's CalDAV-Schedule
+        // plugin to dispatch a METHOD:REPLY iMIP for this
+        // attendee unconditionally, bypassing its usual
+        // "is this change significant?" heuristics.  Set by
+        // the inbound-RSVP path on the responding
+        // attendee's row.  Other clients ignore the
+        // parameter; only the server reads it.
+        params.push_str(";SCHEDULE-FORCE-SEND=REPLY");
+    }
+    let status = att.status.as_deref().unwrap_or("NEEDS-ACTION");
+    params.push_str(&format!(";PARTSTAT={}", param_value(status)));
+    format!("ATTENDEE{params}:mailto:{}", att.email.trim())
+}
+
+pub(crate) fn reminder_lines(reminder: &EventReminder, summary: &str) -> Vec<String> {
+    vec![
+        "BEGIN:VALARM".into(),
+        format!("ACTION:{}", reminder.action.as_deref().unwrap_or("DISPLAY")),
+        format!(
+            "TRIGGER:{}",
+            duration_to_trigger(reminder.trigger_minutes_before)
+        ),
+        format!("DESCRIPTION:{}", escape_text(summary)),
+        "END:VALARM".into(),
+    ]
 }
 
 /// Surgical edit of one `ATTENDEE` line in an iCalendar body,
@@ -1038,7 +1061,7 @@ pub fn surgical_set_partstat(
 /// RFC 5545 line unfolding: collapse `CRLF + WSP` continuations
 /// into a single logical line.  Tolerates LF-only inputs (some
 /// servers strip CRs in transit) and the rare `\t` continuation.
-fn unfold(s: &str) -> String {
+pub(crate) fn unfold(s: &str) -> String {
     s.replace("\r\n ", "")
         .replace("\r\n\t", "")
         .replace("\n ", "")
@@ -1049,7 +1072,7 @@ fn unfold(s: &str) -> String {
 /// first colon that's NOT inside a quoted-string parameter
 /// value.  Returns `None` if no separating colon is found
 /// (malformed line).
-fn split_property_head(line: &str) -> Option<(String, String)> {
+pub(crate) fn split_property_head(line: &str) -> Option<(String, String)> {
     let bytes = line.as_bytes();
     let mut in_quote = false;
     for (i, b) in bytes.iter().enumerate() {
@@ -1107,7 +1130,7 @@ fn rewrite_attendee_params(head: &str, partstat: &str, force_send_reply: bool) -
 }
 
 /// Split a property head on `;` outside of quoted strings.
-fn split_params(head: &str) -> Vec<String> {
+pub(crate) fn split_params(head: &str) -> Vec<String> {
     let bytes = head.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
@@ -1130,7 +1153,7 @@ fn split_params(head: &str) -> Vec<String> {
 /// 23:59:59 end on a day boundary. Anything off by even a second falls
 /// through to timed rendering — better to over-quote times than to
 /// turn a 23-hour meeting into an "all-day" event by mistake.
-fn is_all_day_window(start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+pub(crate) fn is_all_day_window(start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
     let s = start.time();
     let e = end.time();
     s.hour() == 0
@@ -1141,7 +1164,7 @@ fn is_all_day_window(start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
         && e.second() == 59
 }
 
-fn format_utc_dt(dt: &DateTime<Utc>) -> String {
+pub(crate) fn format_utc_dt(dt: &DateTime<Utc>) -> String {
     dt.format("%Y%m%dT%H%M%SZ").to_string()
 }
 
@@ -1197,7 +1220,7 @@ fn parse_apple_geo_uri(value: &str) -> Option<(f64, f64)> {
 /// trailing zeros so a clean integer doesn't trail `.000000` and
 /// uses `'.'` regardless of locale (RFC 5545 floats are always
 /// decimal-point).
-fn format_geo(v: f64) -> String {
+pub(crate) fn format_geo(v: f64) -> String {
     let s = format!("{:.6}", v);
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
     if trimmed.is_empty() || trimmed == "-" {
@@ -1234,7 +1257,7 @@ fn duration_to_trigger(minutes_before: i32) -> String {
 
 /// Apply the iCalendar TEXT escaping inverse of `unescape_text`:
 /// newline → `\n`, `,` → `\,`, `;` → `\;`, `\` → `\\`.
-fn escape_text(s: &str) -> String {
+pub(crate) fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -1259,6 +1282,8 @@ pub(crate) fn fold_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + line.len() / 24);
     let mut len = 0;
     for c in line.chars() {
+        // Values come from other people, and must not start a new line.
+        let c = if matches!(c, '\r' | '\n') { ' ' } else { c };
         // Never inside a character: half of one isn't valid text.
         if len + c.len_utf8() > MAX {
             out.push_str("\r\n ");

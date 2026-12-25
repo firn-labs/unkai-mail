@@ -1334,6 +1334,10 @@
     }
   }
 
+  // The form before any change.  The backend saves only what differs, so
+  // an edit made on another device in the meantime isn't undone.
+  const originalInput = $state.snapshot(buildInput())
+
   async function save() {
     error = ''
     if (!summary.trim()) {
@@ -1416,9 +1420,8 @@
         // ATTENDEE PARTSTAT and stamping SCHEDULE-FORCE-SEND=
         // REPLY) so Sabre's iTIP broker classifies the diff as a
         // genuine RSVP and dispatches the REPLY iMIP.  Going
-        // through `update_calendar_event` would regenerate the
-        // body from form fields and the broker silently swallows
-        // the iMIP — issue #124 / regression from #128.
+        // through `update_calendar_event` would also count up the
+        // version and the broker silently swallows the iMIP — issue #124 / regression from #128.
         const newPartstat = (myAttendee?.status ?? 'NEEDS-ACTION').toUpperCase()
         const partstatChanged =
           myAttendee !== null &&
@@ -1438,6 +1441,7 @@
           await api.calendar.updateCalendarEvent({
             eventId: event.id,
             input,
+            original: originalInput,
           })
         }
         onsaved()

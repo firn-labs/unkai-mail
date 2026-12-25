@@ -28,9 +28,12 @@ export function createCalendarEvent(args: {
   return call('create_calendar_event', args)
 }
 
+/** `original` is the input as it was before the user changed anything.
+ *  Only the difference is saved. */
 export function updateCalendarEvent(args: {
   eventId: string
   input: CalendarEventInput
+  original: CalendarEventInput
 }): Promise<CalendarEvent> {
   return call('update_calendar_event', args)
 }

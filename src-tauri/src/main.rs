@@ -3912,11 +3912,19 @@ async fn update_app_settings(
 async fn update_calendar_event(
     event_id: String,
     input: CalendarEventInput,
+    original: Option<CalendarEventInput>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<CalendarEvent, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::calendar::update_calendar_event(event_id, input, &h.ctx.cache, h.ctx.ui.as_ref()).await
+    cmds::calendar::update_calendar_event(
+        event_id,
+        input,
+        original,
+        &h.ctx.cache,
+        h.ctx.ui.as_ref(),
+    )
+    .await
 }
 
 #[tauri::command]

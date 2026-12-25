@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use mock_server::{Answer, Request, multistatus, response};
 use unkai_carddav::Addressbook;
+use unkai_commands::calendar::{CalendarEventInput, EventEdit};
 use unkai_commands::tasks::TaskEdit;
 use unkai_commands::{calendar, contacts, tasks};
 use unkai_core::UnkaiError;
@@ -225,6 +226,28 @@ impl Server {
         self.sync_calendars().await;
         self.sync_book().await.unwrap();
         self.sync_tasks().await.unwrap();
+    }
+
+    fn event_id(&self, rest: &str) -> String {
+        format!("nc1::{}{CALENDARS}events/::{rest}", self.account.server_url)
+    }
+
+    async fn edit_event(&self, id: &str, old: &str, new: &str) -> Result<(), UnkaiError> {
+        let form = |summary: &str| -> CalendarEventInput {
+            serde_json::from_value(serde_json::json!({
+                "summary": summary,
+                "start": "2026-01-01T10:00:00Z",
+                "end": "2026-01-01T11:00:00Z",
+            }))
+            .unwrap()
+        };
+        let edit = EventEdit {
+            event_id: &self.event_id(id),
+            input: &form(new),
+            original: Some(&form(old)),
+            organizer: ("jane@example.com".into(), None),
+        };
+        calendar::edit_event_of(&self.account, PASSWORD, &edit, &self.cache).await
     }
 
     fn task(&self) -> Task {
@@ -453,4 +476,69 @@ async fn an_edit_of_an_outdated_task_is_refused() {
         .await;
     assert!(matches!(result, Err(UnkaiError::EtagMismatch(_))));
     assert!(server.body(&path).contains("Eggs"));
+}
+
+#[tokio::test]
+async fn two_changes_to_an_event_are_merged() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/e1.ics");
+    server.set(fill);
+    server.sync_calendars().await;
+    server.set(|s| {
+        let theirs = event("e1").replace("SUMMARY", "LOCATION:Room 2\r\nX-COLOR:red\r\nSUMMARY");
+        s.put(&path, &theirs);
+    });
+    server.edit_event("e1", "e1", "Mine").await.unwrap();
+    let body = server.body(&path);
+    for part in ["SUMMARY:Mine", "LOCATION:Room 2", "X-COLOR:red"] {
+        assert!(body.contains(part), "{part} in {body}");
+    }
+    // The cache has the new version, so the next edit needs no merge.
+    server.edit_event("e1", "Mine", "Again").await.unwrap();
+    assert!(server.body(&path).contains("SUMMARY:Again"));
+
+    // A deleted event stays deleted.
+    server.set(|s| s.delete(&path));
+    assert!(server.edit_event("e1", "Again", "No").await.is_err());
+    assert_eq!(server.cached(), ["e2.ics"]);
+}
+
+#[tokio::test]
+async fn changing_one_occurrence_keeps_the_series() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/e1.ics");
+    let series = event("e1").replace("SUMMARY", "RRULE:FREQ=DAILY\r\nSUMMARY");
+    let moved = "BEGIN:VEVENT\r\nUID:e1\r\nRECURRENCE-ID:20260102T100000Z\r\n\
+        DTSTART:20260102T120000Z\r\nDTEND:20260102T130000Z\r\nSUMMARY:Moved\r\n\
+        END:VEVENT\r\nEND:VCALENDAR";
+    let series = series.replace("END:VCALENDAR", moved);
+    server.set(|s| s.put(&path, &series));
+    server.sync_calendars().await;
+
+    let id = "e1::1767348000";
+    server.edit_event(id, "Moved", "Later").await.unwrap();
+    let body = server.body(&path);
+    assert!(body.contains("RRULE:FREQ=DAILY") && body.contains("SUMMARY:Later"));
+
+    calendar::delete_event_of(
+        &server.account,
+        PASSWORD,
+        &server.event_id(id),
+        &server.cache,
+    )
+    .await
+    .unwrap();
+    let body = server.body(&path);
+    assert!(body.contains("EXDATE:20260102T100000Z") && body.contains("RRULE"));
+    assert!(!body.contains("SUMMARY:Later"));
+
+    calendar::delete_event_of(
+        &server.account,
+        PASSWORD,
+        &server.event_id("e1"),
+        &server.cache,
+    )
+    .await
+    .unwrap();
+    assert!(server.cached().is_empty());
 }
