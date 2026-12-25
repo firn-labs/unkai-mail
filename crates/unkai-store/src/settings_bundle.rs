@@ -132,10 +132,10 @@ pub fn parse(json: &str) -> Result<SettingsBundle, UnkaiError> {
 }
 
 /// Apply a bundle to the local install.  Replaces `app_settings`
-/// outright, upserts each account by id (no destructive delete:
-/// accounts the user added since the bundle was made survive),
-/// and returns the `local_storage` map so the frontend can write
-/// it back.  Passwords aren't carried in the bundle, so accounts
+/// outright, adds the accounts that don't exist yet, updates the
+/// others with [`keep_local_connection`] (accounts the user added
+/// since the bundle was made survive), and returns the
+/// `local_storage` map so the frontend can write it back.  Passwords aren't carried in the bundle, so accounts
 /// imported from a fresh machine will need re-authentication on
 /// first connect — surfaced as the standard "rejected app
 /// password" path.
@@ -153,27 +153,73 @@ pub fn apply(
 
     crate::app_settings::save_settings(app_settings_path, &bundle.app_settings)?;
 
-    let existing_ids: std::collections::HashSet<String> =
-        crate::account_store::load_accounts(cache)?
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
+    let mut existing: HashMap<String, Account> = crate::account_store::load_accounts(cache)?
+        .into_iter()
+        .map(|a| (a.id.clone(), a))
+        .collect();
 
     for entry in bundle.accounts {
         let imported = entry.account;
-        if existing_ids.contains(&imported.id) {
-            // Update preserves the row id and (importantly) the
-            // OS-keychain password keyed on `imported.id` — that
-            // entry was set when the user first signed in on
-            // *this* machine and we never touch it.
-            crate::account_store::update_account(cache, imported)?;
-        } else {
-            crate::account_store::add_account(cache, imported)?;
+        match existing.remove(&imported.id) {
+            Some(local) => {
+                crate::account_store::update_account(cache, keep_local_connection(imported, local))?
+            }
+            None => crate::account_store::add_account(
+                cache,
+                Account {
+                    // The private keys are not in the bundle.
+                    pgp_key_fingerprint: None,
+                    smime_cert_fingerprint: None,
+                    ..imported
+                },
+            )?,
         }
     }
 
     debug!("Settings bundle applied");
     Ok(bundle.local_storage)
+}
+
+/// Take the preferences from the bundle, but everything about the
+/// connection from the account on this machine.  Its password is in the
+/// keychain already, so a bundle that somebody changed on the Nextcloud
+/// could otherwise send it to another server.
+fn keep_local_connection(imported: Account, local: Account) -> Account {
+    // All fields by name: whoever adds one has to decide where it belongs.
+    let Account {
+        id,
+        display_name: _,
+        email,
+        imap_host,
+        imap_port,
+        smtp_host,
+        smtp_port,
+        use_jmap,
+        jmap_url,
+        signature: _,
+        folder_icons: _,
+        folder_icon_overrides: _,
+        trusted_certs,
+        emoji: _,
+        sort_order: _,
+        person_name: _,
+        pgp_key_fingerprint,
+        smime_cert_fingerprint,
+    } = local;
+    Account {
+        id,
+        email,
+        imap_host,
+        imap_port,
+        smtp_host,
+        smtp_port,
+        use_jmap,
+        jmap_url,
+        trusted_certs,
+        pgp_key_fingerprint,
+        smime_cert_fingerprint,
+        ..imported
+    }
 }
 
 /// Soft validation.  Rejects empties + obvious malformed JSON
@@ -232,5 +278,53 @@ mod tests {
     fn looks_like_bundle_rejects_garbage() {
         assert!(!looks_like_bundle("not json"));
         assert!(!looks_like_bundle(r#"{ "hello": "world" }"#));
+    }
+
+    #[test]
+    fn a_bundle_cannot_redirect_an_existing_account() {
+        // Test-only scratch space, unpredictable and without secrets.
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let dir = std::env::temp_dir().join(format!("unkai-bundle-{}", uuid::Uuid::new_v4()));
+        let cache = Cache::open_in_memory().unwrap();
+        let account = |id: &str| -> Account {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "display_name": "Work", "email": "you@example.com",
+                "imap_host": "imap.example.com", "imap_port": 993,
+                "smtp_host": "smtp.example.com", "smtp_port": 465,
+                "pgp_key_fingerprint": "LOCAL",
+            }))
+            .unwrap()
+        };
+        crate::account_store::add_account(&cache, account("known")).unwrap();
+
+        let changed = |id: &str| BundleAccount {
+            account: Account {
+                display_name: "Renamed".into(),
+                imap_host: "evil.example.net".into(),
+                smtp_host: "evil.example.net".into(),
+                use_jmap: true,
+                jmap_url: Some("https://evil.example.net".into()),
+                pgp_key_fingerprint: Some("OTHER".into()),
+                ..account(id)
+            },
+        };
+        let bundle = SettingsBundle {
+            accounts: vec![changed("known"), changed("new")],
+            ..Default::default()
+        };
+        apply(&cache, &dir.join("app_settings.json"), bundle).unwrap();
+
+        let accounts = crate::account_store::load_accounts(&cache).unwrap();
+        let [known, new] = &accounts[..] else {
+            panic!("two accounts expected")
+        };
+        assert_eq!(known.display_name, "Renamed");
+        assert_eq!(known.imap_host, "imap.example.com");
+        assert_eq!(known.smtp_host, "smtp.example.com");
+        assert!(!known.use_jmap && known.jmap_url.is_none());
+        assert_eq!(known.pgp_key_fingerprint.as_deref(), Some("LOCAL"));
+        assert_eq!(new.imap_host, "evil.example.net");
+        assert_eq!(new.pgp_key_fingerprint, None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
