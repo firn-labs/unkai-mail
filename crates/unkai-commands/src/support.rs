@@ -161,11 +161,7 @@ pub fn load_account(cache: &Cache, id: &str) -> Result<Account, UnkaiError> {
 /// added to `delete_message`) — in both cases the cached envelope
 /// should come out.
 pub fn should_clean_cache_for_delete(result: &Result<(), UnkaiError>) -> bool {
-    match result {
-        Ok(()) => true,
-        Err(UnkaiError::Protocol(msg)) => msg.contains("isn't in folder"),
-        _ => false,
-    }
+    matches!(result, Ok(()) | Err(UnkaiError::MessageGone))
 }
 
 /// Pick the most likely Drafts folder name from the cached folder list.

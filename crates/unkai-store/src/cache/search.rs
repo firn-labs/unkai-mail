@@ -659,6 +659,7 @@ mod tests {
             from: from.into(),
             to: vec!["bob@example.com".into()],
             cc: vec![],
+            bcc: Vec::new(),
             subject: subject.into(),
             body_text: Some(body.into()),
             body_html: None,

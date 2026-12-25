@@ -7,6 +7,7 @@ use unkai_jmap::JmapClient;
 use unkai_store::{Cache, credentials};
 
 use crate::archive::ArchiveBackend;
+use crate::jmap::JmapBackend;
 use crate::pool::{self, PoolKey};
 use crate::{BackendKind, MailBackend};
 
@@ -21,7 +22,7 @@ pub struct Connector<'a> {
 }
 
 enum Source {
-    Server { password: String },
+    Server { password: String, cache: Cache },
     Archive(Cache),
 }
 
@@ -34,6 +35,7 @@ impl<'a> Connector<'a> {
         } else {
             Source::Server {
                 password: credentials::get_imap_password(&account.id)?,
+                cache: cache.clone(),
             }
         };
         Ok(Self { account, source })
@@ -43,8 +45,8 @@ impl<'a> Connector<'a> {
     /// account's trusted certificates, so a self-signed server the user
     /// accepted keeps working.
     pub async fn connect(&self) -> Result<Box<dyn MailBackend>, UnkaiError> {
-        let password = match &self.source {
-            Source::Server { password } => password,
+        let (password, cache) = match &self.source {
+            Source::Server { password, cache } => (password, cache),
             Source::Archive(cache) => {
                 return Ok(Box::new(ArchiveBackend::new(&self.account.id, cache)));
             }
@@ -54,21 +56,32 @@ impl<'a> Connector<'a> {
             return Ok(pool::lend(idle, key));
         }
         let fresh: Box<dyn MailBackend> = match BackendKind::of(self.account) {
-            BackendKind::Jmap => Box::new(self.jmap().await?),
-            _ => Box::new(self.imap(password).await?),
+            BackendKind::Jmap => {
+                let client = self.jmap().await?;
+                Box::new(JmapBackend::new(client, cache, &self.account.id))
+            }
+            _ => Box::new(self.imap(password, cache).await?),
         };
         Ok(pool::lend(fresh, key))
     }
 
-    async fn imap(&self, password: &str) -> Result<ImapClient, UnkaiError> {
-        ImapClient::connect(
+    async fn imap(&self, password: &str, cache: &Cache) -> Result<ImapClient, UnkaiError> {
+        let client = ImapClient::connect(
             &self.account.imap_host,
             self.account.imap_port,
             &self.account.email,
             password,
             &self.account.trusted_certs,
         )
-        .await
+        .await?;
+        let (cache, account_id) = (cache.clone(), self.account.id.clone());
+        Ok(client.with_known_uidvalidity(move |folder| {
+            cache
+                .get_sync_state(&account_id, folder)
+                .ok()
+                .flatten()?
+                .uidvalidity
+        }))
     }
 
     /// The concrete JMAP client, for JMAP submission — sending is not
@@ -80,10 +93,16 @@ impl<'a> Connector<'a> {
                 self.account.id
             ))
         })?;
-        let Source::Server { password } = &self.source else {
+        let Source::Server { password, .. } = &self.source else {
             return Err(UnkaiError::Other("An archive can't send mail".into()));
         };
-        JmapClient::connect(url, &self.account.email, password).await
+        JmapClient::connect(
+            url,
+            &self.account.email,
+            password,
+            &self.account.trusted_certs,
+        )
+        .await
     }
 }
 

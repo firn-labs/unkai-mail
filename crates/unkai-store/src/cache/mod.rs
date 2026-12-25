@@ -33,6 +33,7 @@ pub mod contacts;
 mod folder_changes;
 pub mod geocode;
 mod imports;
+mod jmap_ids;
 pub mod key;
 pub mod notes;
 pub mod pgp_keys;
@@ -534,6 +535,10 @@ impl Cache {
         conn.execute("DELETE FROM folders WHERE account_id = ?1", [account_id])?;
         conn.execute(
             "DELETE FROM folder_sync_state WHERE account_id = ?1",
+            [account_id],
+        )?;
+        conn.execute(
+            "DELETE FROM jmap_emails WHERE account_id = ?1",
             [account_id],
         )?;
         info!("Wiped cache entries for account '{account_id}'");
@@ -2260,6 +2265,7 @@ impl Cache {
         // Vec<String> can only fail if allocation fails.
         let to_json = serde_json::to_string(&email.to).unwrap_or_else(|_| "[]".into());
         let cc_json = serde_json::to_string(&email.cc).unwrap_or_else(|_| "[]".into());
+        let bcc_json = serde_json::to_string(&email.bcc).unwrap_or_else(|_| "[]".into());
         // Attachment metadata as JSON — one record per attachment,
         // with the stable `part_id` the IMAP re-fetch uses. See v5 → v6.
         let attachments_json =
@@ -2269,8 +2275,9 @@ impl Cache {
             "INSERT INTO message_bodies
                 (account_id, folder, uid, body_text, body_html,
                  has_attachments, raw_size, cached_at, to_addrs, cc_addrs,
-                 attachments, protection, signature_status, signer_fingerprint)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 attachments, protection, signature_status, signer_fingerprint,
+                 bcc_addrs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (account_id, folder, uid) DO UPDATE SET
                 body_text          = excluded.body_text,
                 body_html          = excluded.body_html,
@@ -2282,7 +2289,8 @@ impl Cache {
                 attachments        = excluded.attachments,
                 protection         = excluded.protection,
                 signature_status   = excluded.signature_status,
-                signer_fingerprint = excluded.signer_fingerprint",
+                signer_fingerprint = excluded.signer_fingerprint,
+                bcc_addrs          = excluded.bcc_addrs",
             params![
                 email.account_id,
                 email.folder,
@@ -2298,6 +2306,7 @@ impl Cache {
                 email.protection,
                 email.signature_status,
                 email.signer_fingerprint,
+                bcc_json,
             ],
         )?;
         tx.commit()?;
@@ -2335,7 +2344,8 @@ impl Cache {
                         m.message_id, m.in_reply_to, m.references_ids,
                         b.protection, b.signature_status, b.signer_fingerprint,
                         m.is_pinned, m.priority, m.priority_override,
-                        m.reminder_at, m.mdn_requested_to, m.mdn_handled
+                        m.reminder_at, m.mdn_requested_to, m.mdn_handled,
+                        b.bcc_addrs
                  FROM messages m
                  INNER JOIN message_bodies b USING (account_id, folder, uid)
                  WHERE m.account_id = ?1 AND m.folder = ?2 AND m.uid = ?3",
@@ -2345,6 +2355,7 @@ impl Cache {
                     let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
                     let to_json: String = r.get(8)?;
                     let cc_json: String = r.get(9)?;
+                    let bcc_json: String = r.get(23)?;
                     let attachments_json: String = r.get(10)?;
                     let refs_json: Option<String> = r.get(13)?;
                     let references_ids: Vec<String> = refs_json
@@ -2358,6 +2369,7 @@ impl Cache {
                         from: r.get(0)?,
                         to: serde_json::from_str(&to_json).unwrap_or_default(),
                         cc: serde_json::from_str(&cc_json).unwrap_or_default(),
+                        bcc: serde_json::from_str(&bcc_json).unwrap_or_default(),
                         subject: r.get(1)?,
                         body_text: r.get(5)?,
                         body_html: r.get(6)?,
@@ -3001,7 +3013,7 @@ mod tests {
         }
     }
 
-    fn open_test_cache() -> Cache {
+    pub(super) fn open_test_cache() -> Cache {
         Cache::open_in_memory().expect("open in-memory cache")
     }
 
@@ -3314,6 +3326,7 @@ mod tests {
             from: "alice@example.com".into(),
             to: vec!["bob@example.com".into(), "carol@example.com".into()],
             cc: vec!["dave@example.com".into()],
+            bcc: vec!["erin@example.com".into()],
             subject: format!("Hello {uid}"),
             body_text: Some("plain body".into()),
             body_html: Some("<p>html body</p>".into()),
@@ -3351,6 +3364,7 @@ mod tests {
         assert_eq!(got.body_html.as_deref(), Some("<p>html body</p>"));
         assert_eq!(got.to, vec!["bob@example.com", "carol@example.com"]);
         assert_eq!(got.cc, vec!["dave@example.com"]);
+        assert_eq!(got.bcc, vec!["erin@example.com"]);
         assert!(got.has_attachments);
 
         // Envelope side is also populated by upsert_message.

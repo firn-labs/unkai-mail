@@ -14,17 +14,11 @@
 //!
 //! # Architecture
 //!
-//! The entry point is [`JmapClient`]. It mirrors the interface of
-//! `unkai_imap::ImapClient` so the Tauri command layer can switch between
-//! the two based on the account's `use_jmap` flag.
-//!
-//! ```ignore
-//! let client = JmapClient::connect("https://mail.example.com", "user", "pass").await?;
-//! let folders = client.list_folders().await?;
-//! let envelopes = client.fetch_envelopes("Inbox", 50).await?;
-//! ```
+//! The entry point is [`JmapClient`], which speaks in JMAP's own IDs.
+//! `JmapBackend` in `unkai-backend` puts it behind the interface all mail
+//! sources share.
 
 mod client;
 mod types;
 
-pub use client::JmapClient;
+pub use client::{JmapClient, Keywords, RawMessage, Submission};

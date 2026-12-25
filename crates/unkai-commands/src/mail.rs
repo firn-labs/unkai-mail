@@ -469,7 +469,7 @@ pub fn apply_mdn_report(cache: &Cache, account_id: &str, raw: &[u8]) {
 /// 2. Fetch envelopes — incrementally via `since_uid` where the backend
 ///    can, otherwise the newest `limit`.  "New" is always decided by
 ///    comparing UIDs to `prior_highest`.
-/// 3. If UIDVALIDITY rotated (backends without one never do),
+/// 3. If UIDVALIDITY rotated (it never does for JMAP and archives),
 ///    wipe the folder cache and redo in full mode (no notifications on
 ///    rotation — `new_envelopes` stays empty in that branch).
 /// 4. Write envelopes through to the cache.
@@ -520,18 +520,21 @@ pub async fn poll_folder(
     // older ones. Ghosts used to surface as "UID isn't in folder"
     // errors when the user clicked on them from the mail list.
     //
-    // Backends without `Reconcile` (JMAP so far) skip both this and the
-    // flag refresh below; `Email/changes` would be the way to add them.
+    // `None` means we don't know, which is not the same as an empty
+    // folder: then every cached row is a ghost.
     let can_reconcile = kind.supports(Operation::Reconcile);
     let server_uids = if can_reconcile {
-        client.list_all_uids(folder).await.unwrap_or_else(|e| {
-            tracing::warn!(
-                "list_all_uids for '{account_id}'/'{folder}' failed (skipping reconcile): {e}"
-            );
-            Vec::new()
-        })
+        client
+            .list_all_uids(folder)
+            .await
+            .inspect_err(|e| {
+                tracing::warn!(
+                    "list_all_uids for '{account_id}'/'{folder}' failed (skipping reconcile): {e}"
+                );
+            })
+            .ok()
     } else {
-        Vec::new()
+        None
     };
 
     // Flag refresh on the visible window (#255 follow-up).
@@ -639,7 +642,7 @@ pub async fn poll_folder(
     let _ = client.logout().await;
 
     let mut removed = 0u32;
-    if !server_uids.is_empty() || uidvalidity_rotated {
+    if let Some(server_uids) = server_uids {
         let server_set: std::collections::HashSet<u32> = server_uids.into_iter().collect();
         match cache.list_envelope_uids(account_id, folder) {
             Ok(cached_uids) => {
@@ -2398,14 +2401,22 @@ pub fn tokenize_imap_query(input: &str) -> Vec<String> {
     out
 }
 
-/// Escape `"` and `\` inside an IMAP quoted string (RFC 3501 §4.3).
+/// Escape `"` and `\` inside an IMAP quoted string (RFC 3501 §4.3).  Line
+/// breaks aren't allowed there and would start a new command.
 pub fn imap_quote(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    s.replace(char::is_control, " ")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
 }
 
 #[cfg(test)]
 pub mod search_criterion_tests {
-    use super::imap_search_criterion;
+    use super::{imap_quote, imap_search_criterion};
+
+    #[test]
+    fn a_search_can_not_contain_a_second_command() {
+        assert_eq!(imap_quote("a\r\nb \"c\""), "a  b \\\"c\\\"");
+    }
 
     #[test]
     fn maps_field_and_text_terms() {

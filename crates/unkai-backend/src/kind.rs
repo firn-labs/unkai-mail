@@ -114,7 +114,13 @@ impl BackendKind {
     pub fn supports(self, op: Operation) -> bool {
         match self {
             BackendKind::Imap => true,
-            BackendKind::Jmap => matches!(op, Operation::SetFlags),
+            BackendKind::Jmap => matches!(
+                op,
+                Operation::SetFlags
+                    | Operation::Reconcile
+                    | Operation::FetchAttachment
+                    | Operation::FetchCalendar
+            ),
             BackendKind::Archive => matches!(
                 op,
                 Operation::SetFlags
@@ -180,12 +186,18 @@ mod tests {
     }
 
     #[test]
-    fn imap_supports_everything_and_jmap_only_flags() {
+    fn imap_supports_everything_and_jmap_reading_and_flags() {
         for op in Operation::ALL {
             assert!(BackendKind::Imap.require(op).is_ok(), "IMAP {op:?}");
             assert_eq!(
                 BackendKind::Jmap.supports(op),
-                op == Operation::SetFlags,
+                matches!(
+                    op,
+                    Operation::SetFlags
+                        | Operation::Reconcile
+                        | Operation::FetchAttachment
+                        | Operation::FetchCalendar
+                ),
                 "JMAP {op:?}"
             );
         }

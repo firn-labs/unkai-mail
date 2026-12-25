@@ -39,8 +39,8 @@ impl Cache {
                 "INSERT INTO message_bodies
                    (account_id, folder, uid, body_text, body_html,
                     has_attachments, raw_size, cached_at, to_addrs, cc_addrs,
-                    attachments, protection)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    attachments, protection, bcc_addrs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             )?;
             let mut raw = tx.prepare_cached(
                 "INSERT INTO raw_messages (account_id, folder, uid, raw)
@@ -90,6 +90,7 @@ impl Cache {
                     json(&email.cc),
                     json(&email.attachments),
                     email.protection,
+                    json(&email.bcc),
                 ])?;
                 raw.execute(params![email.account_id, email.folder, uid, m.raw])?;
             }

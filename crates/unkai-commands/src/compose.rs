@@ -6,8 +6,7 @@ use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_core::models::OutgoingEmail;
-use unkai_smtp::SmtpClient;
-use unkai_smtp::build_outgoing_message;
+use unkai_smtp::{PreparedEmail, Protection, SmtpClient, build_draft, build_outgoing_message};
 use unkai_store::Cache;
 use unkai_store::credentials;
 
@@ -17,6 +16,9 @@ use crate::notify::OutboxUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::AppContext;
 use crate::support::{load_account, pick_drafts_folder, should_clean_cache_for_delete};
+
+/// How often the claim on an outbox row is renewed while it is sent.
+const CLAIM_RENEWAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 // ── SMTP commands ───────────────────────────────────────────────
 
@@ -92,7 +94,7 @@ pub fn outbox_display_fields(email: &OutgoingEmail) -> (String, String, String) 
 /// put on cancel.
 pub async fn send_email(
     account_id: String,
-    email: OutgoingEmail,
+    mut email: OutgoingEmail,
     replied_to: Option<RepliedToRef>,
     outbox_source: Option<OutboxSourceRef>,
     pgp_passphrase: Option<String>,
@@ -115,7 +117,12 @@ pub async fn send_email(
     // rather than landing silently in the Outbox.  The
     // backend routing decision (`BackendKind::of`) doesn't care —
     // every path needs a valid OutgoingEmail.
-    let _ = build_outgoing_message(&email)?;
+    build_outgoing_message(&email)?;
+    Protection::of(&email)?;
+
+    // Fixed now, so a retry after a lost answer sends the same mail
+    // again and not a second one.  An edited mail is a new one.
+    email.message_id = Some(unkai_smtp::new_message_id(&email.from));
 
     let (from_header, to_display, subject) = outbox_display_fields(&email);
     let outgoing_json = serde_json::to_string(&email)
@@ -323,15 +330,15 @@ pub async fn try_drain_outbox_entry_with_passphrase(
     // Outbox sweeps (no passphrase) surface "needs interactive
     // retry" for encrypted rows; the first-attempt path from
     // `send_email` carries the freshly-prompted passphrase forward.
-    let send_result: Result<(), UnkaiError> = run_send_pipeline(
+    let send = run_send_pipeline(
         ui,
         cache,
         &account,
         &email,
         replied_to.as_ref(),
         pgp_passphrase,
-    )
-    .await;
+    );
+    let send_result = keep_claimed(cache, entry_id, send).await;
 
     match send_result {
         Ok(()) => {
@@ -356,18 +363,33 @@ pub async fn try_drain_outbox_entry_with_passphrase(
     }
 }
 
-/// Inner send pipeline shared by `try_drain_outbox_entry` (every
-/// outbox attempt) and any future direct-send caller.  Mirrors the
-/// pre-#276 `send_email` body verbatim — JMAP path returns after
-/// `client.send_email`, IMAP path runs SMTP + best-effort Sent
-/// APPEND + best-effort answered-flag flip.
+/// Renew the claim on an outbox row while `work` runs.  A big mail on a
+/// slow line takes longer than the claim lasts, and the next sweep would
+/// send it a second time.
+async fn keep_claimed<T>(cache: &Cache, entry_id: i64, work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut renew = tokio::time::interval(CLAIM_RENEWAL);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = renew.tick() => {
+                if let Err(e) = cache.force_claim_outbox_for_drain(entry_id) {
+                    tracing::warn!("renewing the claim on outbox row {entry_id} failed: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Build, protect and send one mail, for every outbox attempt.
 ///
-/// `pgp_passphrase` (#57): when the email asks for PGP encryption
-/// and we have one, build a `AppCryptoBridge` on the spot and
-/// route the send through `SmtpClient::send_with_crypto`.  A
-/// background retry from the outbox sweep won't have a passphrase
-/// available, so encrypted rows surface a clear "passphrase
-/// needed" error rather than silently sending plaintext.
+/// Once the servers have taken the mail this returns `Ok`: a failure to
+/// store the Sent copy or to flag the original is only logged, because
+/// a retry would send the mail again.
+///
+/// `pgp_passphrase` (#57) unlocks the key for protected mail.  A
+/// background retry doesn't have it, so without a saved passphrase such
+/// a mail fails with a clear error and is never sent as plain text.
 pub async fn run_send_pipeline(
     ui: &dyn UiNotifier,
     cache: &Cache,
@@ -376,44 +398,87 @@ pub async fn run_send_pipeline(
     replied_to: Option<&RepliedToRef>,
     pgp_passphrase: Option<&str>,
 ) -> Result<(), UnkaiError> {
-    if BackendKind::of(account) == BackendKind::Jmap {
-        let mode = email.encryption_mode.as_deref();
-        if mode == Some("pgp")
-            || mode == Some("smime")
-            || mode == Some("smime-sign")
-            || email.signing_enabled
-        {
-            // We don't yet wrap the JMAP submission path in
-            // `multipart/encrypted` / `multipart/signed` / `pkcs7-mime`
-            // (the SMTP submission method on JMAP servers tends to want a
-            // fully-built MIME and the server-side relay handles
-            // transport).  Surface that mismatch loudly so the user
-            // sends via SMTP instead.
-            return Err(UnkaiError::Protocol(
-                "Encrypted/signed send over the JMAP submission path is not yet wired — \
-                 switch the account to IMAP/SMTP for encrypted or signed sends"
-                    .into(),
-            ));
+    let bridge = sending_bridge(account, cache, email, pgp_passphrase)?;
+    let mail = unkai_smtp::prepare(
+        email,
+        bridge
+            .as_ref()
+            .map(|b| b as &dyn unkai_core::crypto::CryptoBridge),
+    )?;
+
+    let sent_copy = if BackendKind::of(account) == BackendKind::Jmap {
+        send_over_jmap(account, cache, email, &mail).await?
+    } else {
+        send_over_smtp(account, email, &mail).await?;
+        if email.skip_sent_copy {
+            Ok(())
+        } else {
+            append_to_sent(account, &mail.sent_copy, cache).await
         }
-        let mut client = Connector::new(account, cache)?.jmap().await?;
-        client.send_email(email).await?;
-        if let Some(rt) = replied_to {
-            // JMAP is HTTPS-pooled, so the client that just sent the
-            // reply can also flag the original.
-            mark_replied_in_cache(account, cache, rt);
-            store_answered_flag(&mut client, rt).await;
-            emit_mail_flags_updated(ui, &account.id, &rt.folder);
-        }
-        return Ok(());
+    };
+    if let Err(e) = sent_copy {
+        tracing::warn!(
+            "Sent OK but failed to store a copy in Sent for account '{}': {e}",
+            account.id
+        );
     }
 
-    // Build the lettre message once so the same bytes go to both
-    // the SMTP recipients and the IMAP `APPEND` to Sent.  Avoids
-    // the body diverging between the two paths if MIME generation
-    // ever becomes non-deterministic.
-    let message = build_outgoing_message(email)?;
-    let raw = message.formatted();
+    // #416: remember the Message-ID, so an incoming receipt can be
+    // matched to this mail.  Only after sending: a pending row for a mail
+    // that never went out would keep the receipt scan running for nothing.
+    if email.request_read_receipt
+        && let Err(e) = cache.record_receipt_request(&account.id, &mail.message_id)
+    {
+        tracing::warn!("record_receipt_request failed: {e}");
+    }
 
+    if let Some(rt) = replied_to {
+        mark_original_answered(account, cache, rt).await;
+        emit_mail_flags_updated(ui, &account.id, &rt.folder);
+    }
+    Ok(())
+}
+
+/// The keys to protect `email` with, `None` for a plain mail.
+fn sending_bridge(
+    account: &Account,
+    cache: &Cache,
+    email: &OutgoingEmail,
+    passphrase: Option<&str>,
+) -> Result<Option<AppCryptoBridge>, UnkaiError> {
+    // What the user typed wins over the saved "Unlock automatically"
+    // passphrase (#341).
+    let passphrase = |saved: fn(&str) -> Result<String, UnkaiError>, what: &str| match passphrase {
+        Some(p) if !p.is_empty() => Ok(p.to_string()),
+        _ => saved(&account.id).map_err(|_| {
+            UnkaiError::Auth(format!(
+                "{what} requested but no passphrase supplied — \
+                 retry from Compose so we can prompt"
+            ))
+        }),
+    };
+    let bridge = match Protection::of(email)? {
+        Protection::None => return Ok(None),
+        Protection::PgpEncrypted | Protection::PgpSigned => {
+            let passphrase = passphrase(credentials::get_pgp_passphrase, "PGP send")?;
+            AppCryptoBridge::for_account(account, &passphrase, cache.clone())?
+        }
+        Protection::SmimeSigned => {
+            let passphrase = passphrase(credentials::get_smime_passphrase, "S/MIME signing")?;
+            AppCryptoBridge::for_account_smime_send(account, Some(&passphrase), cache.clone())?
+        }
+        Protection::SmimeEncrypted => {
+            AppCryptoBridge::for_account_smime_send(account, None, cache.clone())?
+        }
+    };
+    Ok(Some(bridge))
+}
+
+async fn send_over_smtp(
+    account: &Account,
+    email: &OutgoingEmail,
+    mail: &PreparedEmail,
+) -> Result<(), UnkaiError> {
     let password = credentials::get_imap_password(&account.id)?;
     let mut smtp = SmtpClient::connect(
         &account.smtp_host,
@@ -423,98 +488,34 @@ pub async fn run_send_pipeline(
         &account.trusted_certs,
     )
     .await?;
-    let mode = email.encryption_mode.as_deref();
-    let smime_active = mode == Some("smime") || mode == Some("smime-sign");
-    // PGP keeps its historical trigger (`encryption_mode == "pgp"` or the
-    // bare `signing_enabled` sign-only flag) but must not fire when an
-    // explicit S/MIME mode is selected — those carry their own stack.
-    let pgp_active = !smime_active && (mode == Some("pgp") || email.signing_enabled);
-
-    if pgp_active {
-        // #341 — caller passphrase wins; empty / missing falls back
-        // to the keychain entry from the per-account Unlock-
-        // automatically opt-in.  Only when both are absent do we
-        // surface the historic "retry from Compose" Auth error.
-        // Same precedence whether the user picked encrypt + sign or
-        // sign-only — both unlock the same private key.
-        let resolved = match pgp_passphrase {
-            Some(p) if !p.is_empty() => p.to_string(),
-            _ => credentials::get_pgp_passphrase(&account.id).map_err(|_| {
-                UnkaiError::Auth(
-                    "PGP send requested but no passphrase supplied — \
-                     retry from Compose so we can prompt"
-                        .into(),
-                )
-            })?,
-        };
-        let bridge = AppCryptoBridge::for_account(&account.id, &resolved, cache.clone())?;
-        smtp.send_with_crypto(email, Some(&bridge)).await?;
-    } else if smime_active {
-        // S/MIME send (#338).  The encrypt-only path (`smime`) needs only
-        // the recipients' public certs, so we build the bridge without a
-        // private identity.  The sign-only path (`smime-sign`) must unlock
-        // our own `.p12` to produce the detached CMS signature, so it
-        // resolves a passphrase with the same precedence as the PGP path.
-        let bridge = if mode == Some("smime-sign") {
-            let resolved = match pgp_passphrase {
-                Some(p) if !p.is_empty() => p.to_string(),
-                _ => credentials::get_smime_passphrase(&account.id).map_err(|_| {
-                    UnkaiError::Auth(
-                        "S/MIME signing requested but no passphrase supplied — \
-                         retry from Compose so we can prompt"
-                            .into(),
-                    )
-                })?,
-            };
-            AppCryptoBridge::for_account_smime_send(&account.id, Some(&resolved), cache.clone())?
-        } else {
-            AppCryptoBridge::for_account_smime_send(&account.id, None, cache.clone())?
-        };
-        smtp.send_with_crypto(email, Some(&bridge)).await?;
-    } else {
-        smtp.send(email).await?;
-    }
+    smtp.send(mail, email.request_delivery_receipt).await?;
     smtp.quit().await;
-
-    // #416: the mail asked for a read receipt — remember the sent
-    // Message-ID (lettre stamped it during `build_outgoing_message`)
-    // so an incoming `message/disposition-notification` can be
-    // matched back to this mail and surfaced as receipt status.
-    // Recorded only after the SMTP send succeeded: a failed send
-    // stays in the outbox and will re-run this pipeline with a
-    // *fresh* Message-ID, and a pending row for never-sent mail
-    // would hold the receipt-scan gate open for nothing.
-    if email.request_read_receipt
-        && let Some(mid) = extract_message_id(&raw)
-    {
-        // sent_receipts keys on the bracket-free form (#277).
-        let mid = mid
-            .trim()
-            .trim_start_matches('<')
-            .trim_end_matches('>')
-            .to_string();
-        if let Err(e) = cache.record_receipt_request(&account.id, &mid) {
-            tracing::warn!("record_receipt_request failed: {e}");
-        }
-    }
-
-    // Best-effort APPEND to Sent (same behaviour as before #276):
-    // the user's mail is already out, a failure here is logged
-    // but doesn't roll the send back.
-    if !email.skip_sent_copy
-        && let Err(e) = append_to_sent(account, &raw, cache).await
-    {
-        tracing::warn!(
-            "Sent OK but failed to append a copy to Sent for account '{}': {e}",
-            account.id
-        );
-    }
-
-    if let Some(rt) = replied_to {
-        mark_original_answered(account, cache, rt).await;
-        emit_mail_flags_updated(ui, &account.id, &rt.folder);
-    }
     Ok(())
+}
+
+/// The outer error means the mail didn't go out, the inner one that only
+/// the Sent copy is missing.
+async fn send_over_jmap(
+    account: &Account,
+    cache: &Cache,
+    email: &OutgoingEmail,
+    mail: &PreparedEmail,
+) -> Result<Result<(), UnkaiError>, UnkaiError> {
+    let client = Connector::new(account, cache)?.jmap().await?;
+    for copy in &mail.copies {
+        client
+            .submit(&unkai_jmap::Submission {
+                message: &copy.wire_bytes,
+                sender: &copy.sender(),
+                recipients: &copy.recipients(),
+                request_delivery_receipt: email.request_delivery_receipt,
+            })
+            .await?;
+    }
+    if email.skip_sent_copy {
+        return Ok(Ok(()));
+    }
+    Ok(client.store_in_sent(&mail.sent_copy).await)
 }
 
 /// Fire `outbox-updated` so the frontend re-reads the queue.
@@ -812,8 +813,7 @@ pub async fn save_draft(
 
     BackendKind::of(&account).require(Operation::SaveDraft)?;
 
-    let message = build_outgoing_message(&email)?;
-    let raw = message.formatted();
+    let raw = build_draft(&email)?;
     // Pulled before APPEND so the post-APPEND SEARCH has a value
     // to match against even if some later step (e.g. the replace
     // delete) panics — `None` here just means we can't dedup the
@@ -917,7 +917,7 @@ pub async fn save_draft(
                 tracing::warn!("clear_message_pending after save_draft DELETE failure: {c}");
             }
             match delete_result {
-                Ok(()) => Ok(()),
+                Ok(()) | Err(UnkaiError::MessageGone) => Ok(()),
                 Err(e) => Err(UnkaiError::Other(format!(
                     "Draft saved, but removing the previous copy (UID {}) failed: {e}",
                     src.uid
@@ -1090,7 +1090,10 @@ pub async fn expunge_draft_after_send(
     // never removed the message, a future poll's reconcile keeps
     // the row cached and tombstoned; that's a soft leak but
     // user-invisible.
-    delete_result
+    match delete_result {
+        Err(UnkaiError::MessageGone) => Ok(()),
+        other => other,
+    }
 }
 
 /// Pick the most likely Sent folder name from the cached folder list.

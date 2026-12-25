@@ -2,10 +2,10 @@
 
 use lettre::address::Envelope;
 use lettre::message::{
-    Attachment as LettreAttachment, Mailbox, MessageBuilder, MultiPart, SinglePart,
+    Attachment as LettreAttachment, Mailbox, Mailboxes, MessageBuilder, MultiPart, SinglePart,
     header::{
-        ContentDisposition, ContentId, ContentTransferEncoding, ContentType, Header, HeaderName,
-        HeaderValue,
+        Bcc, ContentDisposition, ContentId, ContentTransferEncoding, ContentType, Header,
+        HeaderName, HeaderValue, Headers, MIME_VERSION_1_0,
     },
 };
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
@@ -16,14 +16,21 @@ use lettre::transport::smtp::extension::{
 };
 use lettre::{Address, Message};
 use std::time::Duration;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use unkai_core::crypto::CryptoBridge;
 use unkai_core::error::UnkaiError;
-use unkai_core::models::{OutgoingEmail, TrustedCert};
+use unkai_core::models::{Attachment, CalendarPart, OutgoingEmail, TrustedCert};
 use unkai_core::tls;
 
-/// The timeout for connecting to a server.
+/// The timeout for connecting to a server, and for logging in.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The timeout for sending one mail, without its transfer time.  Servers
+/// may scan a mail for minutes before they accept it.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The slowest upload we wait for, in bytes per second.
+const MIN_UPLOAD_RATE: u64 = 8 * 1024;
 
 /// Closing politely must never hold anything up.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -53,8 +60,22 @@ impl SmtpClient {
         password: &str,
         trusted_certs: &[TrustedCert],
     ) -> Result<Self, UnkaiError> {
-        info!(host, port, username, "Connecting to SMTP server");
+        info!(host, port, "Connecting to SMTP server");
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            Self::log_in(host, port, username, password, trusted_certs),
+        )
+        .await
+        .map_err(|_| UnkaiError::Network(format!("SMTP server {host} didn't answer in time")))?
+    }
 
+    async fn log_in(
+        host: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+        trusted_certs: &[TrustedCert],
+    ) -> Result<Self, UnkaiError> {
         let mut conn = if trusted_certs.is_empty() {
             open(host, port, CertCheck::PublicCas).await?
         } else {
@@ -84,22 +105,6 @@ impl SmtpClient {
         let _ = tokio::time::timeout(QUIT_TIMEOUT, self.conn.quit()).await;
     }
 
-    /// Send an email message.
-    ///
-    /// Builds the email from an `OutgoingEmail` struct, handling:
-    /// - Plain text and/or HTML bodies
-    /// - CC, BCC, and Reply-To headers
-    /// - File attachments
-    ///
-    /// At least one of `body_text` or `body_html` must be set.
-    ///
-    /// Thin wrapper around [`Self::send_with_crypto`] with no bridge —
-    /// equivalent to the historical plaintext path.  Existing call
-    /// sites keep their behaviour unchanged.
-    pub async fn send(&mut self, email: &OutgoingEmail) -> Result<(), UnkaiError> {
-        self.send_with_crypto(email, None).await
-    }
-
     /// Send a message disposition notification — the read receipt
     /// itself (RFC 8098, #416).
     ///
@@ -118,182 +123,30 @@ impl SmtpClient {
         let envelope = Envelope::new(None, vec![rcpt.email])
             .map_err(|e| UnkaiError::Protocol(format!("build MDN envelope: {e}")))?;
 
-        let bytes = build_mdn_report_bytes(reply);
-        self.conn
-            .send(&envelope, &bytes)
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to send read receipt: {e}")))?;
-        info!("Read receipt sent to {}", reply.to);
+        let bytes = build_mdn_report_bytes(reply)?;
+        self.submit_raw(&envelope, &bytes, false, "Failed to send read receipt")
+            .await?;
+        info!("Read receipt sent");
         Ok(())
     }
 
-    /// Send an email with optional OpenPGP or S/MIME wrapping.
-    ///
-    /// Mode is picked from `email.encryption_mode` (with the historical
-    /// `signing_enabled` flag still driving PGP sign-only):
-    /// - `Some("pgp")` → RFC 3156 §4 `multipart/encrypted` (encrypt +
-    ///   sign-inside-encrypt).  Requires `bridge` and at least one cached
-    ///   recipient key per address.  BCC is handled by splitting the
-    ///   send: a single ciphertext to TO + CC keys, plus one separate
-    ///   ciphertext per BCC recipient encrypted to that recipient's key
-    ///   alone, so the OpenPGP ESK packets in one recipient's copy never
-    ///   name another.  See [`plan_pgp_encrypted_envelopes`].
-    /// - `Some("smime")` → RFC 8551 §3.2 `application/pkcs7-mime;
-    ///   smime-type=enveloped-data` (CMS `EnvelopedData`, encrypt-only;
-    ///   nested sign-then-encrypt is a later sub-chunk).  Requires
-    ///   `bridge` and a cached X.509 cert per recipient.  Same BCC
-    ///   split as PGP — CMS `RecipientInfos` leak the recipient set
-    ///   (RFC 5652 §6.2.1) just as ESK packets do.  See
-    ///   [`plan_smime_enveloped_envelopes`].
-    /// - `Some("smime-sign")` → RFC 8551 §3.4 `multipart/signed;
-    ///   protocol="application/pkcs7-signature"` sign-only.  Body in
-    ///   cleartext + a detached CMS signature; BCC rides the same
-    ///   envelope.
-    /// - `signing_enabled == true` (and no encryption mode) → RFC 3156
-    ///   §5 `multipart/signed` PGP sign-only.  Body cleartext + a
-    ///   detached OpenPGP signature; BCC rides the same envelope.
-    /// - none of the above → historical plaintext path, no MIME wrapping.
-    ///
-    /// In every crypto mode the wire bytes are constructed locally and
-    /// handed to [`AsyncSmtpConnection::send`] so
-    /// lettre's outer MIME builder doesn't strip / rewrite headers the
-    /// recipient's PGP/MIME or S/MIME parser is keyed on.
-    pub async fn send_with_crypto(
+    /// Send every copy of a mail made by [`prepare`].
+    pub async fn send(
         &mut self,
-        email: &OutgoingEmail,
-        bridge: Option<&dyn CryptoBridge>,
+        mail: &PreparedEmail,
+        request_delivery_receipt: bool,
     ) -> Result<(), UnkaiError> {
-        info!(
-            from = %email.from,
-            to = ?email.to,
-            subject = %email.subject,
-            encryption_mode = ?email.encryption_mode,
-            signing_enabled = email.signing_enabled,
-            "Sending email"
-        );
-
-        let mode = email.encryption_mode.as_deref();
-        let wants_pgp_encrypt = mode == Some("pgp");
-        let wants_smime_encrypt = mode == Some("smime");
-        let wants_smime_sign = mode == Some("smime-sign");
-        // PGP sign-only keeps its historical trigger (`signing_enabled`
-        // with no encryption mode), but must not fire when an explicit
-        // S/MIME mode is selected — those carry their own stack.
-        let wants_pgp_sign = email.signing_enabled
-            && !wants_pgp_encrypt
-            && !wants_smime_encrypt
-            && !wants_smime_sign;
-
-        let any_crypto =
-            wants_pgp_encrypt || wants_smime_encrypt || wants_smime_sign || wants_pgp_sign;
-        if !any_crypto {
-            // Plaintext path — historical behaviour, no MIME wrapping.
-            // (envelope + formatted bytes is exactly what lettre's
-            // `AsyncTransport::send` derives from a `Message`
-            // internally, so routing through `submit_raw` changes
-            // nothing for the non-DSN case.)
-            let message = build_outgoing_message(email)?;
+        let count = mail.copies.len();
+        for (idx, copy) in mail.copies.iter().enumerate() {
             self.submit_raw(
-                message.envelope(),
-                &message.formatted(),
-                email.request_delivery_receipt,
-                "Failed to send email",
-            )
-            .await?;
-            info!("Email sent successfully to {:?}", email.to);
-            return Ok(());
-        }
-
-        let bridge = bridge.ok_or_else(|| {
-            UnkaiError::Crypto(
-                "Encrypted/signed send requested (encryption_mode or signing_enabled set) \
-                 but no CryptoBridge supplied — the Tauri command layer must compose one"
-                    .into(),
-            )
-        })?;
-
-        if wants_pgp_sign {
-            // RFC 3156 §5 `multipart/signed`.  The body is sent in
-            // cleartext — the signature only attests origin and
-            // integrity — so BCC is fine here (no per-recipient
-            // envelopes needed, the same wire bytes go to every
-            // recipient like a plaintext send).
-            let outer_bytes = wrap_as_pgp_mime_signed(email, bridge)?;
-            let envelope = envelope_from_email_include_bcc(email)?;
-            self.submit_raw(
-                &envelope,
-                &outer_bytes,
-                email.request_delivery_receipt,
-                "Failed to send signed email",
-            )
-            .await?;
-            info!("Signed email sent successfully to {:?}", email.to);
-            return Ok(());
-        }
-
-        if wants_smime_sign {
-            // RFC 8551 §3.4 `multipart/signed; protocol="application/
-            // pkcs7-signature"`.  Same cleartext-body model as the PGP
-            // sign-only path, so BCC rides the same envelope.
-            let outer_bytes = wrap_as_smime_signed(email, bridge)?;
-            let envelope = envelope_from_email_include_bcc(email)?;
-            self.submit_raw(
-                &envelope,
-                &outer_bytes,
-                email.request_delivery_receipt,
-                "Failed to send S/MIME signed email",
-            )
-            .await?;
-            info!("S/MIME signed email sent successfully to {:?}", email.to);
-            return Ok(());
-        }
-
-        // Encrypted paths (PGP or S/MIME) both fan out into one-or-more
-        // per-recipient envelopes and share the same send loop.
-        //
-        // The BCC split applies to BOTH stacks.  OpenPGP leaks the
-        // recipient set via per-recipient ESK packets (RFC 4880 §5.1);
-        // CMS `EnvelopedData` leaks it via each recipient's
-        // `KeyTransRecipientInfo.rid` (issuer+serial or SKI, RFC 5652
-        // §6.2.1).  So in both cases we emit one envelope for the visible
-        // TO + CC copy plus one envelope per BCC recipient, each
-        // encrypted only to that recipient's key/cert.
-        let planned = if wants_smime_encrypt {
-            plan_smime_enveloped_envelopes(email, bridge)?
-        } else {
-            plan_pgp_encrypted_envelopes(email, bridge)?
-        };
-        if planned.is_empty() {
-            return Err(UnkaiError::Protocol(
-                "Encrypted send has no recipients — To, Cc, and Bcc are all empty".into(),
-            ));
-        }
-        let envelope_count = planned.len();
-        for (
-            idx,
-            PlannedEnvelope {
-                envelope,
-                wire_bytes,
-            },
-        ) in planned.iter().enumerate()
-        {
-            self.submit_raw(
-                envelope,
-                wire_bytes,
-                email.request_delivery_receipt,
-                &format!(
-                    "Failed to send encrypted envelope {}/{}",
-                    idx + 1,
-                    envelope_count
-                ),
+                &copy.envelope,
+                &copy.wire_bytes,
+                request_delivery_receipt,
+                &format!("Failed to send email ({}/{count})", idx + 1),
             )
             .await?;
         }
-
-        info!(
-            envelope_count,
-            "Encrypted email sent successfully (To/Cc copy plus one envelope per BCC)"
-        );
+        info!(copies = count, "Email sent");
         Ok(())
     }
 
@@ -312,18 +165,28 @@ impl SmtpClient {
         request_dsn: bool,
         ctx: &str,
     ) -> Result<(), UnkaiError> {
-        let result = if request_dsn {
-            self.dsn_transaction(envelope, bytes).await
-        } else {
-            self.conn
-                .send(envelope, bytes)
-                .await
-                .map(|_| ())
-                .map_err(|e| UnkaiError::Protocol(e.to_string()))
+        let transaction = async {
+            if request_dsn {
+                self.dsn_transaction(envelope, bytes).await
+            } else {
+                self.conn
+                    .send(envelope, bytes)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| UnkaiError::Protocol(e.to_string()))
+            }
         };
+        let limit = SEND_TIMEOUT + Duration::from_secs(bytes.len() as u64 / MIN_UPLOAD_RATE);
+        let result = tokio::time::timeout(limit, transaction)
+            .await
+            .unwrap_or_else(|_| {
+                Err(UnkaiError::Network(
+                    "the server didn't answer in time".into(),
+                ))
+            });
         if let Err(e) = result {
             // A half-done transaction must not linger on the server.
-            self.conn.abort().await;
+            let _ = tokio::time::timeout(QUIT_TIMEOUT, self.conn.abort()).await;
             return Err(UnkaiError::Protocol(format!("{ctx}: {e}")));
         }
         Ok(())
@@ -409,6 +272,179 @@ impl SmtpClient {
             .map_err(|e| UnkaiError::Protocol(format!("Message body rejected: {e}")))?;
         Ok(())
     }
+}
+
+/// How a mail is protected end to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    None,
+    /// RFC 3156 `multipart/encrypted`, with a signature inside if
+    /// `signing_enabled` is set.
+    PgpEncrypted,
+    /// RFC 3156 `multipart/signed`: readable text and a signature.
+    PgpSigned,
+    /// RFC 8551 `enveloped-data`.
+    SmimeEncrypted,
+    /// RFC 8551 `multipart/signed`.
+    SmimeSigned,
+}
+
+impl Protection {
+    /// An unknown mode is an error: the mail must not go out unprotected
+    /// because we didn't understand what the user asked for.
+    pub fn of(email: &OutgoingEmail) -> Result<Self, UnkaiError> {
+        Ok(match email.encryption_mode.as_deref() {
+            Some("pgp") => Self::PgpEncrypted,
+            Some("smime") => Self::SmimeEncrypted,
+            Some("smime-sign") => Self::SmimeSigned,
+            Some(other) => {
+                return Err(UnkaiError::Crypto(format!(
+                    "Unknown encryption mode '{other}'"
+                )));
+            }
+            None if email.signing_enabled => Self::PgpSigned,
+            None => Self::None,
+        })
+    }
+}
+
+/// A mail turned into the exact bytes for the server, independent of the
+/// protocol that sends them.
+pub struct PreparedEmail {
+    /// Without angle brackets.  The same in every copy.
+    pub message_id: String,
+    /// One per transaction.  Encrypted mail has an extra copy for each
+    /// BCC recipient, see [`plan_encrypted_envelopes`].
+    pub copies: Vec<PlannedEnvelope>,
+    /// What belongs into the Sent folder, with the BCC recipients.  Mail
+    /// that was sent encrypted is encrypted here too.
+    pub sent_copy: Vec<u8>,
+}
+
+/// Build, sign and encrypt a mail.
+///
+/// `bridge` is needed for everything but [`Protection::None`].  The bytes
+/// are built here and not by lettre's transport, so nothing rewrites
+/// headers that a signature or an encrypted part depends on.
+pub fn prepare(
+    email: &OutgoingEmail,
+    bridge: Option<&dyn CryptoBridge>,
+) -> Result<PreparedEmail, UnkaiError> {
+    let mut email = email.clone();
+    let message_id = match email.message_id.as_deref().and_then(clean_message_id) {
+        Some(id) => id,
+        None => new_message_id(&email.from),
+    };
+    email.message_id = Some(message_id.clone());
+
+    let protection = Protection::of(&email)?;
+    let need_bridge = || {
+        bridge.ok_or_else(|| {
+            UnkaiError::Crypto("Encrypting or signing needs the keys of the account".into())
+        })
+    };
+    // The text of a signed mail is readable, so one copy serves everyone.
+    let one_copy = |wire_bytes| -> Result<_, UnkaiError> {
+        Ok(vec![PlannedEnvelope {
+            envelope: envelope_from_email_include_bcc(&email)?,
+            wire_bytes,
+        }])
+    };
+    let copies = match protection {
+        Protection::None => one_copy(build_outgoing_message(&email)?.formatted())?,
+        Protection::PgpSigned => one_copy(wrap_as_pgp_mime_signed(&email, need_bridge()?)?)?,
+        Protection::SmimeSigned => one_copy(wrap_as_smime_signed(&email, need_bridge()?)?)?,
+        Protection::PgpEncrypted => plan_pgp_encrypted_envelopes(&email, need_bridge()?)?,
+        Protection::SmimeEncrypted => plan_smime_enveloped_envelopes(&email, need_bridge()?)?,
+    };
+    let Some(first) = copies.first() else {
+        return Err(UnkaiError::Protocol("The email has no recipients".into()));
+    };
+    let sent_copy = match protection {
+        Protection::PgpEncrypted | Protection::SmimeEncrypted if !email.skip_sent_copy => {
+            encrypted_sent_copy(&email, protection, need_bridge()?)?
+        }
+        _ => None,
+    };
+    let sent_copy = with_bcc_header(&email, sent_copy.as_ref().unwrap_or(&first.wire_bytes))?;
+    Ok(PreparedEmail {
+        message_id,
+        copies,
+        sent_copy,
+    })
+}
+
+/// The copy of an encrypted mail for the sender, encrypted to their own
+/// key.  `None` if there is no such key: the Sent folder then gets what a
+/// recipient got, which we can't open, but never the plain text.
+fn encrypted_sent_copy(
+    email: &OutgoingEmail,
+    protection: Protection,
+    bridge: &dyn CryptoBridge,
+) -> Result<Option<Vec<u8>>, UnkaiError> {
+    let mut email = email.clone();
+    email.bcc.clear();
+    let me = [address_only(&email.from)];
+    let copy = if protection == Protection::SmimeEncrypted {
+        wrap_as_smime_enveloped_for_recipients(&email, bridge, &me)
+    } else {
+        wrap_as_pgp_mime_for_recipients(&email, bridge, &me)
+    };
+    match copy {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(UnkaiError::CryptoKeyNotFound(_)) => {
+            warn!("no own key to encrypt the Sent copy with, it won't be readable");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Add the BCC recipients to a copy that only the sender keeps.
+fn with_bcc_header(email: &OutgoingEmail, message: &[u8]) -> Result<Vec<u8>, UnkaiError> {
+    let mut out = Vec::with_capacity(message.len());
+    if !email.bcc.is_empty() {
+        let mailboxes = email
+            .bcc
+            .iter()
+            .map(|addr| parse_mailbox("bcc", addr))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut headers = Headers::new();
+        headers.set(Bcc::from(Mailboxes::from_iter(mailboxes)));
+        out.extend_from_slice(headers.to_string().as_bytes());
+    }
+    out.extend_from_slice(message);
+    Ok(out)
+}
+
+/// The bytes to store in the Drafts folder, with the BCC recipients.
+pub fn build_draft(email: &OutgoingEmail) -> Result<Vec<u8>, UnkaiError> {
+    with_bcc_header(email, &build_outgoing_message(email)?.formatted())
+}
+
+/// A new `Message-ID` without angle brackets, in the domain of the sender.
+pub fn new_message_id(from: &str) -> String {
+    let address = address_only(from);
+    let domain = address.rsplit_once('@').map_or("localhost", |(_, d)| d);
+    format!("{}@{domain}", uuid::Uuid::new_v4().simple())
+}
+
+/// A message ID that is safe to put between angle brackets.  They often
+/// come from someone else's mail.
+fn clean_message_id(id: &str) -> Option<String> {
+    let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+    let ok = !id.is_empty()
+        && id
+            .chars()
+            .all(|c| !c.is_control() && !c.is_whitespace() && !matches!(c, '<' | '>'));
+    ok.then(|| id.to_string())
+}
+
+fn parse_mailbox(field: &str, addr: &str) -> Result<Mailbox, UnkaiError> {
+    let clean = sanitise_recipient(addr);
+    clean
+        .parse()
+        .map_err(|e| UnkaiError::Protocol(format!("Invalid '{field}' address '{clean}': {e}")))
 }
 
 /// The `RCPT TO` parameters of a delivery-confirmation request
@@ -557,7 +593,7 @@ fn sanitise_recipient(addr: &str) -> String {
 /// recipient's ciphertext never name another.  For `multipart/signed`
 /// use [`envelope_from_email_include_bcc`] instead.
 fn envelope_from_email(email: &OutgoingEmail) -> Result<Envelope, UnkaiError> {
-    envelope_from_email_inner(email, false)
+    build_envelope(&email.from, email.to.iter().chain(&email.cc))
 }
 
 /// Build a one-recipient envelope (single RCPT TO) for the encrypted
@@ -570,17 +606,7 @@ fn envelope_for_single_recipient(
     email: &OutgoingEmail,
     recipient: &str,
 ) -> Result<Envelope, UnkaiError> {
-    let from_mailbox: Mailbox = sanitise_recipient(&email.from)
-        .parse()
-        .map_err(|e| UnkaiError::Protocol(format!("Invalid 'from' address: {e}")))?;
-    let from_addr: Address = from_mailbox.email;
-
-    let rcpt_mailbox: Mailbox = sanitise_recipient(recipient)
-        .parse()
-        .map_err(|e| UnkaiError::Protocol(format!("Invalid recipient '{recipient}': {e}")))?;
-
-    Envelope::new(Some(from_addr), vec![rcpt_mailbox.email])
-        .map_err(|e| UnkaiError::Protocol(format!("build SMTP envelope: {e}")))
+    build_envelope(&email.from, [recipient])
 }
 
 /// Strip the display name from a `Name <addr@host>` entry and return
@@ -604,34 +630,21 @@ fn address_only(addr: &str) -> String {
 /// combined TO, CC, and BCC keys leaks the BCC list via the OpenPGP ESK
 /// packets, which is why the encrypted path keeps the BCC-exclusion version.
 fn envelope_from_email_include_bcc(email: &OutgoingEmail) -> Result<Envelope, UnkaiError> {
-    envelope_from_email_inner(email, true)
+    build_envelope(
+        &email.from,
+        email.to.iter().chain(&email.cc).chain(&email.bcc),
+    )
 }
 
-fn envelope_from_email_inner(
-    email: &OutgoingEmail,
-    include_bcc: bool,
+fn build_envelope(
+    from: &str,
+    recipients: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> Result<Envelope, UnkaiError> {
-    let from_mailbox: Mailbox = sanitise_recipient(&email.from)
-        .parse()
-        .map_err(|e| UnkaiError::Protocol(format!("Invalid 'from' address: {e}")))?;
-    let from_addr: Address = from_mailbox.email;
-
-    let mut rcpts: Vec<Address> = Vec::new();
-    for r in email.to.iter().chain(email.cc.iter()) {
-        let mb: Mailbox = sanitise_recipient(r)
-            .parse()
-            .map_err(|e| UnkaiError::Protocol(format!("Invalid recipient '{r}': {e}")))?;
-        rcpts.push(mb.email);
-    }
-    if include_bcc {
-        for r in email.bcc.iter() {
-            let mb: Mailbox = sanitise_recipient(r)
-                .parse()
-                .map_err(|e| UnkaiError::Protocol(format!("Invalid BCC recipient '{r}': {e}")))?;
-            rcpts.push(mb.email);
-        }
-    }
-    Envelope::new(Some(from_addr), rcpts)
+    let recipients = recipients
+        .into_iter()
+        .map(|r| Ok(parse_mailbox("recipient", r.as_ref())?.email))
+        .collect::<Result<Vec<Address>, UnkaiError>>()?;
+    Envelope::new(Some(parse_mailbox("from", from)?.email), recipients)
         .map_err(|e| UnkaiError::Protocol(format!("build SMTP envelope: {e}")))
 }
 
@@ -685,21 +698,30 @@ fn wrap_as_pgp_mime_for_recipients(
     let inner_bytes = inner_message.formatted();
 
     let encrypted = bridge.encrypt(&inner_bytes, encrypt_to, email.signing_enabled)?;
-    Ok(build_outer_pgp_mime_bytes(
-        email,
-        &encrypted.ciphertext_armor,
-    ))
+    build_outer_pgp_mime_bytes(email, &encrypted.ciphertext_armor)
 }
 
-/// One planned PGP/MIME envelope ready to hand to `transport.send_raw`.
-struct PlannedEnvelope {
+/// One copy of a mail and who gets it.
+pub struct PlannedEnvelope {
     /// SMTP routing — MAIL FROM + RCPT TO list.  For the visible
     /// TO + CC copy this carries every TO + CC address; for a
     /// per-BCC copy it carries that single BCC address.
     envelope: Envelope,
-    /// Wire-format `multipart/encrypted` bytes including outer
-    /// routing headers + ciphertext body.
-    wire_bytes: Vec<u8>,
+    /// The complete message, never with a `Bcc:` header.
+    pub wire_bytes: Vec<u8>,
+}
+
+impl PlannedEnvelope {
+    pub fn sender(&self) -> String {
+        self.envelope
+            .from()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
+    pub fn recipients(&self) -> Vec<String> {
+        self.envelope.to().iter().map(ToString::to_string).collect()
+    }
 }
 
 /// Plan one or more `multipart/encrypted` envelopes for `email`.
@@ -834,14 +856,17 @@ where
 /// real bridge or transport.  All header strings are emitted with
 /// CRLF endings as RFC 5322 requires (lettre normally handles this
 /// for us; we have to do it ourselves on the hand-built outer).
-fn build_outer_pgp_mime_bytes(email: &OutgoingEmail, ciphertext_armor: &[u8]) -> Vec<u8> {
+fn build_outer_pgp_mime_bytes(
+    email: &OutgoingEmail,
+    ciphertext_armor: &[u8],
+) -> Result<Vec<u8>, UnkaiError> {
     // Boundary string is just a random ASCII tag that can't appear in
     // either body part.  We use a UUID prefix so the chance of
     // collision with the ciphertext armor or the inner MIME is
     // effectively zero.
     let boundary = format!("unkai-pgp-mime-{}", uuid::Uuid::new_v4().simple());
 
-    let mut headers = write_outer_routing_headers(email);
+    let mut headers = write_outer_routing_headers(email)?;
     headers.push_str(&format!(
         "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"{boundary}\"\r\n"
     ));
@@ -867,7 +892,7 @@ fn build_outer_pgp_mime_bytes(email: &OutgoingEmail, ciphertext_armor: &[u8]) ->
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    out
+    Ok(out)
 }
 
 /// Emit the routing + threading headers shared by both PGP/MIME outer
@@ -875,54 +900,26 @@ fn build_outer_pgp_mime_bytes(email: &OutgoingEmail, ciphertext_armor: &[u8]) ->
 /// after `MIME-Version: 1.0` so the caller can append the
 /// envelope-specific `Content-Type` header on the next line.
 ///
-/// `From`/`To`/`Cc`/`Reply-To` pass through verbatim — the SMTP layer
-/// upstream of us is expected to have already RFC-5322-formatted these
-/// (the lettre `Mailbox::parse` pass on the plaintext send path serves
-/// the same role).  We do not emit `Bcc:` because BCC must never appear
-/// in the wire headers a recipient sees; the SMTP envelope (built via
+/// They come from the same builder as those of a plain mail, which
+/// encodes them.  Written by hand, a line break in a subject would start
+/// a new header, and other characters than ASCII would arrive garbled.
+///
+/// We do not emit `Bcc:` because BCC must never appear in the wire
+/// headers a recipient sees; the SMTP envelope (built via
 /// [`envelope_from_email_include_bcc`] on the sign-only path) carries
 /// BCC routing without leaking the addresses.
-fn write_outer_routing_headers(email: &OutgoingEmail) -> String {
-    let message_id = format!("<{}@unkai-mail.local>", uuid::Uuid::new_v4().simple());
-    let date = chrono::Utc::now().to_rfc2822();
+fn write_outer_routing_headers(email: &OutgoingEmail) -> Result<String, UnkaiError> {
+    headers_only(routing_headers(email)?)
+}
 
-    let mut headers = String::new();
-    headers.push_str(&format!("From: {}\r\n", email.from));
-    if !email.to.is_empty() {
-        headers.push_str(&format!("To: {}\r\n", email.to.join(", ")));
-    }
-    if !email.cc.is_empty() {
-        headers.push_str(&format!("Cc: {}\r\n", email.cc.join(", ")));
-    }
-    if let Some(reply_to) = &email.reply_to {
-        headers.push_str(&format!("Reply-To: {reply_to}\r\n"));
-    }
-    // RFC 8098 read-receipt request (#416).  Routing metadata, so it
-    // must live on the *outer* wrapper — a receiving client can only
-    // honour it if it's visible before any decrypt/verify step.
-    if email.request_read_receipt {
-        headers.push_str(&format!(
-            "Disposition-Notification-To: {}\r\n",
-            address_only(&email.from)
-        ));
-    }
-    headers.push_str(&format!("Subject: {}\r\n", email.subject));
-    headers.push_str(&format!("Date: {date}\r\n"));
-    headers.push_str(&format!("Message-ID: {message_id}\r\n"));
-    if let Some(parent) = &email.in_reply_to {
-        headers.push_str(&format!("In-Reply-To: <{parent}>\r\n"));
-    }
-    if !email.references.is_empty() {
-        let refs = email
-            .references
-            .iter()
-            .map(|r| format!("<{r}>"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        headers.push_str(&format!("References: {refs}\r\n"));
-    }
-    headers.push_str("MIME-Version: 1.0\r\n");
-    headers
+/// The headers of a message whose body we write ourselves.
+fn headers_only(builder: MessageBuilder) -> Result<String, UnkaiError> {
+    let mut message = builder
+        .header(MIME_VERSION_1_0)
+        .body(String::new())
+        .map_err(|e| UnkaiError::Protocol(format!("Failed to build headers: {e}")))?;
+    message.headers_mut().remove::<ContentTransferEncoding>();
+    Ok(message.headers().to_string())
 }
 
 /// Wrap a plaintext `OutgoingEmail` as an RFC 3156 §5
@@ -961,11 +958,7 @@ fn wrap_as_pgp_mime_signed(
     let inner_entity = extract_inner_body_mime_entity(&inner_full)?;
     let canonical = canonicalize_for_pgp_signing(&inner_entity);
     let signature_armor = bridge.sign(&canonical)?;
-    Ok(build_outer_pgp_mime_signed_bytes(
-        email,
-        &canonical,
-        &signature_armor,
-    ))
+    build_outer_pgp_mime_signed_bytes(email, &canonical, &signature_armor)
 }
 
 /// Pure-function MIME envelope builder for the `multipart/signed`
@@ -982,10 +975,10 @@ fn build_outer_pgp_mime_signed_bytes(
     email: &OutgoingEmail,
     inner_canonical: &[u8],
     signature_armor: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, UnkaiError> {
     let boundary = format!("unkai-pgp-signed-{}", uuid::Uuid::new_v4().simple());
 
-    let mut headers = write_outer_routing_headers(email);
+    let mut headers = write_outer_routing_headers(email)?;
     // RFC 3156 §5: `micalg` advertises the hash algorithm so the
     // recipient can pre-select it before parsing the signature
     // packet.  We always emit SHA-256 (matches `sign_detached`'s
@@ -1026,7 +1019,7 @@ fn build_outer_pgp_mime_signed_bytes(
     }
 
     out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    out
+    Ok(out)
 }
 
 // ── S/MIME send path (#338) ─────────────────────────────────────────
@@ -1051,7 +1044,7 @@ fn wrap_as_smime_enveloped_for_recipients(
     let inner_message = build_outgoing_message(email)?;
     let inner_bytes = inner_message.formatted();
     let cms_der = bridge.encrypt_smime(&inner_bytes, encrypt_to)?;
-    Ok(build_outer_smime_enveloped_bytes(email, &cms_der))
+    build_outer_smime_enveloped_bytes(email, &cms_der)
 }
 
 /// Pure-function MIME builder for the S/MIME enveloped-data outer.
@@ -1061,8 +1054,11 @@ fn wrap_as_smime_enveloped_for_recipients(
 /// base64-encoded.  The emitted Content-Type / Content-Disposition match
 /// what our own receive path's `detect_smime_envelope` keys on, so a
 /// message we send round-trips back through our decrypt path.
-fn build_outer_smime_enveloped_bytes(email: &OutgoingEmail, cms_der: &[u8]) -> Vec<u8> {
-    let mut headers = write_outer_routing_headers(email);
+fn build_outer_smime_enveloped_bytes(
+    email: &OutgoingEmail,
+    cms_der: &[u8],
+) -> Result<Vec<u8>, UnkaiError> {
+    let mut headers = write_outer_routing_headers(email)?;
     headers.push_str(
         "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"\r\n",
     );
@@ -1072,7 +1068,7 @@ fn build_outer_smime_enveloped_bytes(email: &OutgoingEmail, cms_der: &[u8]) -> V
     let mut out = headers.into_bytes();
     out.extend_from_slice(b"\r\n");
     out.extend_from_slice(base64_mime_body(cms_der).as_bytes());
-    out
+    Ok(out)
 }
 
 /// Wrap a plaintext `OutgoingEmail` as an RFC 8551 §3.4 `multipart/
@@ -1103,11 +1099,7 @@ fn wrap_as_smime_signed(
     let inner_entity = extract_inner_body_mime_entity(&inner_full)?;
     let canonical = canonicalize_for_pgp_signing(&inner_entity);
     let signature_der = bridge.sign_smime(&canonical)?;
-    Ok(build_outer_smime_signed_bytes(
-        email,
-        &canonical,
-        &signature_der,
-    ))
+    build_outer_smime_signed_bytes(email, &canonical, &signature_der)
 }
 
 /// Pure-function MIME builder for the S/MIME `multipart/signed` outer.
@@ -1121,10 +1113,10 @@ fn build_outer_smime_signed_bytes(
     email: &OutgoingEmail,
     inner_canonical: &[u8],
     signature_der: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, UnkaiError> {
     let boundary = format!("unkai-smime-signed-{}", uuid::Uuid::new_v4().simple());
 
-    let mut headers = write_outer_routing_headers(email);
+    let mut headers = write_outer_routing_headers(email)?;
     // RFC 5751 §3.4.3.2: the micalg parameter value for SHA-256 in
     // S/MIME is the bare `sha-256` — NOT the OpenPGP `pgp-sha256`
     // spelling the PGP builder emits.  `unkai_crypto::smime_sign` uses a
@@ -1159,7 +1151,7 @@ fn build_outer_smime_signed_bytes(
     out.extend_from_slice(base64_mime_body(signature_der).as_bytes());
 
     out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    out
+    Ok(out)
 }
 
 /// Everything needed to compose one read receipt (RFC 8098, #416).
@@ -1212,41 +1204,57 @@ pub struct MdnReply {
 /// The top-level headers also carry `Auto-Submitted: auto-replied`
 /// (RFC 3834) so other auto-responders — vacation replies, ticket
 /// systems — know not to respond to the receipt in turn.
-pub fn build_mdn_report_bytes(reply: &MdnReply) -> Vec<u8> {
+pub fn build_mdn_report_bytes(reply: &MdnReply) -> Result<Vec<u8>, UnkaiError> {
     let boundary = format!("unkai-mdn-{}", uuid::Uuid::new_v4().simple());
-    let message_id = format!("<{}@unkai-mail.local>", uuid::Uuid::new_v4().simple());
-    let date = chrono::Utc::now().to_rfc2822();
     let final_recipient = address_only(&reply.from);
+    let original_id = reply
+        .original_message_id
+        .as_deref()
+        .and_then(clean_message_id);
+    // Subject and address were written by a stranger, who could hide
+    // line breaks in them.  The builder encodes the header; the text
+    // below gets the subject on one line.
+    let subject: String = reply
+        .original_subject
+        .split(|c: char| c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Only the address: the name may be encoded in a way we would garble.
+    let to = Mailbox::new(None, parse_mailbox("receipt", &reply.to)?.email);
 
-    let mut out = String::new();
-    out.push_str(&format!("From: {}\r\n", reply.from));
-    out.push_str(&format!("To: {}\r\n", reply.to));
-    out.push_str(&format!("Subject: Read: {}\r\n", reply.original_subject));
-    out.push_str(&format!("Date: {date}\r\n"));
-    out.push_str(&format!("Message-ID: {message_id}\r\n"));
-    if let Some(orig) = &reply.original_message_id {
-        out.push_str(&format!("In-Reply-To: <{orig}>\r\n"));
-        out.push_str(&format!("References: <{orig}>\r\n"));
+    let mut builder = Message::builder()
+        .from(parse_mailbox("from", &reply.from)?)
+        .to(to)
+        .subject(format!("Read: {subject}"))
+        .message_id(Some(format!("<{}>", new_message_id(&reply.from))))
+        .raw_header(HeaderValue::new(
+            HeaderName::new_from_ascii_str("Auto-Submitted"),
+            "auto-replied".into(),
+        ));
+    if let Some(id) = &original_id {
+        builder = builder
+            .in_reply_to(format!("<{id}>"))
+            .references(format!("<{id}>"));
     }
-    out.push_str("Auto-Submitted: auto-replied\r\n");
-    out.push_str("MIME-Version: 1.0\r\n");
+    let mut out = headers_only(builder)?;
     out.push_str(&format!(
         "Content-Type: multipart/report; report-type=disposition-notification; \
-         boundary=\"{boundary}\"\r\n"
+         boundary=\"{boundary}\"\r\n\r\n"
     ));
-    out.push_str("\r\n");
 
     // Part 1 — human-readable summary.  Deliberately English-only:
     // it renders in the *sender's* client, whose locale we can't
     // know, and a fixed string is the interop-safe choice.
+    let summary = text_part(
+        ContentType::TEXT_PLAIN,
+        &format!(
+            "The message \"{subject}\" sent to {final_recipient} has been displayed.\r\n\
+             This is no guarantee that the message has been read or understood.\r\n"
+        ),
+    );
     out.push_str(&format!("--{boundary}\r\n"));
-    out.push_str("Content-Type: text/plain; charset=utf-8\r\n");
-    out.push_str("\r\n");
-    out.push_str(&format!(
-        "The message \"{}\" sent to {} has been displayed.\r\n\
-         This is no guarantee that the message has been read or understood.\r\n",
-        reply.original_subject, final_recipient,
-    ));
+    out.push_str(&String::from_utf8_lossy(&summary.formatted()));
     out.push_str("\r\n");
 
     // Part 2 — the machine-readable disposition field block.
@@ -1255,8 +1263,8 @@ pub fn build_mdn_report_bytes(reply: &MdnReply) -> Vec<u8> {
     out.push_str("\r\n");
     out.push_str("Reporting-UA: Unkai Mail\r\n");
     out.push_str(&format!("Final-Recipient: rfc822;{final_recipient}\r\n"));
-    if let Some(orig) = &reply.original_message_id {
-        out.push_str(&format!("Original-Message-ID: <{orig}>\r\n"));
+    if let Some(id) = &original_id {
+        out.push_str(&format!("Original-Message-ID: <{id}>\r\n"));
     }
     let mode = if reply.automatic {
         "automatic-action/MDN-sent-automatically"
@@ -1267,7 +1275,7 @@ pub fn build_mdn_report_bytes(reply: &MdnReply) -> Vec<u8> {
     out.push_str("\r\n");
 
     out.push_str(&format!("--{boundary}--\r\n"));
-    out.into_bytes()
+    Ok(out.into_bytes())
 }
 
 /// Base64-encode `data` and lay it out as a MIME `Content-Transfer-
@@ -1441,35 +1449,19 @@ impl Header for DispositionNotificationTo {
     }
 }
 
-/// Build the lettre `Message` for an outgoing email *without* sending it.
-///
-/// Exposed so callers (e.g. `main.rs`) can build the message once, send
-/// it via SMTP, and then take the formatted RFC 822 bytes from
-/// `message.formatted()` to `APPEND` a copy into the IMAP Sent folder
-/// — without re-running the (potentially expensive) MIME serialization.
-pub fn build_outgoing_message(email: &OutgoingEmail) -> Result<Message, UnkaiError> {
-    let from_clean = sanitise_recipient(&email.from);
-    let from_mailbox: Mailbox = from_clean
-        .parse()
-        .map_err(|e| UnkaiError::Protocol(format!("Invalid 'from' address '{from_clean}': {e}")))?;
-
-    let mut builder: MessageBuilder = Message::builder()
-        .from(from_mailbox.clone())
-        .subject(&email.subject);
-
-    // RFC 5322 threading headers (#277).
-    //
-    // `Message-ID` is generated for *every* outgoing mail by the
-    // `None` arg below — lettre stamps a `<UUID@hostname>` value.
-    // Without this, every Unkai reply lands in the recipient's
-    // client as a thread orphan because there is nothing to anchor
-    // a thread on.
-    //
-    // `In-Reply-To` and `References` only apply to replies and
-    // are sourced from the parent's Message-ID + References chain
-    // by the Compose / send path; we wrap each ID in the angle
-    // brackets the headers expect.
-    builder = builder.message_id(None);
+/// The headers of an outgoing mail.  Lettre writes them, so everything
+/// in them gets encoded and nothing can start a new header.
+fn routing_headers(email: &OutgoingEmail) -> Result<MessageBuilder, UnkaiError> {
+    let from = parse_mailbox("from", &email.from)?;
+    let message_id = email
+        .message_id
+        .as_deref()
+        .and_then(clean_message_id)
+        .unwrap_or_else(|| new_message_id(&email.from));
+    let mut builder = Message::builder()
+        .from(from.clone())
+        .subject(&email.subject)
+        .message_id(Some(format!("<{message_id}>")));
 
     // RFC 8098 read-receipt request (#416): point the receipt at
     // our own address.  The bare From (display name stripped) keeps
@@ -1478,226 +1470,122 @@ pub fn build_outgoing_message(email: &OutgoingEmail) -> Result<Message, UnkaiErr
     if email.request_read_receipt {
         builder = builder.header(DispositionNotificationTo(address_only(&email.from)));
     }
-    if let Some(parent_id) = &email.in_reply_to {
-        let trimmed = parent_id.trim();
-        if !trimmed.is_empty() {
-            builder = builder.in_reply_to(format!("<{trimmed}>"));
-        }
+    // Threading (#277): the parent's Message-ID and its References
+    // chain, collected by the caller.
+    if let Some(id) = email.in_reply_to.as_deref().and_then(clean_message_id) {
+        builder = builder.in_reply_to(format!("<{id}>"));
     }
-    if !email.references.is_empty() {
-        let chain = email
-            .references
-            .iter()
-            .map(|id| format!("<{}>", id.trim()))
-            .filter(|s| s.len() > 2)
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !chain.is_empty() {
-            builder = builder.references(chain);
-        }
+    let references: Vec<String> = email
+        .references
+        .iter()
+        .filter_map(|id| clean_message_id(id))
+        .map(|id| format!("<{id}>"))
+        .collect();
+    if !references.is_empty() {
+        builder = builder.references(references.join(" "));
     }
 
     for addr in &email.to {
-        let clean = sanitise_recipient(addr);
-        let mailbox: Mailbox = clean
-            .parse()
-            .map_err(|e| UnkaiError::Protocol(format!("Invalid 'to' address '{clean}': {e}")))?;
-        builder = builder.to(mailbox);
+        builder = builder.to(parse_mailbox("to", addr)?);
     }
     for addr in &email.cc {
-        let clean = sanitise_recipient(addr);
-        let mailbox: Mailbox = clean
-            .parse()
-            .map_err(|e| UnkaiError::Protocol(format!("Invalid 'cc' address '{clean}': {e}")))?;
-        builder = builder.cc(mailbox);
+        builder = builder.cc(parse_mailbox("cc", addr)?);
     }
-    for addr in &email.bcc {
-        let clean = sanitise_recipient(addr);
-        let mailbox: Mailbox = clean
-            .parse()
-            .map_err(|e| UnkaiError::Protocol(format!("Invalid 'bcc' address '{clean}': {e}")))?;
-        builder = builder.bcc(mailbox);
-    }
-
     if let Some(reply_to) = &email.reply_to {
-        let clean = sanitise_recipient(reply_to);
-        let mailbox: Mailbox = clean.parse().map_err(|e| {
-            UnkaiError::Protocol(format!("Invalid 'reply-to' address '{clean}': {e}"))
-        })?;
-        builder = builder.reply_to(mailbox);
+        builder = builder.reply_to(parse_mailbox("reply-to", reply_to)?);
+    }
+    // Checked here, but only the envelope may name them.
+    for addr in &email.bcc {
+        parse_mailbox("bcc", addr)?;
     }
 
-    // When there are no recipients (a draft the user hasn't addressed
-    // yet), lettre's `build()` would otherwise reject the message with
-    // "missing destination address". The SMTP envelope is irrelevant
-    // for the IMAP-APPEND path that drafts take, so we substitute a
-    // placeholder envelope that reuses From as both sender and
-    // receiver — just enough to satisfy the type, without leaking a
-    // synthetic recipient into the RFC 822 headers the reader sees.
-    // The SMTP send path validates recipients in the UI before
-    // reaching this function, so this branch only trips for drafts.
-    if email.to.is_empty() && email.cc.is_empty() && email.bcc.is_empty() {
-        let envelope = Envelope::new(
-            Some(from_mailbox.email.clone()),
-            vec![from_mailbox.email.clone()],
-        )
-        .map_err(|e| UnkaiError::Protocol(format!("Failed to build draft envelope: {e}")))?;
-        builder = builder.envelope(envelope);
-    }
-
-    // The presence of a `calendar_part` forces the iMIP-flavoured
-    // tree (text/plain + text/html + text/calendar inside the
-    // alternative; the `.ics` also added as a separate attachment
-    // for download).  Otherwise the plain attach-or-not split
-    // applies as before.
-    if email.calendar_part.is_some() {
-        build_with_calendar(builder, email)
-    } else if email.attachments.is_empty() {
-        build_body_only(builder, email)
-    } else {
-        build_with_attachments(builder, email)
-    }
+    // Lettre wants an envelope and would refuse a draft without
+    // recipients.  Ours comes from `build_envelope`, so this one is
+    // never used and doesn't show up in the message.
+    let envelope = Envelope::new(Some(from.email.clone()), vec![from.email])
+        .map_err(|e| UnkaiError::Protocol(format!("Failed to build envelope: {e}")))?;
+    Ok(builder.envelope(envelope))
 }
 
-/// Build an email with just a body (no attachments).
-fn build_body_only(builder: MessageBuilder, email: &OutgoingEmail) -> Result<Message, UnkaiError> {
-    match (&email.body_text, &email.body_html) {
-        // Both text and HTML → multipart/alternative so the mail client picks the best one.
-        (Some(text), Some(html)) => {
-            debug!("Building multipart/alternative body (text + HTML)");
-            builder
-                .multipart(
-                    MultiPart::alternative()
-                        .singlepart(
-                            SinglePart::builder()
-                                .header(ContentType::TEXT_PLAIN)
-                                .body(text.clone()),
-                        )
-                        .singlepart(
-                            SinglePart::builder()
-                                .header(ContentType::TEXT_HTML)
-                                .body(html.clone()),
-                        ),
-                )
-                .map_err(|e| UnkaiError::Protocol(format!("Failed to build email: {e}")))
-        }
-        // Only plain text.
-        (Some(text), None) => {
-            debug!("Building plain text body");
-            builder
-                .header(ContentType::TEXT_PLAIN)
-                .body(text.clone())
-                .map_err(|e| UnkaiError::Protocol(format!("Failed to build email: {e}")))
-        }
-        // Only HTML.
-        (None, Some(html)) => {
-            debug!("Building HTML body");
-            builder
-                .header(ContentType::TEXT_HTML)
-                .body(html.clone())
-                .map_err(|e| UnkaiError::Protocol(format!("Failed to build email: {e}")))
-        }
-        // No body at all — send an empty plain text message.
-        (None, None) => {
-            debug!("No body provided, sending empty message");
-            builder
-                .header(ContentType::TEXT_PLAIN)
-                .body(String::new())
-                .map_err(|e| UnkaiError::Protocol(format!("Failed to build email: {e}")))
-        }
-    }
-}
-
-/// Build an email with attachments.
+/// Build an outgoing mail without protecting or sending it.
 ///
-/// Structure:
-/// ```text
-/// multipart/mixed
-/// ├── multipart/alternative (or single body part)
-/// │   ├── text/plain
-/// │   └── text/html
-/// ├── attachment 1
-/// └── attachment 2
-/// ```
-fn build_with_attachments(
-    builder: MessageBuilder,
-    email: &OutgoingEmail,
-) -> Result<Message, UnkaiError> {
-    debug!(
-        "Building email with {} attachment(s)",
-        email.attachments.len()
-    );
-
-    // Start with the body as the first part of a mixed multipart.
-    let body_part = match (&email.body_text, &email.body_html) {
-        (Some(text), Some(html)) => MultiPart::mixed().multipart(
-            MultiPart::alternative()
-                .singlepart(
-                    SinglePart::builder()
-                        .header(ContentType::TEXT_PLAIN)
-                        .body(text.clone()),
-                )
-                .singlepart(
-                    SinglePart::builder()
-                        .header(ContentType::TEXT_HTML)
-                        .body(html.clone()),
-                ),
-        ),
-        (Some(text), None) => MultiPart::mixed().singlepart(
-            SinglePart::builder()
-                .header(ContentType::TEXT_PLAIN)
-                .body(text.clone()),
-        ),
-        (None, Some(html)) => MultiPart::mixed().singlepart(
-            SinglePart::builder()
-                .header(ContentType::TEXT_HTML)
-                .body(html.clone()),
-        ),
-        (None, None) => MultiPart::mixed().singlepart(
-            SinglePart::builder()
-                .header(ContentType::TEXT_PLAIN)
-                .body(String::new()),
-        ),
+/// It has no `Bcc:` header.  Use [`prepare`] to send and [`build_draft`]
+/// to store a mail; its own envelope is a placeholder.
+pub fn build_outgoing_message(email: &OutgoingEmail) -> Result<Message, UnkaiError> {
+    let builder = routing_headers(email)?;
+    let body = match &email.calendar_part {
+        Some(cal) => Body::Multi(invite_body(email, cal)?),
+        None => text_body(email),
     };
-
-    // Add each attachment to the multipart message.
-    let multipart = email.attachments.iter().fold(body_part, |mp, attachment| {
-        let content_type = attachment
-            .content_type
-            .parse::<ContentType>()
-            .unwrap_or(ContentType::parse("application/octet-stream").unwrap());
-
-        let part = match &attachment.content_id {
-            // No content-id: use lettre's stock Attachment helper. Emits
-            // `Content-Disposition: attachment; filename=...` + the
-            // content type; exactly the previous behaviour.
-            None => LettreAttachment::new(attachment.filename.clone())
-                .body(attachment.data.clone(), content_type),
-            // With a content-id: we need *both* disposition=attachment
-            // (so recipients see it in their attachment tray) AND a
-            // Content-ID header (so `<a href="cid:<id>">` in the HTML
-            // body can resolve back to this part). Lettre's
-            // `Attachment::new_inline` sets Content-ID but flips
-            // disposition to `inline`, and `Attachment::new` can't
-            // add Content-ID at all — so we build the SinglePart by
-            // hand instead, stacking exactly the three headers we
-            // need. Angle brackets on the id are the RFC 2392 shape.
-            Some(cid) => SinglePart::builder()
-                .header(ContentDisposition::attachment(&attachment.filename))
-                .header(ContentId::from(format!("<{cid}>")))
-                .header(content_type)
-                .body(attachment.data.clone()),
+    let message = if email.attachments.is_empty() {
+        match body {
+            Body::Single(part) => builder.singlepart(part),
+            Body::Multi(parts) => builder.multipart(parts),
+        }
+    } else {
+        // multipart/mixed: the body first, then the attachments.
+        let mixed = match body {
+            Body::Single(part) => MultiPart::mixed().singlepart(part),
+            Body::Multi(parts) => MultiPart::mixed().multipart(parts),
         };
-
-        mp.singlepart(part)
-    });
-
-    builder
-        .multipart(multipart)
-        .map_err(|e| UnkaiError::Protocol(format!("Failed to build email with attachments: {e}")))
+        builder.multipart(
+            email
+                .attachments
+                .iter()
+                .fold(mixed, |mixed, a| mixed.singlepart(attachment_part(a))),
+        )
+    };
+    message.map_err(|e| UnkaiError::Protocol(format!("Failed to build email: {e}")))
 }
 
-/// Build an iMIP-flavoured invite email (#58).
+/// What the mail says, before attachments are added.
+enum Body {
+    Single(SinglePart),
+    Multi(MultiPart),
+}
+
+fn text_part(content_type: ContentType, text: &str) -> SinglePart {
+    SinglePart::builder()
+        .header(content_type)
+        .body(text.to_string())
+}
+
+/// `multipart/alternative` if there is both plain text and HTML, so the
+/// receiving client picks the better one.
+fn text_body(email: &OutgoingEmail) -> Body {
+    let plain = |text: &str| text_part(ContentType::TEXT_PLAIN, text);
+    let html = |html: &str| text_part(ContentType::TEXT_HTML, html);
+    match (&email.body_text, &email.body_html) {
+        (Some(t), Some(h)) => Body::Multi(
+            MultiPart::alternative()
+                .singlepart(plain(t))
+                .singlepart(html(h)),
+        ),
+        (None, Some(h)) => Body::Single(html(h)),
+        (text, None) => Body::Single(plain(text.as_deref().unwrap_or_default())),
+    }
+}
+
+fn attachment_part(attachment: &Attachment) -> SinglePart {
+    let content_type = attachment
+        .content_type
+        .parse::<ContentType>()
+        .unwrap_or_else(|_| ContentType::parse("application/octet-stream").unwrap());
+    match &attachment.content_id {
+        None => LettreAttachment::new(attachment.filename.clone())
+            .body(attachment.data.clone(), content_type),
+        // The part needs a Content-ID, so `<a href="cid:<id>">` in the
+        // HTML finds it, and still has to be listed as an attachment.
+        // Lettre's helpers only do one of the two.
+        Some(cid) => SinglePart::builder()
+            .header(ContentDisposition::attachment(&attachment.filename))
+            .header(ContentId::from(format!("<{cid}>")))
+            .header(content_type)
+            .body(attachment.data.clone()),
+    }
+}
+
+/// The body of an iMIP-flavoured invite email (#58).
 ///
 /// Structure (matches what major calendar servers actually emit):
 /// ```text
@@ -1725,15 +1613,7 @@ fn build_with_attachments(
 /// - We must NOT also include a duplicate `.ics` as a separate
 ///   attachment.  When both are present some clients prefer the
 ///   attachment form and again drop the RSVP UI.
-fn build_with_calendar(
-    builder: MessageBuilder,
-    email: &OutgoingEmail,
-) -> Result<Message, UnkaiError> {
-    let cal = email
-        .calendar_part
-        .as_ref()
-        .expect("build_with_calendar called without calendar_part");
-
+fn invite_body(email: &OutgoingEmail, cal: &CalendarPart) -> Result<MultiPart, UnkaiError> {
     // Bare `text/calendar; method=…; charset=utf-8` — no `name=`,
     // no Content-Disposition.  This matches what major calendar
     // servers actually wire on the network.
@@ -1745,18 +1625,11 @@ fn build_with_calendar(
     // Body alternative — text/plain (always), text/html (if present),
     // text/calendar (always, last).  Clients pick the LAST alternative
     // they understand, so iTIP-aware clients land on text/calendar.
-    let plain_body = email.body_text.clone().unwrap_or_default();
-    let mut alternative = MultiPart::alternative().singlepart(
-        SinglePart::builder()
-            .header(ContentType::TEXT_PLAIN)
-            .body(plain_body),
-    );
+    let plain = email.body_text.as_deref().unwrap_or_default();
+    let mut alternative =
+        MultiPart::alternative().singlepart(text_part(ContentType::TEXT_PLAIN, plain));
     if let Some(html) = &email.body_html {
-        alternative = alternative.singlepart(
-            SinglePart::builder()
-                .header(ContentType::TEXT_HTML)
-                .body(html.clone()),
-        );
+        alternative = alternative.singlepart(text_part(ContentType::TEXT_HTML, html));
     }
     // Force 8bit Content-Transfer-Encoding on the calendar part.
     // Lettre's auto-encoder picks base64 whenever the body has any
@@ -1766,49 +1639,18 @@ fn build_with_calendar(
     // affordance instead of surfacing Accept / Decline / Tentative.
     // 8bit is what major mail servers emit on the wire and what
     // every client we've tested parses reliably.
-    alternative = alternative.singlepart(
+    Ok(alternative.singlepart(
         SinglePart::builder()
             .header(calendar_content_type)
             .header(ContentTransferEncoding::EightBit)
             .body(cal.ics.clone()),
-    );
-
-    // No extra attachments → emit the alternative directly.  Adding
-    // an outer multipart/mixed when not needed is what triggers the
-    // duplicate-ics confusion in some clients.
-    if email.attachments.is_empty() {
-        return builder
-            .multipart(alternative)
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to build invite email: {e}")));
-    }
-
-    // With user attachments, wrap in multipart/mixed.
-    let mut mixed = MultiPart::mixed().multipart(alternative);
-    for attachment in &email.attachments {
-        let content_type = attachment
-            .content_type
-            .parse::<ContentType>()
-            .unwrap_or_else(|_| ContentType::parse("application/octet-stream").unwrap());
-        let part = match &attachment.content_id {
-            None => LettreAttachment::new(attachment.filename.clone())
-                .body(attachment.data.clone(), content_type),
-            Some(cid) => SinglePart::builder()
-                .header(ContentDisposition::attachment(&attachment.filename))
-                .header(ContentId::from(format!("<{cid}>")))
-                .header(content_type)
-                .body(attachment.data.clone()),
-        };
-        mixed = mixed.singlepart(part);
-    }
-
-    builder
-        .multipart(mixed)
-        .map_err(|e| UnkaiError::Protocol(format!("Failed to build invite email: {e}")))
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::sanitise_recipient;
+    use super::{address_only, build_draft, prepare};
 
     #[test]
     fn drops_redundant_display_name_equal_to_email() {
@@ -1863,6 +1705,7 @@ mod tests {
     /// not the wrapper's.
     fn outgoing(subject: &str, to: &[&str]) -> OutgoingEmail {
         OutgoingEmail {
+            message_id: None,
             from: "alice@example.com".into(),
             to: to.iter().map(|s| s.to_string()).collect(),
             cc: vec![],
@@ -1888,7 +1731,7 @@ mod tests {
         let email = outgoing("secret memo", &["bob@example.com"]);
         let ciphertext =
             b"-----BEGIN PGP MESSAGE-----\nVERSION-PLACEHOLDER\n-----END PGP MESSAGE-----\n";
-        let wire = build_outer_pgp_mime_bytes(&email, ciphertext);
+        let wire = build_outer_pgp_mime_bytes(&email, ciphertext).unwrap();
 
         let parsed = MessageParser::default()
             .parse(&wire)
@@ -1912,7 +1755,7 @@ mod tests {
         let email = outgoing("inbox-routable subject", &["bob@example.com"]);
         let ciphertext =
             b"-----BEGIN PGP MESSAGE-----\nWOULD-BE-OPAQUE\n-----END PGP MESSAGE-----\n";
-        let wire = build_outer_pgp_mime_bytes(&email, ciphertext);
+        let wire = build_outer_pgp_mime_bytes(&email, ciphertext).unwrap();
 
         let parsed = MessageParser::default().parse(&wire).expect("parse outer");
 
@@ -1946,7 +1789,8 @@ mod tests {
         let wire = build_outer_pgp_mime_bytes(
             &email,
             b"-----BEGIN PGP MESSAGE-----\nx\n-----END PGP MESSAGE-----\n",
-        );
+        )
+        .unwrap();
         let parsed = MessageParser::default().parse(&wire).unwrap();
 
         // First non-root part must be `application/pgp-encrypted`
@@ -2501,7 +2345,7 @@ mod tests {
         // a message we send round-trips back through our decrypt path.
         let email = outgoing("secret memo", &["bob@example.com"]);
         let der = fake_cms_der();
-        let wire = build_outer_smime_enveloped_bytes(&email, &der);
+        let wire = build_outer_smime_enveloped_bytes(&email, &der).unwrap();
 
         let parsed = MessageParser::default().parse(&wire).expect("parse outer");
         let ct = parsed.content_type().expect("Content-Type");
@@ -2663,7 +2507,8 @@ mod tests {
         let wire = build_outer_pgp_mime_bytes(
             &email,
             b"-----BEGIN PGP MESSAGE-----\nx\n-----END PGP MESSAGE-----\n",
-        );
+        )
+        .unwrap();
         let parsed = MessageParser::default().parse(&wire).expect("parse outer");
         let dnt = parsed
             .headers()
@@ -2727,7 +2572,7 @@ mod tests {
 
     #[test]
     fn mdn_report_is_multipart_report_with_disposition_notification_type() {
-        let wire = build_mdn_report_bytes(&mdn_reply());
+        let wire = build_mdn_report_bytes(&mdn_reply()).unwrap();
         let parsed = MessageParser::default().parse(&wire).expect("parse MDN");
 
         let ct = parsed.content_type().expect("Content-Type");
@@ -2752,7 +2597,7 @@ mod tests {
 
     #[test]
     fn mdn_report_field_block_names_original_message_and_disposition() {
-        let wire = build_mdn_report_bytes(&mdn_reply());
+        let wire = build_mdn_report_bytes(&mdn_reply()).unwrap();
         let parsed = MessageParser::default().parse(&wire).expect("parse MDN");
 
         let field_part = parsed
@@ -2775,14 +2620,14 @@ mod tests {
     fn automatic_mdn_reports_automatic_action_mode() {
         let mut reply = mdn_reply();
         reply.automatic = true;
-        let wire = build_mdn_report_bytes(&reply);
+        let wire = build_mdn_report_bytes(&reply).unwrap();
         let text = String::from_utf8(wire).expect("utf-8");
         assert!(text.contains("Disposition: automatic-action/MDN-sent-automatically; displayed"));
     }
 
     #[test]
     fn mdn_report_threads_under_the_original() {
-        let wire = build_mdn_report_bytes(&mdn_reply());
+        let wire = build_mdn_report_bytes(&mdn_reply()).unwrap();
         let parsed = MessageParser::default().parse(&wire).expect("parse MDN");
         assert_eq!(
             parsed
@@ -2792,6 +2637,143 @@ mod tests {
                 .unwrap_or(""),
             "orig-123@example.org"
         );
+    }
+
+    // ── prepare ─────────────────────────────────────────────────
+
+    fn plain(subject: &str, to: &[&str]) -> OutgoingEmail {
+        OutgoingEmail {
+            encryption_mode: None,
+            signing_enabled: false,
+            ..outgoing(subject, to)
+        }
+    }
+
+    fn header<'a>(raw: &'a str, name: &str) -> Vec<&'a str> {
+        raw.split("\r\n\r\n")
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|l| l.to_lowercase().starts_with(&format!("{name}:")))
+            .collect()
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn line_breaks_in_a_subject_never_start_a_header() {
+        let mut email = plain(
+            "Hi\r\nBcc: victim@example.com\r\n\r\nbody",
+            &["b@example.com"],
+        );
+        email.signing_enabled = true;
+        let bridge = RecordingSignBridge::new();
+        for bytes in [
+            prepare(&email, Some(&bridge)).unwrap().copies[0]
+                .wire_bytes
+                .clone(),
+            build_outer_pgp_mime_bytes(&email, b"x").unwrap(),
+            build_outer_smime_enveloped_bytes(&email, b"x").unwrap(),
+        ] {
+            let raw = text(&bytes);
+            assert!(header(&raw, "bcc").is_empty(), "{raw}");
+            assert_eq!(header(&raw, "content-type").len(), 1, "{raw}");
+            assert_eq!(header(&raw, "mime-version").len(), 1, "{raw}");
+        }
+    }
+
+    #[test]
+    fn protected_mail_encodes_its_headers() {
+        let email = outgoing("Grüße", &["Jürgen <j@example.com>"]);
+        let raw = build_outer_pgp_mime_bytes(&email, b"x").unwrap();
+        assert!(raw.is_ascii());
+        let parsed = MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("Grüße"));
+    }
+
+    #[test]
+    fn a_receipt_can_not_be_used_to_send_other_mail() {
+        let reply = MdnReply {
+            from: "me@example.com".into(),
+            to: "Eve <eve@example.com>".into(),
+            original_subject: "Hi\r\nBcc: victim@example.com\r\n\r\nspam".into(),
+            original_message_id: Some("a@b>\r\nBcc: victim@example.com".into()),
+            automatic: false,
+        };
+        let raw = text(&build_mdn_report_bytes(&reply).unwrap());
+        assert!(header(&raw, "bcc").is_empty(), "{raw}");
+        assert!(!raw.contains("Original-Message-ID"), "{raw}");
+        assert!(!raw.contains("\r\nspam"), "{raw}");
+        assert_eq!(header(&raw, "to"), ["To: eve@example.com"]);
+    }
+
+    #[test]
+    fn only_our_own_copies_name_the_bcc_recipients() {
+        let mut email = plain("x", &["a@example.com"]);
+        email.bcc = vec!["secret@example.com".into()];
+        let mail = prepare(&email, None).unwrap();
+        assert!(!text(&mail.copies[0].wire_bytes).contains("secret@"));
+        assert!(
+            mail.copies[0]
+                .recipients()
+                .contains(&"secret@example.com".to_string())
+        );
+        for own in [mail.sent_copy, build_draft(&email).unwrap()] {
+            assert_eq!(header(&text(&own), "bcc"), ["Bcc: secret@example.com"]);
+        }
+    }
+
+    #[test]
+    fn a_draft_needs_no_recipients() {
+        build_draft(&outgoing("later", &[])).unwrap();
+        assert!(prepare(&outgoing("now", &[]), None).is_err());
+    }
+
+    #[test]
+    fn all_copies_carry_the_given_message_id() {
+        let mut email = outgoing("x", &["a@example.com"]);
+        email.message_id = Some("fixed@example.com".into());
+        email.encryption_mode = Some("pgp".into());
+        email.bcc = vec!["b@example.com".into()];
+        let mail = prepare(&email, Some(&RecordingEncryptBridge::new())).unwrap();
+        assert_eq!(mail.message_id, "fixed@example.com");
+        assert_eq!(mail.copies.len(), 2);
+        for copy in mail
+            .copies
+            .iter()
+            .map(|c| &c.wire_bytes)
+            .chain([&mail.sent_copy])
+        {
+            assert_eq!(
+                header(&text(copy), "message-id"),
+                ["Message-ID: <fixed@example.com>"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_sent_copy_of_encrypted_mail_is_encrypted_to_the_sender() {
+        let mut email = outgoing("x", &["a@example.com"]);
+        email.body_text = Some("top secret".into());
+        email.encryption_mode = Some("pgp".into());
+        let bridge = RecordingEncryptBridge::new();
+        let mail = prepare(&email, Some(&bridge)).unwrap();
+        assert!(!text(&mail.sent_copy).contains("top secret"));
+        assert_eq!(
+            bridge.recorded().last().unwrap(),
+            &vec![address_only(&email.from)]
+        );
+    }
+
+    #[test]
+    fn an_unknown_protection_is_never_sent_as_plain_text() {
+        let mut email = outgoing("x", &["a@example.com"]);
+        email.encryption_mode = Some("rot13".into());
+        assert!(prepare(&email, None).is_err());
+        email.encryption_mode = Some("pgp".into());
+        assert!(prepare(&email, None).is_err());
     }
 }
 

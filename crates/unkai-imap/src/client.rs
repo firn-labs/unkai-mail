@@ -4,12 +4,14 @@
 use std::collections::HashSet;
 
 use async_imap::Session;
+use async_imap::types::Fetch;
 use chrono::{DateTime, Datelike, Utc};
 use futures::TryStreamExt;
 use mail_parser::{Message, MessageParser, PartKind};
 use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -25,6 +27,7 @@ use crate::attachment_filename::decode_attachment_filename;
 use crate::mime_parts;
 
 use crate::mutf7;
+use crate::stream::SilenceLimit;
 
 /// Parse a raw RFC 5322 message into our `Email` shape.  Same MIME
 /// walk + transfer-decoding + charset logic `fetch_message` runs
@@ -115,7 +118,7 @@ fn parse_plaintext_eml_bytes(
 
 /// Turns the readable parts of a message into an `Email`.  `received` is
 /// used if the message has no valid date itself.
-fn parse_readable_message(
+pub(crate) fn parse_readable_message(
     raw: &[u8],
     id: &str,
     account_id: &str,
@@ -149,6 +152,7 @@ fn parse_readable_message(
     };
     let to = addresses(parsed.to());
     let cc = addresses(parsed.cc());
+    let bcc = addresses(parsed.bcc());
 
     let body_text = mime_parts::body_text(&parsed);
     let body_html = mime_parts::body_html(&parsed);
@@ -214,6 +218,7 @@ fn parse_readable_message(
         from,
         to,
         cc,
+        bcc,
         subject,
         body_text,
         body_html,
@@ -341,6 +346,9 @@ fn parse_inner_message(
     }
     if missing("Cc") {
         email.cc = outer.cc;
+    }
+    if missing("Bcc") {
+        email.bcc = outer.bcc;
     }
     if missing("Subject") {
         email.subject = outer.subject;
@@ -912,11 +920,9 @@ pub fn extract_decrypted_attachment(
 }
 
 /// `async-imap`'s `Session` is generic over its underlying I/O. We
-/// pin the alias to the concrete `Compat<TlsStream<TcpStream>>` so
-/// downstream callers don't have to think about the four layers of
-/// generics — and so the `session: Option<...>` field below has a
-/// nameable type.
-type ImapSession = Session<Compat<TlsStream<TcpStream>>>;
+/// pin the alias here so downstream callers don't have to think about
+/// the layers of generics.
+type ImapSession = Session<Compat<SilenceLimit>>;
 
 /// Encode a UTF-8 mailbox name into the IMAP Modified UTF-7 form that
 /// `SELECT` / `EXAMINE` / `STATUS` / `APPEND` etc. expect on the wire.
@@ -987,9 +993,9 @@ async fn tls_connect(
     host: &str,
     port: u16,
     trusted_certs: &[TrustedCert],
-) -> Result<Compat<TlsStream<TcpStream>>, UnkaiError> {
+) -> Result<Compat<SilenceLimit>, UnkaiError> {
     let tls = tls_handshake(host, port, tls::build_client_config(trusted_certs)).await?;
-    Ok(tls.compat())
+    Ok(SilenceLimit::new(Box::new(tls), SILENCE_LIMIT).compat())
 }
 
 async fn tls_handshake(
@@ -1053,7 +1059,13 @@ pub struct ImapClient {
     /// The underlying async-imap session, wrapped in TLS.
     /// `Option` so we can take it out during logout.
     session: Option<ImapSession>,
+    /// See [`ImapClient::with_known_uidvalidity`].
+    known_uidvalidity: Option<KnownUidValidity>,
+    /// Does the server have `UID EXPUNGE`?  `None` until it matters.
+    uid_expunge: Option<bool>,
 }
+
+type KnownUidValidity = Box<dyn Fn(&str) -> Option<u32> + Send>;
 
 /// Result of a sync fetch — envelopes plus the folder's `UIDVALIDITY`.
 ///
@@ -1108,20 +1120,37 @@ impl ImapClient {
         password: &str,
         trusted_certs: &[TrustedCert],
     ) -> Result<Self, UnkaiError> {
-        info!(host, port, username, "Connecting to IMAP server");
+        info!(host, port, "Connecting to IMAP server");
+        let log_in = async {
+            let stream = tls_connect(host, port, trusted_certs).await?;
+            Self::log_in(stream, username, password).await
+        };
+        tokio::time::timeout(CONNECT_TIMEOUT, log_in)
+            .await
+            .map_err(|_| UnkaiError::Network(format!("IMAP server {host} didn't answer in time")))?
+    }
 
-        let stream = tls_connect(host, port, trusted_certs).await?;
-        let imap_client = async_imap::Client::new(stream);
-
-        let session = imap_client.login(username, password).await.map_err(|e| {
-            // login() returns (error, client) on failure — we only need the error
-            UnkaiError::Auth(format!("IMAP login failed: {}", e.0))
-        })?;
-
-        info!("Successfully logged in as {username}");
-
+    async fn log_in(
+        stream: Compat<SilenceLimit>,
+        username: &str,
+        password: &str,
+    ) -> Result<Self, UnkaiError> {
+        use async_imap::error::Error;
+        let session = async_imap::Client::new(stream)
+            .login(username, password)
+            .await
+            .map_err(|(e, _client)| match e {
+                // Not a wrong password, so don't ask for a new one.
+                Error::Io(_) | Error::ConnectionLost => {
+                    UnkaiError::Network(format!("IMAP login failed: {e}"))
+                }
+                _ => UnkaiError::Auth(format!("IMAP login failed: {e}")),
+            })?;
+        info!("Logged in to the IMAP server");
         Ok(Self {
             session: Some(session),
+            known_uidvalidity: None,
+            uid_expunge: None,
         })
     }
 
@@ -1131,10 +1160,7 @@ impl ImapClient {
     /// Each folder comes back with a name, hierarchy delimiter, and attributes
     /// (like \Sent, \Trash, etc.) that tell us what the folder is for.
     pub async fn list_folders(&mut self) -> Result<Vec<Folder>, UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
 
         // LIST "" "*" means: starting from root (""), list all folders ("*")
         // This returns an async Stream, so we collect all results with try_collect().
@@ -1207,10 +1233,7 @@ impl ImapClient {
     /// via `to_wire` — the same path every other mailbox-naming
     /// command uses — so non-ASCII folder names round-trip correctly.
     pub async fn create_folder(&mut self, name: &str) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
         session
             .create(to_wire(name))
             .await
@@ -1228,10 +1251,7 @@ impl ImapClient {
     /// semantics should first move the messages to Trash.
     pub async fn delete_folder(&mut self, name: &str) -> Result<(), UnkaiError> {
         self.leave_folder().await;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
         session
             .delete(to_wire(name))
             .await
@@ -1250,10 +1270,7 @@ impl ImapClient {
     /// IMAP side.
     pub async fn rename_folder(&mut self, from: &str, to: &str) -> Result<(), UnkaiError> {
         self.leave_folder().await;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
         session
             .rename(to_wire(from), to_wire(to))
             .await
@@ -1273,41 +1290,161 @@ impl ImapClient {
         }
     }
 
-    /// Select a folder for reading (uses EXAMINE — read-only, no state changes).
+    /// Compare each folder with what the cache knows before a message is
+    /// addressed by its UID.  `known` returns the `UIDVALIDITY` the cached
+    /// UIDs belong to, `None` if there is none.
     ///
-    /// In IMAP you must SELECT (or EXAMINE) a folder before you can fetch messages
-    /// from it. EXAMINE is like SELECT but opens the mailbox read-only, so marking
-    /// messages as seen, etc. won't happen as a side effect. Returns the number
-    /// of messages (`exists`) and the folder's `UIDVALIDITY` — a server-assigned
-    /// counter that changes whenever the folder is recreated or its UID space
-    /// resets. Callers compare this against a cached copy to detect when their
-    /// cached UIDs are no longer valid.
-    async fn select_folder(&mut self, folder: &str) -> Result<(u32, Option<u32>), UnkaiError> {
-        let session = self
-            .session
+    /// When a server renumbers a folder, UID 7 may be another message
+    /// than the one on the screen, and "delete" would hit the wrong one.
+    pub fn with_known_uidvalidity(
+        mut self,
+        known: impl Fn(&str) -> Option<u32> + Send + 'static,
+    ) -> Self {
+        self.known_uidvalidity = Some(Box::new(known));
+        self
+    }
+
+    fn session(&mut self) -> Result<&mut ImapSession, UnkaiError> {
+        self.session
             .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))
+    }
 
-        let mailbox = session.examine(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        info!(
+    /// Open a folder read-only (EXAMINE), which changes nothing in it.
+    /// Returns the number of messages and the `UIDVALIDITY`.
+    async fn select_folder(&mut self, folder: &str) -> Result<(u32, Option<u32>), UnkaiError> {
+        let mailbox = self
+            .session()?
+            .examine(to_wire(folder))
+            .await
+            .map_err(failed("Selecting the folder", folder))?;
+        debug!(
             "Selected '{folder}' ({} messages, uidvalidity={:?})",
             mailbox.exists, mailbox.uid_validity
         );
         Ok((mailbox.exists, mailbox.uid_validity))
     }
 
+    /// Open a folder for changes (SELECT).
+    async fn select_for_writing(&mut self, folder: &str) -> Result<(u32, Option<u32>), UnkaiError> {
+        let mailbox = self
+            .session()?
+            .select(to_wire(folder))
+            .await
+            .map_err(failed("Selecting the folder", folder))?;
+        Ok((mailbox.exists, mailbox.uid_validity))
+    }
+
+    /// Fail if the UIDs in the cache no longer fit the folder.
+    fn check_uidvalidity(&self, folder: &str, now: Option<u32>) -> Result<(), UnkaiError> {
+        let known = self.known_uidvalidity.as_ref().and_then(|f| f(folder));
+        match (known, now) {
+            (Some(known), Some(now)) if known != now => Err(UnkaiError::Protocol(format!(
+                "The server renumbered the messages in '{folder}'. Refresh the folder and try again."
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Set (`+`) or remove (`-`) a flag on messages of the open folder.
+    async fn store_flag(
+        &mut self,
+        uid_set: &str,
+        sign: char,
+        flag: &str,
+    ) -> Result<(), UnkaiError> {
+        let _updates: Vec<_> = self
+            .session()?
+            .uid_store(uid_set, format!("{sign}FLAGS ({flag})"))
+            .await
+            .map_err(failed("Changing flags", flag))?
+            .try_collect()
+            .await
+            .map_err(failed("Changing flags", flag))?;
+        Ok(())
+    }
+
+    /// Change one flag of one message.  Doing it twice does no harm.
+    async fn flag_message(
+        &mut self,
+        folder: &str,
+        uid: u32,
+        sign: char,
+        flag: &str,
+    ) -> Result<(), UnkaiError> {
+        let (_, uidvalidity) = self.select_for_writing(folder).await?;
+        self.check_uidvalidity(folder, uidvalidity)?;
+        self.store_flag(&uid.to_string(), sign, flag).await?;
+        info!("{sign}{flag} on UID {uid} in '{folder}'");
+        Ok(())
+    }
+
+    /// The UIDs in the open folder that match an IMAP search.
+    async fn search_uids(&mut self, criterion: &str) -> Result<Vec<u32>, UnkaiError> {
+        debug!("UID SEARCH {criterion}");
+        Ok(self
+            .session()?
+            .uid_search(criterion)
+            .await
+            .map_err(failed("Searching", ""))?
+            .into_iter()
+            .collect())
+    }
+
+    /// `UID FETCH` for any number of messages of the open folder.
+    async fn fetch_uids(&mut self, uids: &[u32], query: &str) -> Result<Vec<Fetch>, UnkaiError> {
+        let mut all = Vec::with_capacity(uids.len());
+        for uid_set in uid_sets(uids) {
+            let part: Vec<_> = self
+                .session()?
+                .uid_fetch(uid_set, query)
+                .await
+                .map_err(failed("Fetching messages", ""))?
+                .try_collect()
+                .await
+                .map_err(failed("Fetching messages", ""))?;
+            all.extend(part);
+        }
+        Ok(all)
+    }
+
+    /// Fetch one complete message.  `BODY.PEEK` leaves it unread.
+    /// `MessageGone` if the server no longer has it, so the caller can
+    /// drop it from the cache.
+    async fn fetch_one(&mut self, folder: &str, uid: u32) -> Result<Fetch, UnkaiError> {
+        let (_, uidvalidity) = self.select_folder(folder).await?;
+        self.check_uidvalidity(folder, uidvalidity)?;
+        self.fetch_uids(&[uid], "(UID FLAGS INTERNALDATE BODY.PEEK[])")
+            .await?
+            .into_iter()
+            // Servers may send updates about other messages in between.
+            .find(|fetch| fetch.uid == Some(uid) && fetch.body().is_some())
+            .ok_or(UnkaiError::MessageGone)
+    }
+
+    /// The envelopes of `uids`, newest first.
+    async fn envelopes_of(
+        &mut self,
+        folder: &str,
+        uids: &[u32],
+    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+        let fetches = self.fetch_uids(uids, ENVELOPE_QUERY).await?;
+        let mut envelopes: Vec<_> = fetches
+            .iter()
+            .filter_map(|fetch| envelope_from_fetch(fetch, folder))
+            .collect();
+        envelopes.sort_unstable_by_key(|e| std::cmp::Reverse(e.date));
+        Ok(envelopes)
+    }
+
     /// Fetch envelopes for the mail list.
     ///
     /// `since_uid` toggles the strategy:
     ///
-    /// - `None` → full mode: pull the newest `limit` messages by sequence number.
-    ///   Used on a cold cache or after a UIDVALIDITY reset.
-    /// - `Some(u)` → incremental mode: pull everything with UID `> u` via
-    ///   `UID FETCH (u+1):*`. Cheap because only genuinely new messages come
-    ///   back; the cache already has everything up to `u`.
+    /// - `None`: the newest `limit` messages.  Used on a cold cache or
+    ///   after a UIDVALIDITY reset.
+    /// - `Some(u)`: everything with a UID above `u`.  Cheap, because only
+    ///   new messages come back.
     ///
     /// Returns the folder's `UIDVALIDITY` alongside the envelopes so the caller
     /// can notice when the server has invalidated its cached UIDs.
@@ -1329,174 +1466,39 @@ impl ImapClient {
             });
         }
 
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // Two FETCH forms depending on mode. `uid_fetch` uses UIDs directly
-        // (survives server-side deletions), while `fetch` uses sequence numbers
-        // — the only way to say "newest N" without knowing UIDs in advance.
+        let context = "Fetching envelopes from";
+        let session = self.session()?;
         let fetches: Vec<_> = match since_uid {
-            Some(hi) => {
-                // `hi+1:*` — everything strictly newer than the last UID we saw.
-                // `*` means "the largest UID in the folder", so this always
-                // terminates even when there's nothing new (returns empty).
-                let range = format!("{}:*", hi.saturating_add(1));
-                debug!("Incremental UID FETCH {folder} range={range}");
-                session
-                    .uid_fetch(
-                        range,
-                        "(UID FLAGS INTERNALDATE ENVELOPE \
-                         BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE X-PRIORITY IMPORTANCE X-MSMAIL-PRIORITY)])",
-                    )
-                    .await
-                    .map_err(|e| UnkaiError::Protocol(format!("UID FETCH failed: {e}")))?
-                    .try_collect()
-                    .await
-                    .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH: {e}")))?
-            }
+            Some(seen) => session
+                .uid_fetch(format!("{}:*", seen.saturating_add(1)), ENVELOPE_QUERY)
+                .await
+                .map_err(failed(context, folder))?
+                .try_collect()
+                .await
+                .map_err(failed(context, folder))?,
+            // Only sequence numbers can say "the newest N".
             None => {
-                // Newest `limit` by sequence number. Higher seq = newer.
                 let start = total.saturating_sub(limit.saturating_sub(1)).max(1);
-                let range = format!("{start}:{total}");
-                debug!("Full FETCH {folder} range={range}");
                 session
-                    .fetch(
-                        &range,
-                        "(UID FLAGS INTERNALDATE ENVELOPE \
-                         BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE X-PRIORITY IMPORTANCE X-MSMAIL-PRIORITY)])",
-                    )
+                    .fetch(format!("{start}:{total}"), ENVELOPE_QUERY)
                     .await
-                    .map_err(|e| UnkaiError::Protocol(format!("FETCH failed: {e}")))?
+                    .map_err(failed(context, folder))?
                     .try_collect()
                     .await
-                    .map_err(|e| {
-                        UnkaiError::Protocol(format!("Failed to read FETCH response: {e}"))
-                    })?
+                    .map_err(failed(context, folder))?
             }
         };
 
-        let mut envelopes: Vec<EmailEnvelope> = fetches
+        // Oldest first from the server, newest first in the list.
+        let envelopes: Vec<EmailEnvelope> = fetches
             .iter()
-            .filter_map(|fetch| {
-                let uid = fetch.uid?;
-                let envelope = fetch.envelope()?;
-
-                // Subject — decode the RFC 2047 header if needed. async-imap
-                // returns raw bytes; mail-parser's header_to_string handles
-                // the encoded-word decoding for us.
-                let subject = envelope
-                    .subject
-                    .as_ref()
-                    .map(|s| decode_header(s))
-                    .unwrap_or_default();
-
-                // From — take the first address, formatted as "Name <addr>"
-                let from = envelope
-                    .from
-                    .as_ref()
-                    .and_then(|addrs| addrs.first())
-                    .map(format_address)
-                    .unwrap_or_default();
-
-                let date = envelope
-                    .date
-                    .as_ref()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .and_then(parse_rfc2822)
-                    .or_else(|| {
-                        fetch.internal_date().map(|dt| {
-                            // INTERNALDATE is a chrono::DateTime<FixedOffset>; convert to UTC
-                            dt.with_timezone(&Utc)
-                        })
-                    })
-                    .unwrap_or_else(Utc::now);
-
-                // Flags: \Seen → read, \Flagged → starred,
-                // \Answered → user-or-other-client replied to this
-                // message (#255).
-                let mut is_read = false;
-                let mut is_starred = false;
-                let mut is_answered = false;
-                for flag in fetch.flags() {
-                    match flag {
-                        async_imap::types::Flag::Seen => is_read = true,
-                        async_imap::types::Flag::Flagged => is_starred = true,
-                        async_imap::types::Flag::Answered => is_answered = true,
-                        _ => {}
-                    }
-                }
-
-                let (message_id, in_reply_to, references_ids) = extract_threading_headers(fetch);
-                // #341 background-decrypt: detect a PGP/MIME envelope
-                // from the Content-Type header we pulled in the same
-                // FETCH — lets the mail-list lock chip appear the
-                // moment new mail arrives, instead of waiting for the
-                // user to open the message once.
-                let protection = extract_envelope_protection(fetch);
-
-                Some(EmailEnvelope {
-                    uid,
-                    folder: folder.to_string(),
-                    from,
-                    // #417: recipients ride along off the same ENVELOPE
-                    // so the conversation grouper can match on
-                    // participants, not just subject.
-                    to_addrs: format_address_list(envelope.to.as_ref()),
-                    subject,
-                    date,
-                    is_read,
-                    is_starred,
-                    is_answered,
-                    // The IMAP client doesn't track *how* the user
-                    // replied — that's Unkai-only metadata stamped
-                    // by the send path (#255), so leave it None
-                    // here; the cache merge preserves whatever's
-                    // already on disk.
-                    replied_kind: None,
-                    // The IMAP client doesn't carry the account id; the
-                    // caller stamps it into the cache via
-                    // `upsert_envelopes_for_account`, and cache reads
-                    // populate the field on the way back out.
-                    account_id: String::new(),
-                    message_id,
-                    in_reply_to,
-                    references_ids,
-                    // #334: cache populates these on upsert; off-the-wire
-                    // envelopes don't know their thread identity yet.
-                    thread_id: None,
-                    thread_total_count: None,
-                    protection,
-                    signature_status: None,
-                    // #414: pin + priority override are local-only
-                    // user state the wire knows nothing about; the
-                    // cache read paths fill them back in.  The
-                    // header-derived priority comes from the same
-                    // HEADER.FIELDS slice the protection check uses.
-                    is_pinned: false,
-                    reminder_at: None,
-                    priority: extract_envelope_priority(fetch),
-                    priority_override: None,
-                    // #416: wire-only receipt marker — read off the
-                    // same header slice as protection / priority.
-                    is_mdn_report: extract_envelope_mdn_report(fetch),
-                })
-            })
+            .rev()
+            .filter_map(|fetch| envelope_from_fetch(fetch, folder))
+            // `*` is the newest message, and `9:*` also means `*:9`.  So
+            // without new mail the server sends the newest one again.
+            .filter(|envelope| since_uid.is_none_or(|seen| envelope.uid > seen))
             .collect();
-
-        // Server returns oldest-first within our range; reverse so newest is first
-        envelopes.reverse();
-
-        info!(
-            "Fetched {} envelopes from '{folder}' ({})",
-            envelopes.len(),
-            if since_uid.is_some() {
-                "incremental"
-            } else {
-                "full"
-            }
-        );
+        info!("Fetched {} envelopes from '{folder}'", envelopes.len());
         Ok(EnvelopeBatch {
             uidvalidity,
             envelopes,
@@ -1504,48 +1506,18 @@ impl ImapClient {
     }
 
     /// Fetch the raw RFC 5322 bytes for a single message, with no
-    /// parsing.  Used by the encrypted-message decrypt flow (#57) at
-    /// the Tauri layer: it builds a `CryptoBridge` from the user's
-    /// freshly-prompted passphrase and feeds the bytes here to
-    /// `parse_eml_bytes_with_crypto` so the decryption + re-parse
-    /// happens in one place.  Mirrors the wire shape of
-    /// `fetch_message` exactly (UID FETCH BODY.PEEK[]) — same FOLDER
-    /// SELECT cost, same `MessageGone` semantics, just no parse step.
+    /// parsing.  Used by the encrypted-message decrypt flow (#57), which
+    /// hands them to `parse_eml_bytes_with_crypto`.
     pub async fn fetch_raw_message(
         &mut self,
         folder: &str,
         uid: u32,
     ) -> Result<Vec<u8>, UnkaiError> {
-        let _ = self.select_folder(folder).await?;
-
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        let fetches: Vec<_> = session
-            .uid_fetch(uid.to_string(), "(BODY.PEEK[])")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH: {e}")))?;
-
-        let fetch = fetches.into_iter().next().ok_or(UnkaiError::MessageGone)?;
-        let raw = fetch
-            .body()
-            .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
-        Ok(raw.to_vec())
+        let fetch = self.fetch_one(folder, uid).await?;
+        Ok(fetch.body().unwrap_or_default().to_vec())
     }
 
     /// Fetch a single full message (headers + body) by its UID.
-    ///
-    /// This uses UID FETCH BODY.PEEK[] to grab the entire raw RFC 5322 message,
-    /// then hands it to `mail-parser` to split out text/HTML parts, decode
-    /// transfer encodings (base64, quoted-printable), and convert charsets.
-    ///
-    /// BODY.PEEK[] is used instead of BODY[] so the server does NOT mark the
-    /// message as \Seen — we want marking-as-read to be an explicit action.
     pub async fn fetch_message(
         &mut self,
         folder: &str,
@@ -1561,309 +1533,81 @@ impl ImapClient {
     ///
     /// The open-message path needs both: the parsed `Email` for the
     /// reading pane, and the on-the-wire bytes to verify a
-    /// `multipart/signed` signature (#644) — which has to hash the
-    /// signed part exactly as it arrived.  Handing back the bytes we
-    /// already downloaded saves a second `UID FETCH BODY.PEEK[]` round
-    /// trip for every signed message.
+    /// `multipart/signed` signature (#644), which has to hash the
+    /// signed part exactly as it arrived.
     pub async fn fetch_message_with_raw(
         &mut self,
         folder: &str,
         uid: u32,
         account_id: &str,
     ) -> Result<(Email, Vec<u8>), UnkaiError> {
-        let _ = self.select_folder(folder).await?;
-
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        let fetches: Vec<_> = session
-            .uid_fetch(uid.to_string(), "(UID FLAGS INTERNALDATE BODY.PEEK[])")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH: {e}")))?;
-
-        // No fetch row back means the server's expunged this UID
-        // since we cached the envelope — surface `MessageGone` so the
-        // Tauri layer can evict the dead row + the UI can auto-advance.
-        let fetch = fetches.into_iter().next().ok_or(UnkaiError::MessageGone)?;
-
-        let raw = fetch
-            .body()
-            .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
-
-        let mut email = parse_readable_message(
-            raw,
-            &format!("{folder}:{uid}"),
-            account_id,
-            folder,
-            fetch.internal_date().map(|dt| dt.with_timezone(&Utc)),
-        )?;
-
-        let mut is_read = false;
-        let mut is_starred = false;
-        for flag in fetch.flags() {
-            match flag {
-                async_imap::types::Flag::Seen => is_read = true,
-                async_imap::types::Flag::Flagged => is_starred = true,
-                _ => {}
-            }
-        }
-
+        let fetch = self.fetch_one(folder, uid).await?;
+        let raw = fetch.body().unwrap_or_default();
+        let received = fetch.internal_date().map(|dt| dt.with_timezone(&Utc));
+        let mut email = crate::parse_received_message(raw, account_id, folder, uid, received)?;
+        let flags = Flags::of(&fetch);
+        email.is_read = flags.read;
+        email.is_starred = flags.starred;
         info!(
             "Fetched message UID {uid} from '{folder}' ({} bytes, {} attachments)",
             raw.len(),
             email.attachments.len()
         );
-
-        // PGP/MIME detection (#57).  Stamping `protection` here even
-        // without a bridge lets MailView render a Decrypt affordance
-        // and the inline chips instead of silently falling back to an
-        // empty body (which is what the user sees today when an
-        // encrypted message lands — the application/octet-stream
-        // ciphertext has no text/plain peer, so `body_text` is
-        // `None`).  The Tauri layer's `decrypt_message` command will
-        // re-fetch with a bridge to actually populate the body.
-        email.protection = match detect_pgp_mime_envelope(raw)? {
-            Some(PgpMimeEnvelope::Encrypted { .. }) => Some("encrypted".to_string()),
-            Some(PgpMimeEnvelope::Signed) => Some("signed".to_string()),
-            // #644: S/MIME clear-signed mail gets the same "signed" tag
-            // the envelope-fetch path already stamps from the headers,
-            // so opening the message doesn't drop it.  (Encrypted
-            // S/MIME stays with the envelope tag until a decrypt runs.)
-            None => match detect_smime_envelope(raw)? {
-                Some(SmimeEnvelope::Signed | SmimeEnvelope::OpaqueSigned { .. }) => {
-                    Some("signed".to_string())
-                }
-                _ => None,
-            },
-        };
-
-        email.is_read = is_read;
-        email.is_starred = is_starred;
         Ok((email, raw.to_vec()))
     }
 
-    /// Fetch the raw decoded bytes of a single attachment.
-    ///
-    /// We re-fetch the whole message body (BODY.PEEK[]) and re-parse it
-    /// to extract the attachment at `part_id`. That's simpler than
-    /// issuing a targeted BODYSTRUCTURE + BODY[part] pair, which would
-    /// mean teaching the UI about MIME section numbers — and re-fetching
-    /// is cheap enough for the "user clicked Download" case. BODY.PEEK[]
-    /// keeps the message unread.
-    /// Find any iCalendar payload in the message and return its
-    /// raw bytes — regardless of whether mail-parser classified
-    /// it as an attachment or a body alternative.  Walks
-    /// `Message::parts` directly so canonical iMIP messages
-    /// (where `text/calendar` lives inside
-    /// `multipart/alternative` with no separate `.ics`
-    /// download) still surface their calendar payload.
-    /// Returns `None` when no calendar-shaped part exists in
-    /// the message — caller treats that as "this isn't an
-    /// invite mail at all".
+    /// The iCalendar payload of an invitation, `None` if the message
+    /// isn't one.
     pub async fn fetch_calendar_payload(
         &mut self,
         folder: &str,
         uid: u32,
     ) -> Result<Option<Vec<u8>>, UnkaiError> {
-        let _ = self.select_folder(folder).await?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-        let fetches: Vec<_> = session
-            .uid_fetch(uid.to_string(), "(BODY.PEEK[])")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH: {e}")))?;
-        let fetch = fetches
-            .into_iter()
-            .next()
-            .ok_or_else(|| UnkaiError::Protocol(format!("No message with UID {uid}")))?;
-        let raw = fetch
-            .body()
-            .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
-        crate::raw_message::calendar_payload(raw)
+        crate::raw_message::calendar_payload(&self.fetch_raw_message(folder, uid).await?)
     }
 
+    /// Fetch the decoded bytes of a single attachment.
+    ///
+    /// This downloads the whole message, because `part_id` counts the
+    /// parts our parser found and not IMAP's section numbers.
     pub async fn fetch_attachment(
         &mut self,
         folder: &str,
         uid: u32,
         part_id: u32,
     ) -> Result<Vec<u8>, UnkaiError> {
-        let _ = self.select_folder(folder).await?;
-
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        let fetches: Vec<_> = session
-            .uid_fetch(uid.to_string(), "(BODY.PEEK[])")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH: {e}")))?;
-
-        let fetch = fetches
-            .into_iter()
-            .next()
-            .ok_or_else(|| UnkaiError::Protocol(format!("No message with UID {uid}")))?;
-
-        let raw = fetch
-            .body()
-            .ok_or_else(|| UnkaiError::Protocol("FETCH returned no body".into()))?;
-
-        crate::raw_message::attachment(raw, part_id)
+        crate::raw_message::attachment(&self.fetch_raw_message(folder, uid).await?, part_id)
     }
 
-    /// Clear the `\Seen` flag on a message — i.e. mark it unread.
-    /// Mirror of `mark_as_read`; uses `UID STORE -FLAGS (\Seen)`.
     pub async fn mark_as_unread(&mut self, folder: &str, uid: u32) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        let _updates: Vec<_> = session
-            .uid_store(uid.to_string(), "-FLAGS (\\Seen)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        info!("Cleared \\Seen on UID {uid} in '{folder}'");
-        Ok(())
+        self.flag_message(folder, uid, '-', "\\Seen").await
     }
 
-    /// Mark a message as read by setting the `\Seen` flag on the server.
-    ///
-    /// Uses `UID STORE <uid> +FLAGS (\Seen)` — idempotent, so calling it on
-    /// an already-read message is a no-op. We SELECT (not EXAMINE) here
-    /// because EXAMINE opens the folder read-only and rejects STORE.
     pub async fn mark_as_read(&mut self, folder: &str, uid: u32) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // Read-write SELECT so the server accepts the STORE.
-        session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        // uid_store returns a stream of updated flag sets — we don't need them,
-        // just drain so the command completes.
-        let _updates: Vec<_> = session
-            .uid_store(uid.to_string(), "+FLAGS (\\Seen)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        info!("Marked UID {uid} as \\Seen in '{folder}'");
-        Ok(())
+        self.flag_message(folder, uid, '+', "\\Seen").await
     }
 
-    /// Set the IMAP `\Answered` system flag on a message (#255).
-    ///
-    /// Called after Compose's send path delivers a successful reply
-    /// (or reply-all, or "respond with meeting") so the original
-    /// message is marked answered on the server — round-trips to
-    /// other mail clients the user might have open, and gives
-    /// Unkai's mail-list a stable signal across cache rebuilds.
-    /// Uses `UID STORE <uid> +FLAGS (\Answered)`; idempotent.
+    /// Tell the server that this message was answered (#255), so other
+    /// mail programs and a rebuilt cache know it too.
     pub async fn mark_as_answered(&mut self, folder: &str, uid: u32) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // Read-write SELECT so the server accepts the STORE.
-        session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        let _updates: Vec<_> = session
-            .uid_store(uid.to_string(), "+FLAGS (\\Answered)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        info!("Marked UID {uid} as \\Answered in '{folder}'");
-        Ok(())
+        self.flag_message(folder, uid, '+', "\\Answered").await
     }
 
-    /// Set or clear the IMAP `\Flagged` system flag on a message
-    /// (#414) — the server half of the user's flag toggle, which the
-    /// mail list reads back as `is_starred`.  One method for both
-    /// directions since, unlike read state, the two are always
-    /// invoked from the same toggle affordance.
-    /// Uses `UID STORE <uid> ±FLAGS (\Flagged)`; idempotent.
+    /// The user's flag (#414), which the mail list calls `is_starred`.
     pub async fn set_flagged(
         &mut self,
         folder: &str,
         uid: u32,
         flagged: bool,
     ) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // Read-write SELECT so the server accepts the STORE.
-        session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        let op = if flagged {
-            "+FLAGS (\\Flagged)"
-        } else {
-            "-FLAGS (\\Flagged)"
-        };
-        let _updates: Vec<_> = session
-            .uid_store(uid.to_string(), op)
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        info!(
-            "{} \\Flagged on UID {uid} in '{folder}'",
-            if flagged { "Set" } else { "Cleared" }
-        );
-        Ok(())
+        let sign = if flagged { '+' } else { '-' };
+        self.flag_message(folder, uid, sign, "\\Flagged").await
     }
 
-    /// Re-read the IMAP system flags on a set of UIDs, returning a
-    /// snapshot of `\Seen` / `\Flagged` / `\Answered` per UID.
+    /// Re-read the flags of messages the cache already has.
     ///
-    /// The standard envelope-fetch path (`fetch_envelopes`) only
-    /// pulls UIDs strictly newer than the cache bookmark — so flag
-    /// changes another client makes (marked-read on a phone,
-    /// answered from webmail) never round-trip to Unkai on their
-    /// own.  This is the catch-up: cheap (`UID FETCH x,y,z (UID
-    /// FLAGS)`), no envelope payload, just the flag bits.
-    ///
-    /// Returns an entry per UID the server actually reports back
-    /// (a UID that was expunged between calls just drops out).
+    /// [`Self::fetch_envelopes`] only returns new messages, so this is how
+    /// "read on the phone" gets here.  Messages that are gone are left out.
     pub async fn fetch_flags(
         &mut self,
         folder: &str,
@@ -1872,69 +1616,20 @@ impl ImapClient {
         if uids.is_empty() {
             return Ok(Vec::new());
         }
-
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // EXAMINE (read-only) is enough — we're not flipping flags
-        // here, just observing them, and read-only avoids
-        // accidentally clearing the server's `\Recent` flag
-        // bookkeeping for the folder.
-        session.examine(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to examine folder '{folder}': {e}"))
-        })?;
-
-        // Comma-separated UID set is the canonical IMAP way to
-        // address a discrete list — no "1:50" range wastefulness if
-        // the cached UIDs aren't contiguous, and the server folds
-        // adjacent ones into ranges in its parser anyway.
-        let uid_set = uids
-            .iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-
-        let fetches: Vec<_> = session
-            .uid_fetch(&uid_set, "(UID FLAGS)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH (FLAGS) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH (FLAGS): {e}")))?;
-
-        let snapshots: Vec<FlagSnapshot> = fetches
+        self.select_folder(folder).await?;
+        let fetches = self.fetch_uids(uids, "(UID FLAGS)").await?;
+        Ok(fetches
             .iter()
             .filter_map(|fetch| {
-                let uid = fetch.uid?;
-                let mut is_read = false;
-                let mut is_starred = false;
-                let mut is_answered = false;
-                for flag in fetch.flags() {
-                    match flag {
-                        async_imap::types::Flag::Seen => is_read = true,
-                        async_imap::types::Flag::Flagged => is_starred = true,
-                        async_imap::types::Flag::Answered => is_answered = true,
-                        _ => {}
-                    }
-                }
+                let flags = Flags::of(fetch);
                 Some(FlagSnapshot {
-                    uid,
-                    is_read,
-                    is_starred,
-                    is_answered,
+                    uid: fetch.uid?,
+                    is_read: flags.read,
+                    is_starred: flags.starred,
+                    is_answered: flags.answered,
                 })
             })
-            .collect();
-
-        debug!(
-            "Refreshed flags for {} UID(s) in '{folder}' (asked: {}, got: {})",
-            snapshots.len(),
-            uids.len(),
-            snapshots.len()
-        );
-        Ok(snapshots)
+            .collect())
     }
 
     /// Append a raw RFC 822 message to a folder via IMAP `APPEND`.
@@ -1957,10 +1652,7 @@ impl ImapClient {
         flags: &[&str],
         received: Option<DateTime<Utc>>,
     ) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
 
         // async-imap 0.10's `append` takes the flag list as a single
         // pre-formatted parenthesised IMAP atom. We pass `\Seen` so
@@ -2017,10 +1709,7 @@ impl ImapClient {
         message_id: &str,
     ) -> Result<Option<u32>, UnkaiError> {
         let _ = self.select_folder(folder).await?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
 
         // IMAP quoted strings only need to escape `\` and `"` — the
         // Message-ID's `<uuid@host>` shape contains neither, but
@@ -2045,10 +1734,7 @@ impl ImapClient {
     /// an announcement at the wrong moment for a refusal.
     pub async fn list_message_ids(&mut self, folder: &str) -> Result<HashSet<String>, UnkaiError> {
         let (total, _) = self.select_folder(folder).await?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
         let mut ids = HashSet::new();
         if total > 0 {
             let mut fetches = session
@@ -2072,81 +1758,21 @@ impl ImapClient {
         Ok(ids)
     }
 
-    /// Move a message between folders via `UID COPY` + delete.
+    /// Copy messages to another folder and remove them from this one.
     ///
-    /// Why not `UID MOVE` (RFC 6851)? MOVE is cleaner but requires the
-    /// server to advertise the `MOVE` capability, which still isn't
-    /// universal in 2026 — the COPY+EXPUNGE fallback works on every
-    /// IMAP4rev1 server. We pay for one extra round-trip vs MOVE but
-    /// never surprise the user with a "your server doesn't support
-    /// that" error on an Archive/Delete button press.
-    ///
-    /// Used by the Archive and (future) Trash flows in MailView. The
-    /// destination folder must already exist — callers locate it via
-    /// `pick_archive_folder` / `pick_trash_folder` before calling.
+    /// Not `UID MOVE` (RFC 6851), which not every server has.
+    /// The destination folder must already exist.
     pub async fn move_message(
         &mut self,
         from_folder: &str,
         uid: u32,
         to_folder: &str,
     ) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        session.select(to_wire(from_folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{from_folder}': {e}"))
-        })?;
-
-        // UID COPY leaves the source copy in place with its flags
-        // intact; the destination gets a server-assigned UID that
-        // we don't need to track here.
-        session
-            .uid_copy(uid.to_string(), quoted_mailbox_arg(to_folder))
+        self.move_messages_batch(from_folder, &[uid], to_folder)
             .await
-            .map_err(|e| {
-                UnkaiError::Protocol(format!(
-                    "UID COPY {uid} from '{from_folder}' to '{to_folder}' failed: {e}"
-                ))
-            })?;
-
-        // Now remove the source: mark + expunge, same dance as
-        // `delete_message` below.
-        let _updates: Vec<_> = session
-            .uid_store(uid.to_string(), "+FLAGS (\\Deleted)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE (\\Deleted) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        let _expunged: Vec<_> = session
-            .expunge()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("EXPUNGE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read EXPUNGE: {e}")))?;
-
-        info!("Moved UID {uid} from '{from_folder}' to '{to_folder}'");
-        Ok(())
     }
 
-    /// Move a *batch* of messages between folders on the current
-    /// session.  Same COPY+STORE+EXPUNGE shape as `move_message`,
-    /// but does the UID COPY and UID STORE with a comma-joined UID
-    /// set so the server processes the lot in one round-trip, and
-    /// EXPUNGEs once at the end.  Single SELECT, single COPY,
-    /// single STORE, single EXPUNGE — N×3 round-trips collapse to
-    /// 4, and there's no chance of racing per-message connection
-    /// state across rapid sequential calls.
-    ///
-    /// Used by the multi-select drag-and-drop and right-click move
-    /// flows in MailList where N can easily be 5–50 messages and a
-    /// per-message connect/login/logout dance was both slow and,
-    /// on some servers, dropping the last move outright due to
-    /// rate-limiting / connection-recycling weirdness.
+    /// Move many messages in a few round trips.
     pub async fn move_messages_batch(
         &mut self,
         from_folder: &str,
@@ -2156,475 +1782,160 @@ impl ImapClient {
         if uids.is_empty() {
             return Ok(());
         }
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        session.select(to_wire(from_folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{from_folder}': {e}"))
-        })?;
-
-        // IMAP allows comma-separated UID sets in UID COPY / UID
-        // STORE — one round-trip moves the whole batch.
-        let uid_set: String = uids
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-
-        session
-            .uid_copy(&uid_set, quoted_mailbox_arg(to_folder))
-            .await
-            .map_err(|e| {
-                UnkaiError::Protocol(format!(
-                    "UID COPY {uid_set} from '{from_folder}' to '{to_folder}' failed: {e}"
-                ))
-            })?;
-
-        let _updates: Vec<_> = session
-            .uid_store(&uid_set, "+FLAGS (\\Deleted)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE (\\Deleted) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        let _expunged: Vec<_> = session
-            .expunge()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("EXPUNGE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read EXPUNGE: {e}")))?;
-
+        let (_, uidvalidity) = self.select_for_writing(from_folder).await?;
+        self.check_uidvalidity(from_folder, uidvalidity)?;
+        for uid_set in uid_sets(uids) {
+            self.session()?
+                .uid_copy(&uid_set, quoted_mailbox_arg(to_folder))
+                .await
+                .map_err(failed("Copying messages to", to_folder))?;
+            self.expunge_uids(&uid_set).await?;
+        }
         info!(
-            "Moved {} UIDs from '{from_folder}' to '{to_folder}'",
+            "Moved {} message(s) from '{from_folder}' to '{to_folder}'",
             uids.len()
         );
         Ok(())
     }
 
-    /// Permanently remove a message from a folder via the two-step IMAP
-    /// dance: `UID STORE +FLAGS (\Deleted)` to mark it, then `EXPUNGE`
-    /// to actually reclaim it from the mailbox. Without the EXPUNGE the
-    /// message would stay visible in every other client until the next
-    /// sync.
-    ///
-    /// Used by the "replace a draft" flow: after appending the edited
-    /// copy to the Drafts folder, we delete the source UID the user
-    /// started editing from so there's exactly one draft on the server
-    /// per mail the user is composing.
+    /// Permanently remove a message from a folder.
     pub async fn delete_message(&mut self, folder: &str, uid: u32) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        info!("delete_message: SELECT '{folder}' for UID {uid}");
-        let mailbox = session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-        info!(
-            "delete_message: selected '{folder}' (exists={}, uidvalidity={:?}, uidnext={:?})",
-            mailbox.exists, mailbox.uid_validity, mailbox.uid_next
-        );
-
-        // Probe the UID first. If this comes back empty, the UID we
-        // were handed isn't in this folder at all — the envelope
-        // cache is out of sync with the server, or (far more likely
-        // in practice) the backend is driving the wrong folder for
-        // the message the user is looking at. Surfacing *which* of
-        // those it is saves a guessing game next time this fails.
-        let probe: Vec<_> = session
-            .uid_fetch(uid.to_string(), "UID")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH probe failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID FETCH probe: {e}")))?;
-        info!(
-            "delete_message: UID FETCH {uid} in '{folder}' -> {} hit(s)",
-            probe.len()
-        );
-        if probe.is_empty() {
+        let (_, uidvalidity) = self.select_for_writing(folder).await?;
+        self.check_uidvalidity(folder, uidvalidity)?;
+        if self.search_uids(&format!("UID {uid}")).await?.is_empty() {
+            return Err(UnkaiError::MessageGone);
+        }
+        self.expunge_uids(&uid.to_string()).await?;
+        if !self.search_uids(&format!("UID {uid}")).await?.is_empty() {
             return Err(UnkaiError::Protocol(format!(
-                "UID {uid} isn't in folder '{folder}' (exists={}, uidvalidity={:?}). \
-                 The envelope cache is out of sync with the server, or the delete is \
-                 being driven against the wrong folder.",
-                mailbox.exists, mailbox.uid_validity
+                "The server didn't delete the message in '{folder}'"
             )));
         }
-
-        // STORE the `\Deleted` flag and keep the returned FETCH
-        // responses — if the set is empty the server accepted the
-        // STORE but didn't actually modify anything, which almost
-        // always means the SELECT landed on a read-only view or the
-        // server suppresses the FETCH echo for \Deleted (rare). We
-        // press on to EXPUNGE anyway, but log loudly so it shows up
-        // in traces.
-        let updates: Vec<_> = session
-            .uid_store(uid.to_string(), "+FLAGS (\\Deleted)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE (\\Deleted) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        if updates.is_empty() {
-            tracing::warn!(
-                "delete_message: UID STORE (\\Deleted) on UID {uid} in '{folder}' \
-                 returned no FETCH updates even though the UID probe found the message — \
-                 proceeding to EXPUNGE anyway, the flag may have been set silently"
-            );
-        } else {
-            info!(
-                "delete_message: UID STORE flagged {uid} as \\Deleted ({} response(s))",
-                updates.len()
-            );
-        }
-
-        // Prefer `UID EXPUNGE` (RFC 4315 / UIDPLUS) — it only expunges
-        // the specific UID we just marked, leaving any other
-        // `\Deleted`-flagged messages other clients might be juggling
-        // in the same mailbox untouched. Most servers advertise
-        // UIDPLUS; on the ones that don't we fall back to the
-        // broader plain EXPUNGE below, which is still correct for
-        // our use (we only flagged one UID in this session).
-        //
-        // The inner helper consumes the returned stream fully before
-        // returning, which is what lets us fall back to a second
-        // mutable borrow of `session` on the outer error branch
-        // without tripping the borrow checker — if we kept the
-        // Stream around we'd be holding a mutable borrow into the
-        // Err arm.
-        let uid_set = uid.to_string();
-        let try_uid_expunge = async {
-            let stream = session
-                .uid_expunge(&uid_set)
-                .await
-                .map_err(|e| format!("UID EXPUNGE failed: {e}"))?;
-            stream
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(|e| format!("Failed to read UID EXPUNGE: {e}"))
-        };
-
-        let expunged_count = match try_uid_expunge.await {
-            Ok(expunged) => {
-                info!(
-                    "delete_message: UID EXPUNGE {uid} removed {} message(s)",
-                    expunged.len()
-                );
-                expunged.len()
-            }
-            Err(e) => {
-                // UIDPLUS not supported (or the server rejected the
-                // command for another reason). Fall back to plain
-                // EXPUNGE — we only flagged one UID in this session
-                // so the broader command is still targeted enough.
-                tracing::warn!("delete_message: UID EXPUNGE failed ({e}), falling back to EXPUNGE");
-                let expunged: Vec<_> = session
-                    .expunge()
-                    .await
-                    .map_err(|e| UnkaiError::Protocol(format!("EXPUNGE failed: {e}")))?
-                    .try_collect()
-                    .await
-                    .map_err(|e| UnkaiError::Protocol(format!("Failed to read EXPUNGE: {e}")))?;
-                info!(
-                    "delete_message: EXPUNGE removed {} message(s) (fallback)",
-                    expunged.len()
-                );
-                expunged.len()
-            }
-        };
-
-        if expunged_count == 0 {
-            return Err(UnkaiError::Protocol(format!(
-                "EXPUNGE in '{folder}' removed 0 messages after flagging UID {uid} — \
-                 the \\Deleted flag didn't stick on this server"
-            )));
-        }
-
         info!("Deleted UID {uid} from '{folder}'");
         Ok(())
     }
 
-    /// Permanently delete *every* message in a folder (#483) — the
-    /// "Clear Spam Folder" primitive. One SELECT, one
-    /// `UID STORE 1:* +FLAGS (\Deleted)`, one EXPUNGE; the `1:*` UID
-    /// range covers the whole mailbox so a thousand-message spam
-    /// folder still costs three round-trips, not N.
+    /// Remove exactly these messages from the folder that is open for
+    /// writing.
     ///
-    /// Plain EXPUNGE (not `UID EXPUNGE`) is deliberate here: we just
-    /// flagged the entire mailbox, so the broader command can't
-    /// over-delete, and skipping UIDPLUS avoids the probe-and-fallback
-    /// dance `delete_message` needs for its single-UID case.
-    ///
-    /// Returns the number of messages the SELECT reported before the
-    /// wipe so the caller can log / surface "N messages deleted".
-    pub async fn delete_all_messages(&mut self, folder: &str) -> Result<u32, UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // Read-write SELECT so the server accepts the STORE.
-        let mailbox = session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        // Empty mailbox — nothing to do. Bailing early matters
-        // beyond efficiency: some servers reject a `1:*` UID range
-        // against an empty mailbox instead of treating it as a
-        // no-op match.
-        if mailbox.exists == 0 {
-            info!("delete_all_messages: '{folder}' is already empty");
-            return Ok(0);
-        }
-
-        let _updates: Vec<_> = session
-            .uid_store("1:*", "+FLAGS (\\Deleted)")
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE (\\Deleted) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        let expunged: Vec<_> = session
-            .expunge()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("EXPUNGE failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read EXPUNGE: {e}")))?;
-
-        info!(
-            "delete_all_messages: cleared '{folder}' ({} in mailbox, {} EXPUNGE response(s))",
-            mailbox.exists,
-            expunged.len()
-        );
-        Ok(mailbox.exists)
-    }
-
-    /// Set `\Seen` on *every* message in a folder (#483) — the
-    /// "Mark all as read" primitive. Same whole-mailbox `1:*` shape
-    /// as [`Self::delete_all_messages`]: one SELECT + one UID STORE
-    /// regardless of folder size. Idempotent — already-read messages
-    /// are unaffected.
-    pub async fn mark_all_as_read(&mut self, folder: &str) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // Read-write SELECT so the server accepts the STORE.
-        let mailbox = session.select(to_wire(folder)).await.map_err(|e| {
-            UnkaiError::Protocol(format!("Failed to select folder '{folder}': {e}"))
-        })?;
-
-        // Same empty-mailbox guard as `delete_all_messages` — a
-        // `1:*` range against zero messages is server-dependent.
-        if mailbox.exists == 0 {
-            info!("mark_all_as_read: '{folder}' is empty, nothing to mark");
+    /// Plain `EXPUNGE` also removes whatever other mail programs marked
+    /// as deleted, and some let their users take that mark back.  So use
+    /// `UID EXPUNGE` (RFC 4315), or hide those messages from the server
+    /// while it runs.
+    async fn expunge_uids(&mut self, uid_set: &str) -> Result<(), UnkaiError> {
+        self.store_flag(uid_set, '+', "\\Deleted").await?;
+        if self.has_uid_expunge().await? {
+            let _expunged: Vec<_> = self
+                .session()?
+                .uid_expunge(uid_set)
+                .await
+                .map_err(failed("Removing messages", ""))?
+                .try_collect()
+                .await
+                .map_err(failed("Removing messages", ""))?;
             return Ok(());
         }
+        let others = self
+            .search_uids(&format!("DELETED NOT UID {uid_set}"))
+            .await?;
+        let others = uid_sets(&others);
+        for set in &others {
+            self.store_flag(set, '-', "\\Deleted").await?;
+        }
+        let result = self.expunge_marked().await;
+        for set in &others {
+            self.store_flag(set, '+', "\\Deleted").await?;
+        }
+        result
+    }
 
-        let _updates: Vec<_> = session
-            .uid_store("1:*", "+FLAGS (\\Seen)")
+    /// `EXPUNGE`: remove everything marked as deleted in the open folder.
+    async fn expunge_marked(&mut self) -> Result<(), UnkaiError> {
+        let _expunged: Vec<_> = self
+            .session()?
+            .expunge()
             .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID STORE (\\Seen) failed: {e}")))?
+            .map_err(failed("Removing messages", ""))?
             .try_collect()
             .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read UID STORE: {e}")))?;
-
-        info!(
-            "mark_all_as_read: set \\Seen on all {} message(s) in '{folder}'",
-            mailbox.exists
-        );
+            .map_err(failed("Removing messages", ""))?;
         Ok(())
     }
 
-    /// Return every UID currently in the folder (via `UID SEARCH ALL`).
-    ///
-    /// Used by the envelope-cache reconciler to spot ghost rows: any
-    /// UID in our local cache that isn't in this set has been expunged
-    /// on the server and should be dropped. Cheap on small folders
-    /// (Drafts, Trash, Archive); on large inboxes it's a few KB of
-    /// wire traffic but still a single command, much cheaper than
-    /// re-fetching bodies.
-    pub async fn list_all_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
-        let _ = self.select_folder(folder).await?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        let uids: Vec<u32> = session
-            .uid_search("ALL")
+    async fn has_uid_expunge(&mut self) -> Result<bool, UnkaiError> {
+        if let Some(known) = self.uid_expunge {
+            return Ok(known);
+        }
+        let capabilities = self
+            .session()?
+            .capabilities()
             .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID SEARCH ALL failed: {e}")))?
-            .into_iter()
-            .collect();
+            .map_err(failed("Reading the server's capabilities", ""))?;
+        let found = capabilities.has_str("UIDPLUS");
+        self.uid_expunge = Some(found);
+        Ok(found)
+    }
+
+    /// Permanently delete *every* message in a folder (#483), in three
+    /// round trips however many there are.
+    ///
+    /// Returns how many there were.
+    pub async fn delete_all_messages(&mut self, folder: &str) -> Result<u32, UnkaiError> {
+        let (total, _) = self.select_for_writing(folder).await?;
+        // Some servers refuse `1:*` in an empty folder.
+        if total > 0 {
+            self.store_flag("1:*", '+', "\\Deleted").await?;
+            self.expunge_marked().await?;
+        }
+        info!("Cleared '{folder}' ({total} messages)");
+        Ok(total)
+    }
+
+    /// Mark every message in a folder as read (#483).
+    pub async fn mark_all_as_read(&mut self, folder: &str) -> Result<(), UnkaiError> {
+        let (total, _) = self.select_for_writing(folder).await?;
+        if total > 0 {
+            self.store_flag("1:*", '+', "\\Seen").await?;
+        }
+        info!("Marked all {total} message(s) in '{folder}' as read");
+        Ok(())
+    }
+
+    /// Every UID currently in the folder.  The cache drops all others, so
+    /// an answer that can't be right is an error.
+    pub async fn list_all_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
+        let (total, _) = self.select_folder(folder).await?;
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let uids = self.search_uids("ALL").await?;
+        if uids.is_empty() {
+            return Err(UnkaiError::Protocol(format!(
+                "The server listed none of the {total} messages in '{folder}'"
+            )));
+        }
         Ok(uids)
     }
 
-    /// Server-side search fallback for messages that aren't cached locally.
+    /// Search on the server, for mail that isn't in the cache.
     ///
-    /// Runs `UID SEARCH` on the given folder with a criterion built from
-    /// the user's query, then fetches envelopes for up to `limit` hits.
-    /// Used when the FTS5 cache misses (e.g. the user is looking for an
-    /// old message that was never opened on this machine).
-    ///
-    /// IMAP SEARCH is server-implementation-dependent and can be slow —
-    /// this is the "last resort" path. The frontend calls it only after
-    /// the local cache search returns fewer results than expected, or on
-    /// explicit user action ("search server too").
+    /// How well and how fast this works depends on the server, so the UI
+    /// only calls it when the user asks for it.
     pub async fn search_envelopes(
         &mut self,
         folder: &str,
         criterion: &str,
         limit: u32,
     ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-        let (_total, _uidvalidity) = self.select_folder(folder).await?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        debug!("UID SEARCH in '{folder}' with criterion: {criterion}");
-        let uids: Vec<u32> = session
-            .uid_search(criterion)
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID SEARCH failed: {e}")))?
-            .into_iter()
-            .collect();
-
-        if uids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // Newest-first: SEARCH returns in UID ascending order, but the
-        // mail list shows newest first. Sort desc, then cap to limit.
-        let mut uids = uids;
-        uids.sort_unstable_by(|a, b| b.cmp(a));
-        uids.truncate(limit as usize);
-
-        // Build a UID set like `42,17,9` — async-imap accepts this form.
-        let set = uids
-            .iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-
-        let fetches: Vec<_> = session
-            .uid_fetch(
-                set,
-                "(UID FLAGS INTERNALDATE ENVELOPE \
-                 BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE X-PRIORITY IMPORTANCE X-MSMAIL-PRIORITY)])",
-            )
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH after SEARCH failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read SEARCH FETCH: {e}")))?;
-
-        let mut envelopes: Vec<EmailEnvelope> = fetches
-            .iter()
-            .filter_map(|fetch| {
-                let uid = fetch.uid?;
-                let envelope = fetch.envelope()?;
-
-                let subject = envelope
-                    .subject
-                    .as_ref()
-                    .map(|s| decode_header(s))
-                    .unwrap_or_default();
-                let from = envelope
-                    .from
-                    .as_ref()
-                    .and_then(|addrs| addrs.first())
-                    .map(format_address)
-                    .unwrap_or_default();
-                let date = envelope
-                    .date
-                    .as_ref()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .and_then(parse_rfc2822)
-                    .or_else(|| fetch.internal_date().map(|dt| dt.with_timezone(&Utc)))
-                    .unwrap_or_else(Utc::now);
-
-                let mut is_read = false;
-                let mut is_starred = false;
-                let mut is_answered = false;
-                for flag in fetch.flags() {
-                    match flag {
-                        async_imap::types::Flag::Seen => is_read = true,
-                        async_imap::types::Flag::Flagged => is_starred = true,
-                        async_imap::types::Flag::Answered => is_answered = true,
-                        _ => {}
-                    }
-                }
-
-                let (thread_msg_id, thread_in_reply_to, thread_refs) =
-                    extract_threading_headers(fetch);
-                let protection = extract_envelope_protection(fetch);
-
-                Some(EmailEnvelope {
-                    uid,
-                    folder: folder.to_string(),
-                    from,
-                    // #417: recipients ride along off the same ENVELOPE
-                    // so the conversation grouper can match on
-                    // participants, not just subject.
-                    to_addrs: format_address_list(envelope.to.as_ref()),
-                    subject,
-                    date,
-                    is_read,
-                    is_starred,
-                    is_answered,
-                    replied_kind: None,
-                    account_id: String::new(),
-                    message_id: thread_msg_id,
-                    in_reply_to: thread_in_reply_to,
-                    references_ids: thread_refs,
-                    // #334: cache populates these on upsert; off-the-wire
-                    // envelopes don't know their thread identity yet.
-                    thread_id: None,
-                    thread_total_count: None,
-                    protection,
-                    signature_status: None,
-                    // #414: pin + priority override are local-only
-                    // user state the wire knows nothing about; the
-                    // cache read paths fill them back in.  The
-                    // header-derived priority comes from the same
-                    // HEADER.FIELDS slice the protection check uses.
-                    is_pinned: false,
-                    reminder_at: None,
-                    priority: extract_envelope_priority(fetch),
-                    priority_override: None,
-                    // #416: wire-only receipt marker — read off the
-                    // same header slice as protection / priority.
-                    is_mdn_report: extract_envelope_mdn_report(fetch),
-                })
-            })
-            .collect();
-        envelopes.sort_unstable_by_key(|e| std::cmp::Reverse(e.date));
-
-        info!("SEARCH '{folder}' '{criterion}' → {} hits", envelopes.len());
+        self.select_folder(folder).await?;
+        let uids = newest(self.search_uids(criterion).await?, limit);
+        let envelopes = self.envelopes_of(folder, &uids).await?;
+        info!("Search in '{folder}': {} hits", envelopes.len());
         Ok(envelopes)
     }
 
-    /// Server-side search variant of `search_envelopes` that returns
-    /// only matches with UIDs strictly less than `before_uid`. Used
-    /// by SearchResults' infinite-scroll path (#194 follow-up): when
-    /// the user has clicked "Search server too" and wants to keep
-    /// loading deeper into the server's results.
-    ///
-    /// Same SEARCH-then-FETCH shape as `search_envelopes`: the UID
-    /// criterion is AND'd into the query so the server-side filter
-    /// runs as part of one SEARCH instead of two; we then sort the
-    /// returned UIDs descending and FETCH just the top `limit`.
+    /// The next page of [`Self::search_envelopes`]: only hits with a UID
+    /// below `before_uid` (#194).
     pub async fn search_envelopes_older(
         &mut self,
         folder: &str,
@@ -2635,298 +1946,42 @@ impl ImapClient {
         if before_uid <= 1 {
             return Ok(Vec::new());
         }
-        let _ = self.select_folder(folder).await?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
-        // AND the user's query with `UID 1:<before_uid-1>` so the
-        // server returns only matches strictly older than the
-        // anchor — saves us a client-side filter pass.
-        let combined = format!("UID 1:{} {}", before_uid - 1, criterion);
-        debug!("UID SEARCH (older) in '{folder}': {combined}");
-        let mut uids: Vec<u32> = session
-            .uid_search(&combined)
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID SEARCH (older) failed: {e}")))?
-            .into_iter()
-            .collect();
-
-        if uids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        uids.sort_unstable_by(|a, b| b.cmp(a));
-        uids.truncate(limit as usize);
-
-        let set = uids
-            .iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let fetches: Vec<_> = session
-            .uid_fetch(
-                set,
-                "(UID FLAGS INTERNALDATE ENVELOPE \
-                 BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE X-PRIORITY IMPORTANCE X-MSMAIL-PRIORITY)])",
-            )
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH (older search) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read older SEARCH FETCH: {e}")))?;
-
-        let mut envelopes: Vec<EmailEnvelope> = fetches
-            .iter()
-            .filter_map(|fetch| {
-                let uid = fetch.uid?;
-                let envelope = fetch.envelope()?;
-                let subject = envelope
-                    .subject
-                    .as_ref()
-                    .map(|s| decode_header(s))
-                    .unwrap_or_default();
-                let from = envelope
-                    .from
-                    .as_ref()
-                    .and_then(|addrs| addrs.first())
-                    .map(format_address)
-                    .unwrap_or_default();
-                let date = envelope
-                    .date
-                    .as_ref()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .and_then(parse_rfc2822)
-                    .or_else(|| fetch.internal_date().map(|dt| dt.with_timezone(&Utc)))
-                    .unwrap_or_else(Utc::now);
-                let mut is_read = false;
-                let mut is_starred = false;
-                let mut is_answered = false;
-                for flag in fetch.flags() {
-                    match flag {
-                        async_imap::types::Flag::Seen => is_read = true,
-                        async_imap::types::Flag::Flagged => is_starred = true,
-                        async_imap::types::Flag::Answered => is_answered = true,
-                        _ => {}
-                    }
-                }
-                let (thread_msg_id, thread_in_reply_to, thread_refs) =
-                    extract_threading_headers(fetch);
-                let protection = extract_envelope_protection(fetch);
-                Some(EmailEnvelope {
-                    uid,
-                    folder: folder.to_string(),
-                    from,
-                    // #417: recipients ride along off the same ENVELOPE
-                    // so the conversation grouper can match on
-                    // participants, not just subject.
-                    to_addrs: format_address_list(envelope.to.as_ref()),
-                    subject,
-                    date,
-                    is_read,
-                    is_starred,
-                    is_answered,
-                    replied_kind: None,
-                    account_id: String::new(),
-                    message_id: thread_msg_id,
-                    in_reply_to: thread_in_reply_to,
-                    references_ids: thread_refs,
-                    // #334: cache populates these on upsert; off-the-wire
-                    // envelopes don't know their thread identity yet.
-                    thread_id: None,
-                    thread_total_count: None,
-                    protection,
-                    signature_status: None,
-                    // #414: pin + priority override are local-only
-                    // user state the wire knows nothing about; the
-                    // cache read paths fill them back in.  The
-                    // header-derived priority comes from the same
-                    // HEADER.FIELDS slice the protection check uses.
-                    is_pinned: false,
-                    reminder_at: None,
-                    priority: extract_envelope_priority(fetch),
-                    priority_override: None,
-                    // #416: wire-only receipt marker — read off the
-                    // same header slice as protection / priority.
-                    is_mdn_report: extract_envelope_mdn_report(fetch),
-                })
-            })
-            .collect();
-        envelopes.sort_unstable_by_key(|e| std::cmp::Reverse(e.date));
-        Ok(envelopes)
+        let criterion = format!("UID 1:{} {criterion}", before_uid - 1);
+        self.search_envelopes(folder, &criterion, limit).await
     }
 
-    /// Fetch up to `limit` envelopes whose UIDs are strictly less than
-    /// `before_uid`, sorted newest-first.  Used by MailList's
-    /// infinite-scroll "load older" path (#194): the cold-cache
-    /// `fetch_envelopes("newest N")` only walks the tail of the
-    /// folder, so anything older than the Nth-newest message never
-    /// reaches the local cache. This method runs `UID SEARCH UID
-    /// 1:<before_uid-1>` to get every older UID, sorts descending,
-    /// truncates to `limit`, and fetches just those envelopes.
+    /// Fetch up to `limit` envelopes with a UID below `before_uid`, newest
+    /// first, for the mail list's "load older" (#194).  `u32::MAX` starts
+    /// at the top of the folder.
     ///
-    /// `before_uid = u32::MAX` starts from the top of the folder.
-    ///
-    /// Returns the freshly-fetched envelopes plus the cursor for the
-    /// next page; the caller is responsible for writing the envelopes
-    /// through to the cache.
-    ///
-    /// Two round trips (SEARCH then FETCH) on purpose: a single
-    /// `UID FETCH 1:<before_uid-1>` would parse envelope metadata
-    /// for every older message in the folder, even though we only
-    /// want the newest `limit` of them. SEARCH returns just UIDs
-    /// (small payload), FETCH then asks for the slice we keep.
+    /// Searches first and then fetches: a single fetch of everything
+    /// older would download the envelopes of the whole folder.
     pub async fn fetch_older_envelopes(
         &mut self,
         folder: &str,
         before_uid: u32,
         limit: u32,
     ) -> Result<OlderEnvelopeBatch, UnkaiError> {
-        let nothing_older = OlderEnvelopeBatch {
-            envelopes: Vec::new(),
-            next_before_uid: 1,
-        };
         if before_uid <= 1 {
-            // Nothing can be older than UID 1.  (Some servers don't
-            // assign UID 0 at all, others reserve it; either way an
-            // empty response here is correct.)
-            return Ok(nothing_older);
+            return Ok(OlderEnvelopeBatch {
+                envelopes: Vec::new(),
+                next_before_uid: 1,
+            });
         }
-        let _ = self.select_folder(folder).await?;
-
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
-
+        self.select_folder(folder).await?;
         let criterion = if before_uid == u32::MAX {
             "ALL".to_string()
         } else {
             format!("UID 1:{}", before_uid - 1)
         };
-        debug!("UID SEARCH for older in '{folder}': {criterion}");
-        let mut uids: Vec<u32> = session
-            .uid_search(&criterion)
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID SEARCH (older) failed: {e}")))?
-            .into_iter()
-            .collect();
-
-        if uids.is_empty() {
-            return Ok(nothing_older);
-        }
-
-        // Top `limit` by descending UID — those are the newest
-        // among "older than before_uid".
-        uids.sort_unstable_by(|a, b| b.cmp(a));
-        let more_below = uids.len() > limit as usize;
-        uids.truncate(limit as usize);
+        let older = self.search_uids(&criterion).await?;
+        let more_below = older.len() > limit as usize;
+        let uids = newest(older, limit);
         let next_before_uid = match uids.last() {
             Some(&lowest) if more_below => lowest,
             _ => 1,
         };
-
-        let set = uids
-            .iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-
-        let fetches: Vec<_> = session
-            .uid_fetch(
-                set,
-                "(UID FLAGS INTERNALDATE ENVELOPE \
-                 BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE X-PRIORITY IMPORTANCE X-MSMAIL-PRIORITY)])",
-            )
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("UID FETCH (older) failed: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| UnkaiError::Protocol(format!("Failed to read older FETCH: {e}")))?;
-
-        let mut envelopes: Vec<EmailEnvelope> = fetches
-            .iter()
-            .filter_map(|fetch| {
-                let uid = fetch.uid?;
-                let envelope = fetch.envelope()?;
-
-                let subject = envelope
-                    .subject
-                    .as_ref()
-                    .map(|s| decode_header(s))
-                    .unwrap_or_default();
-                let from = envelope
-                    .from
-                    .as_ref()
-                    .and_then(|addrs| addrs.first())
-                    .map(format_address)
-                    .unwrap_or_default();
-                let date = envelope
-                    .date
-                    .as_ref()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .and_then(parse_rfc2822)
-                    .or_else(|| fetch.internal_date().map(|dt| dt.with_timezone(&Utc)))
-                    .unwrap_or_else(Utc::now);
-
-                let mut is_read = false;
-                let mut is_starred = false;
-                let mut is_answered = false;
-                for flag in fetch.flags() {
-                    match flag {
-                        async_imap::types::Flag::Seen => is_read = true,
-                        async_imap::types::Flag::Flagged => is_starred = true,
-                        async_imap::types::Flag::Answered => is_answered = true,
-                        _ => {}
-                    }
-                }
-
-                let (thread_msg_id, thread_in_reply_to, thread_refs) =
-                    extract_threading_headers(fetch);
-                let protection = extract_envelope_protection(fetch);
-
-                Some(EmailEnvelope {
-                    uid,
-                    folder: folder.to_string(),
-                    from,
-                    // #417: recipients ride along off the same ENVELOPE
-                    // so the conversation grouper can match on
-                    // participants, not just subject.
-                    to_addrs: format_address_list(envelope.to.as_ref()),
-                    subject,
-                    date,
-                    is_read,
-                    is_starred,
-                    is_answered,
-                    replied_kind: None,
-                    account_id: String::new(),
-                    message_id: thread_msg_id,
-                    in_reply_to: thread_in_reply_to,
-                    references_ids: thread_refs,
-                    // #334: cache populates these on upsert; off-the-wire
-                    // envelopes don't know their thread identity yet.
-                    thread_id: None,
-                    thread_total_count: None,
-                    protection,
-                    signature_status: None,
-                    // #414: pin + priority override are local-only
-                    // user state the wire knows nothing about; the
-                    // cache read paths fill them back in.  The
-                    // header-derived priority comes from the same
-                    // HEADER.FIELDS slice the protection check uses.
-                    is_pinned: false,
-                    reminder_at: None,
-                    priority: extract_envelope_priority(fetch),
-                    priority_override: None,
-                    // #416: wire-only receipt marker — read off the
-                    // same header slice as protection / priority.
-                    is_mdn_report: extract_envelope_mdn_report(fetch),
-                })
-            })
-            .collect();
-        envelopes.sort_unstable_by_key(|e| std::cmp::Reverse(e.date));
-
+        let envelopes = self.envelopes_of(folder, &uids).await?;
         info!(
             "Fetched {} older envelopes in '{folder}' before UID {before_uid}",
             envelopes.len()
@@ -2942,10 +1997,7 @@ impl ImapClient {
     /// Also empties the queue of unsolicited server messages, so a
     /// session that lives for a while doesn't carry stale ones around.
     pub async fn noop(&mut self) -> Result<(), UnkaiError> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| UnkaiError::Protocol("Session is closed".into()))?;
+        let session = self.session()?;
         let result = session.noop().await;
         while session.unsolicited_responses.try_recv().is_ok() {}
         result.map_err(|e| UnkaiError::Network(format!("NOOP failed: {e}")))
@@ -2969,6 +2021,137 @@ impl ImapClient {
 
 // ── Helpers ────────────────────────────────────────────────────
 
+/// Everything [`envelope_from_fetch`] reads.
+const ENVELOPE_QUERY: &str = "(UID FLAGS INTERNALDATE ENVELOPE \
+     BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE X-PRIORITY IMPORTANCE X-MSMAIL-PRIORITY)])";
+
+/// Time for connecting and logging in.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the server may stay silent during a command.  Searching a
+/// huge folder can take a while before the first answer.
+const SILENCE_LIMIT: Duration = Duration::from_secs(120);
+
+/// Messages per command, as servers limit the length of a line.
+const UIDS_PER_COMMAND: usize = 500;
+
+/// Turn an IMAP error into ours, for `map_err`.
+fn failed<'a>(action: &'a str, target: &'a str) -> impl Fn(async_imap::error::Error) -> UnkaiError {
+    use async_imap::error::Error;
+    let what = if target.is_empty() {
+        action.to_string()
+    } else {
+        format!("{action} '{target}'")
+    };
+    move |e| {
+        let message = format!("{what} failed: {e}");
+        match e {
+            Error::Io(_) | Error::ConnectionLost => UnkaiError::Network(message),
+            _ => UnkaiError::Protocol(message),
+        }
+    }
+}
+
+/// UIDs as IMAP sets like `1:3,7`, split so that no command gets too long.
+fn uid_sets(uids: &[u32]) -> Vec<String> {
+    let mut uids = uids.to_vec();
+    uids.sort_unstable();
+    uids.dedup();
+    uids.chunks(UIDS_PER_COMMAND)
+        .map(|chunk| {
+            chunk
+                .chunk_by(|a, b| b - a == 1)
+                .map(|run| match run {
+                    [one] => one.to_string(),
+                    [first, .., last] => format!("{first}:{last}"),
+                    [] => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect()
+}
+
+/// The `limit` highest UIDs, highest first.
+fn newest(mut uids: Vec<u32>, limit: u32) -> Vec<u32> {
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    uids.truncate(limit as usize);
+    uids
+}
+
+/// The flags we know about.
+struct Flags {
+    read: bool,
+    starred: bool,
+    answered: bool,
+}
+
+impl Flags {
+    fn of(fetch: &Fetch) -> Self {
+        use async_imap::types::Flag;
+        let flags: Vec<_> = fetch.flags().collect();
+        Self {
+            read: flags.contains(&Flag::Seen),
+            starred: flags.contains(&Flag::Flagged),
+            answered: flags.contains(&Flag::Answered),
+        }
+    }
+}
+
+/// One row of the mail list, from an answer to [`ENVELOPE_QUERY`].
+fn envelope_from_fetch(fetch: &Fetch, folder: &str) -> Option<EmailEnvelope> {
+    let uid = fetch.uid?;
+    let envelope = fetch.envelope()?;
+    let flags = Flags::of(fetch);
+    let date = envelope
+        .date
+        .as_ref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(parse_rfc2822)
+        .or_else(|| fetch.internal_date().map(|dt| dt.with_timezone(&Utc)))
+        .unwrap_or_else(Utc::now);
+    let (message_id, in_reply_to, references_ids) = extract_threading_headers(fetch);
+
+    Some(EmailEnvelope {
+        uid,
+        folder: folder.to_string(),
+        from: envelope
+            .from
+            .as_ref()
+            .and_then(|addrs| addrs.first())
+            .map(format_address)
+            .unwrap_or_default(),
+        // #417: the conversation grouper compares participants.
+        to_addrs: format_address_list(envelope.to.as_ref()),
+        subject: envelope
+            .subject
+            .as_ref()
+            .map(|s| decode_header(s))
+            .unwrap_or_default(),
+        date,
+        is_read: flags.read,
+        is_starred: flags.starred,
+        is_answered: flags.answered,
+        message_id,
+        in_reply_to,
+        references_ids,
+        // #341: known before the body is, for the lock in the mail list.
+        protection: extract_envelope_protection(fetch),
+        // #414
+        priority: extract_envelope_priority(fetch),
+        // #416
+        is_mdn_report: extract_envelope_mdn_report(fetch),
+        // The rest exists only in the cache, which fills it in.
+        account_id: String::new(),
+        replied_kind: None,
+        thread_id: None,
+        thread_total_count: None,
+        signature_status: None,
+        is_pinned: false,
+        reminder_at: None,
+        priority_override: None,
+    })
+}
 /// The text of a header field, or the last ID if it holds Message-IDs.
 fn header_text(message: &Message<'_>, name: &str) -> Option<String> {
     Some(message.headers().value(name)?.as_text()?.to_string())
@@ -3067,9 +2250,7 @@ fn format_address_list(addrs: Option<&Vec<async_imap::imap_proto::Address<'_>>>)
 /// part of ENVELOPE and has to be pulled from a
 /// `BODY.PEEK[HEADER.FIELDS (REFERENCES)]` section, which we
 /// added to the FETCH at the call site.
-fn extract_threading_headers(
-    fetch: &async_imap::types::Fetch,
-) -> (Option<String>, Option<String>, Vec<String>) {
+fn extract_threading_headers(fetch: &Fetch) -> (Option<String>, Option<String>, Vec<String>) {
     let envelope = fetch.envelope();
     let message_id = envelope
         .and_then(|e| e.message_id.as_ref())
@@ -3111,7 +2292,7 @@ fn extract_threading_headers(
 /// detection rules mirror [`detect_pgp_mime_envelope`] so a message
 /// classified as encrypted at envelope-fetch time stays classified
 /// the same way once its full body lands and the body parser runs.
-fn extract_envelope_protection(fetch: &async_imap::types::Fetch) -> Option<String> {
+fn extract_envelope_protection(fetch: &Fetch) -> Option<String> {
     let raw = fetch.header()?;
     // mail-parser handles RFC 5322 continuation lines + RFC 2045
     // Content-Type parameter parsing for us — including quoted /
@@ -3163,7 +2344,7 @@ fn extract_envelope_protection(fetch: &async_imap::types::Fetch) -> Option<Strin
 /// [`unkai_core::models::priority_from_headers`]; like
 /// [`extract_envelope_protection`] this relies on the FETCH call
 /// site requesting the header names in its `HEADER.FIELDS` list.
-fn extract_envelope_priority(fetch: &async_imap::types::Fetch) -> Option<String> {
+fn extract_envelope_priority(fetch: &Fetch) -> Option<String> {
     let raw = fetch.header()?;
     let parsed = MessageParser::default().parse(raw)?;
     let header_text = |name: &str| header_text(&parsed, name);
@@ -3183,7 +2364,7 @@ fn extract_envelope_priority(fetch: &async_imap::types::Fetch) -> Option<String>
 /// ever having to open the receipt message.  Same caveat as
 /// [`extract_envelope_protection`]: relies on the FETCH call site
 /// requesting `CONTENT-TYPE` in its `HEADER.FIELDS` list.
-fn extract_envelope_mdn_report(fetch: &async_imap::types::Fetch) -> bool {
+fn extract_envelope_mdn_report(fetch: &Fetch) -> bool {
     let Some(raw) = fetch.header() else {
         return false;
     };
@@ -4176,5 +3357,217 @@ mod tests {
              \r\n\
              just words\r\n";
         assert!(parse_mdn_report(raw).is_none());
+    }
+}
+
+/// The client against a small IMAP server in memory.
+#[cfg(test)]
+mod server_tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[derive(Default)]
+    struct Folder {
+        /// UID and flags.
+        messages: BTreeMap<u32, BTreeSet<String>>,
+        uid_plus: bool,
+        silent_search: bool,
+        commands: Vec<String>,
+    }
+
+    fn in_set(set: &str, uid: u32) -> bool {
+        set.split(',').any(|part| {
+            let (a, b) = part.split_once(':').unwrap_or((part, part));
+            let last = |s: &str| s.parse().unwrap_or(u32::MAX);
+            (last(a)..=last(b)).contains(&uid)
+        })
+    }
+
+    fn answer(folder: &mut Folder, command: &str) -> String {
+        let words: Vec<&str> = command.split(' ').collect();
+        let mut out = String::new();
+        match words[..] {
+            ["CAPABILITY"] => {
+                let plus = if folder.uid_plus { " UIDPLUS" } else { "" };
+                out = format!("* CAPABILITY IMAP4rev1{plus}\r\n");
+            }
+            ["SELECT" | "EXAMINE", _] => {
+                out = format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n",
+                    folder.messages.len()
+                );
+            }
+            ["UID", "SEARCH", ref rest @ ..] => {
+                let hits: Vec<String> = folder
+                    .messages
+                    .iter()
+                    .filter(|(uid, flags)| match rest {
+                        ["ALL"] => !folder.silent_search,
+                        ["UID", set] => in_set(set, **uid),
+                        ["DELETED", "NOT", "UID", set] => {
+                            flags.contains("\\Deleted") && !in_set(set, **uid)
+                        }
+                        other => panic!("unknown search {other:?}"),
+                    })
+                    .map(|(uid, _)| format!(" {uid}"))
+                    .collect();
+                out = format!("* SEARCH{}\r\n", hits.concat());
+            }
+            ["UID", "STORE", set, op, flag] => {
+                let flag = flag.trim_matches(['(', ')']).to_string();
+                for (uid, flags) in &mut folder.messages {
+                    if in_set(set, *uid) {
+                        if op.starts_with('+') {
+                            flags.insert(flag.clone());
+                        } else {
+                            flags.remove(&flag);
+                        }
+                    }
+                }
+            }
+            ["UID", "EXPUNGE", set] => {
+                assert!(folder.uid_plus);
+                folder
+                    .messages
+                    .retain(|uid, flags| !(in_set(set, *uid) && flags.contains("\\Deleted")));
+            }
+            ["EXPUNGE"] => folder
+                .messages
+                .retain(|_, flags| !flags.contains("\\Deleted")),
+            ["UID", "COPY", ..] | ["LOGIN", ..] => {}
+            ["UID", "FETCH", set, ..] => {
+                let mut hits: Vec<u32> = folder.messages.keys().copied().collect();
+                let newest = hits.last().copied();
+                hits.retain(|uid| in_set(set, *uid));
+                if set.ends_with('*') && hits.is_empty() {
+                    hits.extend(newest);
+                }
+                for uid in hits {
+                    out += &format!(
+                        "* 1 FETCH (UID {uid} FLAGS (\\Seen) ENVELOPE \
+                         (NIL \"s\" NIL NIL NIL NIL NIL NIL NIL \"<{uid}@x>\"))\r\n"
+                    );
+                }
+            }
+            _ => panic!("unknown command {command}"),
+        }
+        out
+    }
+
+    async fn connect(uids: &[u32], uid_plus: bool) -> (ImapClient, Arc<Mutex<Folder>>) {
+        let folder = Arc::new(Mutex::new(Folder {
+            messages: uids.iter().map(|uid| (*uid, BTreeSet::new())).collect(),
+            uid_plus,
+            ..Folder::default()
+        }));
+        let (server, client) = tokio::io::duplex(1 << 16);
+        let state = folder.clone();
+        tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(server);
+            let mut lines = BufReader::new(read).lines();
+            write.write_all(b"* OK hi\r\n").await.unwrap();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let (tag, command) = line.split_once(' ').unwrap();
+                let reply = {
+                    let mut folder = state.lock().unwrap();
+                    folder.commands.push(command.to_string());
+                    answer(&mut folder, command)
+                };
+                let reply = format!("{reply}{tag} OK done\r\n");
+                write.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let stream = SilenceLimit::new(Box::new(client), SILENCE_LIMIT).compat();
+        let client = ImapClient::log_in(stream, "u", "p").await.unwrap();
+        (client, folder)
+    }
+
+    fn uids(folder: &Mutex<Folder>) -> Vec<u32> {
+        folder.lock().unwrap().messages.keys().copied().collect()
+    }
+
+    fn mark_deleted(folder: &Mutex<Folder>, uid: u32) {
+        let mut folder = folder.lock().unwrap();
+        let flags = folder.messages.get_mut(&uid).unwrap();
+        flags.insert("\\Deleted".into());
+    }
+
+    #[tokio::test]
+    async fn only_the_chosen_messages_are_removed() {
+        for uid_plus in [true, false] {
+            let (mut client, folder) = connect(&[1, 2, 3, 4], uid_plus).await;
+            // Another program marked this one, and may still undo it.
+            mark_deleted(&folder, 1);
+
+            client.delete_message("f", 2).await.unwrap();
+            assert_eq!(uids(&folder), [1, 3, 4]);
+            client.move_messages_batch("f", &[4, 3], "g").await.unwrap();
+            assert_eq!(uids(&folder), [1]);
+            assert!(folder.lock().unwrap().messages[&1].contains("\\Deleted"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renumbered_folder_is_left_alone() {
+        let (client, folder) = connect(&[1], true).await;
+        let mut client = client.with_known_uidvalidity(|_| Some(6));
+        assert!(client.delete_message("f", 1).await.is_err());
+        assert!(client.move_message("f", 1, "g").await.is_err());
+        assert!(client.mark_as_read("f", 1).await.is_err());
+        let err = client.fetch_raw_message("f", 1).await.unwrap_err();
+        // `MessageGone` would drop the row from the cache.
+        assert!(matches!(err, UnkaiError::Protocol(_)));
+        let commands = &folder.lock().unwrap().commands;
+        assert!(!commands.iter().any(|c| c.starts_with("UID")));
+    }
+
+    #[tokio::test]
+    async fn a_matching_or_unknown_numbering_is_fine() {
+        for known in [Some(7), None] {
+            let (client, folder) = connect(&[1], true).await;
+            let mut client = client.with_known_uidvalidity(move |_| known);
+            client.delete_message("f", 1).await.unwrap();
+            assert!(uids(&folder).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_what_is_gone_says_so() {
+        let (mut client, _folder) = connect(&[1], true).await;
+        let err = client.delete_message("f", 9).await.unwrap_err();
+        assert!(matches!(err, UnkaiError::MessageGone));
+    }
+
+    #[tokio::test]
+    async fn an_empty_folder_differs_from_a_missing_answer() {
+        let (mut client, _folder) = connect(&[], true).await;
+        assert!(client.list_all_uids("f").await.unwrap().is_empty());
+
+        let (mut client, folder) = connect(&[1, 2], true).await;
+        assert_eq!(client.list_all_uids("f").await.unwrap().len(), 2);
+        folder.lock().unwrap().silent_search = true;
+        assert!(client.list_all_uids("f").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn only_mail_above_the_bookmark_is_new() {
+        let (mut client, _folder) = connect(&[1, 2, 3], true).await;
+        let batch = client.fetch_envelopes("f", 10, Some(3)).await.unwrap();
+        assert!(batch.envelopes.is_empty());
+        let batch = client.fetch_envelopes("f", 10, Some(1)).await.unwrap();
+        let new: Vec<u32> = batch.envelopes.iter().map(|e| e.uid).collect();
+        assert_eq!(new, [3, 2]);
+        assert_eq!(batch.envelopes[0].message_id.as_deref(), Some("3@x"));
+        assert!(batch.envelopes[0].is_read);
+    }
+
+    #[test]
+    fn uid_sets_are_short_and_name_nothing_else() {
+        assert_eq!(uid_sets(&[7, 3, 1, 2, 3, 9, 10]), ["1:3,7,9:10"]);
+        assert!(uid_sets(&[]).is_empty());
+        let odd: Vec<u32> = (0..1200).map(|n| n * 2 + 1).collect();
+        assert_eq!(uid_sets(&odd).len(), 3);
     }
 }

@@ -1746,6 +1746,25 @@ const MIGRATIONS: &[&str] = &[
         AND b.folder = sm.folder
         AND b.uid = sm.uid;
     "#,
+    // v52 → v53: BCC recipients of our own drafts and sent mail, and a
+    // lasting UID for every JMAP message (see `jmap_ids.rs`).
+    //
+    // JMAP folders had no UIDVALIDITY and UIDs that changed with the
+    // position in the list.  0 is never a server's value, so these
+    // folders are loaded again on the next sync.
+    r#"
+    ALTER TABLE message_bodies ADD COLUMN bcc_addrs TEXT NOT NULL DEFAULT '[]';
+
+    CREATE TABLE jmap_emails (
+        uid        INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id TEXT NOT NULL,
+        mailbox_id TEXT NOT NULL,
+        jmap_id    TEXT NOT NULL,
+        UNIQUE (account_id, mailbox_id, jmap_id)
+    );
+
+    UPDATE folder_sync_state SET uidvalidity = 0 WHERE uidvalidity IS NULL;
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"
