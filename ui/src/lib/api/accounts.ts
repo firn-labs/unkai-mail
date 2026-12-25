@@ -76,7 +76,3 @@ export function testJmapConnection(args: {
 }): Promise<string> {
   return call('test_jmap_connection', args)
 }
-
-export function detectJmap(args: { host: string }): Promise<string | null> {
-  return call('detect_jmap', args)
-}

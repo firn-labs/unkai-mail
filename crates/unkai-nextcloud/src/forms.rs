@@ -238,14 +238,7 @@ async fn send_ocs(
         .map_err(|e| UnkaiError::Network(format!("{ctx} body read failed: {e}")))?;
 
     if !status.is_success() {
-        let detail = ocs_message(&body).unwrap_or_else(|| {
-            let trimmed = body.trim();
-            if trimmed.len() > 240 {
-                format!("{}…", &trimmed[..240])
-            } else {
-                trimmed.to_string()
-            }
-        });
+        let detail = ocs_message(&body).unwrap_or_else(|| client::error_excerpt(&body));
         return Err(UnkaiError::Nextcloud(format!("{ctx} failed: {detail}")));
     }
 
@@ -287,7 +280,7 @@ pub async fn list_forms(
 ) -> Result<Vec<FormSummary>, UnkaiError> {
     let url = format!("{}/forms?type=owned", api_base(server_url));
     tracing::debug!("GET {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let data = send_ocs(http.get(&url), username, app_password, "forms list").await?;
     serde_json::from_value(data)
         .map_err(|e| UnkaiError::Protocol(format!("forms list bad shape: {e}")))
@@ -303,7 +296,7 @@ pub async fn get_form(
 ) -> Result<FormDetails, UnkaiError> {
     let url = format!("{}/forms/{form_id}", api_base(server_url));
     tracing::debug!("GET {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let data = send_ocs(http.get(&url), username, app_password, "form fetch").await?;
     serde_json::from_value(data).map_err(|e| UnkaiError::Protocol(format!("form bad shape: {e}")))
 }
@@ -324,7 +317,7 @@ pub async fn create_form(
 ) -> Result<FormDetails, UnkaiError> {
     let url = format!("{}/forms", api_base(server_url));
     tracing::debug!("POST {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let data = send_ocs(http.post(&url), username, app_password, "form create").await?;
     let mut form: FormDetails = serde_json::from_value(data)
         .map_err(|e| UnkaiError::Protocol(format!("form create bad shape: {e}")))?;
@@ -356,7 +349,7 @@ pub async fn update_form_title(
 ) -> Result<(), UnkaiError> {
     let url = format!("{}/forms/{form_id}", api_base(server_url));
     tracing::debug!("PATCH {url} (title len {})", title.len());
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let body = json!({ "keyValuePairs": { "title": title } });
     send_ocs(
         http.patch(&url).json(&body),
@@ -379,7 +372,7 @@ pub async fn delete_form(
 ) -> Result<(), UnkaiError> {
     let url = format!("{}/forms/{form_id}", api_base(server_url));
     tracing::debug!("DELETE {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     send_ocs(http.delete(&url), username, app_password, "form delete").await?;
     Ok(())
 }
@@ -399,7 +392,7 @@ pub async fn create_link_share(
 ) -> Result<FormShare, UnkaiError> {
     let url = format!("{}/forms/{form_id}/shares", api_base(server_url));
     tracing::debug!("POST {url} (link share)");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let body = json!({ "shareType": SHARE_TYPE_LINK, "permissions": ["submit"] });
     let data = send_ocs(
         http.post(&url).json(&body),

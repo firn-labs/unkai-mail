@@ -72,6 +72,7 @@ impl JmapClient {
         let well_known = base
             .join("/.well-known/jmap")
             .map_err(|e| UnkaiError::Network(format!("Failed to build .well-known URL: {e}")))?;
+        ensure_https(well_known.as_str())?;
 
         let http = Client::builder()
             .build()

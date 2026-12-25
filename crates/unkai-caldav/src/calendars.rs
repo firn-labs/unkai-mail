@@ -22,6 +22,7 @@ use reqwest::{Method, StatusCode};
 
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::ensure_https;
 
 use unkai_dav::client::{build, delete_resource};
 
@@ -55,6 +56,7 @@ pub async fn create_calendar(
 ) -> Result<String, UnkaiError> {
     let http = build(trusted_certs)?;
     let url = join_collection_url(calendar_home_url, path_segment);
+    ensure_https(&url)?;
 
     let body = build_mkcalendar_body(display_name, color);
 
@@ -97,6 +99,7 @@ pub async fn update_calendar(
     if display_name.is_none() && color.is_none() {
         return Ok(());
     }
+    ensure_https(calendar_url)?;
 
     let http = build(trusted_certs)?;
     let body = build_proppatch_body(display_name, color);

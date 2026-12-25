@@ -111,7 +111,7 @@ pub async fn start_login(
     let url = format!("{server}/index.php/login/v2");
     tracing::info!("Starting Nextcloud Login Flow v2 against {server}");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(&server, trusted_certs)?;
     let resp = http
         .post(&url)
         .header("OCS-APIRequest", "true")
@@ -133,9 +133,9 @@ pub async fn start_login(
         .map_err(|e| UnkaiError::Protocol(format!("login/v2 bad JSON: {e}")))?;
 
     Ok(LoginFlowInit {
-        login_url: raw.login,
+        login_url: client::keep_https(raw.login, &server),
         poll_token: raw.poll.token,
-        poll_endpoint: raw.poll.endpoint,
+        poll_endpoint: client::keep_https(raw.poll.endpoint, &server),
     })
 }
 
@@ -155,7 +155,7 @@ pub async fn poll_login(
     poll_token: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<Option<LoginFlowResult>, UnkaiError> {
-    let http = client::build(trusted_certs)?;
+    let http = client::build(poll_endpoint, trusted_certs)?;
     // Body is `token=<token>` as form data — not JSON. This is the one
     // place NC's API diverges from its usual JSON discipline.
     let resp = http
@@ -178,10 +178,11 @@ pub async fn poll_login(
         )));
     }
 
-    let result: LoginFlowResult = resp
+    let mut result: LoginFlowResult = resp
         .json()
         .await
         .map_err(|e| UnkaiError::Protocol(format!("login/v2 poll bad JSON: {e}")))?;
+    result.server = client::keep_https(result.server, poll_endpoint);
     tracing::info!(
         "Nextcloud Login Flow v2 completed for user '{}' on '{}'",
         result.login_name,

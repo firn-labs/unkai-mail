@@ -1291,10 +1291,7 @@ pub async fn detect_nc_maps(
     // OSM-attribution copy in that case.
     let server = account.server_url.trim_end_matches('/');
     let url = format!("{server}/ocs/v2.php/cloud/capabilities?format=json");
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| UnkaiError::Network(format!("capabilities client: {e}")))?;
+    let client = unkai_nextcloud::client::build(server, &account.trusted_certs)?;
     let resp = client
         .get(&url)
         .header("OCS-APIRequest", "true")

@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::path_segment;
 
 use crate::client;
 
@@ -203,7 +204,7 @@ pub async fn list_rooms(
     let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room?format=json");
 
     tracing::debug!("GET {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("OCS-APIRequest", "true")
@@ -267,7 +268,7 @@ pub async fn create_room(
     let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room?format=json");
 
     tracing::debug!("POST {url} (room_name={room_name:?})");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let room_type = options.room_type.unwrap_or(ROOM_TYPE_GROUP).to_string();
     let mut form: Vec<(&str, &str)> =
         vec![("roomType", room_type.as_str()), ("roomName", room_name)];
@@ -321,6 +322,7 @@ pub async fn add_participant(
     participant: &ParticipantSource,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
+    let room_token = path_segment(room_token)?;
     let server = client::normalize_server_url(server_url);
     let url = format!(
         "{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}/participants?format=json"
@@ -332,7 +334,7 @@ pub async fn add_participant(
     };
 
     tracing::debug!("POST {url} (source={source})");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .post(&url)
         .header("OCS-APIRequest", "true")
@@ -364,11 +366,12 @@ pub async fn rename_room(
     new_name: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
+    let room_token = path_segment(room_token)?;
     let server = client::normalize_server_url(server_url);
     let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}?format=json");
 
     tracing::debug!("PUT {url} (new_name={new_name:?})");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .put(&url)
         .header("OCS-APIRequest", "true")
@@ -405,11 +408,12 @@ pub async fn set_room_public(
     public: bool,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
+    let room_token = path_segment(room_token)?;
     let server = client::normalize_server_url(server_url);
     let url =
         format!("{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}/public?format=json");
 
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let req = if public {
         tracing::debug!("POST {url} (-> public)");
         http.post(&url)
@@ -443,11 +447,12 @@ pub async fn delete_room(
     room_token: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
+    let room_token = path_segment(room_token)?;
     let server = client::normalize_server_url(server_url);
     let url = format!("{server}/ocs/v2.php/apps/spreed/api/v4/room/{room_token}?format=json");
 
     tracing::debug!("DELETE {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .delete(&url)
         .header("OCS-APIRequest", "true")

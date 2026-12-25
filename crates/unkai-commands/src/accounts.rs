@@ -258,39 +258,3 @@ pub async fn test_jmap_connection(
     tracing::info!("Testing JMAP connection to {jmap_url} as {username}");
     JmapClient::test(&jmap_url, &username, &password).await
 }
-
-/// Probe whether a server supports JMAP by trying `.well-known/jmap`.
-///
-/// Returns the JMAP base URL if discovered, or `None` if the server
-/// doesn't support JMAP. This is a best-effort probe — it's fine to
-/// fall back to IMAP if this fails.
-pub async fn detect_jmap(host: String) -> Result<Option<String>, UnkaiError> {
-    // Try HTTPS first (standard), then HTTP as fallback.
-    for scheme in &["https", "http"] {
-        let url = format!("{scheme}://{host}/.well-known/jmap");
-        tracing::debug!("Probing JMAP at {url}");
-
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .map_err(|e| UnkaiError::Network(format!("HTTP client error: {e}")))?;
-
-        match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 401 => {
-                // 200 = JMAP available (open session endpoint).
-                // 401 = JMAP available but needs auth (common for production servers).
-                let base = format!("{scheme}://{host}");
-                tracing::info!("JMAP detected at {base}");
-                return Ok(Some(base));
-            }
-            Ok(resp) => {
-                tracing::debug!("JMAP probe got HTTP {} — not available", resp.status());
-            }
-            Err(e) => {
-                tracing::debug!("JMAP probe failed: {e}");
-            }
-        }
-    }
-
-    Ok(None)
-}

@@ -123,7 +123,7 @@ pub async fn list_notes(
     let url = format!("{server}{NOTES_BASE}");
 
     tracing::debug!("GET {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("Accept", "application/json")
@@ -153,7 +153,7 @@ pub async fn get_note(
     let url = format!("{server}{NOTES_BASE}/{id}");
 
     tracing::debug!("GET {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .get(&url)
         .header("Accept", "application/json")
@@ -183,7 +183,7 @@ pub async fn create_note(
     let url = format!("{server}{NOTES_BASE}");
 
     tracing::debug!("POST {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .post(&url)
         .header("Accept", "application/json")
@@ -217,7 +217,7 @@ pub async fn update_note(
     let url = format!("{server}{NOTES_BASE}/{id}");
 
     tracing::debug!("PUT {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let mut req = http
         .put(&url)
         .header("Accept", "application/json")
@@ -251,7 +251,7 @@ pub async fn delete_note(
     let url = format!("{server}{NOTES_BASE}/{id}");
 
     tracing::debug!("DELETE {url}");
-    let http = client::build(trusted_certs)?;
+    let http = client::build(server_url, trusted_certs)?;
     let resp = http
         .delete(&url)
         .header("Accept", "application/json")
