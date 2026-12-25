@@ -65,18 +65,7 @@ pub fn remove_account(
             "Mail is still being imported into this account. Cancel the import first.".into(),
         ));
     }
-    credentials::delete_imap_password(&id)?;
-    // Best-effort: PGP key + passphrase belong to this account too
-    // (#57).  No-op when no key was imported — we still call the
-    // deleter because the keychain getter is what tells us the
-    // entry exists, and "is there a key?" isn't a question we want
-    // to answer just to pick between two cleanup paths.
-    if let Err(e) = credentials::delete_pgp_private_key(&id) {
-        tracing::warn!("failed to delete PGP private key for account '{id}': {e}");
-    }
-    if let Err(e) = credentials::delete_pgp_passphrase(&id) {
-        tracing::warn!("failed to delete PGP passphrase for account '{id}': {e}");
-    }
+    credentials::delete_mail_account_secrets(&id)?;
     // Best-effort: a failure here leaves orphaned cache rows but doesn't
     // block account removal. Log and continue.
     if let Err(e) = cache.wipe_account(&id) {

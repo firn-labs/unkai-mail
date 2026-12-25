@@ -329,25 +329,11 @@ fn delete_account_credentials(cache: &Cache, profile_id: &str) {
     match account_store::load_accounts(cache) {
         Ok(accounts) => {
             for account in &accounts {
-                let id = &account.id;
-                for (what, result) in [
-                    ("IMAP password", credentials::delete_imap_password(id)),
-                    ("PGP private key", credentials::delete_pgp_private_key(id)),
-                    ("PGP passphrase", credentials::delete_pgp_passphrase(id)),
-                    (
-                        "S/MIME identity",
-                        credentials::delete_smime_private_cert(id),
-                    ),
-                    (
-                        "S/MIME passphrase",
-                        credentials::delete_smime_passphrase(id),
-                    ),
-                ] {
-                    if let Err(e) = result {
-                        warn!(
-                            "profile '{profile_id}': failed to delete {what} for account '{id}': {e}"
-                        );
-                    }
+                if let Err(e) = credentials::delete_mail_account_secrets(&account.id) {
+                    warn!(
+                        "profile '{profile_id}': secrets of account '{}' are left over: {e}",
+                        account.id
+                    );
                 }
             }
         }

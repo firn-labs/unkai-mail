@@ -34,11 +34,11 @@
 //! have cryptographic randomness — just as secure as a derived key.
 
 use getrandom::fill;
-use keyring::Entry;
 use tracing::{debug, info};
 use unkai_core::UnkaiError;
 
 use crate::fido::{KeychainEnvelope, WrappedKey, parse_envelope, serialize_envelope};
+use crate::secret::{Secret, SecretSlot, migrate_slot};
 
 /// Keychain service name for the DB master key. Separate from the IMAP
 /// service so the entry is easy to spot in Credential Manager / Keychain
@@ -54,16 +54,14 @@ const LEGACY_DB_ACCOUNT: &str = "master-key";
 /// Byte length of the raw AES-256 key. Hex-encoded this becomes 64 chars.
 const KEY_LEN: usize = 32;
 
-/// Keychain account name for one profile's master key.  Each
-/// profile encrypts its own `cache.db` with its own key, so the
-/// account carries the profile id: `master-key:<profile-id>`.
-fn db_account(profile_id: &str) -> String {
-    format!("master-key:{profile_id}")
-}
-
-fn entry(profile_id: &str) -> Result<Entry, UnkaiError> {
-    Entry::new(DB_SERVICE, &db_account(profile_id))
-        .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))
+/// One profile's master key.  Each profile encrypts its own `cache.db`
+/// with its own key, so the account carries the profile id.
+fn secret(profile_id: &str) -> Secret {
+    Secret::new(
+        DB_SERVICE,
+        format!("master-key:{profile_id}"),
+        "database master key",
+    )
 }
 
 /// Fetch the master key, generating and persisting a new one on first run.
@@ -76,61 +74,57 @@ fn entry(profile_id: &str) -> Result<Entry, UnkaiError> {
 /// `plain_key` is the answer.  When the envelope is in FIDO-only
 /// mode (no `plain_key`), the caller must instead unwrap one of the
 /// stored wraps via [`unlock_with_prf`].
+///
+/// An envelope with neither a key nor a wrap is what a wipe leaves
+/// behind.  It gets a new key, or the profile could never be opened
+/// again.
 pub fn get_or_create_master_key(profile_id: &str) -> Result<String, UnkaiError> {
-    let entry = entry(profile_id)?;
-    match entry.get_password() {
-        Ok(raw) => {
-            let env = parse_envelope(&raw)?;
-            if let Some(hex) = env.plain_key.as_deref() {
-                if hex.len() != KEY_LEN * 2 {
-                    return Err(UnkaiError::Storage(format!(
-                        "unexpected master key length: {} chars (expected {})",
-                        hex.len(),
-                        KEY_LEN * 2
-                    )));
-                }
-                debug!("Loaded existing DB master key from keychain");
-                Ok(hex.to_string())
-            } else {
-                Err(UnkaiError::Auth(
-                    "Database is in FIDO-only mode — call unlock_with_prf first".into(),
-                ))
+    get_or_create(&secret(profile_id))
+}
+
+fn get_or_create(slot: &impl SecretSlot) -> Result<String, UnkaiError> {
+    let stored = slot.read()?.map(|raw| parse_envelope(&raw)).transpose()?;
+    if let Some(env) = stored {
+        if let Some(hex) = env.plain_key {
+            if hex.len() != KEY_LEN * 2 {
+                return Err(UnkaiError::Storage(format!(
+                    "unexpected master key length: {} chars (expected {})",
+                    hex.len(),
+                    KEY_LEN * 2
+                )));
             }
+            debug!("Loaded existing DB master key from keychain");
+            return Ok(hex);
         }
-        Err(keyring::Error::NoEntry) => {
-            info!("No DB master key in keychain — generating a new one");
-            let hex_key = generate_hex_key()?;
-            let env = KeychainEnvelope::new_plain(hex_key.clone());
-            entry
-                .set_password(&serialize_envelope(&env)?)
-                .map_err(|e| UnkaiError::Storage(format!("failed to store master key: {e}")))?;
-            Ok(hex_key)
+        if !env.wraps.is_empty() {
+            return Err(UnkaiError::Auth(
+                "Database is in FIDO-only mode — call unlock_with_prf first".into(),
+            ));
         }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to read master key: {e}"
-        ))),
     }
+    info!("No DB master key in keychain — generating a new one");
+    let hex = generate_hex_key()?;
+    slot.write(&sealed(&KeychainEnvelope::new_plain(hex.clone()))?)?;
+    Ok(hex)
+}
+
+/// The envelope as it is stored, with a fresh integrity MAC.
+fn sealed(env: &KeychainEnvelope) -> Result<String, UnkaiError> {
+    let mut signed = env.clone();
+    signed.integrity_mac = Some(crate::fido::compute_envelope_mac(env)?);
+    serialize_envelope(&signed)
 }
 
 /// Read the raw keychain envelope.  Used by FIDO management
 /// commands (list / remove credentials) and by the boot path that
 /// decides whether to show the lock screen.
 pub fn load_envelope(profile_id: &str) -> Result<KeychainEnvelope, UnkaiError> {
-    let entry = entry(profile_id)?;
-    match entry.get_password() {
-        Ok(raw) => parse_envelope(&raw),
-        Err(keyring::Error::NoEntry) => Ok(KeychainEnvelope {
-            version: 1,
+    match secret(profile_id).read()? {
+        Some(raw) => parse_envelope(&raw),
+        None => Ok(KeychainEnvelope {
             plain_key: None,
-            wraps: Vec::new(),
-            wipe_on_failure: false,
-            max_unlock_attempts: None,
-            failed_attempts: 0,
-            integrity_mac: None,
+            ..KeychainEnvelope::new_plain(String::new())
         }),
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to read master key: {e}"
-        ))),
     }
 }
 
@@ -139,14 +133,7 @@ pub fn load_envelope(profile_id: &str) -> Result<KeychainEnvelope, UnkaiError> {
 /// later in-place edit of the JSON in the keychain breaks the
 /// MAC and trips `verify_envelope_mac` on next load.
 pub fn save_envelope(profile_id: &str, env: &KeychainEnvelope) -> Result<(), UnkaiError> {
-    use crate::fido;
-    let mut signed = env.clone();
-    signed.integrity_mac = None;
-    signed.integrity_mac = Some(fido::compute_envelope_mac(&signed)?);
-    let entry = entry(profile_id)?;
-    entry
-        .set_password(&serialize_envelope(&signed)?)
-        .map_err(|e| UnkaiError::Storage(format!("failed to store master key: {e}")))
+    secret(profile_id).write(&sealed(env)?)
 }
 
 /// Was the loaded envelope tampered with?  True only when an
@@ -199,19 +186,7 @@ pub fn remove_wrap(profile_id: &str, credential_id_b64: &str) -> Result<bool, Un
 /// for a wiped database is merely an orphan entry the next call
 /// cleans up.
 pub fn delete_master_key(profile_id: &str) -> Result<(), UnkaiError> {
-    match entry(profile_id)?.delete_credential() {
-        Ok(()) => {
-            info!("Deleted DB master key for profile '{profile_id}'");
-            Ok(())
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No DB master key to delete for profile '{profile_id}' (ok)");
-            Ok(())
-        }
-        Err(e) => Err(UnkaiError::Storage(format!(
-            "failed to delete master key: {e}"
-        ))),
-    }
+    secret(profile_id).delete()
 }
 
 fn generate_hex_key() -> Result<String, UnkaiError> {
@@ -231,200 +206,60 @@ fn generate_hex_key() -> Result<String, UnkaiError> {
 // a locked (FIDO-only) vault boots into the locked state exactly
 // as before.
 
-/// The minimal keychain surface the migration needs.  Abstracted
-/// so the delete-ordering guarantees below are unit-testable
-/// without touching a real OS keychain.
-trait SecretSlot {
-    /// `Ok(None)` when the slot has no entry.
-    fn read(&self) -> Result<Option<String>, UnkaiError>;
-    fn write(&self, value: &str) -> Result<(), UnkaiError>;
-    fn delete(&self) -> Result<(), UnkaiError>;
-}
-
-/// One account under the `unkai-mail-db` keychain service.
-struct KeyringSlot {
-    account: String,
-}
-
-impl SecretSlot for KeyringSlot {
-    fn read(&self) -> Result<Option<String>, UnkaiError> {
-        let entry = Entry::new(DB_SERVICE, &self.account)
-            .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))?;
-        match entry.get_password() {
-            Ok(raw) => Ok(Some(raw)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(UnkaiError::Storage(format!(
-                "failed to read keychain entry '{}': {e}",
-                self.account
-            ))),
-        }
-    }
-
-    fn write(&self, value: &str) -> Result<(), UnkaiError> {
-        let entry = Entry::new(DB_SERVICE, &self.account)
-            .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))?;
-        entry.set_password(value).map_err(|e| {
-            UnkaiError::Storage(format!(
-                "failed to write keychain entry '{}': {e}",
-                self.account
-            ))
-        })
-    }
-
-    fn delete(&self) -> Result<(), UnkaiError> {
-        let entry = Entry::new(DB_SERVICE, &self.account)
-            .map_err(|e| UnkaiError::Storage(format!("keychain entry init failed: {e}")))?;
-        entry.delete_credential().map_err(|e| {
-            UnkaiError::Storage(format!(
-                "failed to delete keychain entry '{}': {e}",
-                self.account
-            ))
-        })
-    }
-}
-
 /// Move the pre-profile singleton `master-key` entry to this
 /// profile's `master-key:<id>` account.  No-ops on a fresh install
 /// (no legacy entry) and on an already-migrated one.  Ordering is
 /// write-new → read-back-verify → delete-old, so no failure mode
 /// leaves the key with zero copies.
 pub fn migrate_legacy_master_key(profile_id: &str) -> Result<(), UnkaiError> {
-    let legacy = KeyringSlot {
-        account: LEGACY_DB_ACCOUNT.into(),
-    };
-    let new = KeyringSlot {
-        account: db_account(profile_id),
-    };
-    migrate_slot(&legacy, &new)
-}
-
-fn migrate_slot(legacy: &impl SecretSlot, new: &impl SecretSlot) -> Result<(), UnkaiError> {
-    let Some(raw) = legacy.read()? else {
-        return Ok(()); // fresh install, or already migrated
-    };
-    match new.read()? {
-        None => {
-            new.write(&raw)?;
-            // Never trust the write blindly: only a successful
-            // read-back of identical bytes releases the old copy.
-            if new.read()?.as_deref() != Some(raw.as_str()) {
-                return Err(UnkaiError::Storage(
-                    "master-key migration verification failed — keeping the legacy entry".into(),
-                ));
-            }
-            if let Err(e) = legacy.delete() {
-                // Both copies exist and match; the next boot's
-                // re-run retries the delete.  Not fatal.
-                tracing::warn!("could not delete legacy master-key entry: {e}");
-            }
-            info!("Migrated keychain master key to its per-profile entry");
-            Ok(())
-        }
-        // Crash leftover from a previous run that wrote the new
-        // entry but died before deleting the old one.
-        Some(existing) if existing == raw => {
-            if let Err(e) = legacy.delete() {
-                tracing::warn!("could not delete legacy master-key entry: {e}");
-            }
-            Ok(())
-        }
-        // Diverged copies should be impossible (the new entry is
-        // only ever written from the legacy one).  Deleting either
-        // could destroy the only key that decrypts the DB, so keep
-        // both and keep using the per-profile one.
-        Some(_) => {
-            tracing::warn!(
-                "legacy and per-profile master-key entries both exist and differ — \
-                 keeping both, using the per-profile entry"
-            );
-            Ok(())
-        }
-    }
+    migrate_slot(
+        &Secret::new(DB_SERVICE, LEGACY_DB_ACCOUNT, "legacy master key"),
+        &secret(profile_id),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use crate::secret::tests::MemSlot;
 
-    /// In-memory slot; `fail_writes` simulates a keychain that
-    /// accepts nothing.
-    struct MemSlot {
-        value: RefCell<Option<String>>,
-        fail_writes: bool,
-    }
+    #[test]
+    fn a_missing_key_is_created_once() {
+        let slot = MemSlot::holding(None);
+        let key = get_or_create(&slot).unwrap();
+        assert_eq!(key.len(), KEY_LEN * 2);
+        assert_eq!(get_or_create(&slot).unwrap(), key);
 
-    impl MemSlot {
-        fn holding(v: Option<&str>) -> Self {
-            Self {
-                value: RefCell::new(v.map(String::from)),
-                fail_writes: false,
-            }
-        }
-    }
-
-    impl SecretSlot for MemSlot {
-        fn read(&self) -> Result<Option<String>, UnkaiError> {
-            Ok(self.value.borrow().clone())
-        }
-        fn write(&self, value: &str) -> Result<(), UnkaiError> {
-            if self.fail_writes {
-                return Err(UnkaiError::Storage("simulated write failure".into()));
-            }
-            *self.value.borrow_mut() = Some(value.to_string());
-            Ok(())
-        }
-        fn delete(&self) -> Result<(), UnkaiError> {
-            *self.value.borrow_mut() = None;
-            Ok(())
-        }
+        let env = parse_envelope(slot.value.borrow().as_deref().unwrap()).unwrap();
+        assert!(crate::fido::verify_envelope_mac(&env).unwrap());
     }
 
     #[test]
-    fn migrates_legacy_entry_and_deletes_it_after_verify() {
-        let legacy = MemSlot::holding(Some("envelope-json"));
-        let new = MemSlot::holding(None);
-        migrate_slot(&legacy, &new).expect("migrate");
-        assert_eq!(new.value.borrow().as_deref(), Some("envelope-json"));
-        assert_eq!(*legacy.value.borrow(), None);
+    fn a_wiped_envelope_gets_a_new_key() {
+        let mut wiped = KeychainEnvelope::new_plain(String::new());
+        wiped.plain_key = None;
+        let slot = MemSlot::holding(Some(&sealed(&wiped).unwrap()));
+        let key = get_or_create(&slot).unwrap();
+        assert_eq!(get_or_create(&slot).unwrap(), key);
     }
 
     #[test]
-    fn no_ops_without_a_legacy_entry() {
-        let legacy = MemSlot::holding(None);
-        let new = MemSlot::holding(None);
-        migrate_slot(&legacy, &new).expect("migrate");
-        assert_eq!(*new.value.borrow(), None);
-    }
-
-    #[test]
-    fn failed_write_keeps_the_legacy_entry() {
-        let legacy = MemSlot::holding(Some("envelope-json"));
-        let new = MemSlot {
-            value: RefCell::new(None),
-            fail_writes: true,
-        };
-        migrate_slot(&legacy, &new).expect_err("write failure must surface");
-        // The one property that may never break: the legacy copy
-        // survives every failure mode.
-        assert_eq!(legacy.value.borrow().as_deref(), Some("envelope-json"));
-    }
-
-    #[test]
-    fn crash_leftover_with_matching_copies_finishes_the_delete() {
-        let legacy = MemSlot::holding(Some("envelope-json"));
-        let new = MemSlot::holding(Some("envelope-json"));
-        migrate_slot(&legacy, &new).expect("migrate");
-        assert_eq!(*legacy.value.borrow(), None);
-        assert_eq!(new.value.borrow().as_deref(), Some("envelope-json"));
-    }
-
-    #[test]
-    fn diverged_copies_are_both_kept() {
-        let legacy = MemSlot::holding(Some("old"));
-        let new = MemSlot::holding(Some("different"));
-        migrate_slot(&legacy, &new).expect("migrate");
-        assert_eq!(legacy.value.borrow().as_deref(), Some("old"));
-        assert_eq!(new.value.borrow().as_deref(), Some("different"));
+    fn a_locked_envelope_is_never_replaced() {
+        let wrap = crate::fido::wrap_master_key(
+            crate::fido::WrapKind::Passphrase,
+            &[7; KEY_LEN],
+            &[1; KEY_LEN],
+            b"id",
+            &[2; KEY_LEN],
+            "Recovery".into(),
+        )
+        .unwrap();
+        let mut locked = KeychainEnvelope::new_plain(String::new());
+        locked.plain_key = None;
+        locked.wraps.push(wrap);
+        let stored = sealed(&locked).unwrap();
+        let slot = MemSlot::holding(Some(&stored));
+        assert!(matches!(get_or_create(&slot), Err(UnkaiError::Auth(_))));
+        assert_eq!(slot.value.borrow().as_deref(), Some(stored.as_str()));
     }
 }
