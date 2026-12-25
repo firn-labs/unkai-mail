@@ -6,13 +6,9 @@
 //!
 //! Reads serve from the local event cache (with the same
 //! recurrence expansion the in-app CalendarView uses); the
-//! free/busy tool additionally queries the server.  Writes mirror
-//! the in-app flows: `create_event` follows the
-//! `create_calendar_event` command (fresh UID → ORGANIZER
-//! resolution → `build_ics` → CalDAV PUT with `If-None-Match: *`
-//! → cache upsert), `rsvp_event` follows the surgical-PARTSTAT
-//! `respond_to_invite` path for events already on the user's
-//! calendar.
+//! free/busy tool additionally queries the server.  The work itself is
+//! done by `unkai_backend::calendar`, which the app uses too.  Only the
+//! rules for agents are here: what they may name, and what they get back.
 //!
 //! ## Outbound-mail side effects
 //!
@@ -25,26 +21,36 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
+use unkai_backend::calendar::{
+    all_day_range, answer_event, answering_address, app_password_of, create_event_of,
+    expand_calendar_events_in_range, get_attendee_availability, raw_event_to_rows,
+};
+use unkai_caldav::RawEvent;
 use unkai_core::UnkaiError;
 use unkai_core::models::{CalendarEvent, EventAttendee, NextcloudAccount};
-use unkai_nextcloud::Session;
-use unkai_store::Cache;
-use unkai_store::cache::CalendarEventRow;
+use unkai_store::cache::CachedCalendar;
 
-use crate::nc::{account_has_feature, load_nc_accounts, nc_password, resolve_nc_account};
+use crate::nc::{account_has_feature, load_nc_accounts, resolve_nc_account};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
-    internal, invalid, json_result, optional_str, optional_str_list, required_datetime,
-    required_str, required_str_list, schema,
+    internal, invalid, json_result, optional_addresses, optional_bool, optional_str,
+    optional_str_list, required_addresses, required_datetime, required_day, required_str, schema,
+    truncate_chars,
 };
 
 /// Cap on `get_events` output — agents work in bounded context
 /// windows and a year of a busy calendar can be thousands of rows.
 const MAX_EVENTS: usize = 500;
+
+/// Invitations can carry pages of dial-in text.
+const MAX_DESCRIPTION_CHARS: usize = 2_000;
+
+/// The longest range one call can ask for.
+const MAX_RANGE_DAYS: i64 = 366;
 
 pub(crate) fn register_calendar_tools(registry: &mut ToolRegistry) {
     registry.register(
@@ -80,7 +86,7 @@ pub(crate) fn register_calendar_tools(registry: &mut ToolRegistry) {
             "properties": {
                 "range_start": {
                     "type": "string",
-                    "description": "Start of the window, RFC 3339 (e.g. 2026-08-01T00:00:00Z)."
+                    "description": "Start of the window, RFC 3339 (e.g. 2026-08-01T00:00:00Z). At most 366 days before range_end."
                 },
                 "range_end": {
                     "type": "string",
@@ -154,7 +160,7 @@ pub(crate) fn register_calendar_tools(registry: &mut ToolRegistry) {
                 "end": {"type": "string", "description": "RFC 3339 end time."},
                 "all_day": {
                     "type": "boolean",
-                    "description": "All-day event: the date parts of start/end define the covered days."
+                    "description": "All-day event: the date parts of start/end are the first and the last covered day (the same for one day)."
                 },
                 "description": {"type": "string"},
                 "location": {"type": "string"},
@@ -200,36 +206,16 @@ pub(crate) fn register_calendar_tools(registry: &mut ToolRegistry) {
 
 // ── Shared helpers ──────────────────────────────────────────────
 
-/// Expand cached events into concrete occurrences for a window —
-/// mirror of the Tauri layer's `expand_calendar_events_in_range`,
-/// so agents see exactly what the in-app CalendarView shows.
-pub(crate) fn expand_events_in_range(
-    cache: &Cache,
-    calendar_ids: &[String],
-    range_start: DateTime<Utc>,
-    range_end: DateTime<Utc>,
-) -> Result<Vec<CalendarEvent>, ErrorData> {
-    let input = cache
-        .list_events_for_expansion(calendar_ids, range_start, range_end)
-        .map_err(|e| internal(format!("cache read failed: {e}")))?;
-
-    let mut out = unkai_caldav::expand_events(
-        input.singletons,
-        &input.masters,
-        &input.overrides,
-        &input.time_zones,
-        range_start,
-        range_end,
-    );
-    out.sort_by_key(|e| e.start);
-    Ok(out)
-}
-
 fn require_range(args: &Option<JsonObject>) -> Result<(DateTime<Utc>, DateTime<Utc>), ErrorData> {
     let start = required_datetime(args, "range_start")?;
     let end = required_datetime(args, "range_end")?;
     if end <= start {
         return Err(invalid("range_end must be after range_start"));
+    }
+    if end - start > Duration::days(MAX_RANGE_DAYS) {
+        return Err(invalid(format!(
+            "the range is longer than {MAX_RANGE_DAYS} days — ask for a part of it"
+        )));
     }
     Ok((start, end))
 }
@@ -245,45 +231,47 @@ fn find_nc_account(ctx: &ToolContext, nc_id: &str) -> Result<NextcloudAccount, E
         })
 }
 
-/// Convert a `CalendarEvent` (post-write) into the row shape the
-/// cache expects — mirror of the Tauri layer's helper of the same
-/// purpose, so MCP writes land in the cache exactly like in-app
-/// writes do.
-fn event_to_row(event: &CalendarEvent, href: &str, etag: &str, ics_raw: &str) -> CalendarEventRow {
-    CalendarEventRow {
-        uid: event.id.clone(),
-        recurrence_id: event.recurrence_id,
-        href: href.to_string(),
-        etag: etag.to_string(),
-        summary: event.summary.clone(),
-        description: event.description.clone(),
-        start: event.start,
-        end: event.end,
-        location: event.location.clone(),
-        rrule: event.rrule.clone(),
-        rdate: event.rdate.clone(),
-        exdate: event.exdate.clone(),
-        url: event.url.clone(),
-        transparency: event.transparency.clone(),
-        attendees: event.attendees.clone(),
-        reminders: event.reminders.clone(),
-        latitude: event.latitude,
-        longitude: event.longitude,
-        ics_raw: ics_raw.to_string(),
+/// All calendars of sources that offer calendars.
+fn synced_calendars(ctx: &ToolContext) -> Result<Vec<CachedCalendar>, ErrorData> {
+    let mut out = Vec::new();
+    for account in load_nc_accounts(&ctx.cache)
+        .iter()
+        .filter(|a| account_has_feature(a, NextcloudFeature::Calendar))
+    {
+        out.extend(
+            ctx.cache
+                .list_calendars(&account.id)
+                .map_err(|e| internal(format!("cache read failed: {e}")))?,
+        );
+    }
+    Ok(out)
+}
+
+/// What a failed write means for the agent.
+fn write_error(e: UnkaiError) -> ErrorData {
+    match e {
+        UnkaiError::CalDavWriteForbidden(_) => {
+            invalid("the server refused the write — this calendar is read-only")
+        }
+        other => internal(format!("saving to the calendar failed: {other}")),
     }
 }
 
-fn event_json(event: &CalendarEvent) -> Value {
+fn event_json(event: CalendarEvent) -> Value {
+    let (description, truncated) =
+        truncate_chars(event.description.unwrap_or_default(), MAX_DESCRIPTION_CHARS);
     json!({
         "event_id": event.id,
         "summary": event.summary,
-        "description": event.description,
+        "description": description,
+        "description_truncated": truncated,
         "start": event.start.to_rfc3339(),
         "end": event.end.to_rfc3339(),
+        "all_day": unkai_caldav::ical::is_all_day_window(event.start, event.end),
         "location": event.location,
         "url": event.url,
         "transparency": event.transparency,
-        "recurring": event.rrule.is_some(),
+        "recurring": event.rrule.is_some() || event.recurrence_id.is_some(),
         "attendees": event.attendees.iter().map(|a| json!({
             "email": a.email,
             "name": a.common_name,
@@ -298,17 +286,9 @@ async fn list_calendars(
     ctx: ToolContext,
     _args: Option<JsonObject>,
 ) -> Result<CallToolResult, ErrorData> {
-    let accounts = load_nc_accounts(&ctx.cache);
-    let mut calendars: Vec<Value> = Vec::new();
-    for account in accounts
+    let calendars: Vec<Value> = synced_calendars(&ctx)?
         .iter()
-        .filter(|a| account_has_feature(a, NextcloudFeature::Calendar))
-    {
-        let rows = ctx
-            .cache
-            .list_calendars(&account.id)
-            .map_err(|e| internal(format!("cache read failed: {e}")))?;
-        calendars.extend(rows.iter().map(|c| {
+        .map(|c| {
             json!({
                 "id": c.id,
                 "name": c.display_name,
@@ -317,8 +297,8 @@ async fn list_calendars(
                 "hidden": c.hidden,
                 "nextcloud_account_id": c.nextcloud_account_id,
             })
-        }));
-    }
+        })
+        .collect();
     Ok(json_result(json!({"calendars": calendars})))
 }
 
@@ -329,29 +309,35 @@ async fn get_events(
     let (range_start, range_end) = require_range(&args)?;
     let requested = optional_str_list(&args, "calendar_ids")?;
 
+    let calendars = synced_calendars(&ctx)?;
     let calendar_ids: Vec<String> = if requested.is_empty() {
-        // Default scope: what the user sees — every synced,
-        // non-hidden calendar across all calendar-capable sources.
-        let accounts = load_nc_accounts(&ctx.cache);
-        let mut ids = Vec::new();
-        for account in accounts
-            .iter()
-            .filter(|a| account_has_feature(a, NextcloudFeature::Calendar))
-        {
-            let rows = ctx
-                .cache
-                .list_calendars(&account.id)
-                .map_err(|e| internal(format!("cache read failed: {e}")))?;
-            ids.extend(rows.into_iter().filter(|c| !c.hidden).map(|c| c.id));
-        }
-        ids
+        // What the user sees.
+        calendars
+            .into_iter()
+            .filter(|c| !c.hidden)
+            .map(|c| c.id)
+            .collect()
     } else {
+        // An empty answer would look like a free calendar.
+        if let Some(unknown) = requested
+            .iter()
+            .find(|id| !calendars.iter().any(|c| c.id == **id))
+        {
+            return Err(invalid(format!(
+                "unknown calendar '{unknown}' — call list_calendars for valid ids"
+            )));
+        }
         requested
     };
 
-    let events = expand_events_in_range(&ctx.cache, &calendar_ids, range_start, range_end)?;
+    let events = expand_calendar_events_in_range(&ctx.cache, &calendar_ids, range_start, range_end)
+        .map_err(|e| internal(format!("cache read failed: {e}")))?;
     let truncated = events.len() > MAX_EVENTS;
-    let events: Vec<Value> = events.iter().take(MAX_EVENTS).map(event_json).collect();
+    let events: Vec<Value> = events
+        .into_iter()
+        .take(MAX_EVENTS)
+        .map(event_json)
+        .collect();
 
     Ok(json_result(json!({
         "result_count": events.len(),
@@ -364,149 +350,37 @@ async fn get_availability(
     ctx: ToolContext,
     args: Option<JsonObject>,
 ) -> Result<CallToolResult, ErrorData> {
-    let attendee_emails = required_str_list(&args, "attendee_emails")?;
+    let attendee_emails = required_addresses(&args, "attendee_emails")?;
     let (range_start, range_end) = require_range(&args)?;
     let account = resolve_nc_account(&ctx, &args, NextcloudFeature::Calendar)?;
 
-    // Free/busy + the user-by-email lookup are Nextcloud OCS /
-    // scheduling features; other sources degrade to the
-    // local-cache scan and never see the empty password.
-    let app_password = if account.is_nextcloud() {
-        nc_password(&account)?
-    } else {
-        String::new()
-    };
+    let attendees = get_attendee_availability(
+        account.id,
+        attendee_emails,
+        range_start,
+        range_end,
+        &ctx.cache,
+    )
+    .await
+    .map_err(|e| internal(format!("could not look up availability: {e}")))?;
 
-    // Pre-load the local events once so the per-attendee scan
-    // doesn't repeat the SQL + expansion work.
-    let calendar_ids: Vec<String> = ctx
-        .cache
-        .list_calendars(&account.id)
-        .map_err(|e| internal(format!("cache read failed: {e}")))?
+    let attendees: Vec<Value> = attendees
         .into_iter()
-        .map(|c| c.id)
+        .map(|a| {
+            json!({
+                "email": a.email,
+                "display_name": a.display_name,
+                "source": a.source,
+                "busy_periods": a.busy_periods.iter().map(|p| json!({
+                    "start": p.start.to_rfc3339(),
+                    "end": p.end.to_rfc3339(),
+                    "kind": p.kind,
+                    "summary": p.summary,
+                })).collect::<Vec<_>>(),
+            })
+        })
         .collect();
-    let local_events = expand_events_in_range(&ctx.cache, &calendar_ids, range_start, range_end)?;
-
-    // `None` for sources that aren't a Nextcloud.
-    let session = Session::new(&account, &app_password).ok();
-    let mut out: Vec<Value> = Vec::with_capacity(attendee_emails.len());
-    for email in attendee_emails {
-        let lower = email.trim().to_ascii_lowercase();
-        if lower.is_empty() {
-            continue;
-        }
-
-        // Step 1: is this an account on the user's Nextcloud?
-        // Soft-fail so one bad lookup doesn't blank the answer.
-        let nc_match = match &session {
-            None => None,
-            Some(session) => match unkai_nextcloud::find_user_by_email(session, &email).await {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::info!("MCP: sharees lookup for '{email}' failed: {e}");
-                    None
-                }
-            },
-        };
-
-        // Events in the user's own calendars that list this person
-        // — the fallback signal, and a title source for free/busy
-        // periods (which carry none by design).
-        let local_for_attendee: Vec<(DateTime<Utc>, DateTime<Utc>, Option<String>)> = local_events
-            .iter()
-            .filter(|ev| {
-                ev.attendees
-                    .iter()
-                    .any(|a| a.email.to_ascii_lowercase() == lower)
-            })
-            .map(|ev| {
-                (
-                    ev.start,
-                    ev.end,
-                    (!ev.summary.trim().is_empty()).then(|| ev.summary.clone()),
-                )
-            })
-            .collect();
-
-        // Step 2: CalDAV free-busy against the matched principal.
-        if let Some(m) = nc_match.as_ref() {
-            let principal_url = unkai_caldav::nc_principal_home(&account.server_url, &m.user_id);
-            match unkai_caldav::query_free_busy(
-                &principal_url,
-                &account.username,
-                &app_password,
-                range_start,
-                range_end,
-                &account.trusted_certs,
-            )
-            .await
-            {
-                Ok(periods) => {
-                    out.push(json!({
-                        "email": email,
-                        "display_name": m.display_name,
-                        "source": "nc-freebusy",
-                        "busy_periods": periods.iter().map(|p| json!({
-                            "start": p.start.to_rfc3339(),
-                            "end": p.end.to_rfc3339(),
-                            "kind": busy_kind(&p.kind),
-                            "summary": local_for_attendee
-                                .iter()
-                                .find(|(s, _, _)| *s == p.start)
-                                .and_then(|(_, _, sum)| sum.clone()),
-                        })).collect::<Vec<_>>(),
-                    }));
-                    continue;
-                }
-                Err(e) => {
-                    // Common: their calendar isn't shared with us,
-                    // the REPORT 403s.  Fall to the local scan.
-                    tracing::info!(
-                        "MCP: free-busy unavailable for {} ({email}): {e}",
-                        m.user_id
-                    );
-                }
-            }
-        }
-
-        // Step 3: local-cache fallback.
-        let busy: Vec<Value> = local_for_attendee
-            .iter()
-            .map(|(start, end, summary)| {
-                json!({
-                    "start": start.to_rfc3339(),
-                    "end": end.to_rfc3339(),
-                    "kind": "busy",
-                    "summary": summary,
-                })
-            })
-            .collect();
-        let source = if !busy.is_empty() {
-            "local-cache"
-        } else if nc_match.is_some() {
-            "unknown"
-        } else {
-            "local-cache"
-        };
-        out.push(json!({
-            "email": email,
-            "display_name": nc_match.as_ref().map(|m| m.display_name.clone()),
-            "source": source,
-            "busy_periods": busy,
-        }));
-    }
-
-    Ok(json_result(json!({"attendees": out})))
-}
-
-fn busy_kind(kind: &unkai_caldav::BusyKind) -> &'static str {
-    match kind {
-        unkai_caldav::BusyKind::Busy => "busy",
-        unkai_caldav::BusyKind::Tentative => "tentative",
-        unkai_caldav::BusyKind::Unavailable => "unavailable",
-        unkai_caldav::BusyKind::Free => "free",
-    }
+    Ok(json_result(json!({"attendees": attendees})))
 }
 
 // ── Write path ──────────────────────────────────────────────────
@@ -519,7 +393,6 @@ pub(crate) struct EventSpec {
     pub url: Option<String>,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
-    pub all_day: bool,
     /// Attendee email addresses.  Non-empty means the server WILL
     /// send iMIP invitation mails on the PUT.
     pub attendees: Vec<String>,
@@ -529,19 +402,11 @@ pub(crate) struct EventSpec {
 /// it into the cache — or roll it back (#441 composite).
 pub(crate) struct CreatedEvent {
     pub event_id: String,
-    pub href: String,
-    pub etag: String,
-    pub ics: String,
     pub calendar_id: String,
-    pub nc_account_id: String,
-    pub event: CalendarEvent,
+    nc_account_id: String,
+    raw: RawEvent,
 }
 
-/// Shared implementation behind the `create_event` tool and the
-/// `create_meeting_invite` composite: validate, resolve ORGANIZER,
-/// render ICS, PUT.  Deliberately does NOT touch the cache — the
-/// caller decides when the event is final (`upsert_created_event`),
-/// which is what lets the composite roll back cleanly.
 /// Resolve `calendar_id` to its `(nc_account_id, server_path)`
 /// and refuse read-only calendars before any network traffic —
 /// the flag is the server's own privilege answer from discovery.
@@ -579,44 +444,27 @@ pub(crate) fn validate_writable_calendar(
     Ok((nc_id, calendar_path))
 }
 
+/// Shared implementation behind the `create_event` tool and the
+/// `create_meeting_invite` composite.  Deliberately does NOT touch the
+/// cache — the caller decides when the event is final
+/// (`cache_created_event`), which lets the composite roll back cleanly.
 pub(crate) async fn create_event_impl(
     ctx: &ToolContext,
     calendar_id: &str,
     spec: EventSpec,
 ) -> Result<CreatedEvent, ErrorData> {
     let (nc_id, calendar_path) = validate_writable_calendar(ctx, calendar_id)?;
-
-    for attendee in &spec.attendees {
-        if !attendee.contains('@') {
-            return Err(invalid(format!(
-                "attendee '{attendee}' is not an email address"
-            )));
-        }
-    }
     if spec.end <= spec.start {
         return Err(invalid("end must be after start"));
     }
-
     let account = find_nc_account(ctx, &nc_id)?;
     let uid = format!("urn:uuid:{}", uuid::Uuid::new_v4());
-
-    // All-day events cover midnight…23:59:59 of the named days so
-    // `build_ics` recognises the all-day shape — same convention
-    // as the in-app editor.
-    let (start, end) = if spec.all_day {
-        let s = Utc.from_utc_datetime(&spec.start.date_naive().and_hms_opt(0, 0, 0).unwrap());
-        let e = Utc.from_utc_datetime(&spec.end.date_naive().and_hms_opt(23, 59, 59).unwrap());
-        (s, e)
-    } else {
-        (spec.start, spec.end)
-    };
-
     let event = CalendarEvent {
         id: uid.clone(),
         summary: spec.summary,
         description: spec.description,
-        start,
-        end,
+        start: spec.start,
+        end: spec.end,
         location: spec.location,
         rrule: None,
         rdate: vec![],
@@ -626,9 +474,9 @@ pub(crate) async fn create_event_impl(
         transparency: None,
         attendees: spec
             .attendees
-            .iter()
+            .into_iter()
             .map(|email| EventAttendee {
-                email: email.clone(),
+                email,
                 common_name: None,
                 status: None,
                 role: None,
@@ -639,78 +487,42 @@ pub(crate) async fn create_event_impl(
         latitude: None,
         longitude: None,
     };
-
-    // Local sources can't (and needn't) ask an OCS endpoint who
-    // the organizer is — fall back to the account-derived line.
-    let (organizer_email, organizer_name) = if account.is_local() {
-        account.fallback_organizer()
-    } else {
-        let app_password = nc_password(&account)?;
-        unkai_nextcloud::resolve_organizer(&account, &app_password, !event.attendees.is_empty())
-            .await
-    };
-    let ics = unkai_caldav::build_ics(&event, Some(&organizer_email), organizer_name.as_deref());
-
-    let outcome = if account.is_local() {
-        unkai_caldav::WriteOutcome {
-            href: format!("{}/{uid}.ics", calendar_path.trim_end_matches('/')),
-            etag: uuid::Uuid::new_v4().to_string(),
-        }
-    } else {
-        let app_password = nc_password(&account)?;
-        unkai_caldav::create_event(
-            &calendar_path,
-            &account.username,
-            &app_password,
-            &uid,
-            &ics,
-            &account.trusted_certs,
-        )
+    let raw = create_event_of(&account, &calendar_path, event)
         .await
         .map_err(|e| {
-            // Same permission signal handling as the in-app flow:
-            // remember the read-only answer so the next attempt is
-            // refused locally (the UI picks the flag up too).
-            if matches!(e, UnkaiError::CalDavWriteForbidden(_)) {
-                if let Err(flip) = ctx.cache.set_calendar_read_only(calendar_id, true) {
-                    tracing::warn!("MCP: could not flag calendar read-only: {flip}");
-                }
-                invalid(format!(
-                    "the server refused the write — calendar '{calendar_id}' is read-only"
-                ))
-            } else {
-                internal(format!("CalDAV create failed: {e}"))
+            // Remembered as in the app, so that the next attempt is
+            // refused without asking the server.
+            if matches!(e, UnkaiError::CalDavWriteForbidden(_))
+                && let Err(flip) = ctx.cache.set_calendar_read_only(calendar_id, true)
+            {
+                tracing::warn!("MCP: could not flag calendar read-only: {flip}");
             }
-        })?
-    };
-
+            write_error(e)
+        })?;
     Ok(CreatedEvent {
         event_id: format!("{calendar_id}::{uid}"),
-        href: outcome.href,
-        etag: outcome.etag,
-        ics,
         calendar_id: calendar_id.to_string(),
         nc_account_id: nc_id,
-        event,
+        raw,
     })
 }
 
-/// Mirror a created event into the local cache so the UI shows it
-/// without waiting for the next sync round.
-pub(crate) fn upsert_created_event(
-    ctx: &ToolContext,
-    created: &CreatedEvent,
-) -> Result<(), ErrorData> {
-    let row = event_to_row(&created.event, &created.href, &created.etag, &created.ics);
-    ctx.cache
-        .upsert_single_event(&created.calendar_id, &row)
-        .map_err(|e| internal(format!("cache write failed: {e}")))
+/// Show a created event without waiting for the next sync.
+///
+/// Never an error: the event exists and the invitations are out, so the
+/// agent must not try again.
+pub(crate) fn cache_created_event(ctx: &ToolContext, created: &CreatedEvent) {
+    for row in raw_event_to_rows(&created.raw) {
+        if let Err(e) = ctx.cache.upsert_single_event(&created.calendar_id, &row) {
+            tracing::warn!("MCP: created event not mirrored into cache: {e}");
+        }
+    }
 }
 
 /// Best-effort server-side removal of a just-created event —
 /// the composite's rollback.  Deleting an event with attendees
 /// makes the server send iMIP CANCEL notices, which is exactly
-/// what should follow an invite that was sent by the failed step.
+/// what should follow an invite that was already sent.
 pub(crate) async fn rollback_created_event(
     ctx: &ToolContext,
     created: &CreatedEvent,
@@ -720,12 +532,11 @@ pub(crate) async fn rollback_created_event(
     if account.is_local() {
         return Ok(());
     }
-    let app_password = nc_password(&account).map_err(|e| e.message.to_string())?;
-    unkai_caldav::delete_event(
-        &created.href,
+    let app_password = app_password_of(&account).map_err(|e| e.to_string())?;
+    unkai_caldav::delete_new_event(
+        &created.raw.href,
         &account.username,
         &app_password,
-        &created.etag,
         &account.trusted_certs,
     )
     .await
@@ -737,20 +548,27 @@ async fn create_event(
     args: Option<JsonObject>,
 ) -> Result<CallToolResult, ErrorData> {
     let calendar_id = required_str(&args, "calendar_id")?;
+    let (start, end) = if optional_bool(&args, "all_day")?.unwrap_or(false) {
+        all_day_range(required_day(&args, "start")?, required_day(&args, "end")?)
+    } else {
+        (
+            required_datetime(&args, "start")?,
+            required_datetime(&args, "end")?,
+        )
+    };
     let spec = EventSpec {
         summary: required_str(&args, "summary")?,
         description: optional_str(&args, "description")?,
         location: optional_str(&args, "location")?,
         url: None,
-        start: required_datetime(&args, "start")?,
-        end: required_datetime(&args, "end")?,
-        all_day: crate::util::optional_bool(&args, "all_day")?.unwrap_or(false),
-        attendees: optional_str_list(&args, "attendees")?,
+        start,
+        end,
+        attendees: optional_addresses(&args, "attendees")?,
     };
     let had_attendees = !spec.attendees.is_empty();
 
     let created = create_event_impl(&ctx, &calendar_id, spec).await?;
-    upsert_created_event(&ctx, &created)?;
+    cache_created_event(&ctx, &created);
 
     let note = if had_attendees {
         "The event was created and the server is sending iMIP invitation emails to the attendees."
@@ -792,138 +610,34 @@ async fn rsvp_event(
             invalid("event not found in the local cache — use an event_id from get_events")
         })?;
     let account = find_nc_account(&ctx, &handle.nextcloud_account_id)?;
-    let app_password = if account.is_local() {
-        String::new()
-    } else {
-        nc_password(&account)?
-    };
+    let app_password =
+        app_password_of(&account).map_err(|e| internal(format!("no app password: {e}")))?;
 
-    // Candidate identities for "which ATTENDEE row is the user",
-    // in priority order — NC profile email (the address Sabre's
-    // iTIP broker keys on), then every configured mail-account
-    // address, then the synthesised local fallback.  We answer as
-    // whichever of these is actually in the invite's ATTENDEE
-    // list, so the server pairs the PARTSTAT change with the
-    // user's principal and dispatches the REPLY iMIP.
-    let mut candidates: Vec<String> = Vec::new();
-    let nc_profile_email = if account.is_nextcloud() {
-        let profile = async {
-            let session = Session::new(&account, &app_password)?;
-            unkai_nextcloud::fetch_current_user(&session).await
-        };
-        match profile.await {
-            Ok(p) => p.email,
-            Err(e) => {
-                tracing::warn!("MCP RSVP: NC user-profile lookup failed ({e})");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    if let Some(e) = nc_profile_email.as_deref() {
-        candidates.push(e.to_string());
+    let invited = unkai_caldav::parse_ics(&handle.ics_raw)
+        .map_err(|e| internal(format!("could not parse the cached event: {e}")))?
+        .iter()
+        .any(|event| !event.attendees.is_empty());
+    if !invited {
+        return Err(invalid(
+            "this event has no attendees, so there is no invitation to answer",
+        ));
     }
-    for a in crate::util::load_accounts(&ctx)? {
-        candidates.push(a.email);
+    let address =
+        answering_address(&account, &app_password, None, &handle.ics_raw, &ctx.cache).await;
+    answer_event(
+        &account,
+        &app_password,
+        &event_id,
+        &address,
+        partstat,
+        &ctx.cache,
+    )
+    .await
+    .map_err(write_error)?;
+    // Only for the card in the mail.  The answer itself is saved.
+    if let Err(e) = ctx.cache.upsert_rsvp_response(&handle.uid, partstat) {
+        tracing::warn!("MCP: could not remember the RSVP answer: {e}");
     }
-    candidates.push(account.fallback_organizer().0);
-    let mut seen = std::collections::HashSet::new();
-    let candidates: Vec<String> = candidates
-        .into_iter()
-        .filter(|s| !s.trim().is_empty())
-        .filter(|s| seen.insert(s.to_ascii_lowercase()))
-        .collect();
-
-    let events = unkai_caldav::parse_ics(&handle.ics_raw)
-        .map_err(|e| internal(format!("could not parse the cached event: {e}")))?;
-    let mut event = events
-        .into_iter()
-        .next()
-        .ok_or_else(|| internal("cached event body has no VEVENT"))?;
-
-    let attendee_email = {
-        let inbound: std::collections::HashSet<String> = event
-            .attendees
-            .iter()
-            .map(|a| a.email.to_ascii_lowercase())
-            .collect();
-        candidates
-            .iter()
-            .find(|c| inbound.contains(&c.to_ascii_lowercase()))
-            .cloned()
-            .or(nc_profile_email)
-            .or_else(|| candidates.into_iter().next())
-            .unwrap_or_else(|| account.fallback_organizer().0)
-    };
-
-    // Mirror the change onto the parsed event for the cache row.
-    let mut matched = false;
-    for att in event.attendees.iter_mut() {
-        if att.email.eq_ignore_ascii_case(attendee_email.trim()) {
-            att.status = Some(partstat.to_string());
-            att.force_send_reply = true;
-            matched = true;
-        }
-    }
-    if !matched {
-        event.attendees.push(EventAttendee {
-            email: attendee_email.trim().to_string(),
-            common_name: None,
-            status: Some(partstat.to_string()),
-            role: Some("REQ-PARTICIPANT".into()),
-            force_send_reply: true,
-        });
-    }
-    // TENTATIVE renders visually distinct (free slot); ACCEPTED /
-    // DECLINED block the slot — same convention as the in-app RSVP.
-    event.transparency = Some(if partstat == "TENTATIVE" {
-        "TRANSPARENT".into()
-    } else {
-        "OPAQUE".into()
-    });
-
-    // Surgical edit: replace only the user's PARTSTAT (plus
-    // SCHEDULE-FORCE-SEND=REPLY) and keep every other byte — the
-    // server only dispatches the REPLY iMIP when the diff against
-    // its stored copy is exactly that clean.
-    let surgical =
-        unkai_caldav::ical::surgical_set_partstat(&handle.ics_raw, &attendee_email, partstat, true);
-
-    let outcome = if account.is_local() {
-        unkai_caldav::WriteOutcome {
-            href: handle.href.clone(),
-            etag: uuid::Uuid::new_v4().to_string(),
-        }
-    } else {
-        unkai_caldav::update_event(
-            &handle.href,
-            &account.username,
-            &app_password,
-            &handle.etag,
-            &surgical,
-            &account.trusted_certs,
-        )
-        .await
-        .map_err(|e| match e {
-            UnkaiError::EtagMismatch(_) => invalid(
-                "the event changed on the server since Unkai Mail last synced — open the \
-                 calendar in Unkai Mail to refresh, then retry",
-            ),
-            UnkaiError::CalDavWriteForbidden(_) => {
-                invalid("the server refused the write — this calendar is read-only")
-            }
-            other => internal(format!("CalDAV update failed: {other}")),
-        })?
-    };
-
-    let row = event_to_row(&event, &outcome.href, &outcome.etag, &surgical);
-    ctx.cache
-        .upsert_single_event(&handle.calendar_id, &row)
-        .map_err(|e| internal(format!("cache write failed: {e}")))?;
-    ctx.cache
-        .upsert_rsvp_response(&handle.uid, partstat)
-        .map_err(|e| internal(format!("cache write failed: {e}")))?;
 
     let note = if account.is_local() {
         "The response was recorded locally. This calendar has no server, so no reply email \
@@ -935,7 +649,7 @@ async fn rsvp_event(
         "status": "rsvp_recorded",
         "event_id": event_id,
         "response": partstat,
-        "responded_as": attendee_email,
+        "responded_as": address,
         "note": note,
     })))
 }
@@ -945,9 +659,10 @@ mod tests {
     use super::*;
     use crate::nc::test_support::{caps, nc_account};
     use crate::testutil::{invoke, mail_account, result_payload, test_context};
+    use chrono::TimeZone;
     use serde_json::json;
     use unkai_core::models::DavSourceKind;
-    use unkai_store::cache::CalendarRow;
+    use unkai_store::cache::{CalendarEventRow, CalendarRow};
     use unkai_store::{account_store, nextcloud_store};
 
     const CAL_PATH: &str = "local://acc/cal";
@@ -1156,7 +871,7 @@ mod tests {
         assert_eq!(payload["status"], "event_created");
         assert!(payload["note"].as_str().unwrap().contains("No attendees"));
 
-        let events = expand_events_in_range(
+        let events = expand_calendar_events_in_range(
             &ctx.cache,
             &[calendar_id],
             Utc.with_ymd_and_hms(2026, 8, 3, 0, 0, 0).unwrap(),
@@ -1203,6 +918,135 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(handle.ics_raw.contains("PARTSTAT=ACCEPTED"));
+    }
+
+    #[tokio::test]
+    async fn an_all_day_event_covers_the_days_that_were_named() {
+        let ctx = test_context();
+        let calendar_id = seed_calendar(&ctx, false);
+        // Midnight in Berlin is the evening before in UTC.
+        let args = json!({
+            "calendar_id": calendar_id,
+            "summary": "Holiday",
+            "start": "2026-08-03T00:00:00+02:00",
+            "end": "2026-08-03",
+            "all_day": true,
+        });
+        invoke(&ctx, "create_event", args).await.unwrap();
+        let args = json!({
+            "range_start": "2026-08-01T00:00:00Z",
+            "range_end": "2026-08-10T00:00:00Z",
+        });
+        let result = invoke(&ctx, "get_events", args).await.unwrap();
+        let event = &result_payload(&result)["events"][0];
+        assert_eq!(event["all_day"], true);
+        assert_eq!(event["start"], "2026-08-03T00:00:00+00:00");
+        assert_eq!(event["end"], "2026-08-03T23:59:59+00:00");
+    }
+
+    #[tokio::test]
+    async fn get_events_refuses_what_it_cannot_answer() {
+        let ctx = test_context();
+        seed_calendar(&ctx, false);
+        let ask = |calendar: &str, end: &str| {
+            json!({
+                "range_start": "2026-08-01T00:00:00Z",
+                "range_end": end,
+                "calendar_ids": [calendar],
+            })
+        };
+        let args = ask("acc::typo", "2026-08-02T00:00:00Z");
+        let err = invoke(&ctx, "get_events", args).await.unwrap_err();
+        assert!(err.message.contains("list_calendars"));
+        let args = ask("acc::local://acc/cal", "2099-08-02T00:00:00Z");
+        let err = invoke(&ctx, "get_events", args).await.unwrap_err();
+        assert!(err.message.contains("366"));
+    }
+
+    #[tokio::test]
+    async fn no_signal_is_not_the_same_as_free() {
+        let ctx = test_context();
+        let calendar_id = seed_calendar(&ctx, false);
+        seed_event(&ctx, &calendar_id, "evt-1", "alex@example.com");
+        let args = json!({
+            "attendee_emails": ["alex@example.com", "stranger@example.com"],
+            "range_start": "2026-08-01T00:00:00Z",
+            "range_end": "2026-08-02T00:00:00Z",
+        });
+        let result = invoke(&ctx, "get_availability", args).await.unwrap();
+        let people = result_payload(&result)["attendees"].clone();
+        assert_eq!(people[0]["source"], "local-cache");
+        assert_eq!(people[0]["busy_periods"][0]["summary"], "Standup");
+        assert_eq!(people[1]["source"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn an_answer_keeps_the_rest_of_a_series() {
+        let ctx = test_context();
+        let calendar_id = seed_calendar(&ctx, false);
+        account_store::add_account(&ctx.cache, mail_account("mail-1")).unwrap();
+        // The changed occurrence comes first, which is allowed.
+        let part = |extra: &str, summary: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:s\r\nSUMMARY:{summary}\r\n{extra}\r\n\
+                 ORGANIZER:mailto:boss@example.com\r\n\
+                 ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alex@example.com\r\nEND:VEVENT\r\n"
+            )
+        };
+        let changed = "RECURRENCE-ID:20260802T090000Z\r\nDTSTART:20260802T120000Z\r\n\
+                       DTEND:20260802T130000Z";
+        let master = "RRULE:FREQ=DAILY;COUNT=3\r\nDTSTART:20260801T090000Z\r\n\
+                      DTEND:20260801T100000Z";
+        let ics_raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}END:VCALENDAR\r\n",
+            part(changed, "Late"),
+            part(master, "Daily"),
+        );
+        let rows = raw_event_to_rows(&RawEvent {
+            href: format!("{CAL_PATH}/s.ics"),
+            etag: "1".into(),
+            events: unkai_caldav::parse_ics(&ics_raw).unwrap(),
+            ics_raw,
+        });
+        ctx.cache
+            .apply_event_delta(&calendar_id, &rows, &[], None, None)
+            .unwrap();
+
+        let args = json!({"event_id": format!("{calendar_id}::s"), "response": "accepted"});
+        invoke(&ctx, "rsvp_event", args).await.unwrap();
+
+        let args = json!({
+            "range_start": "2026-08-01T00:00:00Z",
+            "range_end": "2026-08-10T00:00:00Z",
+        });
+        let result = invoke(&ctx, "get_events", args).await.unwrap();
+        let events = result_payload(&result)["events"].clone();
+        let events = events.as_array().unwrap();
+        let titles: Vec<_> = events
+            .iter()
+            .map(|e| e["summary"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, ["Daily", "Late", "Daily"]);
+        for event in events {
+            assert_eq!(event["attendees"][0]["status"], "ACCEPTED");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_own_event_has_nothing_to_answer() {
+        let ctx = test_context();
+        let calendar_id = seed_calendar(&ctx, false);
+        let args = json!({
+            "calendar_id": calendar_id,
+            "summary": "Focus",
+            "start": "2026-08-03T09:00:00Z",
+            "end": "2026-08-03T10:00:00Z",
+        });
+        let result = invoke(&ctx, "create_event", args).await.unwrap();
+        let event_id = result_payload(&result)["event_id"].clone();
+        let args = json!({"event_id": event_id, "response": "accepted"});
+        let err = invoke(&ctx, "rsvp_event", args).await.unwrap_err();
+        assert!(err.message.contains("no attendees"));
     }
 
     #[tokio::test]

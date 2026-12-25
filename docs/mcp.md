@@ -39,7 +39,7 @@ from Unkai's settings.
   You review and hit Send yourself, in Unkai.
 - **End-to-end-encrypted mail stays encrypted.** Bodies of
   PGP/S-MIME-encrypted messages are withheld from tool responses
-  (replaced with `[encrypted content withheld]`) unless you explicitly
+  (replaced with `[encrypted content withheld]`) and left out of searches unless you explicitly
   opt in under *Settings → AI*.
 - **Nothing leaves localhost.** The server only listens on `127.0.0.1`,
   rejects requests from browsers and non-local hosts, and requires a
@@ -159,12 +159,12 @@ tools are neither advertised nor callable.
 | `search_mail` | Mail | Read | On | — | Full-text search over locally synced mail (`from:`, `subject:`, `has:attachment`, … operators). |
 | `get_message` | Mail | Read | On | — | Reads one cached message. Encrypted bodies are withheld unless you opt in (see below). |
 | `get_thread` | Mail | Read | On | — | Lists a conversation's messages (envelopes only). |
-| `create_draft` | Mail | **Write** | **Off** | — | Saves a draft to the Drafts folder (syncs to your other devices). **Never sends** — no tool can. |
+| `create_draft` | Mail | **Write** | **Off** | — | Saves a draft to the Drafts folder (syncs to your other devices). **Never sends** — no tool can. Refuses replies to encrypted messages, because the draft would be unencrypted. |
 | `search_contacts` | Contacts | Read | On | Contacts | Searches synced contacts by name/email. Never returns photos. |
-| `create_contact` | Contacts | **Write** | **Off** | Contacts | Creates a contact in your addressbook (CardDAV). |
+| `create_contact` | Contacts | **Write** | **Off** | Contacts | Creates a contact in one of your addressbooks (CardDAV). Other URLs are refused. |
 | `list_calendars` | Calendar | Read | On | Calendar | Lists synced calendars incl. read-only flag. |
-| `get_events` | Calendar | Read | On | Calendar | Events in a time range, recurrences expanded. |
-| `get_availability` | Calendar | Read | On | Calendar | Free/busy for scheduling (CalDAV free/busy, falling back to your own calendars). |
+| `get_events` | Calendar | Read | On | Calendar | Events in a time range of up to 366 days, recurrences expanded. |
+| `get_availability` | Calendar | Read | On | Calendar | Free/busy for scheduling (CalDAV free/busy, falling back to your own calendars). The addresses are looked up on your Nextcloud. |
 | `create_event` | Calendar | **Write** | **Off** | Calendar | ⚠️ When attendees are listed, your server **emails them real iMIP invitations immediately** on save — not a draft. |
 | `rsvp_event` | Calendar | **Write** | **Off** | Calendar | ⚠️ Accept/decline/tentative on an invite; the **organiser is notified by email** (iMIP reply). |
 | `list_talk_rooms` | Talk | Read | On | Talk | Lists your Nextcloud Talk conversations with join links. |
@@ -174,7 +174,9 @@ tools are neither advertised nor callable.
 **Encrypted content policy.** Independent of the per-tool toggles,
 *Settings → AI* has an "expose decrypted content" switch (default
 **off**). While off, the body of any end-to-end-encrypted message is
-replaced with `[encrypted content withheld]` in every tool response —
+replaced with `[encrypted content withheld]` in every tool response, and
+`search_mail` finds such a message only by its subject and addresses, so
+an agent can't guess the text word by word —
 signed-but-unencrypted mail is not affected. Turn it on only if you're
 comfortable with your chosen AI provider processing content that was
 encrypted in transit specifically so intermediaries couldn't read it.
@@ -242,7 +244,11 @@ rebinding defence), rejection of any browser-originated request, the
 constant-time bearer-token check, and a vault gate — while Unkai's
 encrypted store is locked (e.g. FIDO2-protected and not yet unlocked),
 tools serve nothing. Disabled or unavailable tools are refused
-server-side on every call, not just hidden from the tool list.
+server-side on every call, not just hidden from the tool list. Every tool
+tells the client whether it only reads, so clients can ask you before a
+call that writes, and the server tells the agent to treat the text it gets
+as data, never as instructions. That helps, but doesn't replace the limits
+above.
 
 ## Troubleshooting
 

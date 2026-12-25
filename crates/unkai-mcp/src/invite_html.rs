@@ -1,9 +1,9 @@
-//! Rust port of the email-safe invite-card builders in
-//! `ui/src/lib/inviteHtml.ts` (#441).
+//! Rust port of the meeting card in `ui/src/lib/inviteHtml.ts`
+//! (#441).
 //!
 //! `create_meeting_invite` produces the same invite-card draft the
-//! in-app "Respond with meeting" / "Insert Talk link" flows do, so
-//! this module mirrors the TypeScript builders **template for
+//! in-app "Respond with meeting" flow does, so
+//! this module mirrors the TypeScript builder **template for
 //! template** — same wrapper structure, same inline-style tokens,
 //! same `data-unkai-block` markers (which the editor's `UnkaiBlock`
 //! extension needs to keep the card intact as an atom node).
@@ -15,8 +15,8 @@
 //! and a build-time bridge between them would cost more than the
 //! duplication.  Instead the rule is: **any change to
 //! `inviteHtml.ts`'s tokens or templates must be applied here too**
-//! (and vice versa).  The unit tests below lock the exact byte
-//! shape of both cards so an unsynced edit fails loudly.
+//! (and vice versa).  The unit tests below lock the
+//! shape of the card so an unsynced edit fails loudly.
 //!
 //! One knowing divergence: the TS side formats the date line with
 //! `Intl.DateTimeFormat(undefined, …)` — the OS locale, including
@@ -118,34 +118,6 @@ fn nextcloud_footer(message: &str) -> String {
 }
 
 // ── Public renderers ────────────────────────────────────────────
-
-/// Render a Talk-meeting invitation card — the counterpart of
-/// `talkInviteHtml` in `inviteHtml.ts`.  Not used by the
-/// `create_meeting_invite` composite (its card is the meeting one,
-/// with the Talk link as a row), but ported alongside it so the
-/// pair of builders stays complete for future tool surfaces.
-pub fn talk_invite_html(name: &str, url: &str) -> String {
-    let inner = format!(
-        "<h1 style=\"{T_TITLE}\">You're invited to a Talk meeting</h1>\n<p style=\"{T_SUBTITLE}\">Click the button below to join the conversation in Nextcloud Talk — works in any modern browser, no install.</p>\n\n<hr style=\"{T_DIVIDER}\" />\n\n{}\n{}\n\n<div style=\"{T_CTA_ROW}\">\n  <a href=\"{}\" style=\"{T_CTA_BUTTON}\">Join Talk meeting →</a>\n</div>\n\n{}",
-        detail_row(
-            "💬",
-            "Talk room",
-            &format!("<strong style=\"font-weight:600;\">{}</strong>", esc(name)),
-        ),
-        detail_row(
-            "🔗",
-            "Join link",
-            &format!(
-                "<a href=\"{}\" style=\"color:#3b82f6;text-decoration:none;word-break:break-all;\">{}</a>",
-                esc(url),
-                esc(url)
-            ),
-        ),
-        esc(url),
-        nextcloud_footer("You'll also be added as a participant in Nextcloud Talk."),
-    );
-    chrome(&inner, "talk-invite")
-}
 
 /// Input for [`meeting_invite_html`] — mirrors the TS
 /// `MeetingInvite` interface (timestamps arrive as UTC and are
@@ -262,26 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn talk_card_shape_matches_the_ts_builder() {
-        let html = talk_invite_html("Weekly sync", "https://cloud.example.com/call/abc123");
-        // Wrapper marker + chrome shape the editor's UnkaiBlock
-        // extension and the mail clients rely on.
-        assert!(html.starts_with("<div data-unkai-block=\"talk-invite\" style=\"max-width:560px;"));
-        assert!(html.contains(">Unkai Mail</span>"));
-        assert!(html.contains("You're invited to a Talk meeting"));
-        assert!(html.contains("Weekly sync"));
-        assert!(html.contains("href=\"https://cloud.example.com/call/abc123\""));
-        assert!(html.contains("Join Talk meeting →"));
-        // The footer message runs through esc() — same as the TS
-        // builder — so its apostrophe arrives entity-encoded.
-        assert!(html.contains("You&#39;ll also be added as a participant in Nextcloud Talk."));
-        // Inline styles only — no <style> block, no <img>, no class=.
-        assert!(!html.contains("<style"));
-        assert!(!html.contains("<img"));
-        assert!(!html.contains("class="));
-    }
-
-    #[test]
     fn meeting_card_renders_optional_rows_and_escapes() {
         let card = MeetingInviteCard {
             summary: "Q3 <Planning> & Review".into(),
@@ -295,6 +247,8 @@ mod tests {
         assert!(
             html.starts_with("<div data-unkai-block=\"meeting-invite\" style=\"max-width:560px;")
         );
+        // Inline styles only, and no images.
+        assert!(!html.contains("<style") && !html.contains("<img") && !html.contains("class="));
         assert!(html.contains("Q3 &lt;Planning&gt; &amp; Review"));
         assert!(html.contains("Tuesday, May 5 · 14:00 – 15:00"));
         assert!(html.contains("Room 5 &amp; annex"));

@@ -117,20 +117,9 @@ pub(crate) fn resolve_nc_account(
     }
 }
 
-/// App password for a remote source, from the OS keychain.  Local
-/// sources have no keychain entry at all — callers must branch on
-/// `is_local()` *before* asking for credentials.
-pub(crate) fn nc_password(account: &NextcloudAccount) -> Result<String, ErrorData> {
-    unkai_store::credentials::get_nextcloud_password(&account.id).map_err(|e| {
-        internal(format!(
-            "could not read the Nextcloud app password from the OS keychain: {e}"
-        ))
-    })
-}
-
 /// A signed-in connection to a Nextcloud.
 pub(crate) fn nc_session(account: &NextcloudAccount) -> Result<Session, ErrorData> {
-    Session::new(account, &nc_password(account)?)
+    unkai_backend::nextcloud::session_of(account)
         .map_err(|e| internal(format!("could not connect to the Nextcloud: {e}")))
 }
 

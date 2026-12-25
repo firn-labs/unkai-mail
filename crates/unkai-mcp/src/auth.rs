@@ -162,6 +162,16 @@ pub async fn request_guard(State(guard): State<GuardState>, req: Request, next: 
         );
     }
 
+    // Connections that were open when the user switched the server off
+    // can outlive the listener.
+    if guard.stopped.is_cancelled() {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "stopped",
+            "The MCP server was switched off in Unkai Mail.",
+        );
+    }
+
     // Gate 4: the vault must be unlocked before any tool can serve
     // data.  Checked last so lock state is never disclosed to
     // unauthenticated callers.

@@ -22,11 +22,12 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
+use unkai_backend::nextcloud::promote_email_to_user_if_internal;
 use unkai_nextcloud::{CreateRoomOptions, ParticipantSource, RoomType, Session, TalkRoom};
 
 use crate::nc::{nc_session, resolve_nc_account};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
-use crate::util::{internal, json_result, optional_bool, optional_str_list, required_str, schema};
+use crate::util::{internal, json_result, optional_addresses, optional_bool, required_str, schema};
 
 pub(crate) fn register_talk_tools(registry: &mut ToolRegistry) {
     registry.register(
@@ -107,40 +108,14 @@ fn room_json(room: &TalkRoom) -> Value {
     })
 }
 
-/// Classify participant emails into Nextcloud users vs. guest
-/// emails via the sharees lookup — the same promotion the in-app
-/// flow does so internal people don't get a needless guest-invite
-/// email.  Fail-soft: an unreachable lookup degrades to the guest
-/// path rather than failing the room.
-pub(crate) async fn classify_participants(
-    session: &Session,
-    emails: &[String],
-) -> Vec<ParticipantSource> {
-    let mut cache: HashMap<String, Option<String>> = HashMap::new();
+/// Add people who have an account on the Nextcloud as users, so that they
+/// get no mail with a guest link.
+async fn classify_participants(session: &Session, emails: Vec<String>) -> Vec<ParticipantSource> {
+    let mut known = HashMap::new();
     let mut out = Vec::with_capacity(emails.len());
     for email in emails {
-        let key = email.trim().to_ascii_lowercase();
-        if key.is_empty() {
-            continue;
-        }
-        let user_id = match cache.get(&key) {
-            Some(hit) => hit.clone(),
-            None => {
-                let looked_up = match unkai_nextcloud::find_user_by_email(session, email).await {
-                    Ok(m) => m.map(|m| m.user_id),
-                    Err(e) => {
-                        tracing::info!("MCP: sharees lookup for '{email}' failed: {e}");
-                        None
-                    }
-                };
-                cache.insert(key, looked_up.clone());
-                looked_up
-            }
-        };
-        out.push(match user_id {
-            Some(id) => ParticipantSource::User(id),
-            None => ParticipantSource::Email(email.trim().to_string()),
-        });
+        let source = ParticipantSource::Email(email);
+        out.push(promote_email_to_user_if_internal(session, &source, &mut known).await);
     }
     out
 }
@@ -169,12 +144,12 @@ async fn create_talk_room(
     args: Option<JsonObject>,
 ) -> Result<CallToolResult, ErrorData> {
     let name = required_str(&args, "name")?;
-    let participant_emails = optional_str_list(&args, "participant_emails")?;
+    let participant_emails = optional_addresses(&args, "participant_emails")?;
     let public = optional_bool(&args, "public")?.unwrap_or(false);
     let account = resolve_nc_account(&ctx, &args, NextcloudFeature::Talk)?;
     let session = nc_session(&account)?;
 
-    let participants = classify_participants(&session, &participant_emails).await;
+    let participants = classify_participants(&session, participant_emails).await;
     let guest_count = participants
         .iter()
         .filter(|p| matches!(p, ParticipantSource::Email(_)))

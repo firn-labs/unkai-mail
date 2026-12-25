@@ -10,10 +10,11 @@
 //! - Infrastructure failures are `internal_error`.
 //! - Tool output is one JSON text block with snake_case keys.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject};
 use serde_json::Value;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
 use unkai_store::account_store;
 
@@ -129,6 +130,62 @@ pub(crate) fn required_datetime(
         })
 }
 
+/// The day a timestamp or a plain date (`2026-08-01`) names, as written:
+/// midnight in Berlin is still the evening before in UTC.
+pub(crate) fn required_day(args: &Option<JsonObject>, key: &str) -> Result<NaiveDate, ErrorData> {
+    let raw = required_str(args, key)?;
+    DateTime::parse_from_rfc3339(&raw)
+        .map(|dt| dt.date_naive())
+        .or_else(|_| raw.parse())
+        .map_err(|e| {
+            invalid(format!(
+                "parameter '{key}' must be a date like 2026-08-01 ({e})"
+            ))
+        })
+}
+
+/// Every address can mean a request or a mail, so one call can't name
+/// any number of them.
+const MAX_PEOPLE: usize = 100;
+
+/// A list of plain mail addresses, for everything that isn't a mail
+/// header and so can't have a name in it.
+pub(crate) fn optional_addresses(
+    args: &Option<JsonObject>,
+    key: &str,
+) -> Result<Vec<String>, ErrorData> {
+    let list = optional_str_list(args, key)?;
+    if list.len() > MAX_PEOPLE {
+        return Err(invalid(format!(
+            "parameter '{key}' has more than {MAX_PEOPLE} entries"
+        )));
+    }
+    list.iter()
+        .map(|value| {
+            let address = value.trim();
+            let plain = !address
+                .contains(|c: char| c.is_whitespace() || c.is_control() || "<>,;:\"".contains(c));
+            match address.split_once('@') {
+                Some((user, host)) if plain && !user.is_empty() && !host.is_empty() => {
+                    Ok(address.to_string())
+                }
+                _ => Err(invalid(format!(
+                    "'{value}' in parameter '{key}' is not an email address like \
+                     jane@example.com"
+                ))),
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn required_addresses(
+    args: &Option<JsonObject>,
+    key: &str,
+) -> Result<Vec<String>, ErrorData> {
+    required_str_list(args, key)?;
+    optional_addresses(args, key)
+}
+
 // ── Mail-account helpers ────────────────────────────────────────
 
 pub(crate) fn load_accounts(ctx: &ToolContext) -> Result<Vec<Account>, ErrorData> {
@@ -136,20 +193,46 @@ pub(crate) fn load_accounts(ctx: &ToolContext) -> Result<Vec<Account>, ErrorData
         .map_err(|e| internal(format!("could not load accounts: {e}")))
 }
 
-/// Reject unknown account ids with a pointer at `list_accounts` —
-/// without this, a typo'd id would just return an empty folder
-/// list and send the agent down a "no folders synced" dead end.
-pub(crate) fn require_known_account(ctx: &ToolContext, account_id: &str) -> Result<(), ErrorData> {
-    if load_accounts(ctx)?.iter().any(|a| a.id == account_id) {
-        Ok(())
-    } else {
-        Err(invalid(format!(
-            "unknown account_id '{account_id}' — call list_accounts for valid ids"
-        )))
-    }
+/// The mail account with this id.  The error points at `list_accounts`,
+/// because an empty result would send the agent down a dead end.
+pub(crate) fn find_account(ctx: &ToolContext, account_id: &str) -> Result<Account, ErrorData> {
+    load_accounts(ctx)?
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| {
+            invalid(format!(
+                "unknown account_id '{account_id}' — call list_accounts for valid ids"
+            ))
+        })
+}
+
+pub(crate) fn drafts_folder(ctx: &ToolContext, account_id: &str) -> Result<String, ErrorData> {
+    let folders = ctx
+        .cache
+        .get_folders(account_id)
+        .map_err(|e| internal(format!("cache read failed: {e}")))?;
+    FolderRole::Drafts.find(&folders).ok_or_else(|| {
+        ErrorData::invalid_request(
+            "no Drafts folder found in the account's synced folder list — open the account \
+             in Unkai Mail once so its folders are synced",
+            None,
+        )
+    })
 }
 
 // ── Output helpers ──────────────────────────────────────────────
+
+/// Cut `s` to at most `max` characters on a char boundary.
+/// Returns the (possibly cut) string and whether it was cut.
+pub(crate) fn truncate_chars(mut s: String, max: usize) -> (String, bool) {
+    match s.char_indices().nth(max) {
+        None => (s, false),
+        Some((byte_index, _)) => {
+            s.truncate(byte_index);
+            (s, true)
+        }
+    }
+}
 
 pub(crate) fn json_result(value: Value) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(value.to_string())])
@@ -159,5 +242,41 @@ pub(crate) fn schema(value: Value) -> JsonObject {
     match value {
         Value::Object(map) => map,
         _ => unreachable!("tool schemas are object literals"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_plain_addresses_pass() {
+        let read = |value: &str| optional_addresses(&Some(schema(json!({"to": [value]}))), "to");
+        assert_eq!(read(" jane@example.com ").unwrap(), ["jane@example.com"]);
+        for bad in [
+            "jane",
+            "@example.com",
+            "jane@",
+            "Jane <jane@example.com>",
+            "a@example.com,b@example.com",
+            "a@example.com\r\nATTENDEE:mailto:b@example.com",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        let many = vec!["a@example.com"; MAX_PEOPLE + 1];
+        assert!(optional_addresses(&Some(schema(json!({"to": many}))), "to").is_err());
+    }
+
+    #[test]
+    fn a_day_is_the_one_that_was_written() {
+        for value in [
+            "2026-08-01",
+            "2026-08-01T00:00:00+02:00",
+            "2026-08-01T23:30:00-05:00",
+        ] {
+            let day = required_day(&Some(schema(json!({"d": value}))), "d").unwrap();
+            assert_eq!(day.to_string(), "2026-08-01", "{value}");
+        }
     }
 }

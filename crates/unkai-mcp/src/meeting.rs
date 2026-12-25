@@ -36,7 +36,7 @@ use unkai_core::models::{Account, NextcloudAccount};
 use unkai_nextcloud::CreateRoomOptions;
 
 use crate::calendar::{
-    CreatedEvent, EventSpec, create_event_impl, rollback_created_event, upsert_created_event,
+    CreatedEvent, EventSpec, cache_created_event, create_event_impl, rollback_created_event,
     validate_writable_calendar,
 };
 use crate::invite_html::{MeetingInviteCard, format_range, meeting_invite_html};
@@ -44,8 +44,8 @@ use crate::mail::{append_draft, build_draft_outgoing};
 use crate::nc::{account_has_feature, load_nc_accounts, nc_session};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
-    internal, invalid, json_result, load_accounts, optional_bool, optional_str, required_datetime,
-    required_str, required_str_list, schema,
+    drafts_folder, find_account, internal, invalid, json_result, optional_bool, optional_str,
+    required_addresses, required_datetime, required_str, schema,
 };
 
 pub(crate) fn register_meeting_tools(registry: &mut ToolRegistry) {
@@ -319,7 +319,6 @@ impl MeetingSteps for LiveSteps<'_> {
             url: talk_url.map(str::to_string),
             start: self.start,
             end: self.end,
-            all_day: false,
             attendees: self.attendees.clone(),
         };
         let created = create_event_impl(self.ctx, &self.calendar_id, spec)
@@ -369,7 +368,7 @@ async fn create_meeting_invite(
     let summary = required_str(&args, "summary")?;
     let start = required_datetime(&args, "start")?;
     let end = required_datetime(&args, "end")?;
-    let attendees = required_str_list(&args, "attendees")?;
+    let attendees = required_addresses(&args, "attendees")?;
     let description = optional_str(&args, "description")?;
     let location = optional_str(&args, "location")?;
     let include_talk_room = optional_bool(&args, "include_talk_room")?.unwrap_or(false);
@@ -380,43 +379,15 @@ async fn create_meeting_invite(
     if end <= start {
         return Err(invalid("end must be after start"));
     }
-    for attendee in &attendees {
-        if !attendee.contains('@') {
-            return Err(invalid(format!(
-                "attendee '{attendee}' is not an email address"
-            )));
-        }
-    }
-
     // Validate every precondition BEFORE the first side effect —
     // a composite that fails on step three after creating a room
     // and emailing invitations is strictly worse than one that
     // refuses up front.
-    let mail_account = load_accounts(&ctx)?
-        .into_iter()
-        .find(|a| a.id == account_id)
-        .ok_or_else(|| {
-            invalid(format!(
-                "unknown account_id '{account_id}' — call list_accounts for valid ids"
-            ))
-        })?;
+    let mail_account = find_account(&ctx, &account_id)?;
     BackendKind::of(&mail_account)
         .require(Operation::SaveDraft)
         .map_err(|e| invalid(e.to_string()))?;
-    let folders = ctx
-        .cache
-        .get_folders(&account_id)
-        .map_err(|e| internal(format!("cache read failed: {e}")))?;
-    if unkai_core::mail_util::FolderRole::Drafts
-        .find(&folders)
-        .is_none()
-    {
-        return Err(ErrorData::invalid_request(
-            "no Drafts folder found in the account's synced folder list — open the account \
-             in Unkai Mail once so its folders are synced",
-            None,
-        ));
-    }
+    drafts_folder(&ctx, &account_id)?;
 
     let (nc_id, _) = validate_writable_calendar(&ctx, &calendar_id)?;
     let nc_account = load_nc_accounts(&ctx.cache)
@@ -453,17 +424,9 @@ async fn create_meeting_invite(
         Ok(outcome) => {
             // Mirror the event into the local cache only now that
             // the whole composite stands — rollback never has to
-            // clean the cache up.  A failed mirror is only a
-            // staleness issue (the next sync fixes it), not worth
-            // failing a composite whose real resources all exist.
-            let mut cache_note = None;
-            if let Some(created) = steps.created_event.as_ref()
-                && let Err(e) = upsert_created_event(&ctx, created)
-            {
-                tracing::warn!("MCP: created event not mirrored into cache: {}", e.message);
-                cache_note = Some(
-                    "The event exists on the server but is not yet visible locally; it appears after the next calendar sync.",
-                );
+            // clean the cache up.
+            if let Some(created) = steps.created_event.as_ref() {
+                cache_created_event(&ctx, created);
             }
 
             let mut result = json!({
@@ -484,9 +447,6 @@ async fn create_meeting_invite(
                     "token": room.token,
                     "web_url": room.web_url,
                 });
-            }
-            if let Some(note) = cache_note {
-                result["cache_note"] = json!(note);
             }
             Ok(json_result(result))
         }

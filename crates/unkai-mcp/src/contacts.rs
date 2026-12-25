@@ -12,10 +12,15 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
+use unkai_backend::calendar::app_password_of;
+use unkai_backend::dav_write::{
+    LOCAL_ADDRESSBOOK_NAME, dav_create_contact_for, local_addressbook_url,
+};
+use unkai_carddav::Addressbook;
 use unkai_core::models::{ContactEmail, ContactPhone, NextcloudAccount};
 use unkai_store::cache::ContactRow;
 
-use crate::nc::{nc_password, resolve_nc_account};
+use crate::nc::resolve_nc_account;
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
     internal, invalid, json_result, optional_str, optional_str_list, optional_u32, required_str,
@@ -24,10 +29,6 @@ use crate::util::{
 
 const DEFAULT_SEARCH_LIMIT: u32 = 25;
 const MAX_SEARCH_LIMIT: u32 = 100;
-
-/// Collection name for the single addressbook a local source is
-/// seeded with — mirrors the Tauri layer's constant.
-const LOCAL_ADDRESSBOOK_NAME: &str = "local";
 
 pub(crate) fn register_contact_tools(registry: &mut ToolRegistry) {
     registry.register(
@@ -98,7 +99,7 @@ pub(crate) fn register_contact_tools(registry: &mut ToolRegistry) {
                 },
                 "addressbook_url": {
                     "type": "string",
-                    "description": "Absolute URL of the target addressbook. Omit for the default addressbook."
+                    "description": "URL of one of the user's addressbooks. Omit for the default one; an unknown URL returns the valid ones."
                 }
             }
         })),
@@ -193,27 +194,9 @@ async fn create_contact(
     };
     let vcard = unkai_carddav::build_vcard(&parsed);
 
-    // Local sources have no remote — the cache row below IS the
-    // contact; remote sources PUT with `If-None-Match: *` so a UID
-    // collision can never overwrite an existing card.
-    let outcome = if account.is_local() {
-        unkai_carddav::WriteOutcome {
-            href: format!("{}/{uid}.vcf", addressbook_url.trim_end_matches('/')),
-            etag: uuid::Uuid::new_v4().to_string(),
-        }
-    } else {
-        let app_password = nc_password(&account)?;
-        unkai_carddav::create_contact(
-            &addressbook_url,
-            &account.username,
-            &app_password,
-            &uid,
-            &vcard,
-            &account.trusted_certs,
-        )
+    let outcome = dav_create_contact_for(&account, &addressbook_url, &uid, &vcard)
         .await
-        .map_err(|e| internal(format!("CardDAV create failed: {e}")))?
-    };
+        .map_err(|e| internal(format!("CardDAV create failed: {e}")))?;
 
     let row = ContactRow {
         href: outcome.href,
@@ -247,9 +230,14 @@ async fn create_contact(
         member_uids: Vec::new(),
         categories: Vec::new(),
     };
-    ctx.cache
+    // The contact exists by now.  An error would make the agent create it
+    // a second time, and the next sync brings it anyway.
+    if let Err(e) = ctx
+        .cache
         .upsert_single_contact(&account.id, &addressbook_name, &row)
-        .map_err(|e| internal(format!("cache write failed: {e}")))?;
+    {
+        tracing::warn!("MCP: created contact not mirrored into cache: {e}");
+    }
 
     Ok(json_result(json!({
         "status": "contact_created",
@@ -260,42 +248,57 @@ async fn create_contact(
     })))
 }
 
-/// Pick the target addressbook: an explicit URL wins; otherwise
-/// the source's default — the seeded book for local sources, the
-/// server's `contacts` book (or the first listed) for remote ones.
+/// URL and name of the addressbook to write into.
+///
+/// The app password goes to that URL, so it must be an addressbook the
+/// server listed itself.  A mail could have told the agent any other one.
 async fn resolve_addressbook(
     cache: &unkai_store::Cache,
     account: &NextcloudAccount,
-    explicit_url: Option<String>,
+    requested: Option<String>,
 ) -> Result<(String, String), ErrorData> {
-    if let Some(url) = explicit_url {
-        let name = url
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("contacts")
-            .to_string();
-        return Ok((url, name));
+    let books = if account.is_local() {
+        vec![Addressbook {
+            path: local_addressbook_url(&account.id),
+            name: LOCAL_ADDRESSBOOK_NAME.into(),
+            display_name: None,
+            ctag: None,
+            sync_token: None,
+        }]
+    } else {
+        let mut account = account.clone();
+        unkai_backend::nextcloud::ensure_user_id(cache, &mut account).await;
+        let app_password = app_password_of(&account)
+            .map_err(|e| internal(format!("could not read the app password: {e}")))?;
+        unkai_carddav::list_addressbooks(
+            &account.carddav_home_url(),
+            &account.username,
+            &app_password,
+            &account.trusted_certs,
+        )
+        .await
+        .map_err(|e| internal(format!("could not list addressbooks: {e}")))?
+    };
+    let book = pick_addressbook(&books, requested.as_deref())?;
+    Ok((book.path.clone(), book.name.clone()))
+}
+
+/// Without a request: the one called `contacts`, or else the first.
+fn pick_addressbook<'a>(
+    books: &'a [Addressbook],
+    requested: Option<&str>,
+) -> Result<&'a Addressbook, ErrorData> {
+    if let Some(url) = requested {
+        let same = |b: &&Addressbook| b.path.trim_end_matches('/') == url.trim_end_matches('/');
+        return books.iter().find(same).ok_or_else(|| {
+            let known: Vec<&str> = books.iter().map(|b| b.path.as_str()).collect();
+            invalid(format!(
+                "addressbook_url must be one of the user's addressbooks: {}",
+                known.join(", ")
+            ))
+        });
     }
-    if account.is_local() {
-        return Ok((
-            format!("local://{}/{LOCAL_ADDRESSBOOK_NAME}", account.id),
-            LOCAL_ADDRESSBOOK_NAME.to_string(),
-        ));
-    }
-    let mut account = account.clone();
-    unkai_backend::nextcloud::ensure_user_id(cache, &mut account).await;
-    let app_password = nc_password(&account)?;
-    let books = unkai_carddav::list_addressbooks(
-        &account.carddav_home_url(),
-        &account.username,
-        &app_password,
-        &account.trusted_certs,
-    )
-    .await
-    .map_err(|e| internal(format!("could not list addressbooks: {e}")))?;
-    let book = books
+    books
         .iter()
         .find(|b| b.name.eq_ignore_ascii_case("contacts"))
         .or_else(|| books.first())
@@ -304,8 +307,7 @@ async fn resolve_addressbook(
                 "the server has no addressbook to create the contact in — create one in \
                  Nextcloud Contacts first",
             )
-        })?;
-    Ok((book.path.clone(), book.name.clone()))
+        })
 }
 
 #[cfg(test)]
@@ -358,6 +360,42 @@ mod tests {
         // Sanitized projection: no photo bytes, no raw vCard.
         assert!(contact.get("photo_data").is_none());
         assert!(contact.get("vcard_raw").is_none());
+    }
+
+    #[test]
+    fn the_password_only_goes_to_a_known_addressbook() {
+        let book = |name: &str| Addressbook {
+            path: format!("https://cloud.example.com/dav/{name}/"),
+            name: name.into(),
+            display_name: None,
+            ctag: None,
+            sync_token: None,
+        };
+        let books = [book("family"), book("contacts")];
+        assert_eq!(pick_addressbook(&books, None).unwrap().name, "contacts");
+        assert_eq!(pick_addressbook(&books[..1], None).unwrap().name, "family");
+        assert!(pick_addressbook(&[], None).is_err());
+
+        let family = "https://cloud.example.com/dav/family";
+        let picked = pick_addressbook(&books, Some(family)).unwrap();
+        assert_eq!(picked.path, books[0].path);
+        for url in [
+            "https://evil.example.org/dav/family/",
+            "https://cloud.example.com/dav/other/",
+            "https://cloud.example.com/dav/family/../../x",
+            "",
+        ] {
+            assert!(pick_addressbook(&books, Some(url)).is_err(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_foreign_addressbook_url_is_refused() {
+        let ctx = test_context();
+        seed_local_contacts_source(&ctx);
+        let args = json!({"display_name": "X", "addressbook_url": "https://evil.example.org/"});
+        let err = invoke(&ctx, "create_contact", args).await.unwrap_err();
+        assert!(err.message.contains("local://acc/local"), "{}", err.message);
     }
 
     #[tokio::test]

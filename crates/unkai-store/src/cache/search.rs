@@ -88,6 +88,12 @@ pub struct SearchFilters {
     /// Unix epoch seconds — inclusive upper bound.
     #[serde(default)]
     pub date_to: Option<i64>,
+    /// For whoever must not read encrypted mail: words that are only in
+    /// the decrypted text don't match.  Hiding the snippet isn't enough,
+    /// as the hit alone tells that the word is in there, and one word
+    /// after the other gives the whole text.
+    #[serde(default)]
+    pub ignore_encrypted_text: bool,
 }
 
 /// A single search hit. Carries enough fields to render a mail-list
@@ -167,6 +173,18 @@ impl Cache {
                    AND m.pending_action IS NULL",
             );
             params.push(Box::new(parsed.match_expression()));
+            if filters.ignore_encrypted_text {
+                sql.push_str(
+                    " AND (COALESCE(b.protection, m.protection, '')
+                             NOT IN ('encrypted', 'signed-and-encrypted')
+                           OR search_index.rowid IN (
+                             SELECT rowid FROM search_index WHERE search_index MATCH ?))",
+                );
+                params.push(Box::new(format!(
+                    "{{subject from_addr to_addrs cc_addrs}} : ({})",
+                    parsed.match_expression()
+                )));
+            }
         } else {
             sql.push_str(
                 " '' AS snippet
@@ -890,6 +908,42 @@ mod tests {
         assert_eq!(hits.len(), 2);
         let by_uid = |uid| hits.iter().find(|h| h.uid == uid).unwrap();
         assert_eq!(by_uid(1).protection.as_deref(), Some("encrypted"));
+    }
+
+    #[test]
+    fn encrypted_text_can_be_left_out() {
+        let cache = open();
+        for (uid, protection) in [(1, "encrypted"), (2, "signed-and-encrypted"), (3, "signed")] {
+            let mut mail = email(uid, "INBOX", "Plans", "meet at the harbour", "a@x.de");
+            mail.protection = Some(protection.into());
+            cache.upsert_message(&mail).unwrap();
+        }
+        let search = |query: &str, ignore_encrypted_text| {
+            let filters = SearchFilters {
+                ignore_encrypted_text,
+                ..Default::default()
+            };
+            let hits = cache
+                .search_emails(query, &SearchScope::default(), &filters)
+                .unwrap();
+            let mut uids: Vec<_> = hits.iter().map(|h| h.uid).collect();
+            uids.sort();
+            uids
+        };
+        for query in [
+            "harbour",
+            "body:harbour",
+            "\"the harbour\"",
+            "plans harbour",
+            "subject:plans body:harbour",
+        ] {
+            assert_eq!(search(query, true), [3], "{query}");
+            assert_eq!(search(query, false), [1, 2, 3], "{query}");
+        }
+        // What isn't encrypted is still found.
+        for query in ["plans", "subject:plans", "from:x.de plans", ""] {
+            assert_eq!(search(query, true), [1, 2, 3], "{query}");
+        }
     }
 
     #[test]
