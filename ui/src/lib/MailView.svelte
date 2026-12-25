@@ -427,7 +427,7 @@
    *  from cache without re-running the Decrypt flow) so each call
    *  site can surface a consistent "please re-decrypt first" hint
    *  without each one having to reproduce the conditional. */
-  async function fetchAttachmentBytes(att: EmailAttachment): Promise<number[]> {
+  async function fetchAttachmentBytes(att: EmailAttachment): Promise<Uint8Array<ArrayBuffer>> {
     if (!email || uid == null) {
       throw new Error('No message open')
     }

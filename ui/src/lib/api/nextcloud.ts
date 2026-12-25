@@ -8,7 +8,7 @@
  * parameter names (camelCased, as Tauri expects on the wire).
  */
 
-import { call } from './core'
+import { call, callForBytes, callForMaybeBytes } from './core'
 import type {
   FileEntry,
   LoginFlowInit,
@@ -98,14 +98,14 @@ export function createNextcloudDirectory(args: { ncId: string; path: string }): 
   return call('create_nextcloud_directory', args)
 }
 
-export function downloadNextcloudFile(args: { ncId: string; path: string }): Promise<number[]> {
-  return call('download_nextcloud_file', args)
+export function downloadNextcloudFile(args: { ncId: string; path: string }): Promise<Uint8Array<ArrayBuffer>> {
+  return callForBytes('download_nextcloud_file', args)
 }
 
 export function uploadToNextcloud(args: {
   ncId: string
   path: string
-  data: number[]
+  data: Uint8Array
   contentType?: string | null
 }): Promise<string> {
   return call('upload_to_nextcloud', args)
@@ -115,8 +115,8 @@ export function nextcloudFilePreview(args: {
   ncId: string
   path: string
   size?: number | null
-}): Promise<number[] | null> {
-  return call('nextcloud_file_preview', args)
+}): Promise<Uint8Array<ArrayBuffer> | null> {
+  return callForMaybeBytes('nextcloud_file_preview', args)
 }
 
 export function listNextcloudShares(args: { ncId: string }): Promise<NextcloudShareRow[]> {

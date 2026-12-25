@@ -324,3 +324,43 @@ async fn stored_mail_keeps_its_date() {
     let batch = jmap.fetch_envelopes("Inbox", 9, None).await.unwrap();
     assert_eq!(batch.envelopes[0].date, received);
 }
+
+#[tokio::test]
+async fn an_unchanged_folder_is_not_listed_again() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 0..5 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    let sorted = |mut uids: Vec<u32>| {
+        uids.sort_unstable();
+        uids
+    };
+    // Every ID comes on a page of its own, so a listing takes 5 queries.
+    mock.server().page_size = Some(1);
+    let mut jmap = backend(&mock, &cache).await;
+    let first = sorted(jmap.list_all_uids("Inbox").await.unwrap());
+    assert_eq!(first.len(), 5);
+
+    // Also after a restart.
+    let mut jmap = backend(&mock, &cache).await;
+    let before = mock.server().count("Email/query");
+    let again = sorted(jmap.list_all_uids("Inbox").await.unwrap());
+    assert_eq!(again, first);
+    assert_eq!(mock.server().count("Email/query"), before + 1);
+
+    // One gone, one new: the number of messages is the same.
+    mock.server().mails.remove("m2");
+    mock.server().deliver("m9", "in", 9, &mail("m9"));
+    let changed = sorted(jmap.list_all_uids("Inbox").await.unwrap());
+    assert_eq!(changed.len(), 5);
+    assert!(!changed.contains(&first[2]) && changed[4] > first[4]);
+
+    // Our side forgot one.
+    cache
+        .forget_jmap_ids("acc", "in", [&"m1".to_string()])
+        .unwrap();
+    let healed = jmap.list_all_uids("Inbox").await.unwrap();
+    assert_eq!(healed.len(), 5);
+}

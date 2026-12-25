@@ -39,7 +39,7 @@
   interface Attachment {
     filename: string
     content_type: string
-    data: number[]
+    data: Uint8Array<ArrayBuffer>
   }
 
   interface Props {

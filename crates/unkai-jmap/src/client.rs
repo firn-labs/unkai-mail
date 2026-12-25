@@ -361,17 +361,28 @@ impl JmapClient {
     ///
     /// Whatever is missing here gets removed from the cache.  So if the
     /// mailbox changes between two pages, this starts over.
-    pub async fn all_ids(&self, mailbox_id: &str) -> Result<Vec<String>, UnkaiError> {
+    ///
+    /// Also returns the state of the list, for [`Self::list_state`].
+    pub async fn all_ids(&self, mailbox_id: &str) -> Result<(Vec<String>, String), UnkaiError> {
         self.all_matching(json!({ "inMailbox": mailbox_id })).await
+    }
+
+    /// How many messages are in a mailbox, and the state of their list.
+    /// As long as the state is the same, so are the messages.
+    pub async fn list_state(&self, mailbox_id: &str) -> Result<(Option<u64>, String), UnkaiError> {
+        let filter = json!({ "inMailbox": mailbox_id });
+        let result = self.query(&filter, 0, 1).await?;
+        Ok((result.total, result.query_state))
     }
 
     /// The IDs of all unread messages in a mailbox.
     pub async fn unread_ids(&self, mailbox_id: &str) -> Result<Vec<String>, UnkaiError> {
         self.all_matching(json!({ "inMailbox": mailbox_id, "notKeyword": "$seen" }))
             .await
+            .map(|(ids, _state)| ids)
     }
 
-    async fn all_matching(&self, filter: Value) -> Result<Vec<String>, UnkaiError> {
+    async fn all_matching(&self, filter: Value) -> Result<(Vec<String>, String), UnkaiError> {
         'again: for _ in 0..3 {
             let first = self.query(&filter, 0, IDS_PER_PAGE).await?;
             let mut ids = first.ids;
@@ -389,7 +400,7 @@ impl JmapClient {
                     "The JMAP server listed only a part of the mailbox".into(),
                 ));
             }
-            return Ok(ids);
+            return Ok((ids, first.query_state));
         }
         Err(UnkaiError::Protocol(
             "The mailbox kept changing while it was listed".into(),
@@ -450,7 +461,7 @@ impl JmapClient {
 
     /// The Message-IDs in a mailbox, without angle brackets.
     pub async fn message_ids(&self, mailbox_id: &str) -> Result<HashSet<String>, UnkaiError> {
-        let ids = self.all_ids(mailbox_id).await?;
+        let (ids, _state) = self.all_ids(mailbox_id).await?;
         let emails = self.get_emails(&ids, &["id", "messageId"]).await?;
         Ok(emails
             .into_iter()

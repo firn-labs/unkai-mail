@@ -2,15 +2,9 @@
  * Spawn a standalone Tauri webview window for EventEditor (#304).
  *
  * Mirrors the standalone-compose flow: the new window loads the same
- * Vite bundle with `?view=event-editor&key=<id>` in the URL; `main.ts`
+ * Vite bundle with `?view=event-editor` in the URL; `main.ts`
  * routes that into `StandaloneEventEditor.svelte` (instead of the main
  * `App.svelte`).
- *
- * The editor's seed (calendars, draft details, reply context) is
- * stashed in `localStorage` under a UUID key and the URL carries just
- * the key.  Tauri webview windows that share an origin share
- * localStorage, so the popped-out window reads the payload and removes
- * the entry on mount.
  *
  * Dates are JSON-unfriendly, so we ship them as ISO strings on the
  * wire and the receiving side re-hydrates into `Date` objects before
@@ -75,8 +69,6 @@ export interface EventEditorPopoutPayload {
   replyTo?: unknown
 }
 
-const STORAGE_KEY_PREFIX = 'unkai-event-editor-popout-'
-
 export async function openEventEditorInStandaloneWindow(
   payload: EventEditorPopoutPayload,
 ): Promise<void> {
@@ -86,7 +78,6 @@ export async function openEventEditorInStandaloneWindow(
   // away rather than have to hunt for it.
   await openPopout({
     view: 'event-editor',
-    payloadPrefix: STORAGE_KEY_PREFIX,
     payload,
     window: {
       title: payload.draft.summary || 'New event — Unkai Mail',
@@ -99,13 +90,5 @@ export async function openEventEditorInStandaloneWindow(
   })
 }
 
-/** Read + clear the popout payload for the given key.  Called by
- *  `StandaloneEventEditor.svelte` exactly once at mount.  Returns
- *  null when the key is missing or the JSON is malformed — the
- *  caller surfaces a load error so the window isn't a silent
- *  empty shell. */
-export function takeEventEditorPopoutPayload(
-  key: string,
-): EventEditorPopoutPayload | null {
-  return takePopoutPayload<EventEditorPopoutPayload>(STORAGE_KEY_PREFIX, key)
-}
+/** See `takePopoutPayload`. */
+export const takeEventEditorPopoutPayload = () => takePopoutPayload<EventEditorPopoutPayload>()

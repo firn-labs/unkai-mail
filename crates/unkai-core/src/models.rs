@@ -1173,9 +1173,7 @@ pub struct CalendarPart {
 /// The raw bytes are held in memory. For large files, consider
 /// streaming from disk in the future.
 ///
-/// `data` is serialised as a JSON array of bytes — the Svelte frontend
-/// reads the picked file with `FileReader.readAsArrayBuffer` and sends
-/// `Array.from(new Uint8Array(buffer))`.
+/// The frontend sends `data` as base64, see [`crate::bytes`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Attachment {
     /// Display filename (e.g. "report.pdf")
@@ -1183,6 +1181,7 @@ pub struct Attachment {
     /// MIME type (e.g. "application/pdf")
     pub content_type: String,
     /// Raw file contents
+    #[serde(deserialize_with = "crate::bytes::deserialize")]
     pub data: Vec<u8>,
     /// RFC 2392 Content-ID, used when the body HTML contains a
     /// `<a href="cid:…">` reference to this attachment (the `/`

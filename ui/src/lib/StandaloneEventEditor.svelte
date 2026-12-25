@@ -1,9 +1,8 @@
 <script lang="ts">
   /**
    * StandaloneEventEditor — entry component for a popped-out
-   * EventEditor window (#304).  Takes a key from the URL, reads the
-   * payload (calendars / draft / replyTo) stashed in localStorage by
-   * the launcher, then mounts the regular `EventEditor` component
+   * EventEditor window (#304).  Takes the payload
+   * (calendars / draft / replyTo) that the launcher left for it, then mounts the regular `EventEditor` component
    * full-window.
    *
    * On a successful save the window emits
@@ -25,7 +24,6 @@
   } from './standaloneEventEditorWindow'
   import { applyTheme, installSystemModeListener } from './theme'
 
-  let { popoutKey }: { popoutKey: string } = $props()
 
   // EventEditor expects real `Date` objects in its draft — we
   // rehydrate from the ISO strings stashed on the way in.
@@ -68,7 +66,7 @@
         )
       }
 
-      const stashed = takeEventEditorPopoutPayload(popoutKey)
+      const stashed = await takeEventEditorPopoutPayload()
       if (!stashed) {
         loadError = 'No popout state found for this event editor window.'
         return

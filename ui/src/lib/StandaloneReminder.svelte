@@ -2,12 +2,10 @@
   /**
    * StandaloneReminder — the *whole* contents of the popped-out
    * reminder window (#203 follow-up).  Mounted by `main.ts` when
-   * the URL carries `?view=reminder&key=…`.
+   * the URL carries `?view=reminder`.
    *
-   * Reads the payload synchronously from `localStorage` (the
-   * spawning window stashed it there before opening this window —
-   * same origin, so localStorage is shared).  Closes the window
-   * if the payload is missing or malformed; otherwise shows
+   * Takes the payload the spawning window left for it, and closes
+   * itself if there is none; otherwise shows
    * title / time / location / attendees and three action paths:
    *
    *   * Show event — emit a `reminder-show-event` Tauri event so
@@ -32,11 +30,6 @@
     takeReminderPopoutPayload,
     type EventReminderPayload,
   } from './reminderPopupWindow'
-
-  interface Props {
-    popoutKey: string
-  }
-  let { popoutKey }: Props = $props()
 
   let reminder = $state<EventReminderPayload | null>(null)
   let snoozeChoice = $state<SnoozeChoice>('')
@@ -209,14 +202,11 @@
       }
     })()
 
-    const payload = takeReminderPopoutPayload(popoutKey)
-    if (!payload) {
-      // Stale / missing payload — close immediately so we don't
-      // leave a useless empty popup on screen.
-      void closeSelf()
-      return
-    }
-    reminder = payload
+    void takeReminderPopoutPayload().then((payload) => {
+      // Nothing to show: don't leave an empty popup on screen.
+      if (payload) reminder = payload
+      else void closeSelf()
+    })
   })
 
   /**

@@ -624,7 +624,7 @@
     const badge = multi ? p.icon : null
     const seq = ++windowIdentitySeq
     void (async () => {
-      let iconPng: number[] | null = null
+      let iconPng: Uint8Array | null = null
       try {
         iconPng = await renderWindowIcon(api.platform.assetUrl(style, 'unkai-logo'), badge)
       } catch (e) {
@@ -2215,7 +2215,7 @@
       subject: string
       body_text: string | null
       body_html: string | null
-      attachments: unknown[]
+      attachments: { filename: string; content_type: string; data: number[]; content_id?: string }[]
       encryption_mode?: string | null
       signing_enabled?: boolean
       in_reply_to?: string | null
@@ -2255,7 +2255,7 @@
       subject: outgoing.subject,
       bodyHtml: outgoing.body_html || undefined,
       bodyText: outgoing.body_text ?? '',
-      attachments: outgoing.attachments as never,
+      attachments: outgoing.attachments.map((a) => ({ ...a, data: new Uint8Array(a.data) })),
       repliedTo,
       outboxSource: { id: row.id },
       protection: {

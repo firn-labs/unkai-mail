@@ -70,10 +70,10 @@ async fn long_lists_come_in_pages() {
     }
     mock.server().page_size = Some(3);
     let client = connect(&mock).await;
-    let ids = client.all_ids("in").await.unwrap();
+    let (ids, _state) = client.all_ids("in").await.unwrap();
     assert_eq!(ids, ["m6", "m5", "m4", "m3", "m2", "m1", "m0"]);
     assert_eq!(client.newest_ids("in", 2).await.unwrap(), ["m6", "m5"]);
-    assert!(client.all_ids("work").await.unwrap().is_empty());
+    assert!(client.all_ids("work").await.unwrap().0.is_empty());
 }
 
 #[tokio::test]

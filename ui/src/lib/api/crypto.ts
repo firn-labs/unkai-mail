@@ -8,7 +8,7 @@
  * parameter names (camelCased, as Tauri expects on the wire).
  */
 
-import { call } from './core'
+import { call, callForBytes } from './core'
 import type {
   Email,
   PgpKeyStatus,
@@ -46,8 +46,8 @@ export function downloadDecryptedAttachment(args: {
   uid: number
   partId: number
   pgpPassphrase: string
-}): Promise<number[]> {
-  return call('download_decrypted_attachment', args)
+}): Promise<Uint8Array<ArrayBuffer>> {
+  return callForBytes('download_decrypted_attachment', args)
 }
 
 export function pgpDisableUnlockAutomatically(args: { accountId: string }): Promise<void> {

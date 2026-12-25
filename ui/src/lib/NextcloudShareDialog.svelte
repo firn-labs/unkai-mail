@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { SHARE_PERMISSIONS } from './sharePermissions'
   import Select from './Select.svelte'
   /**
    * NextcloudShareDialog — the password / permissions / expiry
@@ -111,41 +112,11 @@
     }
   })
 
-  /** Common public-link permission combinations Nextcloud's own
-   *  share UI exposes.  The bitfield (1 read, 2 update, 4 create,
-   *  8 delete, 16 share) gets sent to the OCS endpoint verbatim. */
-  const PERMISSION_OPTIONS = [
-    {
-      value: 1,
-      label: 'View only',
-      hint: 'Recipient can read / download.',
-      folderOnly: false,
-    },
-    {
-      value: 3,
-      label: 'View and edit',
-      hint: 'Recipient can edit the file in Nextcloud.',
-      folderOnly: false,
-    },
-    {
-      value: 15,
-      label: 'View, edit, upload, delete',
-      hint: 'Folder share with full read-write — recipient can drop files in and modify existing ones.',
-      folderOnly: true,
-    },
-    {
-      value: 4,
-      label: 'File drop (upload only)',
-      hint: 'Folder share where recipients can upload but not see the contents.',
-      folderOnly: true,
-    },
-  ] as const
-
   let visiblePerms = $derived(
-    PERMISSION_OPTIONS.filter((o) => !o.folderOnly || hasFolders),
+    SHARE_PERMISSIONS.filter((o) => !o.folderOnly || hasFolders),
   )
   function permHint(value: number): string {
-    return PERMISSION_OPTIONS.find((o) => o.value === value)?.hint ?? ''
+    return SHARE_PERMISSIONS.find((o) => o.value === value)?.hint() ?? ''
   }
 
   /** Default expiration suggestion when the user first ticks the
@@ -259,7 +230,7 @@
         size="sm"
         class="w-full mb-1"
         bind:value={permissions}
-        options={visiblePerms.map((p) => ({ value: p.value, label: p.label }))}
+        options={visiblePerms.map((p) => ({ value: p.value, label: p.label() }))}
         disabled={sharing}
       />
       <p class="text-[11px] text-surface-500 mb-3">

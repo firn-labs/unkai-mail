@@ -22,7 +22,25 @@
  */
 
 import { invoke } from '@tauri-apps/api/core'
+import { encodeBytes } from '../bytes'
 
 export function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  return invoke<T>(cmd, args)
+  return invoke<T>(cmd, args && (encodeBytes(args) as Record<string, unknown>))
+}
+
+/** For commands that answer with the contents of a file. */
+export async function callForBytes(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await call<ArrayBuffer>(cmd, args))
+}
+
+/** The same, where the backend answers with nothing if there is no file. */
+export async function callForMaybeBytes(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const bytes = await callForBytes(cmd, args)
+  return bytes.length > 0 ? bytes : null
 }

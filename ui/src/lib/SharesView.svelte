@@ -35,6 +35,7 @@
    */
 
   import * as api from './api'
+  import { SHARE_PERMISSIONS } from './sharePermissions'
   import { openExternalPopout } from './standalonePopoutWindow'
   import { useNextcloudSource } from './nextcloudSource.svelte'
   import { formatRelative } from './relativeTime'
@@ -151,17 +152,6 @@
     return date.toLocaleDateString()
   }
 
-  /** Same permission vocabulary the create dialog surfaces — kept
-   *  in sync by hand because pulling NextcloudShareDialog's private
-   *  constant into a shared module would force a refactor with no
-   *  other caller asking for it. */
-  const PERMISSION_OPTIONS = [
-    { value: 1, label: () => m.shares_view_perm_view_only() },
-    { value: 3, label: () => m.shares_view_perm_view_edit() },
-    { value: 15, label: () => m.shares_view_perm_full() },
-    { value: 4, label: () => m.shares_view_perm_filedrop() },
-  ] as const
-
   /** Strip Nextcloud's "reshare" bit (16) before matching against the
    *  canonical dropdown values.  Public-link shares come back from
    *  the server with bit 16 set as a bookkeeping artefact even
@@ -175,14 +165,14 @@
     // surface that; otherwise we genuinely have an exotic
     // combination and fall back to the raw value so the chip /
     // dropdown is at least truthful.
-    if (PERMISSION_OPTIONS.some((o) => o.value === stripped)) return stripped
+    if (SHARE_PERMISSIONS.some((o) => o.value === stripped)) return stripped
     return value
   }
 
   function permissionLabel(value: number): string {
     const snapped = snapPermissionBitsForDisplay(value)
     return (
-      PERMISSION_OPTIONS.find((o) => o.value === snapped)?.label() ??
+      SHARE_PERMISSIONS.find((o) => o.value === snapped)?.label() ??
       m.shares_view_perm_custom({ value: String(snapped) })
     )
   }
@@ -299,13 +289,13 @@
   let editing = $state<ShareRow | null>(null)
   let editPermissions = $state<number>(1)
   const editPermissionOptions = $derived.by(() => {
-    const options: { value: number; label: string }[] = PERMISSION_OPTIONS.filter(
-      (o) => o.value <= 3 || editing?.item_type === 'folder',
+    const options: { value: number; label: string }[] = SHARE_PERMISSIONS.filter(
+      (o) => !o.folderOnly || editing?.item_type === 'folder',
     ).map((o) => ({ value: o.value, label: o.label() }))
     // Surface a "Custom" option that mirrors the bitmask we got back
     // from Nextcloud so a server-side advanced setting doesn't read
     // as "View only" inside Unkai.
-    if (!PERMISSION_OPTIONS.some((o) => o.value === editPermissions)) {
+    if (!SHARE_PERMISSIONS.some((o) => o.value === editPermissions)) {
       options.push({
         value: editPermissions,
         label: m.shares_view_perm_custom({ value: String(editPermissions) }),
@@ -335,12 +325,12 @@
    *  full read-write; with update but no create → edit; everything
    *  else → view-only. */
   function snapToCanonicalPermission(p: number): number {
-    if (PERMISSION_OPTIONS.some((o) => o.value === p)) return p
+    if (SHARE_PERMISSIONS.some((o) => o.value === p)) return p
     // Strip the reshare bit first — most "non-canonical" values in
     // practice are just (canonical | 16), so dropping it lands us on
     // a clean dropdown option without losing real information.
     const stripped = p & ~16
-    if (PERMISSION_OPTIONS.some((o) => o.value === stripped)) return stripped
+    if (SHARE_PERMISSIONS.some((o) => o.value === stripped)) return stripped
     const hasUpdate = (stripped & 2) !== 0
     const hasCreate = (stripped & 4) !== 0
     if (hasCreate && !hasUpdate) return 4

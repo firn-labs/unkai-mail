@@ -70,7 +70,7 @@ const BADGE_CENTER = ICON_SIZE - BADGE_RADIUS - 4
 export async function renderWindowIcon(
   baseLogoUrl: string,
   badge: ProfileIcon | null,
-): Promise<number[] | null> {
+): Promise<Uint8Array | null> {
   let base: HTMLImageElement
   try {
     base = await loadImage(baseLogoUrl)
@@ -122,7 +122,7 @@ export async function renderWindowIcon(
     canvas.toBlob(resolve, 'image/png'),
   )
   if (!blob) return null
-  return Array.from(new Uint8Array(await blob.arrayBuffer()))
+  return new Uint8Array(await blob.arrayBuffer())
 }
 
 /** White-ringed disc a named-icon badge sits on — keeps the glyph

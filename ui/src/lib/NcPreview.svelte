@@ -79,7 +79,7 @@
         // Nextcloud's preview endpoint always re-encodes to PNG
         // regardless of source format, so the MIME we hand to
         // the Blob is fine to hardcode.
-        const blob = new Blob([new Uint8Array(bytes)], { type: 'image/png' })
+        const blob = new Blob([bytes], { type: 'image/png' })
         const url = URL.createObjectURL(blob)
         PREVIEW_CACHE.set(key, url)
         previewUrl = url

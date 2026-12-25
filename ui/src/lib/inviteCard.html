@@ -1,0 +1,54 @@
+<!--
+  The cards for meetings, Talk rooms and forms that Unkai Mail puts into
+  a mail.  The app (`inviteHtml.ts`) and the MCP server (`invite_html.rs`)
+  both build them from the parts in this file, so change the look here.
+
+  A part starts with its name in a comment and ends at the next one.
+  Both sides put values, already escaped, in place of the names in double
+  braces.
+
+  Mail programs drop style sheets, classes and often images: only inline
+  styles, system fonts and emoji.  `data-unkai-block` lets the editor
+  keep the card in one piece (its `UnkaiBlock` extension).
+-->
+<!-- part: card -->
+<div data-unkai-block="{{kind}}" style="max-width:560px;margin:16px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;box-shadow:0 1px 2px rgba(15,23,42,0.04),0 8px 24px rgba(15,23,42,0.06);overflow:hidden;">
+    <div style="background:linear-gradient(135deg,#3b82f6 0%,#6366f1 100%);padding:20px 24px;color:#ffffff;">
+      <span style="display:inline-block;padding:7px 14px;border-radius:999px;background:rgba(255,255,255,0.18);"><span style="font-size:13px;font-weight:700;letter-spacing:0.12em;color:#ffffff;text-transform:uppercase;">Unkai Mail</span></span>
+    </div>
+    <div style="padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+      <h1 style="margin:0 0 4px 0;font-size:20px;line-height:1.3;font-weight:600;color:#0f172a;">{{title}}</h1>
+<p style="margin:0;font-size:14px;line-height:1.5;color:#475569;">{{subtitle}}</p>
+
+<hr style="height:1px;background:#e2e8f0;margin:20px 0;border:0;" />
+
+{{rows}}
+
+{{button}}
+
+{{footer}}
+    </div>
+  </div>
+</div>
+<!-- part: row -->
+<div style="display:flex;gap:12px;align-items:flex-start;margin:14px 0;">
+  <div style="font-size:18px;line-height:1.4;flex-shrink:0;width:24px;text-align:center;">{{emoji}}</div>
+  <div style="flex:1;min-width:0;">
+    <div style="font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;">{{label}}</div>
+    <div style="font-size:14px;line-height:1.5;color:#0f172a;margin:2px 0 0 0;">{{value}}</div>
+  </div>
+</div>
+<!-- part: strong -->
+<strong style="font-weight:600;">{{text}}</strong>
+<!-- part: link -->
+<a href="{{url}}" style="color:#3b82f6;text-decoration:none;word-break:break-all;">{{url}}</a>
+<!-- part: button -->
+<div style="margin-top:24px;">
+  <a href="{{url}}" style="display:inline-block;background:#3b82f6;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 22px;border-radius:10px;letter-spacing:0.01em;">{{text}} →</a>
+</div>
+<!-- part: footer -->
+<div style="margin:20px 0 0 0;padding:14px 16px;background:#f8fafc;border-radius:10px;font-size:12px;line-height:1.5;color:#475569;">
+  <span style="color:#0f172a;font-weight:600;">📨 {{text}}</span><br />
+  <span>Accept the invitation in your mail client or directly in Nextcloud — your calendar updates either way.</span>
+</div>

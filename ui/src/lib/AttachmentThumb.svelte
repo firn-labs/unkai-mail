@@ -1,45 +1,10 @@
 <script lang="ts" module>
-  // Cache: video bytes → first-frame data URL.  Two backings so
-  // we can be honest about lifetimes:
-  //
-  // - WeakMap keyed by the bytes reference — used by hosts that
-  //   reuse the same array each render (Compose).  When the
-  //   Compose surface unmounts and drops the Attachment object,
-  //   the bytes array becomes unreferenced and GC reclaims its
-  //   cache entry too.  A "send" or "cancel" therefore frees
-  //   every cached poster for that draft automatically.
-  // - Map keyed by an explicit string id — used when the host
-  //   produces fresh byte arrays per mount (MailView fetches
-  //   bytes on demand).  Session-scoped so re-opening the same
-  //   mail later doesn't re-decode.
-  const FRAME_CACHE_REF = new WeakMap<object, string>()
-  const FRAME_CACHE_KEY = new Map<string, string>()
-  function cacheGet(key: unknown): string | undefined {
-    if (typeof key === 'string') return FRAME_CACHE_KEY.get(key)
-    if (key && typeof key === 'object') return FRAME_CACHE_REF.get(key as object)
-    return undefined
-  }
-  function cachePut(key: unknown, val: string): void {
-    if (typeof key === 'string') FRAME_CACHE_KEY.set(key, val)
-    else if (key && typeof key === 'object') FRAME_CACHE_REF.set(key as object, val)
-  }
+  import { ThumbCache } from './thumbCache'
 
-  // Image blob URLs cached so re-mounts (e.g. opening the `/`
-  // picker repeatedly) reuse the same Blob URL instead of
-  // building a fresh one each time — building a Blob from a
-  // multi-MB number[] is an O(n) copy that adds up across a
-  // dropdown of attachments.
-  const IMAGE_BLOB_REF = new WeakMap<object, string>()
-  const IMAGE_BLOB_KEY = new Map<string, string>()
-  function imageBlobGet(key: unknown): string | undefined {
-    if (typeof key === 'string') return IMAGE_BLOB_KEY.get(key)
-    if (key && typeof key === 'object') return IMAGE_BLOB_REF.get(key as object)
-    return undefined
-  }
-  function imageBlobPut(key: unknown, val: string): void {
-    if (typeof key === 'string') IMAGE_BLOB_KEY.set(key, val)
-    else if (key && typeof key === 'object') IMAGE_BLOB_REF.set(key as object, val)
-  }
+  // Pictures of attachments: a blob URL of the whole image, or the first
+  // frame of a video as a data URL.  By name for hosts that load the
+  // bytes again each time (MailView), or else by the bytes themselves.
+  const CACHE = new ThumbCache(64 * 1024 * 1024)
 
   function isImageGuess(contentType: string | null | undefined, filename: string): boolean {
     const ct = (contentType ?? '').toLowerCase()
@@ -69,7 +34,7 @@
    *  the global extractionChain so the picker may briefly show
    *  the typed icon for a video that's still decoding. */
   export function prewarm(opts: {
-    bytes: Uint8Array | number[]
+    bytes: Uint8Array
     contentType?: string | null
     filename: string
     cacheKey?: string | null
@@ -78,14 +43,14 @@
     if (!bytes || bytes.length === 0) return
     const key = cacheKey ?? bytes
     if (isImageGuess(contentType, filename)) {
-      if (imageBlobGet(key)) return
+      if (CACHE.get(key)) return
       let ct = contentType ?? ''
       if (!ct) ct = 'image/png'
       const u8 = new Uint8Array(bytes)
       const url = URL.createObjectURL(new Blob([u8], { type: ct }))
-      imageBlobPut(key, url)
+      CACHE.put(key, url, bytes.length)
     } else if (isVideoGuess(contentType, filename)) {
-      if (cacheGet(key)) return
+      if (CACHE.get(key)) return
       let ct = contentType ?? ''
       if (!ct) ct = 'video/mp4'
       const u8 = new Uint8Array(bytes)
@@ -93,7 +58,7 @@
       extractionChain = extractionChain
         .then(async () => {
           const frame = await extractFirstFrame(url)
-          if (frame) cachePut(key, frame)
+          if (frame) CACHE.put(key, frame, frame.length)
         })
         .finally(() => URL.revokeObjectURL(url))
     }
@@ -106,7 +71,7 @@
    *  dropdown).  Returns the blob/data URL, or null if not
    *  cached yet — caller falls back to a typed icon. */
   export function thumbUrlSync(opts: {
-    bytes?: Uint8Array | number[] | null
+    bytes?: Uint8Array | null
     contentType?: string | null
     filename: string
     cacheKey?: string | null
@@ -114,7 +79,7 @@
     const { bytes = null, cacheKey = null } = opts
     const key = cacheKey ?? bytes ?? null
     if (key === null) return null
-    return imageBlobGet(key) ?? cacheGet(key) ?? null
+    return CACHE.get(key) ?? null
   }
 
   /** Seed the in-memory thumb cache from a base64-encoded
@@ -129,9 +94,9 @@
   }): void {
     const { cacheKey, mime, base64 } = opts
     if (!cacheKey || !base64) return
-    if (imageBlobGet(cacheKey)) return
+    if (CACHE.get(cacheKey)) return
     const url = `data:${mime || 'image/jpeg'};base64,${base64}`
-    imageBlobPut(cacheKey, url)
+    CACHE.put(cacheKey, url, url.length)
   }
 
   // ── On-disk persistence helpers (#157) ─────────────────────
@@ -328,12 +293,12 @@
   interface Props {
     /** Bytes the host already has in memory (Compose path).
      *  Mutually exclusive with `bytesProvider`. */
-    bytes?: Uint8Array | number[] | null
+    bytes?: Uint8Array | null
     /** Async loader for cases where bytes aren't in memory yet
      *  (MailView lazy-fetches via download_email_attachment).
      *  Resolves to the raw bytes, or `null` to fall back to the
      *  typed icon. */
-    bytesProvider?: () => Promise<Uint8Array | number[] | null>
+    bytesProvider?: () => Promise<Uint8Array | null>
     contentType?: string | null
     filename: string
     /** Tailwind sizing — default w-9 h-9. */
@@ -382,31 +347,29 @@
    *  extraction (cached so subsequent mounts skip the decode). */
   let imgUrl = $state<string | null>(null)
 
-  function makeBlobUrl(b: Uint8Array | number[]): string {
+  function makeBlobUrl(b: Uint8Array): string {
     let ct = contentType ?? ''
     if (!ct) ct = isVideo() ? 'video/mp4' : 'image/png'
     const u8 = new Uint8Array(b)
     return URL.createObjectURL(new Blob([u8], { type: ct }))
   }
 
-  function frameKey(b: Uint8Array | number[]): unknown {
+  function frameKey(b: Uint8Array): string | object {
     return cacheKey ?? b
   }
 
-  async function loadFrame(b: Uint8Array | number[]): Promise<string | null> {
+  async function loadFrame(b: Uint8Array): Promise<string | null> {
     const key = frameKey(b)
-    const hit = cacheGet(key)
+    const hit = CACHE.get(key)
     if (hit) return hit
     const url = makeBlobUrl(b)
     // Chain through the global queue so concurrent mounts don't
     // each instantiate a GStreamer pipeline at the same time.
-    let frame: string | null = null
-    extractionChain = extractionChain.then(async () => {
-      frame = await extractFirstFrame(url)
-    })
-    await extractionChain
+    const extraction = extractionChain.then(() => extractFirstFrame(url))
+    extractionChain = extraction.then(() => {})
+    const frame = await extraction
     URL.revokeObjectURL(url)
-    if (frame) cachePut(key, frame)
+    if (frame) CACHE.put(key, frame, frame.length)
     return frame
   }
 
@@ -422,24 +385,24 @@
     // instant — the seeded data URL on the cacheKey IS the
     // whole point of #157.
     if (cacheKey) {
-      const cached = imageBlobGet(cacheKey) ?? cacheGet(cacheKey)
+      const cached = CACHE.get(cacheKey)
       if (cached) {
         imgUrl = cached
         return
       }
     }
     let cancelled = false
-    const apply = async (b: Uint8Array | number[] | null | undefined) => {
+    const apply = async (b: Uint8Array | null | undefined) => {
       if (!b || b.length === 0 || cancelled) return
       if (isImage()) {
         const key = cacheKey ?? b
-        const cached = imageBlobGet(key)
+        const cached = CACHE.get(key)
         if (cached) {
           imgUrl = cached
           return
         }
         const url = makeBlobUrl(b)
-        imageBlobPut(key, url)
+        CACHE.put(key, url, b.length)
         imgUrl = url
         // Persist a downsampled JPEG to the on-disk cache so a
         // future mount of this attachment skips the
@@ -469,11 +432,7 @@
     }
     return () => {
       cancelled = true
-      // Image blob URLs live in the cache and are reused across
-      // mounts; we don't revoke them here.  When the bytes ref
-      // becomes unreferenced (Compose unmounts and drops the
-      // Attachment), the WeakMap entry is GC'd, which makes the
-      // blob URL unreachable and the browser reclaims it.
+      // The URL stays in the cache for the next time.
     }
   })
 </script>

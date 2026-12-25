@@ -90,7 +90,7 @@
   export interface Attachment {
     filename: string
     content_type: string
-    data: number[]
+    data: Uint8Array<ArrayBuffer>
     /** RFC 2392 Content-ID, assigned when the attachment is picked
      *  so the body HTML can reference it via `<a href="cid:…">`.
      *  The `/` attachment-picker shortcut in the editor inserts
@@ -1039,14 +1039,14 @@
       .trim()
   }
 
-  /** Turn a Tauri-IPC byte array (`number[]`) into a `data:` URL
+  /** Turn bytes into a `data:` URL
    *  the editor can embed as an `<img src>`. We route through a
    *  `Blob` + `FileReader` rather than `btoa(...)` so large images
    *  don't blow the JS stack on the `String.fromCharCode(...bytes)`
    *  apply-size limit, and the browser handles the base64 encode
    *  natively. Returns a promise because `FileReader` is async. */
-  function bytesToDataUrl(bytes: number[], mime: string): Promise<string> {
-    const blob = new Blob([new Uint8Array(bytes)], { type: mime })
+  function bytesToDataUrl(bytes: Uint8Array<ArrayBuffer>, mime: string): Promise<string> {
+    const blob = new Blob([bytes], { type: mime })
     return new Promise((resolve, reject) => {
       const r = new FileReader()
       r.onload = () => resolve(r.result as string)
@@ -2089,7 +2089,7 @@
       picked.push({
         filename: file.name,
         content_type: file.type || 'application/octet-stream',
-        data: Array.from(new Uint8Array(buf)),
+        data: new Uint8Array(buf),
         content_id: makeContentId(),
       })
     }

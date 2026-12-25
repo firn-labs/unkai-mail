@@ -37,6 +37,16 @@ export function registerPopoutWindow(args: { label: string }): Promise<void> {
   return call('register_popout_window', args)
 }
 
+/** Leave JSON for a popout that is about to open. */
+export function putPopoutPayload(args: { label: string; payload: string }): Promise<void> {
+  return call('put_popout_payload', args)
+}
+
+/** What was left for this window, once. */
+export function takePopoutPayload(): Promise<string | null> {
+  return call('take_popout_payload')
+}
+
 export function quitApp(): Promise<void> {
   return call('quit_app')
 }
@@ -96,7 +106,7 @@ export function takePendingFilesToOpen(): Promise<string[]> {
  */
 export function setWindowIdentity(args: {
   title: string
-  iconPng?: number[] | null
+  iconPng?: Uint8Array | null
 }): Promise<void> {
   return call('set_window_identity', args)
 }
@@ -105,7 +115,7 @@ export function listSystemFonts(): Promise<string[]> {
   return call('list_system_fonts')
 }
 
-export function printAttachment(args: { fileName: string; bytes: number[] }): Promise<void> {
+export function printAttachment(args: { fileName: string; bytes: Uint8Array }): Promise<void> {
   return call('print_attachment', args)
 }
 
@@ -125,7 +135,7 @@ export function openNextcloudFileInDesktopApp(args: {
 export function viewerOpenAttachment(args: {
   ncId: string
   filename: string
-  data: number[]
+  data: Uint8Array
   contentType?: string | null
 }): Promise<ViewerFile> {
   return call('viewer_open_attachment', args)
