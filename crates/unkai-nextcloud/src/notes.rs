@@ -183,9 +183,7 @@ fn expect_success(resp: &reqwest::Response, op: &str) -> Result<(), UnkaiError> 
     }
     Err(match status.as_u16() {
         403 => UnkaiError::Auth(format!("{op}: forbidden")),
-        // No dedicated `NotFound` variant; `Nextcloud` is the
-        // closest fit and surfaces the per-app context cleanly.
-        404 => UnkaiError::Nextcloud(format!("{op}: note not found")),
+        404 => UnkaiError::NotFound(format!("{op}: note")),
         // Reuse the same etag-collision variant CalDAV uses so
         // future "refresh and retry" plumbing in the UI can match
         // on a single error type across protocols.

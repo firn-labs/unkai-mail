@@ -208,10 +208,9 @@ pub struct EventReminderPayload {
     /// open the event in the editor when the user clicks "Show
     /// event" on the in-app reminder card.
     pub event_id: String,
-    /// Bare VEVENT UID — used for the dismiss-state key so all
-    /// occurrences of a recurring series share one dismiss
-    /// entry.
-    pub uid: String,
+    /// Names the occurrence.  The frontend hands it back unchanged to
+    /// dismiss or snooze the reminder.
+    pub key: String,
     pub summary: String,
     /// Event start in UTC RFC 3339 — the JS side localises for
     /// the toast body ("Meeting in 15 min" / "starts at 14:00").

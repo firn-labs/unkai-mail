@@ -21,7 +21,8 @@ pub mod shared_cache;
 
 pub use archives::{ArchiveStore, NewArchive};
 pub use cache::{
-    Cache, CompleteMessage, DueMessageReminder, OutboxEnqueue, OutboxRow, SentReceiptStatus,
+    Cache, CompleteMessage, DueMessageReminder, OutboxClaim, OutboxEnqueue, OutboxRow,
+    SentReceiptStatus,
 };
 pub use paths::ProfilePaths;
 pub use shared_cache::SharedCache;

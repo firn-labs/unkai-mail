@@ -125,7 +125,12 @@ impl UiNotifier for TauriNotifier {
     }
 
     fn message_reminder(&self, payload: &MessageReminderPayload) -> Result<(), UnkaiError> {
-        for label in self.window_labels() {
+        let labels = self.window_labels();
+        // Nobody to tell: it stays due until a window opens.
+        if labels.is_empty() {
+            return Err(UnkaiError::Other("no window is open".into()));
+        }
+        for label in labels {
             self.app
                 .emit_to(label.as_str(), "message-reminder", payload)
                 .map_err(|e| UnkaiError::Other(format!("emit message-reminder: {e}")))?;

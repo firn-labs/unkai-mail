@@ -34,7 +34,7 @@ use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter};
 
-use crate::windows;
+use crate::{granted_paths, windows};
 
 /// What the OS handed us.  Decides the event channel and buffer a
 /// payload rides in; the frontend decides what to *do* with it
@@ -80,6 +80,9 @@ fn buffer_for(kind: ExternalOpenKind) -> &'static Mutex<Vec<String>> {
 /// strictly better than panicking the main thread on lock
 /// recovery.
 fn buffer_payload(kind: ExternalOpenKind, payload: &str) {
+    if kind == ExternalOpenKind::File {
+        granted_paths::grant(std::path::Path::new(payload));
+    }
     if let Ok(mut slot) = buffer_for(kind).lock() {
         slot.push(payload.to_string());
     }

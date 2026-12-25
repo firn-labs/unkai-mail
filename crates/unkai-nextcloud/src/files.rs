@@ -194,9 +194,7 @@ pub async fn list_directory(session: &Session, path: &str) -> Result<Vec<FileEnt
 
     let status = resp.status();
     if status == StatusCode::NOT_FOUND {
-        return Err(UnkaiError::Nextcloud(format!(
-            "Nextcloud path not found: {path}"
-        )));
+        return Err(UnkaiError::NotFound(path.to_string()));
     }
     // 207 Multi-Status is the expected success code; some servers send
     // 200 on empty collections — accept anything 2xx.
@@ -229,9 +227,7 @@ pub async fn download_file(session: &Session, path: &str) -> Result<Vec<u8>, Unk
 
     let status = resp.status();
     if status == StatusCode::NOT_FOUND {
-        return Err(UnkaiError::Nextcloud(format!(
-            "Nextcloud file not found: {path}"
-        )));
+        return Err(UnkaiError::NotFound(path.to_string()));
     }
     expect_success(&resp, "file GET")?;
 
@@ -254,7 +250,7 @@ pub async fn download_file(session: &Session, path: &str) -> Result<Vec<u8>, Unk
 /// caller decides whether to base64 it for a `data:` URL or
 /// stream it through a custom URI scheme.
 ///
-/// Errors mirror `download_file`: 401 → `Auth`, 404 → `Nextcloud`,
+/// Errors mirror `download_file`: 401 → `Auth`, 404 → `NotFound`,
 /// other non-2xx → `Nextcloud`.  Files with no available preview
 /// (e.g. ones the server hasn't generated thumbnails for yet)
 /// surface as 404 too; the caller treats that as "skip preview,
@@ -284,9 +280,7 @@ pub async fn fetch_preview(
 
     let status = resp.status();
     if status == StatusCode::NOT_FOUND {
-        return Err(UnkaiError::Nextcloud(format!(
-            "no preview available for {path}"
-        )));
+        return Err(UnkaiError::NotFound(path.to_string()));
     }
     expect_success(&resp, "preview GET")?;
 

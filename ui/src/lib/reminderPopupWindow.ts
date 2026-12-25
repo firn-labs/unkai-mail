@@ -24,7 +24,7 @@ import { openPopout, takePopoutPayload } from './standalonePopoutWindow'
 /** Same shape as the backend `EventReminderPayload`. */
 export interface EventReminderPayload {
   eventId: string
-  uid: string
+  key: string
   summary: string
   start: string
   end: string

@@ -70,10 +70,6 @@ export function deleteOutboxEntry(args: { id: number }): Promise<void> {
   return call('delete_outbox_entry', args)
 }
 
-export function editOutboxEntry(args: { id: number }): Promise<OutboxRowDto> {
-  return call('edit_outbox_entry', args)
-}
-
 export function retryOutboxEntry(args: { id: number }): Promise<void> {
   return call('retry_outbox_entry', args)
 }

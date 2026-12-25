@@ -21,6 +21,7 @@
 //! as an argument — pure functions, caller picks the profile.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use unkai_core::UnkaiError;
@@ -29,7 +30,7 @@ use crate::json_file;
 
 /// Local-only sync state.  Not part of the portable settings
 /// bundle — see the module docstring for why.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsSyncState {
     /// Connected NC account id chosen as the recovery destination,
@@ -46,9 +47,20 @@ pub fn load_state(path: &Path) -> Result<SettingsSyncState, UnkaiError> {
     Ok(json_file::load(path)?.unwrap_or_default())
 }
 
-/// Persist the sync state to disk, creating the parent dir if
-/// needed.  Called after every change to `target_nc_id` or
-/// `pending`.
-pub fn save_state(path: &Path, state: &SettingsSyncState) -> Result<(), UnkaiError> {
-    json_file::save(path, state)
+/// Change the sync state on disk.  The settings page and the sync worker
+/// both write it, so nobody may save a copy read earlier: that would undo
+/// what the other one did meanwhile.
+pub fn update_state(
+    path: &Path,
+    change: impl FnOnce(&mut SettingsSyncState),
+) -> Result<(), UnkaiError> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let before = load_state(path)?;
+    let mut state = before.clone();
+    change(&mut state);
+    if state == before {
+        return Ok(());
+    }
+    json_file::save(path, &state)
 }

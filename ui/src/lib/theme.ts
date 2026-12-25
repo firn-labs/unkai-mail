@@ -17,11 +17,10 @@
  * concrete `light` / `dark` value and never branches on "system".
  *
  * Issue #132 adds tier-2 imported themes: a CSS file the user picked
- * via the Settings → Design "Import theme…" flow.  We inject the
- * file via a runtime `<link rel="stylesheet">` whose href swaps to
- * the just-picked theme on every theme switch — Skeleton's variables
- * match against `data-theme` regardless of where they're loaded from,
- * so the rest of the app works unchanged.
+ * via the Settings → Design "Import theme…" flow.  The backend hands
+ * out its text, which goes into a `<style>` element — Skeleton's
+ * variables match against `data-theme` regardless of where they come
+ * from, so the rest of the app works unchanged.
  */
 
 import * as api from './api'
@@ -77,13 +76,11 @@ export const STOCK_THEMES: ThemeOption[] = [
 ]
 
 /** Live list of imported themes — refreshed by App.svelte after
- *  every `import_custom_theme` / `remove_custom_theme` IPC. */
+ *  every `import_custom_theme` / `remove_custom_theme` IPC.  Empty in
+ *  the popout windows. */
 let customThemes: ThemeOption[] = []
 
-/** Replace the runtime catalogue of imported themes.  Caller is
- *  expected to have already pushed each theme's path through
- *  `registerCustomThemePath` so a subsequent `applyTheme` call can
- *  load the right CSS file. */
+/** Replace the runtime catalogue of imported themes. */
 export function setCustomThemes(list: ThemeOption[]): void {
   customThemes = list.map((t) => ({ ...t, custom: true }))
 }
@@ -110,41 +107,43 @@ export const DEFAULT_THEME_ID = 'cerberus'
 
 const DARK_MEDIA = '(prefers-color-scheme: dark)'
 
-/** Map from a custom theme slug → its absolute on-disk path.
- *  Maintained alongside `customThemes` so `applyTheme` can swap
- *  the runtime `<link>` href when the user picks one. */
-const customThemePathById = new Map<string, string>()
-export function registerCustomThemePath(id: string, path: string): void {
-  customThemePathById.set(id, path)
-}
-export function unregisterCustomThemePath(id: string): void {
-  customThemePathById.delete(id)
-}
+const CUSTOM_STYLE_ID = 'unkai-custom-theme'
 
-const CUSTOM_LINK_ID = 'unkai-custom-theme'
+/** The latest `applyTheme` call, so a slow answer for an earlier one is
+ *  dropped. */
+let latestApply = 0
 
-function ensureCustomThemeLoaded(themeId: string): void {
-  const path = customThemePathById.get(themeId)
-  let link = document.getElementById(CUSTOM_LINK_ID) as HTMLLinkElement | null
-  if (!path) {
-    if (link) link.parentElement?.removeChild(link)
+async function applyImportedTheme(id: string, call: number): Promise<void> {
+  let css: string
+  try {
+    css = await api.settings.getCustomThemeCss({ id })
+  } catch (e) {
+    console.warn(`theme '${id}' can't be loaded`, e)
+    if (call === latestApply) applyStockTheme(DEFAULT_THEME_ID)
     return
   }
-  // `assetUrl` rewrites the absolute path into the protocol
-  // the Tauri webview can fetch (`asset://` on most platforms).
-  const href = api.platform.assetUrl(path)
-  if (!link) {
-    link = document.createElement('link')
-    link.id = CUSTOM_LINK_ID
-    link.rel = 'stylesheet'
-    document.head.appendChild(link)
+  if (call !== latestApply) return
+  let style = document.getElementById(CUSTOM_STYLE_ID)
+  if (!style) {
+    style = document.createElement('style')
+    style.id = CUSTOM_STYLE_ID
+    document.head.appendChild(style)
   }
-  if (link.href !== href) link.href = href
+  if (style.textContent !== css) style.textContent = css
+  document.documentElement.dataset.theme = id
+}
+
+function applyStockTheme(id: string): void {
+  document.getElementById(CUSTOM_STYLE_ID)?.remove()
+  document.documentElement.dataset.theme = id
 }
 
 /**
  * Apply a theme + mode to the document. Idempotent — safe to call
  * on every settings change without diffing.
+ *
+ * An imported theme shows up a moment later, once its style sheet is
+ * here.
  *
  * For `system` mode this resolves the OS preference once and writes
  * a concrete `light`/`dark` value. The matchMedia listener installed
@@ -152,10 +151,9 @@ function ensureCustomThemeLoaded(themeId: string): void {
  * the OS preference flips later.
  */
 export function applyTheme(name: string, mode: ThemeMode): void {
-  const live = listThemes()
-  const themeId = live.some((t) => t.id === name) ? name : DEFAULT_THEME_ID
-  ensureCustomThemeLoaded(themeId)
-  document.documentElement.dataset.theme = themeId
+  const call = ++latestApply
+  if (STOCK_THEMES.some((t) => t.id === name)) applyStockTheme(name)
+  else void applyImportedTheme(name, call)
 
   const concreteMode: 'light' | 'dark' =
     mode === 'system' ? (prefersDark() ? 'dark' : 'light') : mode

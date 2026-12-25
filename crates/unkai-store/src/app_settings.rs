@@ -30,6 +30,24 @@ pub fn load_settings(path: &Path) -> Result<AppSettings, UnkaiError> {
     Ok(json_file::load(path)?.unwrap_or_default())
 }
 
+/// Like [`load_settings`], for opening a profile.  A file that can't be
+/// read is renamed, so that the next save doesn't replace it with
+/// defaults for good.
+pub fn load_or_set_aside(path: &Path) -> AppSettings {
+    load_settings(path).unwrap_or_else(|e| {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(format!(
+            ".unreadable-{}",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        tracing::error!("the settings can't be read, starting with defaults: {e}");
+        if let Err(e) = std::fs::rename(path, &aside) {
+            tracing::error!("the unreadable settings can't be kept: {e}");
+        }
+        AppSettings::default()
+    })
+}
+
 /// Write the current preferences to disk, creating the parent dir
 /// if needed.
 pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<(), UnkaiError> {
@@ -50,6 +68,20 @@ mod tests {
             .join(format!("{}.json", uuid::Uuid::new_v4()));
         let settings = load_settings(&path).expect("load from missing file");
         assert_eq!(settings.background_sync_interval_secs, 60);
+    }
+
+    #[test]
+    fn unreadable_settings_are_kept() {
+        // Test-only scratch space, unpredictable and without secrets.
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let dir = std::env::temp_dir().join(format!("unkai-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app_settings.json");
+        std::fs::write(&path, "{ \"theme_name\": ").unwrap();
+        assert!(load_or_set_aside(&path).minimize_to_tray);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

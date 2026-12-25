@@ -78,9 +78,7 @@
   import {
     applyTheme,
     installSystemModeListener,
-    registerCustomThemePath,
     setCustomThemes,
-    unregisterCustomThemePath,
     type ThemeMode,
     type ThemeOption,
   } from './lib/theme'
@@ -94,6 +92,7 @@
   import { m } from './paraglide/messages'
   import { formatError } from './lib/errors'
   import { setWindowProfile } from './lib/profileLocalStorage'
+  import { shareSettingsSnapshot } from './lib/settingsBundle'
 
   // ── Window profile (#535) ───────────────────────────────────
   // `profile-*` windows carry their profile id in the URL; the
@@ -803,7 +802,7 @@
   // else (the user can mute one stream without the other).
   type EventReminder = {
     eventId: string
-    uid: string
+    key: string
     summary: string
     start: string
     end: string
@@ -974,7 +973,7 @@
       void api.system.openUrl({ url: payload.meetingUrl }).catch((err) =>
         console.warn('open_url for event reminder failed', err),
       )
-      void api.calendar.dismissEventReminder({ uid: payload.uid }).catch(
+      void api.calendar.dismissEventReminder({ key: payload.key }).catch(
         () => {},
       )
       return
@@ -1055,10 +1054,9 @@
       // save, profile switch) only refresh the store's mirrors of
       // the updater prefs.
       initUpdater(appPrefs as unknown as AppSettingsUpdater)
-      // Seed the theme module's custom-theme registry so the
-      // picker + the runtime <link> swap know about the user's
-      // imported themes (#132).  Re-runs on every reload so
-      // imports/removals from another window stay in sync.
+      // Tell the picker about the user's imported themes (#132).
+      // Re-runs on every reload so imports/removals from another
+      // window stay in sync.
       const list: CustomTheme[] = appPrefs.custom_themes ?? []
       const options: ThemeOption[] = list.map((t) => ({
         id: t.id,
@@ -1067,14 +1065,6 @@
         custom: true,
       }))
       setCustomThemes(options)
-      for (const t of list) registerCustomThemePath(t.id, t.path)
-      // Drop any stale entries from a previous load that the
-      // user has since removed.
-      const liveIds = new Set(list.map((t) => t.id))
-      for (const id of Object.keys(prevCustomThemeIds)) {
-        if (!liveIds.has(id)) unregisterCustomThemePath(id)
-      }
-      prevCustomThemeIds = Object.fromEntries(list.map((t) => [t.id, true]))
       // Apply the chosen UI scale (#191).  Resolved every time
       // `get_app_settings` returns — covers the launch path AND
       // the post-Settings-save path.  `effectiveScale` honours
@@ -1115,8 +1105,9 @@
     } catch (err) {
       console.warn('get_app_settings failed', err)
     }
+    // The settings backup needs what is in localStorage, per profile.
+    void shareSettingsSnapshot()
   }
-  let prevCustomThemeIds: Record<string, boolean> = {}
 
   async function loadNotificationIconPath() {
     try {
@@ -1249,8 +1240,7 @@
       )
       // #132: backend fires this whenever a custom theme is
       // imported / removed (in this window or another).  Re-pull
-      // settings so the picker + the runtime <link> registry
-      // both refresh without a full reload.
+      // settings so the picker refreshes without a full reload.
       unlistenCustomThemes = await api.onAppEvent('custom-themes-changed', () =>
         loadAppPrefs(),
       )

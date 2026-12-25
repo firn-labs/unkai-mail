@@ -22,7 +22,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::{AppHandle, State};
 use unkai_commands::background::{
-    background_sync_loop, message_reminder_loop, prerender_inboxes_on_launch, settings_sync_worker,
+    background_sync_loop, outbox_loop, prerender_inboxes_on_launch, reminder_loop,
+    settings_sync_worker,
 };
 use unkai_commands::state::{
     AppContext, EventReminderState, ProfileInfo, SettingsSyncNotify, SharedLocalStorage,
@@ -32,7 +33,6 @@ use unkai_core::UnkaiError;
 use unkai_mcp::McpServer;
 use unkai_store::{
     ArchiveStore, Cache, ProfilePaths, SharedCache, account_store, app_settings, credentials,
-    settings_sync,
 };
 
 use crate::notifier::TauriNotifier;
@@ -397,7 +397,7 @@ pub fn build_profile_handle(
 
     // This profile's preferences.  A missing file is fine on first
     // run — `load_settings` returns defaults.
-    let settings = app_settings::load_settings(&paths.app_settings(profile_id)).unwrap_or_default();
+    let settings = app_settings::load_or_set_aside(&paths.app_settings(profile_id));
     let shared_settings: SharedSettings = Arc::new(tokio::sync::RwLock::new(settings));
 
     // This profile's MCP bearer token (#438/#533).  Best-effort: a
@@ -424,8 +424,7 @@ pub fn build_profile_handle(
     };
 
     let mcp = McpServer::new(cache, shared_settings, mcp_token);
-    let local_storage: SharedLocalStorage =
-        Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    let local_storage = SharedLocalStorage::default();
     let sync_notify = SettingsSyncNotify(Arc::new(tokio::sync::Notify::new()));
 
     // ── This profile's background loops ─────────────────────────
@@ -451,10 +450,15 @@ pub fn build_profile_handle(
 
     // Own fixed-cadence loop, deliberately NOT gated on the
     // background-sync setting: a reminder the user set must fire
-    // on time even with mail polling turned off (#415).
+    // on time even with mail polling turned off (#415), and mail the
+    // user sent must go out.
     let reminder_ctx = ctx.clone();
     tasks.push(tauri::async_runtime::spawn(async move {
-        message_reminder_loop(reminder_ctx).await;
+        reminder_loop(reminder_ctx).await;
+    }));
+    let outbox_ctx = ctx.clone();
+    tasks.push(tauri::async_runtime::spawn(async move {
+        outbox_loop(outbox_ctx).await;
     }));
 
     // Launch-time prerender (#178): warm the message cache for the
@@ -475,17 +479,6 @@ pub fn build_profile_handle(
     tasks.push(tauri::async_runtime::spawn(async move {
         settings_sync_worker(sync_ctx, sync_storage, worker_notify).await;
     }));
-    // Kick the worker once so a pending recovery push from a
-    // previous session (quit-while-offline) retries as soon as the
-    // profile is up.  The worker no-ops cleanly if there's nothing
-    // to do.
-    if settings_sync::load_state(&ctx.profile.settings_sync_file())
-        .map(|s| s.pending && s.target_nc_id.is_some())
-        .unwrap_or(false)
-    {
-        sync_notify.0.notify_one();
-    }
-
     // The URLhaus refresh worker is NOT spawned here: since #532 it
     // is machine-level — one worker for the whole process, spawned
     // once in `.setup()` against the shared cache.
@@ -494,9 +487,9 @@ pub fn build_profile_handle(
     // up if `mcp_enabled` was saved on; afterwards the settings
     // commands re-reconcile on every change, so no polling loop.
     let mcp_boot = mcp.clone();
-    tauri::async_runtime::spawn(async move {
+    tasks.push(tauri::async_runtime::spawn(async move {
         mcp_boot.reconcile().await;
-    });
+    }));
 
     Ok(Arc::new(ProfileHandle {
         ctx,

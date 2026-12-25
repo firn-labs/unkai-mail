@@ -4,7 +4,6 @@
 //! until the process exits: mail polling, event / message reminders,
 //! outbox draining, settings sync, and the URLhaus refresh.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use unkai_core::UnkaiError;
@@ -24,7 +23,7 @@ use crate::mail::{
 };
 use crate::notify::{EventReminderPayload, MessageReminderPayload};
 use crate::settings::{UNKAI_SETTINGS_DIR, UNKAI_SETTINGS_FILE};
-use crate::state::AppContext;
+use crate::state::{AppContext, ReminderTurn};
 use crate::state::{SharedLocalStorage, SharedSettings};
 use crate::support::nextcloud_session;
 use crate::system::UNKAI_TEMP_ROOT;
@@ -33,14 +32,18 @@ use crate::system::UNKAI_TEMP_ROOT;
 /// `app_settings.json` DOSing the user's mail server.
 pub const MIN_SYNC_INTERVAL_SECS: u64 = 30;
 
+/// How often the outbox is searched for mail whose next attempt is due.
+const OUTBOX_TICK_SECS: u64 = 30;
+
 // ── Talk-join reminders (issue #123) ──────────────────────────
 //
 // Goal: fire a desktop notification ahead of any calendar event
 // whose VALARM lead time has just elapsed (issues #123 + #203).
 // Lead time is taken from the event's own `VALARM` reminders so
-// the user controls timing per-event.  Rides the background sync
-// loop's tick, so no extra timers; in-memory dedupe keys off
-// `(uid, minutes_before)` so a second tick within the firing
+// the user controls timing per-event.  Runs on the fixed tick of
+// `reminder_loop`, never on the mail polling, which the user can
+// slow down or switch off.  In-memory dedupe keys off
+// `(occurrence, minutes_before)` so a second tick within the firing
 // window doesn't double-toast.
 //
 // Two settings flags gate the scanner per event:
@@ -52,9 +55,8 @@ pub const MIN_SYNC_INTERVAL_SECS: u64 = 30;
 // don't nag me about every event with an alarm").
 
 /// Lead time in seconds we'll widen the firing window by, on
-/// each side of the reminder's exact moment.  Slightly larger
-/// than the default 60s tick so a tick that drifts by a few
-/// seconds doesn't miss the reminder entirely.
+/// each side of the reminder's exact moment.  Three ticks, so a
+/// slow one doesn't miss the reminder entirely.
 pub const EVENT_REMINDER_FIRE_TOLERANCE_SECS: i64 = 90;
 
 /// Pull the first plausible meeting URL out of an event's body
@@ -102,8 +104,8 @@ pub fn extract_meeting_url(event: &CalendarEvent) -> Option<String> {
 /// match (gated per-event by the user's two reminder settings —
 /// `meeting_reminders_enabled` for events with a meeting URL,
 /// `calendar_reminders_enabled` for events without).  Called
-/// from the background sync loop; cheap because it reads from
-/// the local cache only.
+/// from [`reminder_loop`]; cheap because it reads from the local
+/// cache only.
 pub async fn check_event_reminders_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
     use chrono::Utc;
 
@@ -172,47 +174,18 @@ pub async fn check_event_reminders_inner(ctx: &AppContext) -> Result<(), UnkaiEr
     );
 
     let state = &ctx.reminders;
-    {
-        // Prune `fired` entries whose event has already started —
-        // keeps the set bounded in long-running sessions and
-        // ensures a meeting that recurs daily fires its reminder
-        // again on the next occurrence.
-        let mut fired = state.fired.lock().expect("event-reminder fired mutex");
-        let active_uids: HashSet<String> = events
+    let started = now - tolerance;
+    // Forget what belongs to occurrences that have started.
+    state.retain(
+        &events
             .iter()
-            .filter(|e| e.start > now)
-            .map(|e| vevent_uid_from_event_id(&e.id))
-            .collect();
-        fired.retain(|(uid, _)| active_uids.contains(uid));
-    }
-    let dismissed_snapshot: HashSet<String> = {
-        let d = state
-            .dismissed
-            .lock()
-            .expect("event-reminder dismissed mutex");
-        d.clone()
-    };
-    // Snapshot the snooze map so we can read without holding the
-    // lock through the loop — and a separate list of snooze
-    // entries to fire & evict at the end of the scan.
-    let snoozes_snapshot: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>> = {
-        let s = state.snoozes.lock().expect("event-reminder snoozes mutex");
-        s.clone()
-    };
-    let mut snoozes_to_evict: Vec<String> = Vec::new();
+            .filter(|e| e.start > started)
+            .map(occurrence_key)
+            .collect(),
+    );
 
     for ev in &events {
-        // Skip events whose start is far enough in the past that
-        // even a 0-min reminder would no longer be inside the
-        // per-reminder fire-tolerance window.  Using the same
-        // `EVENT_REMINDER_FIRE_TOLERANCE_SECS` constant the
-        // per-reminder check uses (vs. the previous hard-coded
-        // 1-minute) means the "At event start" preset now has
-        // the full tolerance window to fire — without this,
-        // a scan tick landing 60–90 s after the event start
-        // would silently drop the 0-min reminder even though
-        // the per-reminder check would have accepted it.
-        if ev.start <= now - chrono::Duration::seconds(EVENT_REMINDER_FIRE_TOLERANCE_SECS) {
+        if ev.start <= started {
             continue;
         }
         let meeting_url = extract_meeting_url(ev);
@@ -228,30 +201,11 @@ pub async fn check_event_reminders_inner(ctx: &AppContext) -> Result<(), UnkaiEr
         if !gate_open {
             continue;
         }
-        let uid = vevent_uid_from_event_id(&ev.id);
-        if dismissed_snapshot.contains(&uid) {
-            continue;
-        }
-
-        // ── Snooze path ───────────────────────────────────────
-        // If the user picked "Remind me 5 min before" / etc. on
-        // the popup, the dispatch table tells us the next time
-        // to fire for this UID.  We *bypass* the VALARM-driven
-        // path entirely while a snooze is pending so we don't
-        // double-fire from both sources, then re-fire here when
-        // `now` crosses the snooze moment.
-        if let Some(snooze_until) = snoozes_snapshot.get(&uid) {
-            if now < *snooze_until {
-                // Still snoozed — skip everything else for this event.
-                continue;
-            }
-            // Snooze elapsed — fire a synthetic reminder with the
-            // matching minutes_before label, then evict the entry.
-            let minutes_before =
-                ((ev.start - now).num_seconds().max(0) / 60).clamp(0, i32::MAX as i64) as i32;
-            let payload = EventReminderPayload {
+        let key = occurrence_key(ev);
+        let fire = |minutes_before: i32| {
+            ctx.ui.event_reminder(&EventReminderPayload {
                 event_id: ev.id.clone(),
-                uid: uid.clone(),
+                key: key.clone(),
                 summary: ev.summary.clone(),
                 start: ev.start,
                 end: ev.end,
@@ -259,102 +213,50 @@ pub async fn check_event_reminders_inner(ctx: &AppContext) -> Result<(), UnkaiEr
                 attendees: ev.attendees.iter().map(|a| a.email.clone()).collect(),
                 meeting_url: meeting_url.clone(),
                 minutes_before,
-            };
-            {
-                ctx.ui.event_reminder(&payload);
-                tracing::info!(
-                    "event-reminder fired (post-snooze): uid={} ({} min before)",
-                    uid,
-                    minutes_before
-                );
-            }
-            snoozes_to_evict.push(uid.clone());
-            // Don't also walk the VALARM-driven path for this event
-            // on the same scan — the snooze fire stands in for it.
-            continue;
-        }
+            });
+            tracing::info!("event-reminder fired: {key} ({minutes_before} min before)");
+        };
 
-        if ev.reminders.is_empty() {
-            // No VALARM on the event → user didn't ask for a
-            // reminder; respect that.
-            continue;
-        }
-
-        for reminder in &ev.reminders {
-            let minutes = reminder.trigger_minutes_before;
-            // Negative `minutes_before` means "after start" — out
-            // of scope for a join reminder, skip silently.
-            if minutes < 0 {
-                continue;
+        match state.check(&key, now) {
+            ReminderTurn::Silent => {}
+            // Stands in for the event's own reminders on this scan.
+            ReminderTurn::SnoozeOver => {
+                fire(((ev.start - now).num_seconds().max(0) / 60) as i32);
             }
-            let fire_at = ev.start - chrono::Duration::minutes(minutes as i64);
-            // Fire when `now` is in [fire_at, fire_at + tolerance]:
-            // we never look earlier than the requested moment, but
-            // do allow a tick's worth of catch-up so a slightly
-            // late tick still lands.
-            let elapsed = (now - fire_at).num_seconds();
-            if !(0..=EVENT_REMINDER_FIRE_TOLERANCE_SECS).contains(&elapsed) {
-                continue;
-            }
-
-            let key = (uid.clone(), minutes);
-            {
-                let mut fired = state.fired.lock().expect("event-reminder fired mutex");
-                if fired.contains(&key) {
-                    continue;
+            ReminderTurn::Normal => {
+                for reminder in &ev.reminders {
+                    let minutes = reminder.trigger_minutes_before;
+                    // Negative `minutes_before` means "after start" — out
+                    // of scope for a join reminder, skip silently.
+                    if minutes < 0 {
+                        continue;
+                    }
+                    let fire_at = ev.start - chrono::Duration::minutes(minutes as i64);
+                    // Never before the requested moment, but a bit late
+                    // is fine.
+                    let elapsed = (now - fire_at).num_seconds();
+                    if (0..=EVENT_REMINDER_FIRE_TOLERANCE_SECS).contains(&elapsed)
+                        && state.first_time(&key, minutes)
+                    {
+                        fire(minutes);
+                    }
                 }
-                fired.insert(key);
             }
-
-            let payload = EventReminderPayload {
-                event_id: ev.id.clone(),
-                uid: uid.clone(),
-                summary: ev.summary.clone(),
-                start: ev.start,
-                end: ev.end,
-                location: ev.location.clone(),
-                attendees: ev.attendees.iter().map(|a| a.email.clone()).collect(),
-                meeting_url: meeting_url.clone(),
-                minutes_before: minutes,
-            };
-            {
-                ctx.ui.event_reminder(&payload);
-                tracing::info!(
-                    "event-reminder fired: uid={} ({} min before, meeting={})",
-                    uid,
-                    minutes,
-                    meeting_url.is_some()
-                );
-            }
-        }
-    }
-
-    // Evict snoozes we just fired so we don't loop on them
-    // forever.  Done after the read loop so we never hold the
-    // snoozes mutex through the per-event work.
-    if !snoozes_to_evict.is_empty() {
-        let mut s = state.snoozes.lock().expect("event-reminder snoozes mutex");
-        for uid in &snoozes_to_evict {
-            s.remove(uid);
         }
     }
 
     Ok(())
 }
 
-/// Recover the bare VEVENT UID from a composite cached id —
-/// `{nc_id}::{cal_path}::{uid}` for masters/singletons or
-/// `{nc_id}::{cal_path}::{uid}::occ::{epoch}` for expanded
-/// occurrences.  The frontend's `dismiss_event_reminder` and the
-/// dedupe set both key off the bare UID so all occurrences of
-/// the same series share a single dismiss / fire entry.
-pub fn vevent_uid_from_event_id(id: &str) -> String {
-    let parts: Vec<&str> = id.split("::").collect();
-    if parts.len() >= 3 {
-        parts[2].to_string()
-    } else {
-        id.to_string()
-    }
+/// Names one occurrence of an event: its UID and its start.
+///
+/// Dismissing or snoozing it must not silence the rest of a series, nor
+/// the same event after it was moved.  Without the calendar, so an event
+/// that is in two of them reminds only once.  The cached ID is
+/// `{nc_id}::{cal_path}::{uid}`, with a suffix for an occurrence.
+fn occurrence_key(event: &CalendarEvent) -> String {
+    let uid = event.id.split("::").nth(2).unwrap_or(&event.id);
+    format!("{uid}@{}", event.start.timestamp())
 }
 
 // ── Message reminders (#415) ────────────────────────────────────
@@ -369,14 +271,13 @@ pub fn vevent_uid_from_event_id(id: &str) -> String {
 // state is needed either — firing *clears the column*, which is
 // the dedupe.
 
-/// Tick length for the message-reminder scanner.  Deliberately its
-/// own loop rather than riding `background_sync_loop`: the sync
+/// Tick length for the reminder scanners.  Deliberately their own
+/// loop rather than riding `background_sync_loop`: the sync
 /// interval is user-configurable (and sync can be disabled
 /// entirely), but a reminder the user explicitly set should fire
 /// within moments of its chosen time regardless of how mail
-/// polling is configured.  The scan is one indexed SQL query, so a
-/// short fixed tick costs effectively nothing.
-pub const MESSAGE_REMINDER_TICK_SECS: u64 = 30;
+/// polling is configured.  Both scans only read the local database.
+pub const REMINDER_TICK_SECS: u64 = 30;
 
 /// One scan: emit a `message-reminder` event for every elapsed
 /// reminder, then clear each fired row's `reminder_at`.  Clearing
@@ -416,15 +317,27 @@ pub async fn check_message_reminders_inner(ctx: &AppContext) -> Result<(), Unkai
     Ok(())
 }
 
-/// Dedicated fixed-cadence loop for message reminders.  Spawned
-/// once at setup, next to `background_sync_loop`.
-pub async fn message_reminder_loop(ctx: AppContext) {
-    tracing::info!("message reminder loop started");
+/// Dedicated fixed-cadence loop for the reminders of messages and
+/// events.
+pub async fn reminder_loop(ctx: AppContext) {
+    tracing::info!("reminder loop started");
     loop {
-        tokio::time::sleep(Duration::from_secs(MESSAGE_REMINDER_TICK_SECS)).await;
+        tokio::time::sleep(Duration::from_secs(REMINDER_TICK_SECS)).await;
         if let Err(e) = check_message_reminders_inner(&ctx).await {
             tracing::warn!("check_message_reminders_inner failed: {e}");
         }
+        if let Err(e) = check_event_reminders_inner(&ctx).await {
+            tracing::warn!("check_event_reminders_inner failed: {e}");
+        }
+    }
+}
+
+/// Sends what waits in the outbox (#276).  Not part of the mail polling:
+/// a mail the user sent has to go out even if that is switched off.
+pub async fn outbox_loop(ctx: AppContext) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(OUTBOX_TICK_SECS)).await;
+        drain_outbox_sweep(&ctx).await;
     }
 }
 
@@ -522,44 +435,19 @@ pub async fn background_sync_loop(ctx: AppContext) {
         if let Err(e) = check_mail_now_inner(&ctx).await {
             tracing::warn!("background check_mail_now_inner failed: {e}");
         }
-        // Event reminders ride the same tick — the cache is
-        // already warm from the mail poll above and the scan is
-        // a couple of SQL queries plus an in-memory loop.
-        if let Err(e) = check_event_reminders_inner(&ctx).await {
-            tracing::warn!("background check_event_reminders_inner failed: {e}");
-        }
-        // #276: drain the Outbox.  Walks every queued row across
-        // every account and re-attempts the SMTP send.  No-op
-        // when the queue is empty (one COUNT(*) check before any
-        // network work), so a healthy install pays only the cost
-        // of that aggregate per tick.
-        drain_outbox_sweep(&ctx).await;
     }
 }
 
-/// Periodic drain pass over `outbox_messages`.  Called from the
-/// `background_sync_loop` on every sync tick.  Each row goes
-/// through `try_drain_outbox_entry` — same code the
-/// `send_email`-spawned task and the manual-retry command use,
-/// so a row eventually drains via whichever path completes
-/// first.  Done sequentially to keep concurrent SMTP connections
-/// to one per account; even a large queue (dozens of rows) is
-/// finished well within a sync interval on a healthy network.
+/// Try every mail in the outbox that is due again.  One after the other,
+/// to keep it to one SMTP connection.
 pub async fn drain_outbox_sweep(ctx: &AppContext) {
-    let cache_state = &ctx.cache;
-    let rows = match cache_state.list_all_outbox() {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("list_all_outbox during drain sweep failed: {e}");
-            return;
-        }
+    let due = match ctx.cache.due_outbox_ids(chrono::Utc::now().timestamp()) {
+        Ok(ids) => ids,
+        // Normal while the profile is locked.
+        Err(e) => return tracing::debug!("can't read the outbox: {e}"),
     };
-    if rows.is_empty() {
-        return;
-    }
-    tracing::info!("outbox drain sweep: {} queued row(s)", rows.len());
-    for row in rows {
-        try_drain_outbox_entry(ctx.ui.as_ref(), cache_state, row.id).await;
+    for id in due {
+        try_drain_outbox_entry(ctx.ui.as_ref(), &ctx.cache, id).await;
     }
 }
 
@@ -620,9 +508,8 @@ pub async fn settings_sync_worker(
     let mut retry_tick = interval(Duration::from_secs(300));
     retry_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // The first `tick()` returns immediately — burn it so the
-    // periodic path doesn't fire on launch.  The launch-time
-    // recovery happens via the explicit `notify_one()` call from
-    // `main()` instead.
+    // periodic path doesn't fire on launch.  A push left over from
+    // last time goes out when the first window reports its snapshot.
     retry_tick.tick().await;
 
     loop {
@@ -654,49 +541,43 @@ pub async fn settings_sync_worker(
         let Some(target) = state.target_nc_id.clone() else {
             // Sync turned off — clear any stale pending flag so
             // a re-enable doesn't immediately fire a stale push.
-            if state.pending {
-                let _ = settings_sync::save_state(
-                    &sync_file,
-                    &settings_sync::SettingsSyncState {
-                        target_nc_id: None,
-                        pending: false,
-                    },
-                );
-            }
+            set_pending(&sync_file, None, false);
             continue;
         };
 
-        let snapshot = local_storage.read().await.clone();
+        // Without the snapshot, that part of the backup would be lost.
+        // The first window that opens reports it and wakes us again.
+        let Some(snapshot) = local_storage.read().await.clone() else {
+            set_pending(&sync_file, Some(&target), true);
+            continue;
+        };
         match push_settings_to_nc(&cache, &ctx.profile.app_settings_file(), snapshot, &target).await
         {
             Ok(()) => {
                 tracing::info!("Settings bundle synced to Nextcloud '{target}'");
-                if state.pending {
-                    let _ = settings_sync::save_state(
-                        &sync_file,
-                        &settings_sync::SettingsSyncState {
-                            target_nc_id: state.target_nc_id,
-                            pending: false,
-                        },
-                    );
-                }
+                set_pending(&sync_file, Some(&target), false);
             }
             Err(e) => {
                 // Silent in the UI; warn-level in the log so a
                 // developer chasing "why isn't my NC backup
                 // updating" can see what went wrong.
                 tracing::warn!("Settings sync to '{target}' failed (will retry later): {e}");
-                if !state.pending {
-                    let _ = settings_sync::save_state(
-                        &sync_file,
-                        &settings_sync::SettingsSyncState {
-                            target_nc_id: state.target_nc_id,
-                            pending: true,
-                        },
-                    );
-                }
+                set_pending(&sync_file, Some(&target), true);
             }
         }
+    }
+}
+
+/// Note whether `target` still misses a change.  Does nothing if the
+/// user chose another target since.
+fn set_pending(sync_file: &std::path::Path, target: Option<&str>, pending: bool) {
+    let saved = settings_sync::update_state(sync_file, |state| {
+        if state.target_nc_id.as_deref() == target {
+            state.pending = pending;
+        }
+    });
+    if let Err(e) = saved {
+        tracing::warn!("can't save the state of the settings sync: {e}");
     }
 }
 

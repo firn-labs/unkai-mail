@@ -130,7 +130,7 @@ export async function notifySettingsChanged(): Promise<void> {
     // the profile-scoped keys — a snapshot missing them would
     // push a bundle without the trusted-senders list (#535).
     await windowProfileReady
-    await api.settings.notifySettingsChanged({ localStorage: collectLocalStorage() })
+    await shareSnapshot(true)
   } catch (e) {
     // Failing to update the worker's snapshot is not user-
     // visible — log and move on so the UI action that triggered
@@ -163,6 +163,24 @@ export async function uploadBundle(): Promise<string | null> {
   await windowProfileReady
   applyLocalStorage(imported.localStorage)
   return imported.path
+}
+
+/**
+ * Tell the auto-sync worker what is in `localStorage`.  A window does
+ * this once at its start: the worker pushes nothing before, because the
+ * backup would lose that part.
+ */
+export async function shareSettingsSnapshot(): Promise<void> {
+  try {
+    await windowProfileReady
+    await shareSnapshot(false)
+  } catch (e) {
+    console.warn('sharing the settings snapshot failed:', e)
+  }
+}
+
+function shareSnapshot(changed: boolean): Promise<void> {
+  return api.settings.notifySettingsChanged({ localStorage: collectLocalStorage(), changed })
 }
 
 /** Live view of the auto-sync state for the Settings UI. */

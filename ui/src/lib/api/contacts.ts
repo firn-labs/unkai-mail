@@ -158,3 +158,13 @@ export function setMailingListHidden(args: { id: string; hidden: boolean }): Pro
 export function listNextcloudAddressbooks(args: { ncId: string }): Promise<AddressbookSummary[]> {
   return call('list_nextcloud_addressbooks', args)
 }
+
+/** Choose a file to import. `null` when the user cancels. */
+export function pickContactsFile(): Promise<string | null> {
+  return call('pick_contacts_file')
+}
+
+/** Choose a picture for a contact. `null` when the user cancels. */
+export function pickContactPhoto(): Promise<{ mime: string; data: number[] } | null> {
+  return call('pick_contact_photo')
+}

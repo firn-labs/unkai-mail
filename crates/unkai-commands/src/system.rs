@@ -245,7 +245,7 @@ pub async fn office_sweep_temp(nc_id: String, cache: &Cache) -> Result<u32, Unka
     // else propagates.
     let entries = match unkai_nextcloud::list_directory(&session, UNKAI_TEMP_DIR).await {
         Ok(e) => e,
-        Err(UnkaiError::Nextcloud(msg)) if msg.contains("not found") => return Ok(0),
+        Err(UnkaiError::NotFound(_)) => return Ok(0),
         Err(e) => return Err(e),
     };
 

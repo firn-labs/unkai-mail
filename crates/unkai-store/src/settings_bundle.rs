@@ -132,18 +132,20 @@ pub fn parse(json: &str) -> Result<SettingsBundle, UnkaiError> {
 }
 
 /// Apply a bundle to the local install.  Replaces `app_settings`
-/// outright, adds the accounts that don't exist yet, updates the
+/// except for what [`keep_local_access`] keeps, adds the accounts that don't exist yet, updates the
 /// others with [`keep_local_connection`] (accounts the user added
-/// since the bundle was made survive), and returns the
-/// `local_storage` map so the frontend can write it back.  Passwords aren't carried in the bundle, so accounts
+/// since the bundle was made survive), and returns the settings now in
+/// force and the `local_storage` map, which the frontend writes back.
+/// `current` are the settings of this machine.  Passwords aren't carried in the bundle, so accounts
 /// imported from a fresh machine will need re-authentication on
 /// first connect — surfaced as the standard "rejected app
 /// password" path.
 pub fn apply(
     cache: &Cache,
     app_settings_path: &std::path::Path,
+    current: &AppSettings,
     bundle: SettingsBundle,
-) -> Result<HashMap<String, String>, UnkaiError> {
+) -> Result<(AppSettings, HashMap<String, String>), UnkaiError> {
     info!(
         "Applying settings bundle exported at {} (v{}) — {} account(s)",
         bundle.exported_at,
@@ -151,7 +153,8 @@ pub fn apply(
         bundle.accounts.len()
     );
 
-    crate::app_settings::save_settings(app_settings_path, &bundle.app_settings)?;
+    let app_settings = keep_local_access(bundle.app_settings, current);
+    crate::app_settings::save_settings(app_settings_path, &app_settings)?;
 
     let mut existing: HashMap<String, Account> = crate::account_store::load_accounts(cache)?
         .into_iter()
@@ -177,7 +180,22 @@ pub fn apply(
     }
 
     debug!("Settings bundle applied");
-    Ok(bundle.local_storage)
+    Ok((app_settings, bundle.local_storage))
+}
+
+/// Whether other programs may read and write the mail is decided on this
+/// machine.  A bundle somebody changed on the Nextcloud could otherwise
+/// open the MCP server and its write tools.  Imported themes are files,
+/// which the bundle doesn't contain.
+fn keep_local_access(imported: AppSettings, current: &AppSettings) -> AppSettings {
+    AppSettings {
+        mcp_enabled: current.mcp_enabled,
+        mcp_port: current.mcp_port,
+        mcp_tool_enablement: current.mcp_tool_enablement.clone(),
+        mcp_expose_decrypted_content: current.mcp_expose_decrypted_content,
+        custom_themes: current.custom_themes.clone(),
+        ..imported
+    }
 }
 
 /// Take the preferences from the bundle, but everything about the
@@ -281,6 +299,31 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_cannot_give_other_programs_access() {
+        let imported = AppSettings {
+            mcp_enabled: true,
+            mcp_port: 1234,
+            mcp_expose_decrypted_content: true,
+            mcp_tool_enablement: HashMap::from([("mark_read".into(), true)]),
+            custom_themes: vec![unkai_core::models::CustomTheme {
+                id: "x".into(),
+                label: "x".into(),
+                description: String::new(),
+                path: "/etc/passwd".into(),
+            }],
+            theme_name: "mint".into(),
+            ..Default::default()
+        };
+        let current = AppSettings::default();
+        let settings = keep_local_access(imported, &current);
+        assert!(!settings.mcp_enabled && !settings.mcp_expose_decrypted_content);
+        assert_eq!(settings.mcp_port, current.mcp_port);
+        assert!(settings.mcp_tool_enablement.is_empty());
+        assert!(settings.custom_themes.is_empty());
+        assert_eq!(settings.theme_name, "mint");
+    }
+
+    #[test]
     fn a_bundle_cannot_redirect_an_existing_account() {
         // Test-only scratch space, unpredictable and without secrets.
         // nosemgrep: rust.lang.security.temp-dir.temp-dir
@@ -312,7 +355,8 @@ mod tests {
             accounts: vec![changed("known"), changed("new")],
             ..Default::default()
         };
-        apply(&cache, &dir.join("app_settings.json"), bundle).unwrap();
+        let current = AppSettings::default();
+        apply(&cache, &dir.join("app_settings.json"), &current, bundle).unwrap();
 
         let accounts = crate::account_store::load_accounts(&cache).unwrap();
         let [known, new] = &accounts[..] else {
