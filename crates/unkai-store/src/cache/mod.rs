@@ -183,6 +183,7 @@ pub struct Cache {
     master_key_hex: Arc<RwLock<Option<String>>>,
     /// Outbox rows in the hands of an [`OutboxClaim`].
     outbox_claims: outbox::Claims,
+    outbox_holds: outbox::Holds,
 }
 
 /// A row of [`Cache::read_envelopes`].
@@ -349,6 +350,7 @@ impl Cache {
                         path: path.to_path_buf(),
                         master_key_hex: Arc::new(RwLock::new(None)),
                         outbox_claims: Default::default(),
+                        outbox_holds: Default::default(),
                     })
                 }
             }
@@ -394,6 +396,7 @@ impl Cache {
             path: path.to_path_buf(),
             master_key_hex: Arc::new(RwLock::new(Some(key_hex))),
             outbox_claims: Default::default(),
+            outbox_holds: Default::default(),
         })
     }
 
@@ -410,6 +413,7 @@ impl Cache {
             path: path.to_path_buf(),
             master_key_hex: Arc::new(RwLock::new(Some(key_hex))),
             outbox_claims: Default::default(),
+            outbox_holds: Default::default(),
         })
     }
 
@@ -517,6 +521,7 @@ impl Cache {
             path: PathBuf::from(":memory:"),
             master_key_hex: Arc::new(RwLock::new(None)),
             outbox_claims: Default::default(),
+            outbox_holds: Default::default(),
         }
     }
 
@@ -536,6 +541,7 @@ impl Cache {
             path: PathBuf::from(":memory:"),
             master_key_hex: Arc::new(RwLock::new(None)),
             outbox_claims: Default::default(),
+            outbox_holds: Default::default(),
         })
     }
 
@@ -2290,17 +2296,9 @@ fn db_files(path: &Path) -> [PathBuf; 3] {
     })
 }
 
-/// What [`set_aside`] adds to the file name.
-const SET_ASIDE: &str = ".unreadable-";
-
 /// Rename a database, so that a new one can take its place.
 fn set_aside(path: &Path) -> Result<PathBuf, CacheError> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(
-        "{SET_ASIDE}{}",
-        Utc::now().format("%Y%m%d-%H%M%S%3f")
-    ));
-    let kept = PathBuf::from(name);
+    let kept = crate::set_aside::name_for(path);
     for (from, to) in db_files(path).iter().zip(db_files(&kept)) {
         if from.exists() {
             std::fs::rename(from, &to)
@@ -2310,24 +2308,6 @@ fn set_aside(path: &Path) -> Result<PathBuf, CacheError> {
     Ok(kept)
 }
 
-/// Everything [`set_aside`] ever left for this database.
-fn files_set_aside(path: &Path) -> Vec<PathBuf> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
-        return Vec::new();
-    };
-    let prefix = format!("{name}{SET_ASIDE}");
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix))
-        })
-        .collect()
-}
-
 /// Destroy a database and every copy that was set aside.
 ///
 /// Public since #534: profile deletion wipes a *closed* profile's
@@ -2335,7 +2315,7 @@ fn files_set_aside(path: &Path) -> Vec<PathBuf> {
 /// files open — on Windows the unlink fails outright otherwise.
 pub fn wipe_cache_files(path: &Path) -> Result<(), CacheError> {
     remove_db_files(path)?;
-    files_set_aside(path)
+    crate::set_aside::copies(path)
         .iter()
         .try_for_each(|p| overwrite_and_remove(p))
 }
@@ -3067,7 +3047,7 @@ mod tests {
         assert!(empty.get_envelopes("acc", "INBOX", 9).unwrap().is_empty());
         empty.close();
 
-        let kept = files_set_aside(&file.0)
+        let kept = crate::set_aside::copies(&file.0)
             .into_iter()
             .find(|p| {
                 !p.to_string_lossy().ends_with("-wal") && !p.to_string_lossy().ends_with("-shm")
@@ -3089,7 +3069,7 @@ mod tests {
             .execute_batch("CREATE TABLE t (a)")
             .unwrap();
         file.open("ab").close();
-        assert!(files_set_aside(&file.0).is_empty());
+        assert!(crate::set_aside::copies(&file.0).is_empty());
         assert!(!is_unencrypted(&file.0).unwrap());
     }
 

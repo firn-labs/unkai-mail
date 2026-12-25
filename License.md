@@ -46,7 +46,7 @@ The following packages are distributed under the MIT License:
 `mail-builder`, `encoding_rs`, `outlook-pst` (Microsoft, patched copy in
 `vendor/outlook-pst`), `quick-xml`, `base64`, `aes-gcm`,
 `pbkdf2`, `hmac`, `uuid`, `hickory-resolver`, `font-kit`, `pgp` (rpgp),
-`rand`, `zeroize`, `flate2`,
+`rand`, `zeroize`, `flate2`, `dom_query`,
 `axum`, `tauri`,
 `tauri-build`, `tauri-plugin-notification`, `tauri-plugin-dialog`,
 `tauri-plugin-autostart`, `tauri-plugin-deep-link`,

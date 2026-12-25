@@ -1226,6 +1226,8 @@
   "note_from_encrypted_mail_confirm": "This mail is encrypted. The note would hold its decrypted text, and the Nextcloud server could read it. Save it anyway?",
   "draft_not_saved": "Your last changes could not be saved.",
   "draft_discard_confirm": "Your last changes could not be saved. Discard them?",
+  "files_set_aside": "Unkai Mail could not read these files. It kept them and started with empty ones:\n\n{files}",
+  "trusted_senders_restore": "The backup trusts {count} senders you have not trusted here yet. Images in their mails load without asking:\n\n{senders}\n\nTrust them?",
   "draft_conflict_confirm": "This entry was changed somewhere else in the meantime. OK saves your changes over it, Cancel loads the other version.",
   "event_editor_delete_talk_room_confirm": "A Talk room is linked in this event. Delete the room as well, with its whole history and for everyone in it?"
 }

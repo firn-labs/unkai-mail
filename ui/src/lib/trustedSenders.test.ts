@@ -137,3 +137,31 @@ describe('listTrustedSenders', () => {
     expect(listTrustedSenders()).toEqual([])
   })
 })
+
+describe('restoreTrustedSenders', () => {
+  const KEY = 'unkai.test-profile.trusted-senders'
+  const confirmMock = vi.fn()
+  beforeEach(() => {
+    confirmMock.mockReset()
+    vi.stubGlobal('confirm', confirmMock)
+    storage.setItem(KEY, '["a@example.org","b@example.org"]')
+  })
+
+  test('new senders need a yes', async () => {
+    const { restoreTrustedSenders, listTrustedSenders } = await import('./trustedSenders')
+    confirmMock.mockReturnValueOnce(false)
+    restoreTrustedSenders('["a@example.org","x@example.org"]')
+    expect(listTrustedSenders()).toEqual(['a@example.org', 'b@example.org'])
+    confirmMock.mockReturnValueOnce(true)
+    restoreTrustedSenders('["a@example.org","x@example.org"]')
+    expect(listTrustedSenders()).toEqual(['a@example.org', 'x@example.org'])
+  })
+
+  test('a shorter list and a broken one ask nothing', async () => {
+    const { restoreTrustedSenders, listTrustedSenders } = await import('./trustedSenders')
+    restoreTrustedSenders('{"a":1}')
+    restoreTrustedSenders('["a@example.org"]')
+    expect(listTrustedSenders()).toEqual(['a@example.org'])
+    expect(confirmMock).not.toHaveBeenCalled()
+  })
+})

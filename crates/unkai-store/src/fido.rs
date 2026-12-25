@@ -106,11 +106,17 @@ const NONCE_LEN: usize = 12;
 /// derivation downstream.
 const SALT_LEN: usize = 32;
 
-/// PBKDF2-HMAC-SHA-256 iteration count for passphrase wraps.
-/// OWASP's 2024 floor for SHA-256 is 600 000 — we round up to
-/// match a Bitwarden-class baseline.  At ~1 ms per 100 000 iters
-/// on modern CPUs this is ~7 ms total at unlock, imperceptible.
+/// PBKDF2-HMAC-SHA-256 iterations for new passphrase wraps.  Can be
+/// raised at any time: a wrap remembers its own count.  OWASP asks for
+/// at least 600 000 (2024).
 pub const PASSPHRASE_PBKDF2_ITERS: u32 = 720_000;
+
+/// The count of wraps that don't name one.  Never change this: those
+/// wraps couldn't be opened any more.
+const UNNAMED_PBKDF2_ITERS: u32 = 720_000;
+
+/// More than this is a broken entry, and would freeze the unlock.
+const MAX_PBKDF2_ITERS: u32 = 50_000_000;
 
 /// What kind of source produced the AES key that sealed a wrap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +154,11 @@ pub struct WrappedKey {
     /// Base64-encoded random 32-byte salt.  PRF input for FIDO,
     /// PBKDF2 salt for passphrase.
     pub salt: String,
+    /// PBKDF2 iterations of a passphrase wrap, unless they are
+    /// [`UNNAMED_PBKDF2_ITERS`].  Left out then, so the envelope and its
+    /// MAC stay the same for versions that don't know this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<u32>,
     /// User-readable label.  `"YubiKey 5C"`, `"Touch ID — MacBook"`,
     /// `"Recovery passphrase"`.
     pub label: String,
@@ -329,6 +340,7 @@ pub fn wrap_master_key(
         kind,
         credential_id: B64.encode(credential_id),
         salt: B64.encode(salt),
+        iterations: None,
         label,
         nonce: B64.encode(nonce_bytes),
         ciphertext: B64.encode(&ct),
@@ -336,22 +348,70 @@ pub fn wrap_master_key(
     })
 }
 
-/// Derive a 32-byte AES key from a user passphrase and the
-/// stored salt via PBKDF2-HMAC-SHA-256.  Same input always
-/// produces the same output, so the user can unlock by typing
-/// the passphrase again.
-pub fn derive_passphrase_key(passphrase: &str, salt: &[u8]) -> Result<[u8; PRF_LEN], UnkaiError> {
+/// Seal the master key with a passphrase.
+pub fn wrap_with_passphrase(
+    master_key: &[u8],
+    passphrase: &str,
+    label: String,
+) -> Result<WrappedKey, UnkaiError> {
+    wrap_with_iterations(master_key, passphrase, label, PASSPHRASE_PBKDF2_ITERS)
+}
+
+fn wrap_with_iterations(
+    master_key: &[u8],
+    passphrase: &str,
+    label: String,
+    iterations: u32,
+) -> Result<WrappedKey, UnkaiError> {
+    let salt = generate_salt()?;
+    let id = generate_passphrase_id()?;
+    let aes_key = derive_passphrase_key(passphrase, &salt, iterations)?;
+    let wrap = wrap_master_key(
+        WrapKind::Passphrase,
+        master_key,
+        &aes_key,
+        &id,
+        &salt,
+        label,
+    )?;
+    Ok(WrappedKey {
+        iterations: (iterations != UNNAMED_PBKDF2_ITERS).then_some(iterations),
+        ..wrap
+    })
+}
+
+/// Open a passphrase wrap.  `None` if it is another kind of wrap or the
+/// passphrase is wrong.
+pub fn unwrap_with_passphrase(
+    wrap: &WrappedKey,
+    passphrase: &str,
+) -> Result<Option<Vec<u8>>, UnkaiError> {
+    if wrap.kind != WrapKind::Passphrase {
+        return Ok(None);
+    }
+    let salt = decode_b64(&wrap.salt)?;
+    let iterations = wrap.iterations.unwrap_or(UNNAMED_PBKDF2_ITERS);
+    let aes_key = derive_passphrase_key(passphrase, &salt, iterations)?;
+    Ok(unwrap_master_key(wrap, &aes_key).ok())
+}
+
+/// Derive a 32-byte AES key with PBKDF2-HMAC-SHA-256.
+fn derive_passphrase_key(
+    passphrase: &str,
+    salt: &[u8],
+    iterations: u32,
+) -> Result<[u8; PRF_LEN], UnkaiError> {
     if passphrase.is_empty() {
         return Err(UnkaiError::Other("passphrase must not be empty".into()));
     }
+    if !(1..=MAX_PBKDF2_ITERS).contains(&iterations) {
+        return Err(UnkaiError::Storage(format!(
+            "pbkdf2: {iterations} iterations"
+        )));
+    }
     let mut out = [0u8; PRF_LEN];
-    pbkdf2::<Hmac<Sha256>>(
-        passphrase.as_bytes(),
-        salt,
-        PASSPHRASE_PBKDF2_ITERS,
-        &mut out,
-    )
-    .map_err(|e| UnkaiError::Storage(format!("pbkdf2 derive: {e}")))?;
+    pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), salt, iterations, &mut out)
+        .map_err(|e| UnkaiError::Storage(format!("pbkdf2 derive: {e}")))?;
     Ok(out)
 }
 
@@ -446,35 +506,42 @@ mod tests {
     }
 
     #[test]
-    fn wrap_then_unwrap_roundtrips_passphrase() {
+    fn a_passphrase_opens_its_wrap() {
         let master = [0x77_u8; MASTER_KEY_LEN];
-        let salt = generate_salt().unwrap();
-        let id = generate_passphrase_id().unwrap();
-        let key = derive_passphrase_key("correct horse battery staple", &salt).unwrap();
-        let wrap = wrap_master_key(
-            WrapKind::Passphrase,
-            &master,
-            &key,
-            &id,
-            &salt,
-            "Recovery".into(),
-        )
-        .unwrap();
-        let derived = derive_passphrase_key("correct horse battery staple", &salt).unwrap();
-        let recovered = unwrap_master_key(&wrap, &derived).unwrap();
-        assert_eq!(recovered, master);
+        let wrap = wrap_with_passphrase(&master, "right answer", "Recovery".into()).unwrap();
+        let opened = unwrap_with_passphrase(&wrap, "right answer").unwrap();
+        assert_eq!(opened.as_deref(), Some(&master[..]));
+        assert_eq!(unwrap_with_passphrase(&wrap, "wrong answer").unwrap(), None);
     }
 
     #[test]
-    fn unwrap_with_wrong_passphrase_fails() {
-        let master = [0x01_u8; MASTER_KEY_LEN];
-        let salt = generate_salt().unwrap();
-        let id = generate_passphrase_id().unwrap();
-        let key = derive_passphrase_key("right answer", &salt).unwrap();
-        let wrap =
-            wrap_master_key(WrapKind::Passphrase, &master, &key, &id, &salt, "X".into()).unwrap();
-        let wrong = derive_passphrase_key("wrong answer", &salt).unwrap();
-        assert!(unwrap_master_key(&wrap, &wrong).is_err());
+    fn a_wrap_remembers_its_iterations() {
+        let master = [0x77_u8; MASTER_KEY_LEN];
+        let wrap = wrap_with_iterations(&master, "p", "Recovery".into(), 1000).unwrap();
+        let stored = serde_json::to_string(&wrap).unwrap();
+        let wrap: WrappedKey = serde_json::from_str(&stored).unwrap();
+        assert_eq!(wrap.iterations, Some(1000));
+        assert!(unwrap_with_passphrase(&wrap, "p").unwrap().is_some());
+
+        let endless = WrappedKey {
+            iterations: Some(u32::MAX),
+            ..wrap
+        };
+        assert!(unwrap_with_passphrase(&endless, "p").is_err());
+    }
+
+    /// An envelope of an older version has to look the same after reading
+    /// it, or its MAC would no longer match.
+    #[test]
+    fn the_usual_iterations_are_not_written() {
+        let wrap = wrap_with_iterations(
+            &[1; MASTER_KEY_LEN],
+            "p",
+            "Recovery".into(),
+            UNNAMED_PBKDF2_ITERS,
+        )
+        .unwrap();
+        assert!(!serde_json::to_string(&wrap).unwrap().contains("iterations"));
     }
 
     #[test]

@@ -52,6 +52,6 @@ export function downloadAppUpdate(): Promise<void> {
   return call('download_app_update')
 }
 
-export function installAppUpdate(): Promise<void> {
+export function installAppUpdate(): Promise<boolean> {
   return call('install_app_update')
 }

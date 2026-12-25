@@ -20,11 +20,13 @@
 
 mod badge;
 mod external_open;
+mod farewell;
 mod flatpak;
 mod granted_paths;
 mod navigation;
 mod notifier;
 mod registry;
+mod toast;
 mod tray;
 mod updater;
 mod windows;
@@ -124,230 +126,31 @@ fn get_notification_icon_path(state: State<'_, NotificationIconPath>) -> String 
     state.0.to_string_lossy().into_owned()
 }
 
-/// `notification-clicked` event payload (#415): the identity
-/// triple of the message a clicked notification refers to.  The
-/// frontend routes it through the same in-view open path the Notes
-/// `mail://` deep-link uses.  Window focus happens on the Rust
-/// side before the event is emitted, because JS `setFocus()` from
-/// a background window is unreliable on Windows
-/// (`SetForegroundWindow` lock).  Since #535 the payload also
-/// carries the owning profile, so the click focuses *that*
-/// profile's window and only its shell handles the deep link.
-#[cfg(any(target_os = "linux", windows))]
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NotificationClickPayload {
-    account_id: String,
-    folder: String,
-    uid: u32,
-    profile_id: String,
-}
-
-/// Assemble the optional deep-link target from the three optional
-/// IPC args (#415).  All-or-nothing: a notification either
-/// references a concrete message (new-mail and reminder toasts) or
-/// it's informational (burst summaries) and clicking it does
-/// nothing.
-#[cfg(any(target_os = "linux", windows))]
-fn notification_click_target(
+/// Show a notification of the frontend (#415).  `false` where only the
+/// notification plugin can do it; the frontend uses that then.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri shim: params mirror the IPC payload + managed state
+fn send_native_notification(
+    app: AppHandle,
+    title: String,
+    body: String,
     account_id: Option<String>,
     folder: Option<String>,
     uid: Option<u32>,
-    profile_id: String,
-) -> Option<NotificationClickPayload> {
-    match (account_id, folder, uid) {
-        (Some(account_id), Some(folder), Some(uid)) => Some(NotificationClickPayload {
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<bool, UnkaiError> {
+    // All or nothing: a toast is about one message or about none.
+    let target = match (account_id, folder, uid) {
+        (Some(account_id), Some(folder), Some(uid)) => Some(toast::ClickTarget {
             account_id,
             folder,
             uid,
-            profile_id,
+            profile_id: reg.profile_for_label(window.label()),
         }),
         _ => None,
-    }
-}
-
-/// Focus the owning profile's window and tell it which message the
-/// clicked notification referred to (#415/#535).  Shared by the
-/// Linux action handler and the Windows toast-activation callback.
-#[cfg(any(target_os = "linux", windows))]
-fn handle_notification_click(app: &AppHandle, payload: &NotificationClickPayload) {
-    if let Err(e) = windows::focus_or_create_profile_window(app, &payload.profile_id) {
-        tracing::warn!("notification-click window raise failed: {e}");
-    }
-    // Target the profile's primary windows only — with several
-    // profiles open, a broadcast would deep-link every shell at
-    // once.  If the window had to be re-created above, the fresh
-    // webview may miss this emit (no listener yet); the click then
-    // just focuses the window, which is the pre-#415 behaviour.
-    let reg = app.state::<ProfileRegistry>();
-    for label in reg.labels_for_profile(&payload.profile_id) {
-        if windows::is_primary_label(&label)
-            && let Err(e) = app.emit_to(label.as_str(), "notification-clicked", payload)
-        {
-            tracing::warn!("failed to emit notification-clicked event: {e}");
-        }
-    }
-}
-
-/// Linux: send a desktop notification through libnotify with the
-/// `DesktopEntry` + `Category` hints set, so the notification
-/// daemon (GNOME Shell / KDE Plasma / mako / dunst) tracks it under
-/// our app identity and keeps it in its notification center.
-///
-/// `tauri-plugin-notification` uses notify-rust under the hood but
-/// doesn't expose hint APIs in JS, which left dev-build toasts as
-/// "anonymous" — they showed up briefly but weren't kept in the
-/// notification history. Wrapping the builder ourselves with the
-/// hints set is enough to make them persist.
-///
-/// #415: when the caller identifies a message (`account_id` +
-/// `folder` + `uid`), the notification carries a default action
-/// and a detached thread waits for the daemon's click callback —
-/// clicking the toast then focuses the main window and deep-links
-/// to that message via the `notification-clicked` event.
-///
-/// Returns `Ok(true)` when the call succeeded so the JS side can
-/// fall back to the regular plugin if anything goes wrong (e.g.
-/// no notification daemon running).
-#[cfg(target_os = "linux")]
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // Tauri shim: params mirror the IPC payload + managed state
-fn send_native_notification(
-    app: AppHandle,
-    title: String,
-    body: String,
-    account_id: Option<String>,
-    folder: Option<String>,
-    uid: Option<u32>,
-    icon: State<'_, NotificationIconPath>,
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<bool, UnkaiError> {
-    use notify_rust::{Hint, Notification};
-    let target = notification_click_target(
-        account_id,
-        folder,
-        uid,
-        reg.profile_for_label(window.label()),
-    );
-    // The hint must name the desktop file the session knows us by, and
-    // a Flatpak exports that under its own app id (#604).
-    let desktop_entry = flatpak::app_id().unwrap_or_else(|| "com.unkai.mail".to_string());
-    // Sender and subject are in there, and most notification services
-    // read the body as markup, with links and images.
-    let takes_markup = notify_rust::get_capabilities()
-        .is_ok_and(|all| all.iter().any(|c| c.starts_with("body-markup")));
-    let body = if takes_markup {
-        body.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    } else {
-        body
     };
-    let mut n = Notification::new();
-    n.summary(&title)
-        .body(&body)
-        .appname("Unkai Mail")
-        .hint(Hint::DesktopEntry(desktop_entry))
-        .hint(Hint::Category("email".to_string()));
-    let icon_path = icon.0.to_string_lossy();
-    if !icon_path.is_empty() {
-        n.icon(&icon_path);
-    }
-    if target.is_some() {
-        // "default" is the reserved XDG action id daemons fire when
-        // the user clicks the notification body itself — no visible
-        // button is rendered for it.  Daemons without action support
-        // simply never invoke it; the toast still shows.
-        n.action("default", "Open");
-    }
-    let handle = n
-        .show()
-        .map_err(|e| UnkaiError::Other(format!("notify-rust failed: {e}")))?;
-    if let Some(payload) = target {
-        // `wait_for_action` parks until the notification is
-        // activated or closed — one short-lived OS thread per live
-        // toast is fine at desktop notification volumes.
-        std::thread::spawn(move || {
-            handle.wait_for_action(move |action| {
-                if action == "default" {
-                    handle_notification_click(&app, &payload);
-                }
-            });
-        });
-    }
-    Ok(true)
-}
-
-/// Windows: send the toast through WinRT directly (the same
-/// backend the notification plugin uses underneath) so we can
-/// attach an activation callback — the plugin exposes no desktop
-/// click event, and without the callback a clicked toast does
-/// nothing (#415).  The explicit AUMID matches the one
-/// `set_app_user_model_id` registers at process startup, so toasts
-/// attribute to "Unkai Mail" either way.
-///
-/// Returns `Ok(false)` when the WinRT call fails so the JS side
-/// falls back to the plugin — the toast still shows, only the
-/// click deep-link is lost.
-#[cfg(windows)]
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // Tauri shim: params mirror the IPC payload + managed state
-fn send_native_notification(
-    app: AppHandle,
-    title: String,
-    body: String,
-    account_id: Option<String>,
-    folder: Option<String>,
-    uid: Option<u32>,
-    icon: State<'_, NotificationIconPath>,
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<bool, UnkaiError> {
-    use tauri_winrt_notification::{IconCrop, Toast};
-
-    let target = notification_click_target(
-        account_id,
-        folder,
-        uid,
-        reg.profile_for_label(window.label()),
-    );
-    let mut toast = Toast::new("com.unkai.mail").title(&title).text1(&body);
-    if !icon.0.as_os_str().is_empty() {
-        toast = toast.icon(&icon.0, IconCrop::Square, "Unkai Mail");
-    }
-    if let Some(payload) = target {
-        toast = toast.on_activated(move |_action| {
-            handle_notification_click(&app, &payload);
-            Ok(())
-        });
-    }
-    match toast.show() {
-        Ok(()) => Ok(true),
-        Err(e) => {
-            tracing::warn!("winrt toast failed, falling back to the plugin: {e}");
-            Ok(false)
-        }
-    }
-}
-
-/// Stub on the remaining desktop platform (macOS) — the JS side
-/// falls back to `sendNotification` from the Tauri plugin when
-/// this returns `Ok(false)`.  Click deep-linking (#415) isn't
-/// wired there yet: the plugin exposes no desktop click event and
-/// the OS-level notification delegate it would take is a
-/// follow-up.  The unused message args keep the IPC payload shape
-/// identical across platforms.
-#[cfg(not(any(target_os = "linux", windows)))]
-#[tauri::command]
-fn send_native_notification(
-    _title: String,
-    _body: String,
-    _account_id: Option<String>,
-    _folder: Option<String>,
-    _uid: Option<u32>,
-) -> Result<bool, UnkaiError> {
-    Ok(false)
+    toast::show(&app, &title, &body, target)
 }
 
 /// Tells Windows that this process should attribute its toast
@@ -741,7 +544,17 @@ fn register_popout_window(
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
-    app.exit(0);
+    farewell::quit(&app);
+}
+
+/// How a window answers the `save-work` event, see [`farewell`].
+#[tauri::command]
+fn answer_farewell(
+    answer: farewell::Answer,
+    window: tauri::Window,
+    farewells: State<'_, farewell::Farewells>,
+) {
+    farewells.answer(window.label(), answer);
 }
 
 /// Restart Unkai in place (#190 follow-up).
@@ -755,8 +568,10 @@ fn quit_app(app: AppHandle) {
 /// lot smoother than asking the user to close and reopen
 /// manually.
 #[tauri::command]
-fn restart_app(app: AppHandle) {
-    app.restart();
+async fn restart_app(app: AppHandle) {
+    if farewell::save_all(&app).await {
+        app.request_restart();
+    }
 }
 
 // ── In-app updater (#229) ───────────────────────────────────────
@@ -800,12 +615,17 @@ async fn download_app_update(
     updater::download_update(&window, &pending).await
 }
 
+/// `false`: the user has unsaved work and wants to stay.
 #[tauri::command]
 async fn install_app_update(
     app: AppHandle,
     pending: State<'_, updater::PendingUpdate>,
-) -> Result<(), UnkaiError> {
-    updater::install_update(&app, &pending).await
+) -> Result<bool, UnkaiError> {
+    if !farewell::save_all(&app).await {
+        return Ok(false);
+    }
+    updater::install_update(&app, &pending).await?;
+    Ok(true)
 }
 
 // ── External-open handlers (#254 / #294 / #536) ─────────────────
@@ -1548,6 +1368,18 @@ async fn delete_nextcloud_task(
     cmds::tasks::delete_nextcloud_task(nc_id, list_id, uid, &h.ctx.cache).await
 }
 
+/// See [`cmds::compose::hold_outbox_entry`].
+#[tauri::command]
+fn hold_outbox_entry(
+    id: i64,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<(), UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::compose::hold_outbox_entry(id, &h.ctx.cache);
+    Ok(())
+}
+
 #[tauri::command]
 async fn delete_outbox_entry(
     id: i64,
@@ -2123,6 +1955,16 @@ fn get_accounts(
 ) -> Result<Vec<Account>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::accounts::get_accounts(&h.ctx.cache)
+}
+
+/// See [`cmds::settings::list_files_set_aside`].
+#[tauri::command]
+fn list_files_set_aside(
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<Vec<String>, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    Ok(cmds::settings::list_files_set_aside(&h.ctx.profile))
 }
 
 #[tauri::command]
@@ -4275,6 +4117,7 @@ fn main() {
             shared_cache,
             profile.id.clone(),
         ))
+        .manage(farewell::Farewells::default())
         .manage::<SystemFontsCache>(Arc::new(RwLock::new(Vec::new())))
         // Off the main thread: a list of contacts asks for dozens.
         .register_asynchronous_uri_scheme_protocol("contact-photo", |ctx, request, responder| {
@@ -4294,10 +4137,9 @@ fn main() {
         //     Closing a profile's LAST window deliberately keeps
         //     its runtime context and background loops running —
         //     sync continues and the tray keeps the aggregate
-        //     badge.  (Native new-mail toasts do NOT continue: the
-        //     frontend raises them, so a window-less profile only
-        //     badges the tray until a window reopens — a known
-        //     #535 limitation.)  Only
+        //     badge.  Reminders become plain toasts then (see
+        //     `notifier.rs`); new-mail toasts pause, because the
+        //     frontend raises them (#535).  Only
         //     `delete_profile` and app exit tear contexts down.
         //   * CloseRequested on the static "main" window →
         //     minimize to tray when the window's *current* profile
@@ -4306,6 +4148,8 @@ fn main() {
         //     switch-in-place must flip the behaviour with the
         //     profile.  `profile-*` windows always destroy on
         //     close (see the arm below for why).
+        //   * CloseRequested on any primary window that really closes →
+        //     its page saves its work first (see `farewell.rs`).
         //   * Focused on a primary window → bookmark it as the
         //     window tray clicks / second launches / deep links
         //     raise, and keep the profile `last_used` order fresh.
@@ -4337,7 +4181,19 @@ fn main() {
                         if should_hide {
                             api.prevent_close();
                             let _ = window.hide();
+                            return;
                         }
+                    }
+                    if windows::is_primary_label(window.label()) {
+                        api.prevent_close();
+                        let window = window.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if farewell::save_window(window.app_handle(), window.label()).await
+                                && let Err(e) = window.destroy()
+                            {
+                                tracing::warn!("window '{}' stays open: {e}", window.label());
+                            }
+                        });
                     }
                 }
                 WindowEvent::Focused(true) if windows::is_primary_label(window.label()) => {
@@ -4583,7 +4439,7 @@ fn main() {
                         Ok(_) => {}
                         Err(e) => tracing::warn!("tray compose open failed: {e}"),
                     },
-                    "quit" => app.exit(0),
+                    "quit" => farewell::quit(app),
                     other => tracing::debug!("unknown tray menu id: {other}"),
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -4791,6 +4647,7 @@ fn main() {
             retry_outbox_entry,
             retry_outbox_entry_with_passphrase,
             delete_outbox_entry,
+            hold_outbox_entry,
             save_draft,
             tombstone_draft_for_expunge,
             expunge_draft_after_send,
@@ -4963,6 +4820,8 @@ fn main() {
             get_total_unread,
             get_unread_counts_by_account,
             quit_app,
+            answer_farewell,
+            list_files_set_aside,
             restart_app,
             // #229 — in-app updater
             get_app_version,

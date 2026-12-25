@@ -25,8 +25,9 @@ uuid.workspace = true
 # Timestamp parameters (RFC 3339) and the invite card's date line.
 # Was dev-only before #441.
 chrono.workspace = true
-# HTML mail to text.
+# HTML mail to text, without the hidden parts.
 mail-parser.workspace = true
+dom_query.workspace = true
 rmcp.workspace = true
 axum.workspace = true
 subtle.workspace = true

@@ -12,6 +12,7 @@ import { onDestroy, untrack } from 'svelte'
 import { m } from '../paraglide/messages'
 import { changedFields } from './appSettings'
 import { isEtagMismatch } from './errors'
+import { onSaveWork } from './saveWork'
 
 export interface DraftTarget<T> {
   /** Save the changed fields.  Returns the new etag. */
@@ -138,7 +139,7 @@ export class OpenDraft<T extends object> {
 }
 
 /** For the script of a view: save the open draft while the user types,
- *  and the rest of it when the view closes. */
+ *  and the rest of it when the view or the window closes. */
 export function autosave<T extends object>(open: () => OpenDraft<T> | null) {
   $effect(() => {
     const draft = open()
@@ -146,12 +147,14 @@ export function autosave<T extends object>(open: () => OpenDraft<T> | null) {
     $state.snapshot(draft.values)
     untrack(() => draft.touch())
   })
+  const done = onSaveWork(async () => (await untrack(open)?.flush()) ?? true)
   onDestroy(() => {
     void untrack(open)
       ?.flush()
       .then((saved) => {
         if (!saved) alert(m.draft_not_saved())
       })
+    done()
   })
 }
 

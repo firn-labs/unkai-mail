@@ -41,6 +41,13 @@ export function quitApp(): Promise<void> {
   return call('quit_app')
 }
 
+/** How this window answers `save-work`; see `saveWork.ts`. */
+export function answerFarewell(args: {
+  answer: 'saving' | 'asking' | 'leave' | 'stay'
+}): Promise<void> {
+  return call('answer_farewell', args)
+}
+
 export function restartApp(): Promise<void> {
   return call('restart_app')
 }

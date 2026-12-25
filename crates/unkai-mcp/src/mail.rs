@@ -22,6 +22,11 @@
 //! never redacted.  The flag is read per call from the live
 //! settings, so flipping it applies immediately.
 //!
+//! ## Hidden text
+//!
+//! Agents only get the text the user sees in the reader, see
+//! [`crate::visible_text`].
+//!
 //! ## Result shapes
 //!
 //! Every message is identified by the stable ref triple
@@ -40,7 +45,7 @@ use unkai_backend::{BackendKind, Connector, Operation};
 use unkai_core::mail_util;
 use unkai_core::models::{Account, Email, OutgoingEmail, is_encrypted};
 use unkai_smtp::build_draft;
-use unkai_store::cache::{SearchFilters, SearchScope};
+use unkai_store::cache::{SearchFilters, SearchHit, SearchScope};
 
 use crate::registry::{ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
@@ -48,6 +53,7 @@ use crate::util::{
     optional_str_list, optional_u32, required_str, required_str_list, required_u32, schema,
     truncate_chars,
 };
+use crate::visible_text;
 
 /// What replaces bodies and snippets of encrypted messages while
 /// the expose toggle is off.  Public so tests (and the docs issue,
@@ -270,7 +276,7 @@ async fn search_mail(
             let snippet = if encrypted && !expose {
                 REDACTION_MARKER.to_string()
             } else {
-                hit.snippet
+                visible_snippet(&ctx, &hit)
             };
             json!({
                 "account_id": hit.account_id,
@@ -294,6 +300,26 @@ async fn search_mail(
     })))
 }
 
+/// The excerpt of a hit.  Left out when the user doesn't see that text in
+/// the mail: the index also holds the hidden parts.
+fn visible_snippet(ctx: &ToolContext, hit: &SearchHit) -> String {
+    let words = hit.snippet.replace("<mark>", "").replace("</mark>", "");
+    let shown = match ctx.cache.get_message(&hit.account_id, &hit.folder, hit.uid) {
+        Ok(Some(mail)) => {
+            visible_text::body(mail.body_text.as_deref(), mail.body_html.as_deref()).0
+        }
+        _ => String::new(),
+    };
+    if [&shown, &hit.subject, &hit.from]
+        .iter()
+        .any(|text| visible_text::has_words(text, &words))
+    {
+        visible_text::without_invisible_chars(&hit.snippet)
+    } else {
+        String::new()
+    }
+}
+
 async fn get_message(
     ctx: ToolContext,
     args: Option<JsonObject>,
@@ -312,18 +338,10 @@ async fn get_message(
     let (body, body_source, truncated) = if redacted {
         (REDACTION_MARKER.to_string(), "redacted", false)
     } else {
-        match (&email.body_text, &email.body_html) {
-            (Some(text), _) if !text.trim().is_empty() => {
-                let (body, truncated) = truncate_chars(text.clone(), MAX_BODY_CHARS);
-                (body, "text", truncated)
-            }
-            (_, Some(html)) => {
-                let (body, truncated) =
-                    truncate_chars(mail_parser::html_to_text(html), MAX_BODY_CHARS);
-                (body, "html-stripped", truncated)
-            }
-            _ => (String::new(), "empty", false),
-        }
+        let (body, source) =
+            visible_text::body(email.body_text.as_deref(), email.body_html.as_deref());
+        let (body, truncated) = truncate_chars(body, MAX_BODY_CHARS);
+        (body, source, truncated)
     };
 
     // Attachment *metadata* comes from the decrypted MIME

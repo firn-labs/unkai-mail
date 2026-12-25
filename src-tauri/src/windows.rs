@@ -32,7 +32,7 @@ pub fn is_primary_label(label: &str) -> bool {
 
 /// Show + unminimize + focus, with the #470 Linux decoration
 /// repair every un-hide needs.
-fn raise(win: &WebviewWindow) {
+pub fn raise(win: &WebviewWindow) {
     // show() may be a no-op if the window is already visible, but
     // unminimize() + set_focus() still make sense in that case.
     let _ = win.show();

@@ -18,6 +18,7 @@
 // settings mutation happens to push the bundle, and a Nextcloud
 // restore in between would wipe the entry (#295).
 
+import { m } from '../paraglide/messages'
 import { bareAddress } from './fromHeader'
 import { adoptLegacyKey, profileScopedKey } from './profileLocalStorage'
 import { notifySettingsChanged } from './settingsBundle'
@@ -33,6 +34,29 @@ adoptLegacyKey(TRUSTED_SENDERS_BUNDLE_KEY, SCOPED_SUFFIX)
  *  trusted", which is the fail-safe direction for image loading). */
 export function trustedSendersLocalKey(): string | null {
   return profileScopedKey(SCOPED_SUFFIX)
+}
+
+/**
+ * The list of a restored bundle.  Somebody could have changed the bundle
+ * on the Nextcloud, and trusted senders see when their mail is opened,
+ * so the user confirms senders that are new here.
+ */
+export function restoreTrustedSenders(bundled: string): void {
+  let list: string[]
+  try {
+    const parsed: unknown = JSON.parse(bundled)
+    if (!Array.isArray(parsed)) return
+    list = parsed.filter((s) => typeof s === 'string')
+  } catch {
+    return
+  }
+  const known = readList()
+  const fresh = list.filter((s) => !known.includes(s))
+  if (fresh.length > 0) {
+    const shown = fresh.slice(0, 10).join('\n') + (fresh.length > 10 ? '\n…' : '')
+    if (!confirm(m.trusted_senders_restore({ count: fresh.length, senders: shown }))) return
+  }
+  writeList(list)
 }
 
 /**

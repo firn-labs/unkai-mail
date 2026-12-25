@@ -23,6 +23,11 @@ export function getAppSettings(): Promise<AppSettings> {
   return call('get_app_settings')
 }
 
+/** Files that couldn't be read and were replaced by empty ones. */
+export function listFilesSetAside(): Promise<string[]> {
+  return call('list_files_set_aside')
+}
+
 export function updateAppSettings(args: { newSettings: AppSettings }): Promise<void> {
   return call('update_app_settings', args)
 }
