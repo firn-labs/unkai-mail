@@ -129,68 +129,12 @@ impl ParsedVcard {
     }
 }
 
-/// One vCard `N` structured-name property.  Mirrors
-/// `unkai_core::models::StructuredName` so the carddav crate can
-/// stay free of the core models dependency.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct VcardStructuredName {
-    pub family: String,
-    pub given: String,
-    pub additional: String,
-    pub prefix: String,
-    pub suffix: String,
-}
-
-impl VcardStructuredName {
-    pub fn is_empty(&self) -> bool {
-        self.family.trim().is_empty()
-            && self.given.trim().is_empty()
-            && self.additional.trim().is_empty()
-            && self.prefix.trim().is_empty()
-            && self.suffix.trim().is_empty()
-    }
-}
-
-/// One vCard `IMPP` property — IM URI plus a kind hint pulled
-/// from `TYPE=` or inferred from the URI scheme.  Mirrors
-/// `unkai_core::models::ContactImpp`.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct VcardImpp {
-    pub kind: String,
-    pub value: String,
-}
-
-/// One vCard `ADR` property. Mirrors `unkai_core::models::ContactAddress`
-/// so the carddav crate can stay free of the core models dependency.
-/// `Serialize + Deserialize` so it round-trips inside `RawContact`
-/// over the Tauri IPC boundary.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct VcardAddress {
-    pub kind: String,
-    pub street: String,
-    pub locality: String,
-    pub region: String,
-    pub postal_code: String,
-    pub country: String,
-}
-
-/// One vCard `TEL` property — the number plus a kind hint pulled
-/// from `TYPE=`. Mirrors `unkai_core::models::ContactPhone`; same
-/// dependency-direction reasoning as `VcardAddress`.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct VcardPhone {
-    pub kind: String,
-    pub value: String,
-}
-
-/// One vCard `EMAIL` property. Same shape as `VcardPhone`; the
-/// kind hint comes from `TYPE=home` / `TYPE=work` (with the legacy
-/// `INTERNET` collapsed into `"other"`).
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct VcardEmail {
-    pub kind: String,
-    pub value: String,
-}
+// The values of `N`, `IMPP`, `ADR`, `TEL` and `EMAIL`, as the rest of
+// the app knows them.
+pub use unkai_core::models::{
+    ContactAddress as VcardAddress, ContactEmail as VcardEmail, ContactImpp as VcardImpp,
+    ContactPhone as VcardPhone, StructuredName as VcardStructuredName,
+};
 
 /// Parse a single vCard string. The input is the raw `BEGIN:VCARD … END:VCARD`
 /// block; only the first card is read even if more follow. A missing

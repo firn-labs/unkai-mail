@@ -26,8 +26,12 @@ pub async fn load_dav_account(cache: &Cache, nc_id: &str) -> Result<NextcloudAcc
 
 /// A signed-in connection to one of the user's Nextclouds.
 pub async fn nextcloud_session(cache: &Cache, nc_id: &str) -> Result<Session, UnkaiError> {
-    let account = load_dav_account(cache, nc_id).await?;
-    Session::new(&account, &credentials::get_nextcloud_password(nc_id)?)
+    session_of(&load_dav_account(cache, nc_id).await?)
+}
+
+/// The same for an account that is already loaded.
+pub fn session_of(account: &NextcloudAccount) -> Result<Session, UnkaiError> {
+    Session::new(account, &credentials::get_nextcloud_password(&account.id)?)
 }
 
 /// The lookup behind [`load_dav_account`], for callers that already
@@ -37,8 +41,7 @@ pub async fn ensure_user_id(cache: &Cache, account: &mut NextcloudAccount) {
         return;
     }
     let looked_up = async {
-        let app_password = credentials::get_nextcloud_password(&account.id)?;
-        let session = Session::new(account, &app_password)?;
+        let session = session_of(account)?;
         let profile = unkai_nextcloud::fetch_current_user(&session).await?;
         let user_id = profile
             .user_id

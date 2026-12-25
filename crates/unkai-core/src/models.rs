@@ -1528,7 +1528,7 @@ pub struct Contact {
 /// Structured name parts (vCard `N`, RFC 6350 §6.2.2).  A non-
 /// empty StructuredName takes priority over `display_name` for
 /// the FN derivation at save time.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StructuredName {
     #[serde(default)]
     pub family: String,
@@ -1560,7 +1560,7 @@ impl StructuredName {
 /// / "other"); `value` is the platform-native URI
 /// (`matrix:@user:server` / `xmpp:user@server` / `tg://...`
 /// / `https://signal.me/#p/...`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContactImpp {
     pub kind: String,
     pub value: String,
@@ -1608,7 +1608,7 @@ pub struct ContactGroup {
 /// PO-box and extended slots — Nextcloud Contacts doesn't surface
 /// them either — and keep the rest as plain strings the UI renders
 /// in standard "street, city region postal, country" order.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContactAddress {
     /// "home", "work", or "other". Lower-cased, and `"other"` is the
     /// fallback when the vCard `TYPE` parameter is absent or
@@ -1628,7 +1628,7 @@ pub struct ContactAddress {
 /// no entry ever loses its value just because we couldn't classify
 /// it. Mirrors the `ContactAddress` pattern so the UI grouping
 /// works the same way Nextcloud Contacts does.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContactPhone {
     pub kind: String,
     pub value: String,
@@ -1639,7 +1639,7 @@ pub struct ContactPhone {
 /// and `work`; `INTERNET` (a vCard-3 legacy meaning "this is an
 /// email address") is treated as no information and falls back to
 /// `"other"`. Same shape as `ContactPhone`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContactEmail {
     pub kind: String,
     pub value: String,

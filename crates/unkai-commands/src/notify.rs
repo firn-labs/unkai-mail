@@ -250,3 +250,27 @@ pub struct MessageReminderPayload {
     pub from: String,
     pub subject: String,
 }
+
+/// Tells nobody.  For tests, also those of the shell.
+pub struct SilentNotifier;
+
+impl UiNotifier for SilentNotifier {
+    fn new_mail(&self, _: &NewMailPayload) {}
+    fn mail_flags_updated(&self, _: &MailFlagsUpdatedPayload) {}
+    fn folder_counts_changed(&self, _: &str) {}
+    fn outbox_updated(&self, _: &OutboxUpdatedPayload) {}
+    fn calendars_updated(&self, _: &CalendarsUpdatedPayload) {}
+    fn event_reminder(&self, _: &EventReminderPayload) {}
+    fn message_reminder(&self, _: &MessageReminderPayload) -> Result<(), UnkaiError> {
+        Ok(())
+    }
+    fn unread_total_changed(&self, _: u32) {}
+    fn unread_by_account_changed(&self, _: &HashMap<String, u32>) {}
+    fn custom_themes_changed(&self) {}
+    fn mail_import_progress(&self, _: &MailImportProgress) {}
+    fn mail_imports_changed(&self) {}
+    fn profiles_changed(&self) {}
+    fn apply_logo_style(&self, _: &str) -> Result<(), UnkaiError> {
+        Ok(())
+    }
+}

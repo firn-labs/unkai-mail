@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 pub use unkai_backend::nextcloud::{
-    ensure_user_id, load_dav_account, load_nextcloud_account, nextcloud_session,
+    ensure_user_id, load_dav_account, load_nextcloud_account, nextcloud_session, session_of,
 };
 use unkai_caldav::create_event as caldav_create_event;
 use unkai_caldav::update_event as caldav_update_event;
@@ -131,19 +131,6 @@ pub async fn dav_update_event_for(
     )
     .await
 }
-
-// ── IMAP commands ───────────────────────────────────────────────
-//
-// These are the glue between the frontend mail views and the IMAP
-// client. Each command performs a full connect → query → logout
-// cycle. This is simple but wasteful — every click reconnects.
-// A follow-up issue will introduce connection pooling / a persistent
-// session so opening an email isn't a full TCP+TLS+LOGIN round-trip.
-//
-// Every successful network fetch also writes through to the local
-// SQLite cache (Issue #4). Today the UI still always hits the
-// network; a follow-up PR will flip reads to cache-first with a
-// background refresh.
 
 /// Look up an account by ID, or return a helpful error. Takes a
 /// `&Cache` because every account row now lives in SQLite (#60) and

@@ -17,6 +17,7 @@ use unkai_carddav::sync_addressbook;
 use unkai_carddav::update_contact as carddav_update_contact;
 use unkai_core::UnkaiError;
 use unkai_core::models::Contact;
+use unkai_core::models::ContactGroup;
 use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
 use unkai_store::cache::ContactRow;
@@ -411,50 +412,21 @@ pub fn get_contact_photo(
         .map(|(mime, data)| ContactPhoto { mime, data }))
 }
 
-/// Field-for-field copy between the CardDAV crate's `RawContact` and
-/// the store crate's `ContactRow`. Kept as a free function so neither
-/// crate has to depend on the other — the Tauri layer is the only
-/// place both are in scope.
 pub fn raw_contact_to_row(c: &RawContact) -> ContactRow {
     ContactRow {
         href: c.href.clone(),
         etag: c.etag.clone(),
         vcard_uid: c.vcard_uid.clone(),
         display_name: c.display_name.clone(),
-        emails: c
-            .emails
-            .iter()
-            .map(|e| unkai_core::models::ContactEmail {
-                kind: e.kind.clone(),
-                value: e.value.clone(),
-            })
-            .collect(),
-        phones: c
-            .phones
-            .iter()
-            .map(|p| unkai_core::models::ContactPhone {
-                kind: p.kind.clone(),
-                value: p.value.clone(),
-            })
-            .collect(),
+        emails: c.emails.clone(),
+        phones: c.phones.clone(),
         organization: c.organization.clone(),
         photo_mime: c.photo_mime.clone(),
         photo_data: c.photo_data.clone(),
         title: c.title.clone(),
         birthday: c.birthday.clone(),
         note: c.note.clone(),
-        addresses: c
-            .addresses
-            .iter()
-            .map(|a| unkai_core::models::ContactAddress {
-                kind: a.kind.clone(),
-                street: a.street.clone(),
-                locality: a.locality.clone(),
-                region: a.region.clone(),
-                postal_code: a.postal_code.clone(),
-                country: a.country.clone(),
-            })
-            .collect(),
+        addresses: c.addresses.clone(),
         urls: c.urls.clone(),
         vcard_raw: c.vcard_raw.clone(),
         kind: c.kind.clone(),
@@ -909,26 +881,12 @@ pub async fn update_contact(
 /// doesn't surface (addresses, birthday, urls, note, title, …) round-trip
 /// instead of being silently wiped on every edit.
 fn apply_form(parsed: &mut ParsedVcard, input: &ContactInput) {
-    parsed.display_name = input.display_name.clone();
-    parsed.emails = input
-        .emails
-        .iter()
-        .map(|e| unkai_carddav::VcardEmail {
-            kind: e.kind.clone(),
-            value: e.value.clone(),
-        })
-        .collect();
-    parsed.phones = input
-        .phones
-        .iter()
-        .map(|p| unkai_carddav::VcardPhone {
-            kind: p.kind.clone(),
-            value: p.value.clone(),
-        })
-        .collect();
-    parsed.organization = input.organization.clone();
+    parsed.display_name = display_name_of(input);
+    parsed.emails = input.emails.clone();
+    parsed.phones = input.phones.clone();
+    parsed.organization = non_empty(&input.organization);
     if input.photo_data.is_some() {
-        parsed.photo_mime = input.photo_mime.clone();
+        parsed.photo_mime = non_empty(&input.photo_mime);
         parsed.photo_data = input.photo_data.clone();
     } else if matches!(input.photo_mime.as_deref(), Some("")) {
         // Empty-string mime with no bytes = explicit "remove the
@@ -947,86 +905,57 @@ fn apply_form(parsed: &mut ParsedVcard, input: &ContactInput) {
     // omitted key — both become `None` — so senders must use ""
     // (never null) to clear.  A null here once made deleting a
     // saved note impossible (#522).
-    if let Some(t) = &input.title {
-        parsed.title = if t.is_empty() { None } else { Some(t.clone()) };
+    for (field, value) in [
+        (&mut parsed.title, &input.title),
+        (&mut parsed.birthday, &input.birthday),
+        (&mut parsed.note, &input.note),
+        (&mut parsed.nickname, &input.nickname),
+        (&mut parsed.anniversary, &input.anniversary),
+        (&mut parsed.gender, &input.gender),
+        (&mut parsed.role, &input.role),
+        (&mut parsed.geo, &input.geo),
+        (&mut parsed.timezone, &input.timezone),
+    ] {
+        if value.is_some() {
+            *field = non_empty(value);
+        }
     }
-    if let Some(b) = &input.birthday {
-        parsed.birthday = if b.is_empty() { None } else { Some(b.clone()) };
+    replace_if_given(&mut parsed.addresses, &input.addresses);
+    replace_if_given(&mut parsed.urls, &input.urls);
+    replace_if_given(&mut parsed.structured_name, &input.structured_name);
+    replace_if_given(&mut parsed.impp, &input.impp);
+    replace_if_given(&mut parsed.languages, &input.languages);
+    replace_if_given(&mut parsed.keys, &input.keys);
+    replace_if_given(&mut parsed.categories, &input.categories);
+}
+
+fn replace_if_given<T: Clone>(field: &mut T, value: &Option<T>) {
+    if let Some(value) = value {
+        field.clone_from(value);
     }
-    if let Some(n) = &input.note {
-        parsed.note = if n.is_empty() { None } else { Some(n.clone()) };
+}
+
+/// Every contact needs a name (RFC 6350 §6.2.1), but the form also takes
+/// only the parts of one.
+fn display_name_of(input: &ContactInput) -> String {
+    if !input.display_name.trim().is_empty() {
+        return input.display_name.clone();
     }
-    if let Some(addrs) = &input.addresses {
-        parsed.addresses = addrs
-            .iter()
-            .map(|a| unkai_carddav::VcardAddress {
-                kind: a.kind.clone(),
-                street: a.street.clone(),
-                locality: a.locality.clone(),
-                region: a.region.clone(),
-                postal_code: a.postal_code.clone(),
-                country: a.country.clone(),
-            })
-            .collect();
-    }
-    if let Some(urls) = &input.urls {
-        parsed.urls = urls.clone();
-    }
-    // ── #143: vCard 4 fields ─────────────────────────────────
-    // Same merge pattern as the older fields: a `Some` value
-    // replaces what's cached (with empty-string clearing the
-    // slot for scalar Options), `None` leaves the cached value
-    // intact so a UI that doesn't surface the field can still
-    // round-trip it.
-    if let Some(sn) = &input.structured_name {
-        parsed.structured_name = unkai_carddav::VcardStructuredName {
-            family: sn.family.clone(),
-            given: sn.given.clone(),
-            additional: sn.additional.clone(),
-            prefix: sn.prefix.clone(),
-            suffix: sn.suffix.clone(),
-        };
-    }
-    if let Some(n) = &input.nickname {
-        parsed.nickname = if n.is_empty() { None } else { Some(n.clone()) };
-    }
-    if let Some(a) = &input.anniversary {
-        parsed.anniversary = if a.is_empty() { None } else { Some(a.clone()) };
-    }
-    if let Some(g) = &input.gender {
-        parsed.gender = if g.is_empty() { None } else { Some(g.clone()) };
-    }
-    if let Some(impp) = &input.impp {
-        parsed.impp = impp
-            .iter()
-            .map(|i| unkai_carddav::VcardImpp {
-                kind: i.kind.clone(),
-                value: i.value.clone(),
-            })
-            .collect();
-    }
-    if let Some(r) = &input.role {
-        parsed.role = if r.is_empty() { None } else { Some(r.clone()) };
-    }
-    if let Some(langs) = &input.languages {
-        parsed.languages = langs.clone();
-    }
-    if let Some(g) = &input.geo {
-        parsed.geo = if g.is_empty() { None } else { Some(g.clone()) };
-    }
-    if let Some(tz) = &input.timezone {
-        parsed.timezone = if tz.is_empty() {
-            None
-        } else {
-            Some(tz.clone())
-        };
-    }
-    if let Some(ks) = &input.keys {
-        parsed.keys = ks.clone();
-    }
-    if let Some(cats) = &input.categories {
-        parsed.categories = cats.clone();
-    }
+    let Some(name) = &input.structured_name else {
+        return String::new();
+    };
+    [
+        &name.prefix,
+        &name.given,
+        &name.additional,
+        &name.family,
+        &name.suffix,
+    ]
+    .into_iter()
+    .map(|part| part.trim())
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 /// Delete a contact or contact group from the server and the local cache.
@@ -1520,31 +1449,29 @@ pub struct GroupMemberView {
 /// each with its members already resolved to (id, name, email)
 /// triples so the UI doesn't have to chase referenced UIDs.
 pub fn list_contact_groups(cache: &Cache) -> Result<Vec<ContactGroupView>, UnkaiError> {
-    let groups = cache.list_contact_groups().map_err(UnkaiError::from)?;
-    let mut out = Vec::with_capacity(groups.len());
-    for g in groups {
-        let resolved = cache
-            .resolve_group_members(&g.nextcloud_account_id, &g.member_uids)
-            .map_err(UnkaiError::from)?;
-        let members = resolved
+    let groups = cache.list_contact_groups()?;
+    groups.into_iter().map(|g| group_view(g, cache)).collect()
+}
+
+/// A group with the contacts in it.
+fn group_view(group: ContactGroup, cache: &Cache) -> Result<ContactGroupView, UnkaiError> {
+    let members = cache.resolve_group_members(&group.nextcloud_account_id, &group.member_uids)?;
+    Ok(ContactGroupView {
+        id: group.id,
+        nextcloud_account_id: group.nextcloud_account_id,
+        display_name: group.display_name,
+        member_uids: group.member_uids,
+        members: members
             .into_iter()
             .map(|(id, display_name, email)| GroupMemberView {
                 id,
                 display_name,
                 email,
             })
-            .collect();
-        out.push(ContactGroupView {
-            id: g.id,
-            nextcloud_account_id: g.nextcloud_account_id,
-            display_name: g.display_name,
-            member_uids: g.member_uids,
-            members,
-            emoji: g.emoji,
-            hidden: g.hidden,
-        });
-    }
-    Ok(out)
+            .collect(),
+        emoji: group.emoji,
+        hidden: group.hidden,
+    })
 }
 
 /// Create a new `KIND:group` vCard on the server and cache it.
@@ -1618,25 +1545,7 @@ pub async fn update_contact_group(
         .into_iter()
         .find(|g| g.id == group_id)
         .ok_or_else(|| UnkaiError::Other(format!("group '{group_id}' missing after update")))?;
-    let resolved = cache
-        .resolve_group_members(&g.nextcloud_account_id, &g.member_uids)
-        .map_err(UnkaiError::from)?;
-    Ok(ContactGroupView {
-        id: g.id,
-        nextcloud_account_id: g.nextcloud_account_id,
-        display_name: g.display_name,
-        member_uids: g.member_uids,
-        members: resolved
-            .into_iter()
-            .map(|(id, display_name, email)| GroupMemberView {
-                id,
-                display_name,
-                email,
-            })
-            .collect(),
-        emoji: g.emoji,
-        hidden: g.hidden,
-    })
+    group_view(g, cache)
 }
 
 /// Delete a contact group from the server + local cache.
@@ -1721,115 +1630,12 @@ pub async fn list_nextcloud_addressbooks(
 /// vs. update) source it differently — a fresh UUID vs. the cached
 /// one.
 pub fn input_to_parsed(uid: &str, input: &ContactInput) -> ParsedVcard {
-    // Auto-derive FN from the structured-name parts when the
-    // user filled them in but left `display_name` blank — same
-    // convention every desktop contacts app uses (RFC 6350 §6.2.1
-    // requires FN, but the form lets users type only the broken-
-    // out pieces).  When both are present, `display_name` from
-    // the form wins so an explicit override is honoured.
-    let derived_fn = input
-        .structured_name
-        .as_ref()
-        .map(|n| {
-            [
-                n.prefix.trim(),
-                n.given.trim(),
-                n.additional.trim(),
-                n.family.trim(),
-                n.suffix.trim(),
-            ]
-            .iter()
-            .filter(|p| !p.is_empty())
-            .copied()
-            .collect::<Vec<&str>>()
-            .join(" ")
-        })
-        .unwrap_or_default();
-    let fn_value = if !input.display_name.trim().is_empty() {
-        input.display_name.clone()
-    } else if !derived_fn.is_empty() {
-        derived_fn
-    } else {
-        String::new()
-    };
-    ParsedVcard {
+    let mut parsed = ParsedVcard {
         uid: uid.to_string(),
-        display_name: fn_value,
-        emails: input
-            .emails
-            .iter()
-            .map(|e| unkai_carddav::VcardEmail {
-                kind: e.kind.clone(),
-                value: e.value.clone(),
-            })
-            .collect(),
-        phones: input
-            .phones
-            .iter()
-            .map(|p| unkai_carddav::VcardPhone {
-                kind: p.kind.clone(),
-                value: p.value.clone(),
-            })
-            .collect(),
-        organization: non_empty(&input.organization),
-        photo_mime: non_empty(&input.photo_mime),
-        photo_data: input.photo_data.clone(),
-        title: non_empty(&input.title),
-        birthday: non_empty(&input.birthday),
-        note: non_empty(&input.note),
-        addresses: input
-            .addresses
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .map(|a| unkai_carddav::VcardAddress {
-                        kind: a.kind.clone(),
-                        street: a.street.clone(),
-                        locality: a.locality.clone(),
-                        region: a.region.clone(),
-                        postal_code: a.postal_code.clone(),
-                        country: a.country.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        urls: input.urls.clone().unwrap_or_default(),
-        kind: String::new(),
-        members: Vec::new(),
-        categories: input.categories.clone().unwrap_or_default(),
-        // ── #143 ─────────────────────────────────────────────
-        structured_name: input
-            .structured_name
-            .as_ref()
-            .map(|n| unkai_carddav::VcardStructuredName {
-                family: n.family.clone(),
-                given: n.given.clone(),
-                additional: n.additional.clone(),
-                prefix: n.prefix.clone(),
-                suffix: n.suffix.clone(),
-            })
-            .unwrap_or_default(),
-        nickname: non_empty(&input.nickname),
-        anniversary: non_empty(&input.anniversary),
-        gender: non_empty(&input.gender),
-        impp: input
-            .impp
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .map(|i| unkai_carddav::VcardImpp {
-                        kind: i.kind.clone(),
-                        value: i.value.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        role: non_empty(&input.role),
-        languages: input.languages.clone().unwrap_or_default(),
-        geo: non_empty(&input.geo),
-        timezone: non_empty(&input.timezone),
-        keys: input.keys.clone().unwrap_or_default(),
-    }
+        ..Default::default()
+    };
+    apply_form(&mut parsed, input);
+    parsed
 }
 
 /// Normalise an optional scalar form field: the UI sends the empty
@@ -1858,40 +1664,15 @@ pub fn parsed_to_row(
         etag: etag.to_string(),
         vcard_uid: uid.to_string(),
         display_name: parsed.display_name.clone(),
-        emails: parsed
-            .emails
-            .iter()
-            .map(|e| unkai_core::models::ContactEmail {
-                kind: e.kind.clone(),
-                value: e.value.clone(),
-            })
-            .collect(),
-        phones: parsed
-            .phones
-            .iter()
-            .map(|p| unkai_core::models::ContactPhone {
-                kind: p.kind.clone(),
-                value: p.value.clone(),
-            })
-            .collect(),
+        emails: parsed.emails.clone(),
+        phones: parsed.phones.clone(),
         organization: parsed.organization.clone(),
         photo_mime: parsed.photo_mime.clone(),
         photo_data: parsed.photo_data.clone(),
         title: parsed.title.clone(),
         birthday: parsed.birthday.clone(),
         note: parsed.note.clone(),
-        addresses: parsed
-            .addresses
-            .iter()
-            .map(|a| unkai_core::models::ContactAddress {
-                kind: a.kind.clone(),
-                street: a.street.clone(),
-                locality: a.locality.clone(),
-                region: a.region.clone(),
-                postal_code: a.postal_code.clone(),
-                country: a.country.clone(),
-            })
-            .collect(),
+        addresses: parsed.addresses.clone(),
         urls: parsed.urls.clone(),
         vcard_raw,
         kind: parsed.kind.clone(),
@@ -2022,7 +1803,10 @@ pub async fn read_contact_photo(path: &std::path::Path) -> Result<PickedPhoto, U
 
 #[cfg(test)]
 pub mod vcard_key_decode_tests {
-    use super::{Cache, ContactRow, VcardKeyMaterial, classify_vcard_key_value, get_contacts};
+    use super::{
+        Cache, ContactInput, ContactRow, ParsedVcard, VcardKeyMaterial, apply_form,
+        classify_vcard_key_value, get_contacts, input_to_parsed,
+    };
     use unkai_core::content_line::unescape as unescape_text;
 
     #[test]
@@ -2224,5 +2008,38 @@ pub mod vcard_key_decode_tests {
         assert_eq!(c.nickname.as_deref(), Some("Alex"));
         assert_eq!(c.gender.as_deref(), Some("F"));
         assert_eq!(c.languages, vec!["de".to_string(), "en".to_string()]);
+    }
+
+    fn input(json: serde_json::Value) -> ContactInput {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_field_the_form_leaves_out_is_kept_and_an_empty_one_is_cleared() {
+        let mut card = ParsedVcard {
+            display_name: "Alex Morgan".into(),
+            note: Some("Met in Bern".into()),
+            title: Some("Architect".into()),
+            urls: vec!["https://example.com".into()],
+            ..Default::default()
+        };
+        let form = serde_json::json!({
+            "display_name": "Alex Morgan", "emails": [], "phones": [], "note": "",
+        });
+        apply_form(&mut card, &input(form));
+        assert_eq!(card.note, None);
+        assert_eq!(card.title.as_deref(), Some("Architect"));
+        assert_eq!(card.urls.len(), 1);
+    }
+
+    #[test]
+    fn a_contact_without_a_display_name_gets_one_from_its_parts() {
+        let form = serde_json::json!({
+            "display_name": " ", "emails": [], "phones": [],
+            "structured_name": { "given": "Alex", "family": " Morgan " },
+        });
+        let card = input_to_parsed("uid-1", &input(form));
+        assert_eq!(card.uid, "uid-1");
+        assert_eq!(card.display_name, "Alex Morgan");
     }
 }
