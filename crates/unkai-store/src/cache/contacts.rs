@@ -22,7 +22,7 @@ use rusqlite::{OptionalExtension, params};
 
 use unkai_core::models::{Contact, ContactAddress, ContactEmail, ContactPhone};
 
-use crate::cache::{Cache, CacheError};
+use crate::cache::{Cache, CacheError, json};
 
 /// One contact ready for upsert. Mirrors `unkai_carddav::sync::RawContact`
 /// without the dependency.
@@ -133,70 +133,8 @@ impl Cache {
             }
         }
 
-        if !upserts.is_empty() {
-            let mut stmt = tx.prepare(
-                "INSERT INTO contacts
-                    (id, nextcloud_account_id, addressbook, vcard_uid, href, etag,
-                     display_name, emails_json, phones_json, organization,
-                     photo_mime, photo_data, vcard_raw, cached_at,
-                     title, birthday, note, addresses_json, urls_json,
-                     kind, member_uids_json, categories_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
-                 ON CONFLICT (nextcloud_account_id, addressbook, vcard_uid) DO UPDATE SET
-                    href             = excluded.href,
-                    etag             = excluded.etag,
-                    display_name     = excluded.display_name,
-                    emails_json      = excluded.emails_json,
-                    phones_json      = excluded.phones_json,
-                    organization     = excluded.organization,
-                    photo_mime       = excluded.photo_mime,
-                    photo_data       = excluded.photo_data,
-                    vcard_raw        = excluded.vcard_raw,
-                    cached_at        = excluded.cached_at,
-                    title            = excluded.title,
-                    birthday         = excluded.birthday,
-                    note             = excluded.note,
-                    addresses_json   = excluded.addresses_json,
-                    urls_json        = excluded.urls_json,
-                    kind             = excluded.kind,
-                    member_uids_json = excluded.member_uids_json,
-                    categories_json  = excluded.categories_json",
-            )?;
-            for c in upserts {
-                let id = format!("{nc_account_id}::{}", c.vcard_uid);
-                let emails = serde_json::to_string(&c.emails).unwrap_or_else(|_| "[]".into());
-                let phones = serde_json::to_string(&c.phones).unwrap_or_else(|_| "[]".into());
-                let addresses = serde_json::to_string(&c.addresses).unwrap_or_else(|_| "[]".into());
-                let urls = serde_json::to_string(&c.urls).unwrap_or_else(|_| "[]".into());
-                let members = serde_json::to_string(&c.member_uids).unwrap_or_else(|_| "[]".into());
-                let categories =
-                    serde_json::to_string(&c.categories).unwrap_or_else(|_| "[]".into());
-                stmt.execute(params![
-                    id,
-                    nc_account_id,
-                    addressbook,
-                    c.vcard_uid,
-                    c.href,
-                    c.etag,
-                    c.display_name,
-                    emails,
-                    phones,
-                    c.organization,
-                    c.photo_mime,
-                    c.photo_data,
-                    c.vcard_raw,
-                    now,
-                    c.title,
-                    c.birthday,
-                    c.note,
-                    addresses,
-                    urls,
-                    c.kind,
-                    members,
-                    categories,
-                ])?;
-            }
+        for c in upserts {
+            write_contact(&tx, nc_account_id, addressbook, c, now)?;
         }
 
         // Sync state — upsert the bookmark even when the delta itself
@@ -598,75 +536,19 @@ impl Cache {
         Ok(out)
     }
 
+    /// Insert or replace one contact outside of a sync.  Returns its
+    /// app-side ID.
     pub fn upsert_single_contact(
         &self,
         nc_account_id: &str,
         addressbook: &str,
         row: &ContactRow,
-    ) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        let id = format!("{nc_account_id}::{}", row.vcard_uid);
-        let emails = serde_json::to_string(&row.emails).unwrap_or_else(|_| "[]".into());
-        let phones = serde_json::to_string(&row.phones).unwrap_or_else(|_| "[]".into());
-        let addresses = serde_json::to_string(&row.addresses).unwrap_or_else(|_| "[]".into());
-        let urls = serde_json::to_string(&row.urls).unwrap_or_else(|_| "[]".into());
-        let now = Utc::now().timestamp();
-        let members = serde_json::to_string(&row.member_uids).unwrap_or_else(|_| "[]".into());
-        let categories = serde_json::to_string(&row.categories).unwrap_or_else(|_| "[]".into());
-        conn.execute(
-            "INSERT INTO contacts
-                (id, nextcloud_account_id, addressbook, vcard_uid, href, etag,
-                 display_name, emails_json, phones_json, organization,
-                 photo_mime, photo_data, vcard_raw, cached_at,
-                 title, birthday, note, addresses_json, urls_json,
-                 kind, member_uids_json, categories_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
-             ON CONFLICT (nextcloud_account_id, addressbook, vcard_uid) DO UPDATE SET
-                href             = excluded.href,
-                etag             = excluded.etag,
-                display_name     = excluded.display_name,
-                emails_json      = excluded.emails_json,
-                phones_json      = excluded.phones_json,
-                organization     = excluded.organization,
-                photo_mime       = excluded.photo_mime,
-                photo_data       = excluded.photo_data,
-                vcard_raw        = excluded.vcard_raw,
-                cached_at        = excluded.cached_at,
-                title            = excluded.title,
-                birthday         = excluded.birthday,
-                note             = excluded.note,
-                addresses_json   = excluded.addresses_json,
-                urls_json        = excluded.urls_json,
-                kind             = excluded.kind,
-                member_uids_json = excluded.member_uids_json,
-                categories_json  = excluded.categories_json",
-            params![
-                id,
-                nc_account_id,
-                addressbook,
-                row.vcard_uid,
-                row.href,
-                row.etag,
-                row.display_name,
-                emails,
-                phones,
-                row.organization,
-                row.photo_mime,
-                row.photo_data,
-                row.vcard_raw,
-                now,
-                row.title,
-                row.birthday,
-                row.note,
-                addresses,
-                urls,
-                row.kind,
-                members,
-                categories,
-            ],
-        )?;
-        Ok(())
+    ) -> Result<String, CacheError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let id = write_contact(&tx, nc_account_id, addressbook, row, Utc::now().timestamp())?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// One-shot backfill for the `categories_json` column —
@@ -778,37 +660,6 @@ impl Cache {
         Ok(out)
     }
 
-    /// Look up one contact's server handle by bare vcard UID +
-    /// NC account.  Used by the category CRUD path so we can
-    /// PUT a rewritten vCard without round-tripping through
-    /// the composite app-side id.
-    pub fn get_contact_handle_by_uid(
-        &self,
-        nc_account_id: &str,
-        vcard_uid: &str,
-    ) -> Result<Option<ContactServerHandle>, CacheError> {
-        let conn = self.conn()?;
-        let row = conn
-            .query_row(
-                "SELECT nextcloud_account_id, addressbook, vcard_uid, href, etag, vcard_raw
-                 FROM contacts
-                 WHERE nextcloud_account_id = ?1 AND vcard_uid = ?2",
-                params![nc_account_id, vcard_uid],
-                |r| {
-                    Ok(ContactServerHandle {
-                        nextcloud_account_id: r.get(0)?,
-                        addressbook: r.get(1)?,
-                        vcard_uid: r.get(2)?,
-                        href: r.get(3)?,
-                        etag: r.get(4)?,
-                        vcard_raw: r.get(5)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row)
-    }
-
     /// Per-row local overlay for the mailing-list view: when
     /// `suppressed = 1` the row is dropped from the autocomplete
     /// AND from the Mailing Lists tab.  Keyed by the unified id
@@ -875,9 +726,9 @@ impl Cache {
         Ok(())
     }
 
-    /// Rename one entry in `mailing_list_settings` so the local
-    /// hide / emoji overlay survives a category rename (the id
-    /// changes from `cat:<old>` to `cat:<new>`).
+    /// Carry the hide / emoji overlay over when a category is renamed
+    /// (`cat:<old>` to `cat:<new>`).  If there already is one under the
+    /// new name, its emoji wins, and hidden stays hidden.
     pub fn rename_mailing_list_setting(
         &self,
         old_id: &str,
@@ -886,11 +737,23 @@ impl Cache {
         if old_id == new_id {
             return Ok(());
         }
-        let conn = self.conn()?;
-        conn.execute(
-            "UPDATE mailing_list_settings SET id = ?2 WHERE id = ?1",
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO mailing_list_settings (id, hidden_from_autocomplete, emoji)
+             SELECT ?2, hidden_from_autocomplete, emoji
+             FROM mailing_list_settings WHERE id = ?1
+             ON CONFLICT (id) DO UPDATE SET
+                hidden_from_autocomplete =
+                    MAX(hidden_from_autocomplete, excluded.hidden_from_autocomplete),
+                emoji = COALESCE(emoji, excluded.emoji)",
             params![old_id, new_id],
         )?;
+        tx.execute(
+            "DELETE FROM mailing_list_settings WHERE id = ?1",
+            params![old_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1037,21 +900,86 @@ impl Cache {
         conn.execute("DELETE FROM contacts WHERE id = ?1", params![contact_id])?;
         Ok(())
     }
+}
 
-    /// Drop all contacts and sync state for a Nextcloud account —
-    /// called when the user disconnects that account.
-    pub fn wipe_nextcloud_contacts(&self, nc_account_id: &str) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM contacts WHERE nextcloud_account_id = ?1",
-            params![nc_account_id],
+/// Insert a contact or replace the one with the same UID in this
+/// address book.  Returns its app-side ID, `{nc_id}::{vcard_uid}`; the
+/// address book is appended if another one already has that contact.
+fn write_contact(
+    conn: &rusqlite::Connection,
+    nc_account_id: &str,
+    addressbook: &str,
+    c: &ContactRow,
+    now: i64,
+) -> Result<String, CacheError> {
+    // The server's object may have got another UID.
+    conn.prepare_cached(
+        "DELETE FROM contacts
+         WHERE nextcloud_account_id = ?1 AND addressbook = ?2 AND href = ?3 AND vcard_uid != ?4",
+    )?
+    .execute(params![nc_account_id, addressbook, c.href, c.vcard_uid])?;
+    let id = conn
+        .prepare_cached(
+            "INSERT INTO contacts
+                (id, nextcloud_account_id, addressbook, vcard_uid, href, etag,
+                 display_name, emails_json, phones_json, organization,
+                 photo_mime, photo_data, vcard_raw, cached_at,
+                 title, birthday, note, addresses_json, urls_json,
+                 kind, member_uids_json, categories_json)
+             VALUES (
+                     -- Two address books can have the same contact.
+                     CASE WHEN EXISTS (SELECT 1 FROM contacts WHERE id = ?1 AND addressbook != ?3)
+                          THEN ?1 || '::' || ?3 ELSE ?1 END, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+             ON CONFLICT (nextcloud_account_id, addressbook, vcard_uid) DO UPDATE SET
+                href             = excluded.href,
+                etag             = excluded.etag,
+                display_name     = excluded.display_name,
+                emails_json      = excluded.emails_json,
+                phones_json      = excluded.phones_json,
+                organization     = excluded.organization,
+                photo_mime       = excluded.photo_mime,
+                photo_data       = excluded.photo_data,
+                vcard_raw        = excluded.vcard_raw,
+                cached_at        = excluded.cached_at,
+                title            = excluded.title,
+                birthday         = excluded.birthday,
+                note             = excluded.note,
+                addresses_json   = excluded.addresses_json,
+                urls_json        = excluded.urls_json,
+                kind             = excluded.kind,
+                member_uids_json = excluded.member_uids_json,
+                categories_json  = excluded.categories_json
+             RETURNING id",
+        )?
+        .query_row(
+            params![
+                format!("{nc_account_id}::{}", c.vcard_uid),
+                nc_account_id,
+                addressbook,
+                c.vcard_uid,
+                c.href,
+                c.etag,
+                c.display_name,
+                json(&c.emails),
+                json(&c.phones),
+                c.organization,
+                c.photo_mime,
+                c.photo_data,
+                c.vcard_raw,
+                now,
+                c.title,
+                c.birthday,
+                c.note,
+                json(&c.addresses),
+                json(&c.urls),
+                c.kind,
+                json(&c.member_uids),
+                json(&c.categories),
+            ],
+            |r| r.get(0),
         )?;
-        conn.execute(
-            "DELETE FROM addressbook_sync_state WHERE nextcloud_account_id = ?1",
-            params![nc_account_id],
-        )?;
-        Ok(())
-    }
+    Ok(id)
 }
 
 /// Map a row that excludes the `photo_data` column. `photo_mime` is
@@ -1400,7 +1328,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        cache.wipe_nextcloud_contacts("nc1").unwrap();
+        cache.wipe_nextcloud_account("nc1").unwrap();
         assert_eq!(cache.count_contacts("nc1").unwrap(), 0);
         assert!(
             cache
@@ -1408,5 +1336,47 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn two_address_books_can_have_the_same_contact() {
+        let cache = open_test_cache();
+        let contact = row("u", "Alex Morgan", "alex@example.com");
+        for _ in 0..2 {
+            for (book, id) in [("work", "nc1::u"), ("private", "nc1::u::private")] {
+                let got = cache.upsert_single_contact("nc1", book, &contact);
+                assert_eq!(got.unwrap(), id);
+            }
+        }
+        assert_eq!(cache.list_contacts(None, |_, _| {}).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_new_uid_replaces_the_contact_at_the_same_place() {
+        let cache = open_test_cache();
+        let old = row("old", "Alex Morgan", "alex@example.com");
+        let new = ContactRow {
+            href: old.href.clone(),
+            ..row("new", "Alex Morgan", "alex@example.com")
+        };
+        for contact in [old, new] {
+            cache
+                .apply_contact_delta("nc1", "work", None, &[contact], &[], None, None)
+                .unwrap();
+        }
+        let contacts = cache.list_contacts(None, |_, _| {}).unwrap();
+        let ids: Vec<_> = contacts.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["nc1::new"]);
+    }
+
+    #[test]
+    fn a_hidden_category_stays_hidden_when_renamed() {
+        let cache = open_test_cache();
+        cache.set_mailing_list_suppressed("cat:a", true).unwrap();
+        cache.set_mailing_list_suppressed("cat:b", false).unwrap();
+        cache.rename_mailing_list_setting("cat:a", "cat:b").unwrap();
+        cache.rename_mailing_list_setting("cat:b", "cat:c").unwrap();
+        let hidden = cache.get_mailing_list_suppressed().unwrap();
+        assert_eq!(hidden.into_iter().collect::<Vec<_>>(), ["cat:c"]);
     }
 }

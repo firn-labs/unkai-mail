@@ -44,6 +44,7 @@ pub mod search;
 mod server_answers;
 pub mod smime_certs;
 pub mod tasks;
+mod wipe;
 
 pub use calendars::{
     CachedCalendar, CalendarEventRow, CalendarEventServerHandle, CalendarRow, CalendarSyncState,
@@ -180,51 +181,119 @@ pub struct Cache {
     master_key_hex: Arc<RwLock<Option<String>>>,
 }
 
-/// Map one row of the single-account envelope SELECTs (`get_envelopes`,
-/// `get_envelopes_by_thread`, `get_envelopes_by_uids`), which all list
-/// the same columns in the same order.
-fn envelope_from_row(account_id: &str, r: &rusqlite::Row<'_>) -> rusqlite::Result<EmailEnvelope> {
-    let ts: i64 = r.get(4)?;
-    let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
-    let refs_json: Option<String> = r.get(11)?;
-    let references_ids: Vec<String> = refs_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_default();
-    let thread_id: Option<String> = r.get(12)?;
-    let thread_total_count: Option<i64> = r.get(13)?;
-    let protection: Option<String> = r.get(14)?;
+/// A row of [`Cache::read_envelopes`].
+fn envelope_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EmailEnvelope> {
+    // Lists are stored as JSON, NULL if empty.
+    let list = |column: &str| -> rusqlite::Result<Vec<String>> {
+        Ok(r.get::<_, Option<String>>(column)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
+    };
     Ok(EmailEnvelope {
-        uid: r.get::<_, i64>(0)? as u32,
-        folder: r.get(1)?,
-        from: r.get(2)?,
-        subject: r.get(3)?,
-        date,
-        is_read: r.get::<_, i64>(5)? != 0,
-        is_starred: r.get::<_, i64>(6)? != 0,
-        is_answered: r.get::<_, i64>(7)? != 0,
-        replied_kind: r.get(8)?,
-        account_id: account_id.to_string(),
-        message_id: r.get(9)?,
-        in_reply_to: r.get(10)?,
-        references_ids,
-        thread_id,
-        thread_total_count: thread_total_count.map(|n| n as u32),
-        protection,
+        account_id: r.get("account_id")?,
+        uid: r.get("uid")?,
+        folder: r.get("folder")?,
+        from: r.get("from_addr")?,
+        to_addrs: list("to_addrs")?,
+        subject: r.get("subject")?,
+        date: Utc
+            .timestamp_opt(r.get("internal_date")?, 0)
+            .single()
+            .unwrap_or_else(Utc::now),
+        is_read: r.get("is_read")?,
+        is_starred: r.get("is_starred")?,
+        is_answered: r.get("is_answered")?,
+        replied_kind: r.get("replied_kind")?,
+        message_id: r.get("message_id")?,
+        in_reply_to: r.get("in_reply_to")?,
+        references_ids: list("references_ids")?,
+        thread_id: r.get("thread_id")?,
+        thread_total_count: r.get("thread_total_count")?,
+        protection: r.get("protection")?,
         signature_status: r.get("signature_status")?,
-        is_pinned: r.get::<_, i64>(15)? != 0,
-        priority: r.get(16)?,
-        priority_override: r.get(17)?,
-        reminder_at: r.get(18)?,
-        // #417: recipients, JSON-decoded like references_ids.
-        to_addrs: r
-            .get::<_, Option<String>>(19)?
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default(),
+        is_pinned: r.get("is_pinned")?,
+        priority: r.get("priority")?,
+        priority_override: r.get("priority_override")?,
+        reminder_at: r.get("reminder_at")?,
         // #416: wire-only marker, never persisted.
         is_mdn_report: false,
     })
+}
+
+/// A list as it is stored in a column.
+fn json(list: &impl serde::Serialize) -> String {
+    serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
+}
+
+/// The conversation a message belongs to (#334): the start of its
+/// `References` chain, or its own Message-ID if it starts one.  Without
+/// either it is a conversation of its own.
+fn thread_id_of(
+    references: &[String],
+    message_id: Option<&str>,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+) -> String {
+    match references.first().map(String::as_str).or(message_id) {
+        Some(id) => id.to_string(),
+        None => format!("solo:{account_id}:{folder}:{uid}"),
+    }
+}
+
+/// [`thread_id_of`] for an `ON CONFLICT` clause.  A fetch that didn't
+/// get the headers must not tear a message out of its conversation.
+const MERGED_THREAD_ID: &str = "COALESCE(
+    json_extract(COALESCE(excluded.references_ids, messages.references_ids), '$[0]'),
+    excluded.message_id, messages.message_id, messages.thread_id, excluded.thread_id)";
+
+/// Delete a folder's mail and its sync bookmark.
+fn clear_folder(
+    tx: &rusqlite::Transaction<'_>,
+    account_id: &str,
+    folder: &str,
+) -> rusqlite::Result<()> {
+    for table in ["messages", "folder_sync_state"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE account_id = ?1 AND folder = ?2"),
+            params![account_id, folder],
+        )?;
+    }
+    Ok(())
+}
+
+/// Add to a folder's unread badge.  It never drops below zero, even if
+/// the stored count was already out of date.
+fn change_unread(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    folder: &str,
+    delta: i64,
+) -> rusqlite::Result<()> {
+    if delta != 0 {
+        conn.execute(
+            "UPDATE folders
+             SET unread_count = MAX(COALESCE(unread_count, 0) + ?3, 0)
+             WHERE account_id = ?1 AND name = ?2",
+            params![account_id, folder, delta],
+        )?;
+    }
+    Ok(())
+}
+
+/// `None` if the message isn't cached.
+fn is_read(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+) -> rusqlite::Result<Option<bool>> {
+    conn.query_row(
+        "SELECT is_read FROM messages WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+        params![account_id, folder, uid],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 impl Cache {
@@ -236,6 +305,9 @@ impl Cache {
     /// The DB is encrypted via SQLCipher; the profile's master key is
     /// fetched from (or freshly generated in) the OS keychain under
     /// the `master-key:<profile-id>` account. See `key.rs`.
+    ///
+    /// If the keychain lost the key, the old database is kept, see
+    /// [`Self::open_with_key`].
     pub fn open_for_profile(path: &Path, profile_id: &str) -> Result<Self, UnkaiError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -285,45 +357,35 @@ impl Cache {
     /// knows profiles exist. The key must be a 64-char lowercase
     /// hex string.
     ///
-    /// Handles the pre-encryption → encryption upgrade: if a legacy
-    /// unencrypted `cache.db` is found on disk, opening it with a key
-    /// will fail at the first decrypt; we detect that, wipe the file,
-    /// and recreate from scratch. The user loses their cache but
-    /// re-sync fills it back in on next launch.
+    /// An unencrypted `cache.db` from before encryption existed is
+    /// deleted, the mail syncs again.  An encrypted one that the key
+    /// doesn't open is moved aside, never deleted: it holds the
+    /// accounts, queued mail and local contacts, and the right key may
+    /// turn up again.
     pub fn open_with_key(path: &Path, key_hex: String) -> Result<Self, CacheError> {
         info!("Opening encrypted mail cache at {}", path.display());
-        let pool = match pool::open_pool(path, key_hex.clone()) {
-            Ok(p) => p,
+        match pool::check_key(path, &key_hex) {
             Err(e) if is_wrong_key_error(&e) && path.exists() => {
-                warn!(
-                    "Existing cache at {} could not be unlocked (likely an \
-                     unencrypted cache from a pre-encryption build). Wiping \
-                     and recreating — mail will re-sync on next launch.",
-                    path.display()
-                );
-                wipe_cache_files(path)?;
-                pool::open_pool(path, key_hex.clone())?
+                if is_unencrypted(path)? {
+                    warn!(
+                        "Deleting the unencrypted cache at {}, mail will sync again",
+                        path.display()
+                    );
+                    remove_db_files(path)?;
+                } else {
+                    let kept = set_aside(path)?;
+                    tracing::error!(
+                        "The key doesn't open {}. Starting with an empty cache, \
+                         the old one is kept as {}",
+                        path.display(),
+                        kept.display()
+                    );
+                }
             }
-            Err(e) => return Err(e),
-        };
-        // Run migrations on a freshly checked-out connection so the pool
-        // is available for use right after this call returns.
-        let mut conn = pool.get()?;
-        schema::run_migrations(&mut conn)?;
-        // Sweep stale optimistic-action tombstones from a crashed
-        // previous run (#174).  Anything still flagged as
-        // `pending_action` at startup belongs to a process that's
-        // already gone, so the IMAP request never completed and the
-        // safe move is to make those rows visible again.
-        if let Err(e) = conn.execute(
-            "UPDATE messages SET pending_action = NULL
-             WHERE pending_action IS NOT NULL",
-            [],
-        ) {
-            warn!("startup pending-action sweep failed: {e}");
+            other => other?,
         }
         Ok(Self {
-            pool: Arc::new(RwLock::new(Some(pool))),
+            pool: Arc::new(RwLock::new(Some(open_main_pool(path, &key_hex)?))),
             path: path.to_path_buf(),
             master_key_hex: Arc::new(RwLock::new(Some(key_hex))),
         })
@@ -348,6 +410,10 @@ impl Cache {
     /// fail with `Locked`.
     pub(crate) fn close(&self) {
         *self.pool.write().expect("Cache pool RwLock poisoned") = None;
+        *self
+            .master_key_hex
+            .write()
+            .expect("Cache master_key_hex RwLock poisoned") = None;
     }
 
     /// Where this profile keeps its archives.  `None` for an in-memory
@@ -370,27 +436,10 @@ impl Cache {
         if !self.is_locked() {
             return Ok(());
         }
-        // No wipe-on-wrong-key fallback here.  At unlock time a
-        // SQLCipher key mismatch means authentication failed —
-        // silently wiping the DB would destroy the user's mail and
-        // accounts.  Surface the error so the unlock IPC can
-        // re-prompt instead.  (The legacy-DB wipe lives in
-        // `open_with_key`, which only runs on first boot when no
-        // wraps exist.)
-        let pool = pool::open_pool(&self.path, key_hex.clone())?;
-        let mut conn = pool.get()?;
-        schema::run_migrations(&mut conn)?;
-        // Same stale-tombstone sweep as `open_with_key` — see
-        // there for the why.  Done while we still hold the pooled
-        // conn so the cleanup runs before any data IPC can.
-        if let Err(e) = conn.execute(
-            "UPDATE messages SET pending_action = NULL
-             WHERE pending_action IS NOT NULL",
-            [],
-        ) {
-            warn!("post-unlock pending-action sweep failed: {e}");
-        }
-        drop(conn);
+        // A wrong key is only an error here, so the lock screen can ask
+        // again.
+        pool::check_key(&self.path, &key_hex)?;
+        let pool = open_main_pool(&self.path, &key_hex)?;
         let mut guard = self.pool.write().expect("Cache pool RwLock poisoned");
         *guard = Some(pool);
         // Stash the recovered key so `disable_fido_only_mode` can
@@ -437,17 +486,17 @@ impl Cache {
     /// modules (`account_store`, …) can reuse it instead of
     /// duplicating the lock-and-checkout dance.
     pub(crate) fn conn(&self) -> Result<PooledConnection<SqliteConnectionManager>, CacheError> {
-        let guard = self.pool.read().expect("Cache pool RwLock poisoned");
-        let pool = guard.as_ref().ok_or(CacheError::Locked)?;
+        // Cloned, so nobody waits for the lock while we wait for a
+        // free connection.
+        let pool = self
+            .pool
+            .read()
+            .expect("Cache pool RwLock poisoned")
+            .clone()
+            .ok_or(CacheError::Locked)?;
         Ok(pool.get()?)
     }
 
-    /// Open an in-memory cache for tests. Each call gets its own
-    /// fresh DB — see `pool::open_memory_pool` for the URI trick
-    /// that makes that work. Useful for any sibling module
-    /// (e.g. `account_store`) that needs a Cache to run unit tests
-    /// against without touching the user's real config dir or the
-    /// keychain.
     /// Construct a cache handle that is permanently locked — the
     /// pool is `None` and never opens.  Mirrors the state
     /// `open_for_profile` produces in FIDO-only mode before the unlock
@@ -463,6 +512,12 @@ impl Cache {
         }
     }
 
+    /// Open an in-memory cache for tests. Each call gets its own
+    /// fresh DB — see `pool::open_memory_pool` for the URI trick
+    /// that makes that work. Useful for any sibling module
+    /// (e.g. `account_store`) that needs a Cache to run unit tests
+    /// against without touching the user's real config dir or the
+    /// keychain.
     pub fn open_in_memory() -> Result<Self, CacheError> {
         let pool = pool::open_memory_pool()?;
         let mut conn = pool.get()?;
@@ -475,76 +530,6 @@ impl Cache {
         })
     }
 
-    /// Drop every cached row whose `account_id` isn't in `active_ids`.
-    ///
-    /// Called on app startup as a defense-in-depth scrub for the case
-    /// where `wipe_account` at removal time didn't run (crash, disk
-    /// error, older build without the wipe) or where an account was
-    /// re-added under a fresh UUID leaving the old id's rows behind.
-    /// Unified-inbox views would otherwise hand the UI envelopes
-    /// whose owning account no longer exists and `load_account`
-    /// would fail on every click.
-    ///
-    /// Returns the count of orphan account ids that were pruned —
-    /// zero on a clean cache, any other number is worth a log line.
-    pub fn prune_orphan_accounts(&self, active_ids: &[String]) -> Result<usize, CacheError> {
-        let conn = self.conn()?;
-        // Collect every distinct account_id across the three tables
-        // that might hold orphans. Using a union keeps this robust
-        // against one table drifting ahead of another (e.g. a past
-        // bug only cleaning `messages` on removal).
-        let mut stmt = conn.prepare(
-            "SELECT account_id FROM messages
-             UNION
-             SELECT account_id FROM folders
-             UNION
-             SELECT account_id FROM folder_sync_state",
-        )?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        let active: std::collections::HashSet<&str> =
-            active_ids.iter().map(String::as_str).collect();
-        let orphans: Vec<String> = rows
-            .filter_map(Result::ok)
-            .filter(|id| !active.contains(id.as_str()))
-            .collect();
-        drop(stmt);
-        for id in &orphans {
-            // Reuse `wipe_account`'s three DELETE statements so any
-            // tables it learns about in the future are automatically
-            // covered by the scrub too.
-            self.wipe_account(id)?;
-        }
-        if !orphans.is_empty() {
-            warn!(
-                "Pruned {} orphan account id(s) from cache: {:?}",
-                orphans.len(),
-                orphans
-            );
-        }
-        Ok(orphans.len())
-    }
-
-    /// Clears the cache for a specific account — called when an account
-    /// is removed, or when `UIDVALIDITY` changes and we need to start fresh.
-    pub fn wipe_account(&self, account_id: &str) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        // `ON DELETE CASCADE` on message_bodies means deleting from
-        // messages clears the bodies too. folders / folder_sync_state
-        // don't have FKs, so we clear them explicitly.
-        conn.execute("DELETE FROM messages WHERE account_id = ?1", [account_id])?;
-        conn.execute("DELETE FROM folders WHERE account_id = ?1", [account_id])?;
-        conn.execute(
-            "DELETE FROM folder_sync_state WHERE account_id = ?1",
-            [account_id],
-        )?;
-        conn.execute(
-            "DELETE FROM jmap_emails WHERE account_id = ?1",
-            [account_id],
-        )?;
-        info!("Wiped cache entries for account '{account_id}'");
-        Ok(())
-    }
-
     /// Clear all cached rows for a single folder — used when the server's
     /// `UIDVALIDITY` for that folder has changed, meaning every UID we had
     /// cached now refers to a different message (or none at all).
@@ -552,15 +537,10 @@ impl Cache {
     /// `ON DELETE CASCADE` handles the bodies; we explicitly drop the
     /// `folder_sync_state` row too so the next sync starts from scratch.
     pub fn wipe_folder(&self, account_id: &str, folder: &str) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM messages WHERE account_id = ?1 AND folder = ?2",
-            params![account_id, folder],
-        )?;
-        conn.execute(
-            "DELETE FROM folder_sync_state WHERE account_id = ?1 AND folder = ?2",
-            params![account_id, folder],
-        )?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        clear_folder(&tx, account_id, folder)?;
+        tx.commit()?;
         info!("Wiped cache for '{account_id}' / '{folder}' (UIDVALIDITY reset)");
         Ok(())
     }
@@ -577,17 +557,9 @@ impl Cache {
     pub fn empty_folder(&self, account_id: &str, folder: &str) -> Result<(), CacheError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM messages WHERE account_id = ?1 AND folder = ?2",
-            params![account_id, folder],
-        )?;
-        // Reset the sync bookmark too — the next incremental fetch
-        // starts from scratch against the now-empty mailbox instead
-        // of asking for "everything after the last seen UID".
-        tx.execute(
-            "DELETE FROM folder_sync_state WHERE account_id = ?1 AND folder = ?2",
-            params![account_id, folder],
-        )?;
+        // The sync bookmark goes too: the next fetch starts from
+        // scratch instead of asking for "everything after the last UID".
+        clear_folder(&tx, account_id, folder)?;
         tx.execute(
             "UPDATE folders SET unread_count = 0
              WHERE account_id = ?1 AND name = ?2",
@@ -686,16 +658,18 @@ impl Cache {
     }
 
     /// Forget a mailbox that was deleted on the server: its messages
-    /// and sync bookmark (via [`Self::wipe_folder`]) plus its row in
+    /// and sync bookmark plus its row in
     /// the folder list. `wipe_folder` alone keeps that row because its
     /// UIDVALIDITY-reset caller still has a live folder.
     pub fn remove_folder(&self, account_id: &str, name: &str) -> Result<(), CacheError> {
-        self.wipe_folder(account_id, name)?;
-        let conn = self.conn()?;
-        conn.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        clear_folder(&tx, account_id, name)?;
+        tx.execute(
             "DELETE FROM folders WHERE account_id = ?1 AND name = ?2",
             params![account_id, name],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -749,63 +723,6 @@ impl Cache {
     /// refreshes its flags (e.g. user marked-as-read on another device).
     /// Runs inside a transaction: either the whole batch lands or none
     /// of it does.
-    /// One-shot warm-up: fill in `thread_id` for any rows in this
-    /// folder that pre-date the v32 migration or were inserted by a
-    /// path that didn't compute it (#334).  Cheap to run on every
-    /// read — when every row already has a `thread_id`, the UPDATE
-    /// matches zero rows.
-    ///
-    /// Computes the same canonical key shape as `compute_thread_id`
-    /// directly in SQL via COALESCE.  Folder-scoped so a big folder
-    /// doesn't tax other folders' read paths.
-    pub fn assign_pending_thread_ids(
-        &self,
-        account_id: &str,
-        folder: &str,
-    ) -> Result<usize, CacheError> {
-        let conn = self.conn()?;
-        let updated = conn.execute(
-            "UPDATE messages
-             SET thread_id = COALESCE(
-                 json_extract(references_ids, '$[0]'),
-                 message_id,
-                 'solo:' || account_id || ':' || folder || ':' || uid
-             )
-             WHERE account_id = ?1 AND folder = ?2 AND thread_id IS NULL",
-            params![account_id, folder],
-        )?;
-        if updated > 0 {
-            tracing::info!(
-                "Warmed up thread_id for {updated} envelope(s) in '{account_id}'/'{folder}' (#334)"
-            );
-        }
-        Ok(updated)
-    }
-
-    /// Canonical thread identity for the local cache (#334).
-    /// Two envelopes share a thread iff they produce the same key:
-    ///
-    ///   1. `references_ids[0]` — the chain root, when this is a reply.
-    ///   2. `message_id` — for top-of-thread originals (future replies
-    ///      will carry this value as their first References entry, so
-    ///      siblings still resolve correctly).
-    ///   3. `solo:<account>:<folder>:<uid>` — synthetic fallback for
-    ///      envelopes that have neither (e.g. pre-parser cached rows
-    ///      that didn't capture the headers).
-    ///
-    /// Kept in lock-step with the frontend's old `threadKeyOf` shape
-    /// so subjects already bucketed in the UI roll forward to the
-    /// same group once they pick up a stored `thread_id`.
-    fn compute_thread_id(account_id: &str, env: &EmailEnvelope) -> String {
-        if let Some(first) = env.references_ids.first() {
-            return first.clone();
-        }
-        if let Some(mid) = &env.message_id {
-            return mid.clone();
-        }
-        format!("solo:{}:{}:{}", account_id, env.folder, env.uid)
-    }
-
     pub fn upsert_envelopes_for_account(
         &self,
         account_id: &str,
@@ -836,7 +753,7 @@ impl Cache {
             // shape we use for `attendees_json` etc.).  Empty
             // vector → `NULL` so the indexed column stays sparse
             // for messages that aren't in any thread.
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(&format!(
                 "INSERT INTO messages
                    (account_id, folder, uid, from_addr, subject, internal_date,
                     is_read, is_starred, is_answered, cached_at,
@@ -858,11 +775,7 @@ impl Cache {
                    message_id    = COALESCE(excluded.message_id, messages.message_id),
                    in_reply_to   = COALESCE(excluded.in_reply_to, messages.in_reply_to),
                    references_ids = COALESCE(excluded.references_ids, messages.references_ids),
-                   -- #334: `thread_id` is computed from the headers above,
-                   -- so a re-fetch that brought new threading info updates
-                   -- the row; otherwise we preserve whatever the previous
-                   -- write (or the warm-up pass) assigned.
-                   thread_id     = COALESCE(excluded.thread_id, messages.thread_id),
+                   thread_id     = {MERGED_THREAD_ID},
                    -- #341 background-decrypt: COALESCE preserves a
                    -- post-decrypt label (\"signed-and-encrypted\") that a
                    -- later envelope re-fetch — which can only see the
@@ -877,7 +790,7 @@ impl Cache {
                    -- recipients (e.g. a JMAP server omitting `to`)
                    -- can't wipe what an earlier fetch stored.
                    to_addrs      = COALESCE(excluded.to_addrs, messages.to_addrs)",
-            )?;
+            ))?;
             for env in envelopes {
                 let refs_json: Option<String> = if env.references_ids.is_empty() {
                     None
@@ -896,7 +809,13 @@ impl Cache {
                 } else {
                     serde_json::to_string(&env.to_addrs).ok()
                 };
-                let thread_id = Self::compute_thread_id(account_id, env);
+                let thread_id = thread_id_of(
+                    &env.references_ids,
+                    env.message_id.as_deref(),
+                    account_id,
+                    &env.folder,
+                    env.uid,
+                );
                 stmt.execute(params![
                     account_id,
                     env.folder,
@@ -936,55 +855,50 @@ impl Cache {
         folder: &str,
         limit: u32,
     ) -> Result<Vec<EmailEnvelope>, CacheError> {
-        // #334: warm up any pre-migration rows so the read below
-        // returns populated thread_id / count fields.  Single
-        // UPDATE, no-op when every row is already warm.
-        let _ = self.assign_pending_thread_ids(account_id, folder);
+        self.read_envelopes(
+            // #414: pinned rows first so they can never age out of
+            // the newest-N window; served by
+            // messages_by_folder_pinned_date without a sort step.
+            "m.account_id = ?1 AND m.folder = ?2
+             ORDER BY m.is_pinned DESC, m.internal_date DESC
+             LIMIT ?3",
+            params![account_id, folder, limit],
+        )
+    }
 
+    /// The one query behind every list of envelopes.  `tail` continues
+    /// the `WHERE` clause; messages with an action under way are
+    /// already left out.
+    ///
+    /// `thread_total_count` counts the whole folder, also what is
+    /// outside the returned window, and never across accounts: the same
+    /// mail can be in two of them.
+    fn read_envelopes(
+        &self,
+        tail: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<EmailEnvelope>, CacheError> {
         let conn = self.conn()?;
-        // Correlated subquery for `thread_total_count` rather than a
-        // CTE because we want each row's count computed against the
-        // *whole folder*, not just the returned window — a thread
-        // whose root is in the newest 50 may have replies older than
-        // the window, and the badge needs to report the true total.
-        // #341 background-decrypt: COALESCE so the envelope-level
-        // protection (stamped at IMAP envelope-fetch time from the
-        // Content-Type header) shows up immediately on new mail, while
-        // the body-level protection — authoritative once we've decrypted,
-        // since it can carry "signed-and-encrypted" which the envelope
-        // path can't tell from headers alone — wins whenever the body
-        // row exists.
-        let mut stmt = conn.prepare(
-            "SELECT m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
+        // #341: the body knows more about the protection than the
+        // headers do ("signed-and-encrypted"), so it wins.
+        let mut stmt = conn.prepare(&format!(
+            "SELECT m.account_id, m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
                     m.is_read, m.is_starred, m.is_answered, m.replied_kind,
-                    m.message_id, m.in_reply_to, m.references_ids,
-                    m.thread_id,
+                    m.message_id, m.in_reply_to, m.references_ids, m.thread_id,
                     (SELECT COUNT(*) FROM messages m2
-                     WHERE m2.account_id = ?1
-                       AND m2.folder = ?2
+                     WHERE m2.account_id = m.account_id
+                       AND m2.folder = m.folder
                        AND m2.thread_id = m.thread_id
                        AND m2.pending_action IS NULL) AS thread_total_count,
-                    COALESCE(b.protection, m.protection),
+                    COALESCE(b.protection, m.protection) AS protection,
                     m.is_pinned, m.priority, m.priority_override,
                     m.reminder_at, m.to_addrs, b.signature_status
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
-             WHERE m.account_id = ?1 AND m.folder = ?2 AND m.pending_action IS NULL
-             -- #414: pinned rows first so they can never age out of
-             -- the newest-N window; served by
-             -- messages_by_folder_pinned_date without a sort step.
-             ORDER BY m.is_pinned DESC, m.internal_date DESC
-             LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![account_id, folder, limit as i64], |r| {
-            envelope_from_row(account_id, r)
-        })?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+             WHERE m.pending_action IS NULL AND {tail}"
+        ))?;
+        let rows = stmt.query_map(params, envelope_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Return every cached envelope belonging to a single conversation
@@ -1006,36 +920,11 @@ impl Cache {
         folder: &str,
         thread_id: &str,
     ) -> Result<Vec<EmailEnvelope>, CacheError> {
-        let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
-                    m.is_read, m.is_starred, m.is_answered, m.replied_kind,
-                    m.message_id, m.in_reply_to, m.references_ids,
-                    m.thread_id,
-                    (SELECT COUNT(*) FROM messages m2
-                     WHERE m2.account_id = ?1
-                       AND m2.folder = ?2
-                       AND m2.thread_id = m.thread_id
-                       AND m2.pending_action IS NULL) AS thread_total_count,
-                    COALESCE(b.protection, m.protection),
-                    m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs, b.signature_status
-             FROM messages m
-             LEFT JOIN message_bodies b USING (account_id, folder, uid)
-             WHERE m.account_id = ?1
-               AND m.folder = ?2
-               AND m.thread_id = ?3
-               AND m.pending_action IS NULL
+        self.read_envelopes(
+            "m.account_id = ?1 AND m.folder = ?2 AND m.thread_id = ?3
              ORDER BY m.internal_date DESC",
-        )?;
-        let rows = stmt.query_map(params![account_id, folder, thread_id], |r| {
-            envelope_from_row(account_id, r)
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+            params![account_id, folder, thread_id],
+        )
     }
 
     /// Return the cached envelopes for specific UIDs, newest-first
@@ -1050,50 +939,27 @@ impl Cache {
         folder: &str,
         uids: &[u32],
     ) -> Result<Vec<EmailEnvelope>, CacheError> {
-        let conn = self.conn()?;
-        let uids_json = serde_json::to_string(uids).unwrap_or_else(|_| "[]".into());
-        let mut stmt = conn.prepare(
-            "SELECT m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
-                    m.is_read, m.is_starred, m.is_answered, m.replied_kind,
-                    m.message_id, m.in_reply_to, m.references_ids,
-                    m.thread_id,
-                    (SELECT COUNT(*) FROM messages m2
-                     WHERE m2.account_id = ?1
-                       AND m2.folder = ?2
-                       AND m2.thread_id = m.thread_id
-                       AND m2.pending_action IS NULL) AS thread_total_count,
-                    COALESCE(b.protection, m.protection),
-                    m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs, b.signature_status
-             FROM messages m
-             LEFT JOIN message_bodies b USING (account_id, folder, uid)
-             WHERE m.account_id = ?1
-               AND m.folder = ?2
-               AND m.uid IN (SELECT value FROM json_each(?3))
-               AND m.pending_action IS NULL
+        let uids = serde_json::to_string(uids).unwrap_or_else(|_| "[]".into());
+        self.read_envelopes(
+            "m.account_id = ?1 AND m.folder = ?2
+             AND m.uid IN (SELECT value FROM json_each(?3))
              ORDER BY m.internal_date DESC",
-        )?;
-        let rows = stmt.query_map(params![account_id, folder, uids_json], |r| {
-            envelope_from_row(account_id, r)
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            params![account_id, folder, uids],
+        )
     }
 
     /// Look up the stable thread id of a single cached message
     /// (#440).  Entry point for callers that hold a message ref
     /// (`account_id`/`folder`/`uid`) and want the conversation it
     /// belongs to via [`Cache::get_envelopes_by_thread`] — the MCP
-    /// `get_thread` tool being the first.  Runs the same
-    /// `thread_id` warm-up as [`Cache::get_envelopes`] so rows
-    /// cached before the #334 migration still resolve.  `Ok(None)`
-    /// = no such message in the cache.
+    /// `get_thread` tool being the first.  `Ok(None)` = no such
+    /// message in the cache.
     pub fn get_thread_id(
         &self,
         account_id: &str,
         folder: &str,
         uid: u32,
     ) -> Result<Option<String>, CacheError> {
-        let _ = self.assign_pending_thread_ids(account_id, folder);
         let conn = self.conn()?;
         let thread_id = conn
             .query_row(
@@ -1149,99 +1015,10 @@ impl Cache {
         folder: &str,
         limit: u32,
     ) -> Result<Vec<EmailEnvelope>, CacheError> {
-        // #334: warm up every account's copy of this folder before
-        // reading.  Cheap — one no-op UPDATE per warm folder.
-        if let Ok(mut conn) = self.conn() {
-            let tx = conn.transaction().ok();
-            if let Some(tx) = tx {
-                let _ = tx.execute(
-                    "UPDATE messages
-                     SET thread_id = COALESCE(
-                         json_extract(references_ids, '$[0]'),
-                         message_id,
-                         'solo:' || account_id || ':' || folder || ':' || uid
-                     )
-                     WHERE folder = ?1 AND thread_id IS NULL",
-                    params![folder],
-                );
-                let _ = tx.commit();
-            }
-        }
-
-        let conn = self.conn()?;
-        // Subquery scopes the count by `(account_id, folder, thread_id)`
-        // because a thread_id can collide across accounts (two unrelated
-        // users may end up with the same `<msg-id@host>` if a sender
-        // delivers to both inboxes) — counting across accounts would
-        // wrongly merge those.
-        let mut stmt = conn.prepare(
-            "SELECT m.account_id, m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
-                    m.is_read, m.is_starred, m.is_answered, m.replied_kind,
-                    m.message_id, m.in_reply_to, m.references_ids,
-                    m.thread_id,
-                    (SELECT COUNT(*) FROM messages m2
-                     WHERE m2.account_id = m.account_id
-                       AND m2.folder = m.folder
-                       AND m2.thread_id = m.thread_id
-                       AND m2.pending_action IS NULL) AS thread_total_count,
-                    COALESCE(b.protection, m.protection),
-                    m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs, b.signature_status
-             FROM messages m
-             LEFT JOIN message_bodies b USING (account_id, folder, uid)
-             WHERE m.folder = ?1 AND m.pending_action IS NULL
-             ORDER BY m.is_pinned DESC, m.internal_date DESC
-             LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![folder, limit as i64], |r| {
-            let ts: i64 = r.get(5)?;
-            let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
-            let refs_json: Option<String> = r.get(12)?;
-            let references_ids: Vec<String> = refs_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            let thread_id: Option<String> = r.get(13)?;
-            let thread_total_count: Option<i64> = r.get(14)?;
-            let protection: Option<String> = r.get(15)?;
-            Ok(EmailEnvelope {
-                account_id: r.get(0)?,
-                uid: r.get::<_, i64>(1)? as u32,
-                folder: r.get(2)?,
-                from: r.get(3)?,
-                subject: r.get(4)?,
-                date,
-                is_read: r.get::<_, i64>(6)? != 0,
-                is_starred: r.get::<_, i64>(7)? != 0,
-                is_answered: r.get::<_, i64>(8)? != 0,
-                replied_kind: r.get(9)?,
-                message_id: r.get(10)?,
-                in_reply_to: r.get(11)?,
-                references_ids,
-                thread_id,
-                thread_total_count: thread_total_count.map(|n| n as u32),
-                protection,
-                signature_status: r.get("signature_status")?,
-                is_pinned: r.get::<_, i64>(16)? != 0,
-                priority: r.get(17)?,
-                priority_override: r.get(18)?,
-                reminder_at: r.get(19)?,
-                // #417: recipients, JSON-decoded like references_ids.
-                to_addrs: r
-                    .get::<_, Option<String>>(20)?
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_default(),
-                // #416: wire-only marker, never persisted.
-                is_mdn_report: false,
-            })
-        })?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        self.read_envelopes(
+            "m.folder = ?1 ORDER BY m.is_pinned DESC, m.internal_date DESC LIMIT ?2",
+            params![folder, limit],
+        )
     }
 
     /// Return the newest `limit` envelopes across the given
@@ -1262,100 +1039,18 @@ impl Cache {
         if pairs.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.conn()?;
-        // Build `(account_id = ?N AND folder = ?N+1) OR …` so each
-        // account's resolved special-use folder contributes only the
-        // rows that actually live in it. Parameterised — no string
-        // interpolation of folder names into the SQL.
-        let mut where_clause = String::new();
-        for i in 0..pairs.len() {
-            if i > 0 {
-                where_clause.push_str(" OR ");
-            }
-            let a = 2 * i + 1;
-            let b = 2 * i + 2;
-            where_clause.push_str(&format!("(account_id = ?{a} AND folder = ?{b})"));
-        }
-        let limit_param = 2 * pairs.len() + 1;
-        // #334: thread_total_count is folder-and-account-scoped, same
-        // shape as the single-account read.
-        let sql = format!(
-            "SELECT m.account_id, m.uid, m.folder, m.from_addr, m.subject, m.internal_date,
-                    m.is_read, m.is_starred, m.is_answered, m.replied_kind,
-                    m.message_id, m.in_reply_to, m.references_ids,
-                    m.thread_id,
-                    (SELECT COUNT(*) FROM messages m2
-                     WHERE m2.account_id = m.account_id
-                       AND m2.folder = m.folder
-                       AND m2.thread_id = m.thread_id
-                       AND m2.pending_action IS NULL) AS thread_total_count,
-                    COALESCE(b.protection, m.protection),
-                    m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs, b.signature_status
-             FROM messages m
-             LEFT JOIN message_bodies b USING (account_id, folder, uid)
-             WHERE ({where_clause}) AND m.pending_action IS NULL
-             ORDER BY m.is_pinned DESC, m.internal_date DESC
-             LIMIT ?{limit_param}"
-        );
-        let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(2 * pairs.len() + 1);
+        // Folder names are bound, never put into the SQL.
+        let places = vec!["(m.account_id = ? AND m.folder = ?)"; pairs.len()].join(" OR ");
+        let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(2 * pairs.len() + 1);
         for (account_id, folder) in pairs {
-            params_vec.push(account_id);
-            params_vec.push(folder);
+            values.push(account_id);
+            values.push(folder);
         }
-        let limit_i64 = limit as i64;
-        params_vec.push(&limit_i64);
-
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_vec.as_slice(), |r| {
-            let ts: i64 = r.get(5)?;
-            let date = Utc.timestamp_opt(ts, 0).single().unwrap_or_else(Utc::now);
-            let refs_json: Option<String> = r.get(12)?;
-            let references_ids: Vec<String> = refs_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            let thread_id: Option<String> = r.get(13)?;
-            let thread_total_count: Option<i64> = r.get(14)?;
-            let protection: Option<String> = r.get(15)?;
-            Ok(EmailEnvelope {
-                account_id: r.get(0)?,
-                uid: r.get::<_, i64>(1)? as u32,
-                folder: r.get(2)?,
-                from: r.get(3)?,
-                subject: r.get(4)?,
-                date,
-                is_read: r.get::<_, i64>(6)? != 0,
-                is_starred: r.get::<_, i64>(7)? != 0,
-                is_answered: r.get::<_, i64>(8)? != 0,
-                replied_kind: r.get(9)?,
-                message_id: r.get(10)?,
-                in_reply_to: r.get(11)?,
-                references_ids,
-                thread_id,
-                thread_total_count: thread_total_count.map(|n| n as u32),
-                protection,
-                signature_status: r.get("signature_status")?,
-                is_pinned: r.get::<_, i64>(16)? != 0,
-                priority: r.get(17)?,
-                priority_override: r.get(18)?,
-                reminder_at: r.get(19)?,
-                // #417: recipients, JSON-decoded like references_ids.
-                to_addrs: r
-                    .get::<_, Option<String>>(20)?
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok())
-                    .unwrap_or_default(),
-                // #416: wire-only marker, never persisted.
-                is_mdn_report: false,
-            })
-        })?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        values.push(&limit);
+        self.read_envelopes(
+            &format!("({places}) ORDER BY m.is_pinned DESC, m.internal_date DESC LIMIT ?"),
+            values.as_slice(),
+        )
     }
 
     /// Mark a cached envelope as read (sets `is_read = 1`) and keep
@@ -1378,38 +1073,26 @@ impl Cache {
         folder: &str,
         uid: u32,
     ) -> Result<(), CacheError> {
+        self.set_read(account_id, folder, uid, true)
+    }
+
+    fn set_read(
+        &self,
+        account_id: &str,
+        folder: &str,
+        uid: u32,
+        read: bool,
+    ) -> Result<(), CacheError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-
-        let was_unread: bool = tx
-            .query_row(
-                "SELECT is_read = 0 FROM messages
-                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-                params![account_id, folder, uid as i64],
-                |r| r.get::<_, i64>(0).map(|v| v != 0),
-            )
-            .unwrap_or(false);
-
-        tx.execute(
-            "UPDATE messages SET is_read = 1
-             WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-            params![account_id, folder, uid as i64],
-        )?;
-
-        if was_unread {
-            // `MAX(unread_count - 1, 0)` guards against an off-by-one
-            // dropping below zero when the cached folder count is
-            // already stale (e.g. another client read the message,
-            // a background poll lowered `unread_count`, then we read
-            // it ourselves).
+        if is_read(&tx, account_id, folder, uid)? == Some(!read) {
             tx.execute(
-                "UPDATE folders
-                 SET unread_count = MAX(COALESCE(unread_count, 0) - 1, 0)
-                 WHERE account_id = ?1 AND name = ?2",
-                params![account_id, folder],
+                "UPDATE messages SET is_read = ?4
+                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+                params![account_id, folder, uid, read],
             )?;
+            change_unread(&tx, account_id, folder, if read { -1 } else { 1 })?;
         }
-
         tx.commit()?;
         Ok(())
     }
@@ -1615,23 +1298,6 @@ impl Cache {
         Ok(())
     }
 
-    /// Wipe every leftover `pending_action` tombstone.  Called on
-    /// app startup (after `unlock_with_master_key` opens the pool)
-    /// so a row left tombstoned by a crashed run doesn't stay
-    /// permanently invisible.  At launch nothing is genuinely in
-    /// flight — the IMAP requests live in the previous process —
-    /// so any surviving pending flag is by definition stale.
-    /// Returns the number of rows reset.
-    pub fn clear_all_pending_actions(&self) -> Result<usize, CacheError> {
-        let conn = self.conn()?;
-        let n = conn.execute(
-            "UPDATE messages SET pending_action = NULL
-             WHERE pending_action IS NOT NULL",
-            [],
-        )?;
-        Ok(n)
-    }
-
     /// Remove a single cached envelope + body after the message has been
     /// expunged / moved on the server. The incremental envelope fetch
     /// only pulls UIDs `> highest_seen`, so without an explicit delete
@@ -1654,32 +1320,17 @@ impl Cache {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
 
-        let was_unread: bool = tx
-            .query_row(
-                "SELECT is_read = 0 FROM messages
-                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-                params![account_id, folder, uid as i64],
-                |r| r.get::<_, i64>(0).map(|v| v != 0),
-            )
-            .unwrap_or(false);
-
-        let rows = tx.execute(
+        let was_read = is_read(&tx, account_id, folder, uid)?;
+        tx.execute(
             "DELETE FROM messages
              WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-            params![account_id, folder, uid as i64],
+            params![account_id, folder, uid],
         )?;
-
-        if rows > 0 && was_unread {
-            tx.execute(
-                "UPDATE folders
-                 SET unread_count = MAX(COALESCE(unread_count, 0) - 1, 0)
-                 WHERE account_id = ?1 AND name = ?2",
-                params![account_id, folder],
-            )?;
+        if was_read == Some(false) {
+            change_unread(&tx, account_id, folder, -1)?;
         }
-
         tx.commit()?;
-        Ok(rows > 0)
+        Ok(was_read.is_some())
     }
 
     /// Mark a cached envelope as unread (sets `is_read = 0`) and keep
@@ -1691,35 +1342,7 @@ impl Cache {
         folder: &str,
         uid: u32,
     ) -> Result<(), CacheError> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
-
-        let was_read: bool = tx
-            .query_row(
-                "SELECT is_read = 1 FROM messages
-                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-                params![account_id, folder, uid as i64],
-                |r| r.get::<_, i64>(0).map(|v| v != 0),
-            )
-            .unwrap_or(false);
-
-        tx.execute(
-            "UPDATE messages SET is_read = 0
-             WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-            params![account_id, folder, uid as i64],
-        )?;
-
-        if was_read {
-            tx.execute(
-                "UPDATE folders
-                 SET unread_count = COALESCE(unread_count, 0) + 1
-                 WHERE account_id = ?1 AND name = ?2",
-                params![account_id, folder],
-            )?;
-        }
-
-        tx.commit()?;
-        Ok(())
+        self.set_read(account_id, folder, uid, false)
     }
 
     /// Reconcile the cached `is_read` / `is_starred` / `is_answered`
@@ -1762,9 +1385,7 @@ impl Cache {
         let mut changed: u32 = 0;
         for (uid, is_read, is_starred, is_answered) in snapshots {
             // Fetch current flags so we know whether to bump the
-            // folder's unread badge.  `query_row` returns
-            // `QueryReturnedNoRows` when the UID isn't cached —
-            // skip those.
+            // folder's unread badge.
             let prior: Option<(bool, bool, bool)> = tx
                 .query_row(
                     "SELECT is_read, is_starred, is_answered FROM messages
@@ -1778,7 +1399,7 @@ impl Cache {
                         ))
                     },
                 )
-                .ok();
+                .optional()?;
             let Some((was_read, was_starred, was_answered)) = prior else {
                 continue;
             };
@@ -1809,15 +1430,7 @@ impl Cache {
             }
         }
 
-        if unread_delta != 0 {
-            tx.execute(
-                "UPDATE folders
-                 SET unread_count = MAX(COALESCE(unread_count, 0) + ?3, 0)
-                 WHERE account_id = ?1 AND name = ?2",
-                params![account_id, folder, unread_delta],
-            )?;
-        }
-
+        change_unread(&tx, account_id, folder, unread_delta)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -2132,17 +1745,7 @@ impl Cache {
         folder: &str,
         delta: i64,
     ) -> Result<(), CacheError> {
-        if delta == 0 {
-            return Ok(());
-        }
-        let conn = self.conn()?;
-        conn.execute(
-            "UPDATE folders
-             SET unread_count = MAX(COALESCE(unread_count, 0) + ?3, 0)
-             WHERE account_id = ?1 AND name = ?2",
-            params![account_id, folder, delta],
-        )?;
-        Ok(())
+        Ok(change_unread(&*self.conn()?, account_id, folder, delta)?)
     }
 
     /// Total unread messages across all accounts' INBOX folders.
@@ -2214,40 +1817,45 @@ impl Cache {
             serde_json::to_string(&email.to).ok()
         };
 
+        let uid = uid_from_email_id(&email.id);
+        let references: Option<String> = if email.references_ids.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&email.references_ids).ok()
+        };
+        let was_read = is_read(&tx, &email.account_id, &email.folder, uid)?;
+
         // Envelope row — mirrors upsert_envelopes_for_account but inside
-        // the same transaction as the body so the two can't drift.
+        // the same transaction as the body so the two can't drift.  The
+        // reasons for the COALESCEs are the same.
         tx.execute(
-            "INSERT INTO messages
-                (account_id, folder, uid, from_addr, subject, internal_date,
-                 is_read, is_starred, cached_at, priority, mdn_requested_to,
-                 to_addrs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT (account_id, folder, uid) DO UPDATE SET
-                from_addr     = excluded.from_addr,
-                subject       = excluded.subject,
-                internal_date = excluded.internal_date,
-                is_read       = excluded.is_read,
-                is_starred    = excluded.is_starred,
-                cached_at     = excluded.cached_at,
-                -- #414: full-message fetches parse the priority
-                -- headers too; COALESCE-guarded like the envelope
-                -- upsert so a path that didn't can't wipe the value.
-                priority      = COALESCE(excluded.priority, messages.priority),
-                -- #416: receipt request, header-derived like priority.
-                -- (`mdn_handled` is local-only and deliberately absent
-                -- from this statement, like is_pinned / reminder_at.)
-                mdn_requested_to = COALESCE(excluded.mdn_requested_to, messages.mdn_requested_to),
-                -- #417: a full-message fetch always knows the real
-                -- recipient list, so opening a message back-fills the
-                -- participant data pre-migration envelope rows lack.
-                to_addrs      = COALESCE(excluded.to_addrs, messages.to_addrs)",
+            &format!(
+                "INSERT INTO messages
+                    (account_id, folder, uid, from_addr, subject, internal_date,
+                     is_read, is_starred, cached_at, priority, mdn_requested_to,
+                     to_addrs, message_id, in_reply_to, references_ids, thread_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 ON CONFLICT (account_id, folder, uid) DO UPDATE SET
+                    from_addr     = excluded.from_addr,
+                    subject       = excluded.subject,
+                    internal_date = excluded.internal_date,
+                    is_read       = excluded.is_read,
+                    is_starred    = excluded.is_starred,
+                    cached_at     = excluded.cached_at,
+                    priority      = COALESCE(excluded.priority, messages.priority),
+                    -- #416: `mdn_handled` is local-only and deliberately
+                    -- absent, like is_pinned / reminder_at.
+                    mdn_requested_to = COALESCE(excluded.mdn_requested_to, messages.mdn_requested_to),
+                    to_addrs      = COALESCE(excluded.to_addrs, messages.to_addrs),
+                    message_id    = COALESCE(excluded.message_id, messages.message_id),
+                    in_reply_to   = COALESCE(excluded.in_reply_to, messages.in_reply_to),
+                    references_ids = COALESCE(excluded.references_ids, messages.references_ids),
+                    thread_id     = {MERGED_THREAD_ID}"
+            ),
             params![
                 email.account_id,
                 email.folder,
-                // `id` from IMAP is formatted as "folder:uid" in the
-                // fetch path — we don't rely on it here, the UID is
-                // re-parsed by the caller.
-                uid_from_email_id(&email.id) as i64,
+                uid,
                 email.from,
                 email.subject,
                 email.date.timestamp(),
@@ -2257,8 +1865,23 @@ impl Cache {
                 email.priority,
                 email.mdn_requested_to,
                 env_to_json,
+                email.message_id,
+                email.in_reply_to,
+                references,
+                thread_id_of(
+                    &email.references_ids,
+                    email.message_id.as_deref(),
+                    &email.account_id,
+                    &email.folder,
+                    uid,
+                ),
             ],
         )?;
+        // A new message is counted by whoever fetched it.
+        if was_read.is_some_and(|was| was != email.is_read) {
+            let delta = if email.is_read { -1 } else { 1 };
+            change_unread(&tx, &email.account_id, &email.folder, delta)?;
+        }
 
         // Addresses are stored as JSON arrays — see the v1 → v2 migration
         // note. `unwrap_or_else` fallbacks are defensive; serde_json on a
@@ -2294,7 +1917,7 @@ impl Cache {
             params![
                 email.account_id,
                 email.folder,
-                uid_from_email_id(&email.id) as i64,
+                uid,
                 email.body_text,
                 email.body_html,
                 email.has_attachments as i64,
@@ -2314,7 +1937,7 @@ impl Cache {
             "Cached message {}:{}:{} (text={}, html={}, atts={})",
             email.account_id,
             email.folder,
-            uid_from_email_id(&email.id),
+            uid,
             email.body_text.is_some(),
             email.body_html.is_some(),
             email.has_attachments,
@@ -2591,9 +2214,6 @@ impl Cache {
     // that only appears in the sidebar when the queue is
     // non-empty.
 
-    /// Push a fresh outgoing message onto the queue.  Returns the
-    /// generated row id so the caller (`send_email`) can hand it
-    /// to the spawned drain task.
     /// Atomic claim of a queued outbox row for the duration of a
     /// single drain attempt (#292 follow-up).
     ///
@@ -2652,6 +2272,9 @@ impl Cache {
         Ok(updated > 0)
     }
 
+    /// Push a fresh outgoing message onto the queue.  Returns the
+    /// generated row id so the caller (`send_email`) can hand it
+    /// to the spawned drain task.
     pub fn enqueue_outbox(&self, input: &OutboxEnqueue) -> Result<i64, CacheError> {
         let conn = self.conn()?;
         let now = Utc::now().timestamp();
@@ -2681,15 +2304,12 @@ impl Cache {
     /// `take_pending_outbox_drain` (for the retry sweep).
     pub fn list_outbox(&self, account_id: &str) -> Result<Vec<OutboxRow>, CacheError> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, account_id, outgoing_json, replied_to_json,
-                    from_header, to_display, subject,
-                    queued_at, attempt_count, last_attempt_at, last_error,
-                    skip_sent_copy, delivered_to
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {OUTBOX_COLUMNS}
              FROM outbox_messages
              WHERE account_id = ?1
-             ORDER BY queued_at DESC",
-        )?;
+             ORDER BY queued_at DESC"
+        ))?;
         let rows = stmt.query_map(params![account_id], outbox_row_from_sql)?;
         let mut out = Vec::new();
         for r in rows {
@@ -2703,14 +2323,11 @@ impl Cache {
     /// Used by the `background_sync_loop` retry pass.
     pub fn list_all_outbox(&self) -> Result<Vec<OutboxRow>, CacheError> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, account_id, outgoing_json, replied_to_json,
-                    from_header, to_display, subject,
-                    queued_at, attempt_count, last_attempt_at, last_error,
-                    skip_sent_copy, delivered_to
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {OUTBOX_COLUMNS}
              FROM outbox_messages
-             ORDER BY queued_at ASC",
-        )?;
+             ORDER BY queued_at ASC"
+        ))?;
         let rows = stmt.query_map(params![], outbox_row_from_sql)?;
         let mut out = Vec::new();
         for r in rows {
@@ -2726,12 +2343,11 @@ impl Cache {
         let conn = self.conn()?;
         let row = conn
             .query_row(
-                "SELECT id, account_id, outgoing_json, replied_to_json,
-                        from_header, to_display, subject,
-                        queued_at, attempt_count, last_attempt_at, last_error,
-                        skip_sent_copy, delivered_to
+                &format!(
+                    "SELECT {OUTBOX_COLUMNS}
                  FROM outbox_messages
-                 WHERE id = ?1",
+                 WHERE id = ?1"
+                ),
                 params![id],
                 outbox_row_from_sql,
             )
@@ -2875,9 +2491,12 @@ pub struct OutboxRow {
     pub delivered_to: Vec<String>,
 }
 
-/// Shared row-mapping helper used by every outbox SELECT.  The
-/// column order must match the `SELECT` clauses in
-/// `list_outbox` / `list_all_outbox` / `get_outbox`.
+/// What [`outbox_row_from_sql`] reads, in this order.
+const OUTBOX_COLUMNS: &str = "id, account_id, outgoing_json, replied_to_json,
+    from_header, to_display, subject,
+    queued_at, attempt_count, last_attempt_at, last_error,
+    skip_sent_copy, delivered_to";
+
 fn outbox_row_from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
     Ok(OutboxRow {
         id: r.get(0)?,
@@ -2932,50 +2551,117 @@ fn is_wrong_key_error(err: &CacheError) -> bool {
     msg.contains("file is not a database") || msg.contains("file is encrypted")
 }
 
-/// Delete the cache DB plus its WAL sidecar files (`-wal`, `-shm`).
+/// Open the pool of a main cache whose key is known to fit.
+fn open_main_pool(path: &Path, key_hex: &str) -> Result<SqlitePool, CacheError> {
+    let pool = pool::open_pool(path, key_hex.to_string())?;
+    let mut conn = pool.get()?;
+    schema::run_migrations(&mut conn)?;
+    // Rows hidden by an action that a crashed run never finished (#174)
+    // have to show up again.
+    if let Err(e) = conn.execute(
+        "UPDATE messages SET pending_action = NULL
+         WHERE pending_action IS NOT NULL",
+        [],
+    ) {
+        warn!("startup pending-action sweep failed: {e}");
+    }
+    drop(conn);
+    Ok(pool)
+}
+
+/// Every unencrypted SQLite file starts with this; SQLCipher starts
+/// with a random salt.
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+fn is_unencrypted(path: &Path) -> Result<bool, CacheError> {
+    use std::io::Read;
+    let mut header = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(SQLITE_HEADER.len() as u64).read_to_end(&mut header))
+        .map_err(|e| CacheError::Open(format!("read {}: {e}", path.display())))?;
+    Ok(header == SQLITE_HEADER)
+}
+
+/// A database and the files SQLite keeps next to it.
+fn db_files(path: &Path) -> [PathBuf; 3] {
+    ["", "-wal", "-shm"].map(|suffix| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    })
+}
+
+/// What [`set_aside`] adds to the file name.
+const SET_ASIDE: &str = ".unreadable-";
+
+/// Rename a database, so that a new one can take its place.
+fn set_aside(path: &Path) -> Result<PathBuf, CacheError> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(
+        "{SET_ASIDE}{}",
+        Utc::now().format("%Y%m%d-%H%M%S%3f")
+    ));
+    let kept = PathBuf::from(name);
+    for (from, to) in db_files(path).iter().zip(db_files(&kept)) {
+        if from.exists() {
+            std::fs::rename(from, &to)
+                .map_err(|e| CacheError::Open(format!("rename {}: {e}", from.display())))?;
+        }
+    }
+    Ok(kept)
+}
+
+/// Everything [`set_aside`] ever left for this database.
+fn files_set_aside(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}{SET_ASIDE}");
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix))
+        })
+        .collect()
+}
+
+/// Destroy a database and every copy that was set aside.
 ///
-/// Leaving the sidecars behind would let SQLite partially replay the
-/// old unencrypted WAL against the new encrypted file on next open.
-///
-/// Each file is overwritten with random bytes (one pass) and
-/// fsync'd before unlink so the encrypted SQLCipher pages don't
-/// linger on disk for forensic recovery.  This is fully
-/// effective on rotational drives.  On SSDs with wear-levelling
-/// the new write may land on a different physical block,
-/// leaving the old ciphertext recoverable until the controller
-/// reclaims that block — there's no way to force a true secure
-/// erase from userspace, so this is best-effort.
 /// Public since #534: profile deletion wipes a *closed* profile's
 /// database by path.  Callers must guarantee no pool holds the
 /// files open — on Windows the unlink fails outright otherwise.
 pub fn wipe_cache_files(path: &Path) -> Result<(), CacheError> {
-    for suffix in ["", "-wal", "-shm"] {
-        let p = if suffix.is_empty() {
-            path.to_path_buf()
-        } else {
-            let mut s = path.as_os_str().to_owned();
-            s.push(suffix);
-            PathBuf::from(s)
-        };
-        if p.exists() {
-            if let Err(e) = secure_overwrite(&p) {
-                // Don't refuse the wipe just because the
-                // overwrite step couldn't open the file
-                // (read-only filesystem, locked by another
-                // process, …) — unlinking the file is still
-                // strictly better than leaving it.
-                tracing::warn!("secure overwrite of {} failed: {e}", p.display());
-            }
-            std::fs::remove_file(&p)
-                .map_err(|e| CacheError::Open(format!("remove {}: {e}", p.display())))?;
-        }
-    }
-    Ok(())
+    remove_db_files(path)?;
+    files_set_aside(path)
+        .iter()
+        .try_for_each(|p| overwrite_and_remove(p))
 }
 
-/// Overwrite a file's contents with cryptographic-RNG bytes,
-/// flush to disk, before the caller unlinks it.  See
-/// `wipe_cache_files` for the threat-model caveats.
+/// Leaving the `-wal` behind would let SQLite replay it into the next
+/// database at this path.
+fn remove_db_files(path: &Path) -> Result<(), CacheError> {
+    db_files(path)
+        .iter()
+        .filter(|p| p.exists())
+        .try_for_each(|p| overwrite_and_remove(p))
+}
+
+/// Overwrite with random bytes before the unlink, so the pages don't
+/// linger on disk.  Best effort: an SSD may write somewhere else.
+fn overwrite_and_remove(p: &Path) -> Result<(), CacheError> {
+    if let Err(e) = secure_overwrite(p) {
+        // Unlinking alone is still better than leaving the file.
+        tracing::warn!("secure overwrite of {} failed: {e}", p.display());
+    }
+    std::fs::remove_file(p).map_err(|e| CacheError::Open(format!("remove {}: {e}", p.display())))
+}
+
+/// Overwrite a file's contents with cryptographic-RNG bytes and flush
+/// them to disk.
 fn secure_overwrite(path: &Path) -> Result<(), CacheError> {
     use std::io::Write;
     let len = std::fs::metadata(path)
@@ -3726,5 +3412,148 @@ mod tests {
         assert_eq!(got.highest_uid_seen, Some(99));
         // Timestamps round-trip to whole seconds.
         assert_eq!(got.last_synced_at.unwrap().timestamp(), now.timestamp());
+    }
+
+    /// A cache file that cleans up after itself.
+    struct OnDisk(PathBuf);
+
+    impl OnDisk {
+        fn new() -> Self {
+            // Test-only scratch space, unpredictable and without secrets.
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
+            let dir = std::env::temp_dir().join(format!("unkai-cache-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir.join("cache.db"))
+        }
+
+        fn open(&self, key: &str) -> Cache {
+            Cache::open_with_key(&self.0, key.repeat(32)).unwrap()
+        }
+
+        fn names(&self) -> Vec<String> {
+            std::fs::read_dir(self.0.parent().unwrap())
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect()
+        }
+    }
+
+    impl Drop for OnDisk {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_database_with_another_key_is_kept() {
+        let file = OnDisk::new();
+        let cache = file.open("ab");
+        cache
+            .upsert_envelopes_for_account("acc", &[make_envelope(1, "INBOX", 0)])
+            .unwrap();
+        cache.close();
+
+        let empty = file.open("cd");
+        assert!(empty.get_envelopes("acc", "INBOX", 9).unwrap().is_empty());
+        empty.close();
+
+        let kept = files_set_aside(&file.0)
+            .into_iter()
+            .find(|p| {
+                !p.to_string_lossy().ends_with("-wal") && !p.to_string_lossy().ends_with("-shm")
+            })
+            .expect("the old database");
+        let old = Cache::open_with_key(&kept, "ab".repeat(32)).unwrap();
+        assert_eq!(old.get_envelopes("acc", "INBOX", 9).unwrap().len(), 1);
+        old.close();
+
+        wipe_cache_files(&file.0).unwrap();
+        assert!(file.names().is_empty(), "{:?}", file.names());
+    }
+
+    #[test]
+    fn an_unencrypted_database_is_replaced() {
+        let file = OnDisk::new();
+        rusqlite::Connection::open(&file.0)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (a)")
+            .unwrap();
+        file.open("ab").close();
+        assert!(files_set_aside(&file.0).is_empty());
+        assert!(!is_unencrypted(&file.0).unwrap());
+    }
+
+    /// With the default transactions the second one would fail with
+    /// "database is locked" as soon as it writes.
+    #[test]
+    fn transactions_that_read_first_wait_for_each_other() {
+        let file = OnDisk::new();
+        let cache = file.open("ab");
+        cache
+            .conn()
+            .unwrap()
+            .execute_batch("CREATE TABLE counter AS SELECT 0 AS n")
+            .unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        let mut conn = cache.conn().unwrap();
+                        let tx = conn.transaction().unwrap();
+                        let n: i64 = tx
+                            .query_row("SELECT n FROM counter", [], |r| r.get(0))
+                            .unwrap();
+                        tx.execute("UPDATE counter SET n = ?1", [n + 1]).unwrap();
+                        tx.commit().unwrap();
+                    }
+                });
+            }
+        });
+        let n: i64 = cache
+            .conn()
+            .unwrap()
+            .query_row("SELECT n FROM counter", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 80);
+        cache.close();
+    }
+
+    #[test]
+    fn a_fetch_without_headers_keeps_the_thread() {
+        let cache = open_test_cache();
+        let mut env = make_envelope(1, "INBOX", 0);
+        env.message_id = Some("reply@example.com".into());
+        env.references_ids = vec!["root@example.com".into()];
+        cache
+            .upsert_envelopes_for_account("acc", std::slice::from_ref(&env))
+            .unwrap();
+        let thread = |cache: &Cache| {
+            let list = cache.get_envelopes("acc", "INBOX", 1).unwrap();
+            list[0].thread_id.clone().unwrap()
+        };
+        let before = thread(&cache);
+        env.message_id = None;
+        env.references_ids.clear();
+        cache.upsert_envelopes_for_account("acc", &[env]).unwrap();
+        assert_eq!(thread(&cache), before);
+    }
+
+    #[test]
+    fn previews_go_with_their_message() {
+        let cache = open_test_cache();
+        cache
+            .upsert_envelopes_for_account("acc", &[make_envelope(1, "INBOX", 0)])
+            .unwrap();
+        let conn = cache.conn().unwrap();
+        conn.execute(
+            "INSERT INTO attachment_previews VALUES ('acc', 'INBOX', 1, 0, 'image/png', x'00', 0)",
+            [],
+        )
+        .unwrap();
+        cache.wipe_folder("acc", "INBOX").unwrap();
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM attachment_previews", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

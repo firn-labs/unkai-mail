@@ -69,7 +69,6 @@ impl Cache {
                     params![account_id, folder],
                 )?;
             }
-            drop_previews(&tx, account_id, &folder)?;
         }
         tx.commit()?;
         Ok(())

@@ -7580,7 +7580,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
- "tokio",
  "tracing",
  "unkai-core",
  "uuid",

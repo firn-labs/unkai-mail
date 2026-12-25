@@ -7,12 +7,12 @@
 //! server first and then update the cache on success, same pattern
 //! the notes and calendar layers use.
 
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{OptionalExtension, params};
 
 use unkai_core::models::{Task, TaskList};
 
-use crate::cache::{Cache, CacheError};
+use crate::cache::{Cache, CacheError, json};
 
 /// Per-task-list sync bookmark.  `sync_token` is the RFC 6578
 /// opaque cursor; `last_synced_at` powers the "Last synced N
@@ -225,51 +225,8 @@ impl Cache {
             )?;
         }
 
-        if !upserts.is_empty() {
-            let mut stmt = tx.prepare(
-                "INSERT INTO tasks
-                    (task_list_id, uid, href, etag, summary, description, status, priority,
-                     due_utc, completed_utc, created_utc, last_modified_utc,
-                     url, categories_json, ics_raw, cached_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-                 ON CONFLICT (task_list_id, uid) DO UPDATE SET
-                    href              = excluded.href,
-                    etag              = excluded.etag,
-                    summary           = excluded.summary,
-                    description       = excluded.description,
-                    status            = excluded.status,
-                    priority          = excluded.priority,
-                    due_utc           = excluded.due_utc,
-                    completed_utc     = excluded.completed_utc,
-                    created_utc       = excluded.created_utc,
-                    last_modified_utc = excluded.last_modified_utc,
-                    url               = excluded.url,
-                    categories_json   = excluded.categories_json,
-                    ics_raw           = excluded.ics_raw,
-                    cached_at         = excluded.cached_at",
-            )?;
-            for t in upserts {
-                let categories_json =
-                    serde_json::to_string(&t.categories).unwrap_or_else(|_| "[]".to_string());
-                stmt.execute(params![
-                    list_id,
-                    t.uid,
-                    t.href,
-                    t.etag,
-                    t.summary,
-                    t.description,
-                    t.status,
-                    t.priority as i64,
-                    t.due.map(|d| d.timestamp()),
-                    t.completed.map(|d| d.timestamp()),
-                    t.created.map(|d| d.timestamp()),
-                    t.last_modified.map(|d| d.timestamp()),
-                    t.url,
-                    categories_json,
-                    t.ics_raw,
-                    now,
-                ])?;
-            }
+        for task in upserts {
+            write_task(&tx, list_id, task, now)?;
         }
 
         tx.execute(
@@ -294,50 +251,10 @@ impl Cache {
     /// the server has acknowledged the change.  Doesn't touch the
     /// sync bookmark — only `apply_tasks_delta` does.
     pub fn upsert_task(&self, list_id: &str, task: &Task) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        let now = Utc::now().timestamp();
-        let categories_json =
-            serde_json::to_string(&task.categories).unwrap_or_else(|_| "[]".to_string());
-        conn.execute(
-            "INSERT INTO tasks
-                (task_list_id, uid, href, etag, summary, description, status, priority,
-                 due_utc, completed_utc, created_utc, last_modified_utc,
-                 url, categories_json, ics_raw, cached_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-             ON CONFLICT (task_list_id, uid) DO UPDATE SET
-                href              = excluded.href,
-                etag              = excluded.etag,
-                summary           = excluded.summary,
-                description       = excluded.description,
-                status            = excluded.status,
-                priority          = excluded.priority,
-                due_utc           = excluded.due_utc,
-                completed_utc     = excluded.completed_utc,
-                created_utc       = excluded.created_utc,
-                last_modified_utc = excluded.last_modified_utc,
-                url               = excluded.url,
-                categories_json   = excluded.categories_json,
-                ics_raw           = excluded.ics_raw,
-                cached_at         = excluded.cached_at",
-            params![
-                list_id,
-                task.uid,
-                task.href,
-                task.etag,
-                task.summary,
-                task.description,
-                task.status,
-                task.priority as i64,
-                task.due.map(|d| d.timestamp()),
-                task.completed.map(|d| d.timestamp()),
-                task.created.map(|d| d.timestamp()),
-                task.last_modified.map(|d| d.timestamp()),
-                task.url,
-                categories_json,
-                task.ics_raw,
-                now,
-            ],
-        )?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        write_task(&tx, list_id, task, Utc::now().timestamp())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -357,51 +274,16 @@ impl Cache {
     /// the SQL stays simple.
     pub fn list_tasks_for_account(&self, nc_id: &str) -> Result<Vec<Task>, CacheError> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT t.task_list_id, t.uid, t.href, t.etag, t.summary, t.description,
-                    t.status, t.priority, t.due_utc, t.completed_utc, t.created_utc,
-                    t.last_modified_utc, t.url, t.categories_json, t.ics_raw
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {TASK_COLUMNS}
              FROM tasks t
              INNER JOIN task_lists tl ON tl.id = t.task_list_id
              WHERE tl.nextcloud_account_id = ?1
              ORDER BY COALESCE(t.due_utc, 8640000000000) ASC,
-                      COALESCE(t.last_modified_utc, 0) DESC",
-        )?;
-        let rows = stmt.query_map(params![nc_id], |r| {
-            let categories_json: String = r.get(13)?;
-            let categories: Vec<String> =
-                serde_json::from_str(&categories_json).unwrap_or_default();
-            Ok(Task {
-                uid: r.get(1)?,
-                task_list_id: r.get(0)?,
-                href: r.get(2)?,
-                etag: r.get(3)?,
-                summary: r.get(4)?,
-                description: r.get(5)?,
-                status: r.get(6)?,
-                priority: r.get::<_, i64>(7)? as u8,
-                due: r
-                    .get::<_, Option<i64>>(8)?
-                    .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                completed: r
-                    .get::<_, Option<i64>>(9)?
-                    .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                created: r
-                    .get::<_, Option<i64>>(10)?
-                    .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                last_modified: r
-                    .get::<_, Option<i64>>(11)?
-                    .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                url: r.get::<_, Option<String>>(12)?,
-                categories,
-                ics_raw: r.get(14)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+                      COALESCE(t.last_modified_utc, 0) DESC"
+        ))?;
+        let rows = stmt.query_map(params![nc_id], task_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Pull one task for editing.  The UI uses this to refresh a
@@ -409,47 +291,16 @@ impl Cache {
     /// as a 412 rather than after-the-fact data loss.
     pub fn get_task(&self, list_id: &str, uid: &str) -> Result<Option<Task>, CacheError> {
         let conn = self.conn()?;
-        let row = conn
+        Ok(conn
             .query_row(
-                "SELECT task_list_id, uid, href, etag, summary, description,
-                        status, priority, due_utc, completed_utc, created_utc,
-                        last_modified_utc, url, categories_json, ics_raw
-                 FROM tasks
-                 WHERE task_list_id = ?1 AND uid = ?2",
+                &format!(
+                    "SELECT {TASK_COLUMNS} FROM tasks t
+                     WHERE t.task_list_id = ?1 AND t.uid = ?2"
+                ),
                 params![list_id, uid],
-                |r| {
-                    let categories_json: String = r.get(13)?;
-                    let categories: Vec<String> =
-                        serde_json::from_str(&categories_json).unwrap_or_default();
-                    Ok(Task {
-                        task_list_id: r.get(0)?,
-                        uid: r.get(1)?,
-                        href: r.get(2)?,
-                        etag: r.get(3)?,
-                        summary: r.get(4)?,
-                        description: r.get(5)?,
-                        status: r.get(6)?,
-                        priority: r.get::<_, i64>(7)? as u8,
-                        due: r
-                            .get::<_, Option<i64>>(8)?
-                            .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                        completed: r
-                            .get::<_, Option<i64>>(9)?
-                            .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                        created: r
-                            .get::<_, Option<i64>>(10)?
-                            .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                        last_modified: r
-                            .get::<_, Option<i64>>(11)?
-                            .and_then(|ts| Utc.timestamp_opt(ts, 0).single()),
-                        url: r.get::<_, Option<String>>(12)?,
-                        categories,
-                        ics_raw: r.get(14)?,
-                    })
-                },
+                task_from_row,
             )
-            .optional()?;
-        Ok(row)
+            .optional()?)
     }
 
     /// Most recent sync bookmark for a task list.
@@ -470,25 +321,90 @@ impl Cache {
             .unwrap_or_default();
         Ok(row)
     }
+}
 
-    /// Wipe all task lists and their tasks for an NC account — used
-    /// when the user removes the Nextcloud account so we don't leak
-    /// stale data.
-    pub fn wipe_task_lists_for_account(&self, nc_id: &str) -> Result<(), CacheError> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM tasks WHERE task_list_id IN
-                (SELECT id FROM task_lists WHERE nextcloud_account_id = ?1)",
-            params![nc_id],
-        )?;
-        tx.execute(
-            "DELETE FROM task_lists WHERE nextcloud_account_id = ?1",
-            params![nc_id],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
+const TASK_COLUMNS: &str = "t.task_list_id, t.uid, t.href, t.etag, t.summary, t.description,
+    t.status, t.priority, t.due_utc, t.completed_utc, t.created_utc,
+    t.last_modified_utc, t.url, t.categories_json, t.ics_raw";
+
+/// A row of [`TASK_COLUMNS`].
+fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    let time = |column: &str| -> rusqlite::Result<Option<DateTime<Utc>>> {
+        Ok(r.get::<_, Option<i64>>(column)?
+            .and_then(|ts| Utc.timestamp_opt(ts, 0).single()))
+    };
+    Ok(Task {
+        task_list_id: r.get("task_list_id")?,
+        uid: r.get("uid")?,
+        href: r.get("href")?,
+        etag: r.get("etag")?,
+        summary: r.get("summary")?,
+        description: r.get("description")?,
+        status: r.get("status")?,
+        priority: r.get("priority")?,
+        due: time("due_utc")?,
+        completed: time("completed_utc")?,
+        created: time("created_utc")?,
+        last_modified: time("last_modified_utc")?,
+        url: r.get("url")?,
+        categories: serde_json::from_str(&r.get::<_, String>("categories_json")?)
+            .unwrap_or_default(),
+        ics_raw: r.get("ics_raw")?,
+    })
+}
+
+/// Insert a task or replace the one with the same UID.
+fn write_task(
+    conn: &rusqlite::Connection,
+    list_id: &str,
+    task: &Task,
+    now: i64,
+) -> Result<(), CacheError> {
+    // The server's object may have got another UID.
+    conn.prepare_cached("DELETE FROM tasks WHERE task_list_id = ?1 AND href = ?2 AND uid != ?3")?
+        .execute(params![list_id, task.href, task.uid])?;
+    let seconds = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp());
+    conn.prepare_cached(
+        "INSERT INTO tasks
+            (task_list_id, uid, href, etag, summary, description, status, priority,
+             due_utc, completed_utc, created_utc, last_modified_utc,
+             url, categories_json, ics_raw, cached_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         ON CONFLICT (task_list_id, uid) DO UPDATE SET
+            href              = excluded.href,
+            etag              = excluded.etag,
+            summary           = excluded.summary,
+            description       = excluded.description,
+            status            = excluded.status,
+            priority          = excluded.priority,
+            due_utc           = excluded.due_utc,
+            completed_utc     = excluded.completed_utc,
+            created_utc       = excluded.created_utc,
+            last_modified_utc = excluded.last_modified_utc,
+            url               = excluded.url,
+            categories_json   = excluded.categories_json,
+            ics_raw           = excluded.ics_raw,
+            cached_at         = excluded.cached_at",
+    )?
+    .execute(params![
+        list_id,
+        task.uid,
+        task.href,
+        task.etag,
+        task.summary,
+        task.description,
+        task.status,
+        task.priority,
+        seconds(task.due),
+        seconds(task.completed),
+        seconds(task.created),
+        seconds(task.last_modified),
+        task.url,
+        json(&task.categories),
+        task.ics_raw,
+        now,
+    ])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -606,8 +522,25 @@ mod tests {
             .apply_tasks_delta("nc1::a", &[task("nc1::a", "t1", "x", false)], &[], None)
             .unwrap();
 
-        cache.wipe_task_lists_for_account("nc1").unwrap();
+        cache.wipe_nextcloud_account("nc1").unwrap();
         assert_eq!(cache.list_task_lists("nc1").unwrap().len(), 0);
         assert_eq!(cache.list_tasks_for_account("nc1").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_new_uid_replaces_the_task_at_the_same_place() {
+        let cache = Cache::open_in_memory().unwrap();
+        cache
+            .apply_task_lists_delta("nc1", &[list("nc1", "l", "a")])
+            .unwrap();
+        let old = task("l", "old", "x", false);
+        let new = Task {
+            href: old.href.clone(),
+            ..task("l", "new", "x", false)
+        };
+        cache.upsert_task("l", &old).unwrap();
+        cache.upsert_task("l", &new).unwrap();
+        assert!(cache.get_task("l", "old").unwrap().is_none());
+        assert!(cache.get_task("l", "new").unwrap().is_some());
     }
 }

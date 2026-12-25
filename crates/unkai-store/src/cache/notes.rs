@@ -17,7 +17,7 @@
 //! one transaction, all-or-nothing, deletes + upserts in lockstep.
 
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use unkai_core::models::Note;
 
@@ -58,8 +58,7 @@ impl Cache {
             let mut stmt =
                 tx.prepare("SELECT note_id FROM notes WHERE nextcloud_account_id = ?1")?;
             stmt.query_map(params![nc_account_id], |r| r.get::<_, i64>(0))?
-                .filter_map(|r| r.ok())
-                .collect()
+                .collect::<Result<_, _>>()?
         };
         for id in cached_ids {
             if !live_ids.contains(&id) {
@@ -70,34 +69,8 @@ impl Cache {
             }
         }
 
-        if !notes.is_empty() {
-            let mut stmt = tx.prepare(
-                "INSERT INTO notes
-                    (nextcloud_account_id, note_id, etag, modified_unix,
-                     title, category, content, favorite, cached_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT (nextcloud_account_id, note_id) DO UPDATE SET
-                    etag           = excluded.etag,
-                    modified_unix  = excluded.modified_unix,
-                    title          = excluded.title,
-                    category       = excluded.category,
-                    content        = excluded.content,
-                    favorite       = excluded.favorite,
-                    cached_at      = excluded.cached_at",
-            )?;
-            for n in notes {
-                stmt.execute(params![
-                    nc_account_id,
-                    n.id as i64,
-                    n.etag,
-                    n.modified,
-                    n.title,
-                    n.category,
-                    n.content,
-                    n.favorite as i64,
-                    now,
-                ])?;
-            }
+        for note in notes {
+            write_note(&tx, nc_account_id, note, now)?;
         }
 
         // Bump the per-account sync bookmark.
@@ -116,32 +89,11 @@ impl Cache {
     /// the server has acknowledged the change.  Avoids a full delta
     /// pass for the common edit path.
     pub fn upsert_note(&self, note: &Note) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        let now = Utc::now().timestamp();
-        conn.execute(
-            "INSERT INTO notes
-                (nextcloud_account_id, note_id, etag, modified_unix,
-                 title, category, content, favorite, cached_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT (nextcloud_account_id, note_id) DO UPDATE SET
-                etag           = excluded.etag,
-                modified_unix  = excluded.modified_unix,
-                title          = excluded.title,
-                category       = excluded.category,
-                content        = excluded.content,
-                favorite       = excluded.favorite,
-                cached_at      = excluded.cached_at",
-            params![
-                note.nextcloud_account_id,
-                note.id as i64,
-                note.etag,
-                note.modified,
-                note.title,
-                note.category,
-                note.content,
-                note.favorite as i64,
-                now,
-            ],
+        write_note(
+            &*self.conn()?,
+            &note.nextcloud_account_id,
+            note,
+            Utc::now().timestamp(),
         )?;
         Ok(())
     }
@@ -164,87 +116,90 @@ impl Cache {
     pub fn list_notes(&self, nc_account_id: &str) -> Result<Vec<Note>, CacheError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT note_id, etag, modified_unix, title, category, content, favorite
-             FROM notes
+            "SELECT * FROM notes
              WHERE nextcloud_account_id = ?1
              ORDER BY modified_unix DESC",
         )?;
-        let rows = stmt.query_map(params![nc_account_id], |r| {
-            Ok(Note {
-                id: r.get::<_, i64>(0)? as u64,
-                nextcloud_account_id: nc_account_id.to_string(),
-                etag: r.get(1)?,
-                modified: r.get(2)?,
-                title: r.get(3)?,
-                category: r.get(4)?,
-                content: r.get(5)?,
-                favorite: r.get::<_, i64>(6)? != 0,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        let rows = stmt.query_map(params![nc_account_id], note_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Pull one note for editing — same row a list call would
     /// return, just keyed by id so the editor doesn't have to scan.
     pub fn get_note(&self, nc_account_id: &str, note_id: u64) -> Result<Option<Note>, CacheError> {
         let conn = self.conn()?;
-        let row: Option<Note> = conn
+        Ok(conn
             .query_row(
-                "SELECT note_id, etag, modified_unix, title, category, content, favorite
-                 FROM notes
-                 WHERE nextcloud_account_id = ?1 AND note_id = ?2",
+                "SELECT * FROM notes WHERE nextcloud_account_id = ?1 AND note_id = ?2",
                 params![nc_account_id, note_id as i64],
-                |r| {
-                    Ok(Note {
-                        id: r.get::<_, i64>(0)? as u64,
-                        nextcloud_account_id: nc_account_id.to_string(),
-                        etag: r.get(1)?,
-                        modified: r.get(2)?,
-                        title: r.get(3)?,
-                        category: r.get(4)?,
-                        content: r.get(5)?,
-                        favorite: r.get::<_, i64>(6)? != 0,
-                    })
-                },
+                note_from_row,
             )
-            .ok();
-        Ok(row)
+            .optional()?)
     }
 
     /// Most recent successful sync for an account.  Powers a "Last
     /// synced 5 m ago" hint in the Notes header.
     pub fn notes_sync_state(&self, nc_account_id: &str) -> Result<NotesSyncState, CacheError> {
         let conn = self.conn()?;
-        let row: Option<i64> = conn
+        let row: Option<Option<i64>> = conn
             .query_row(
                 "SELECT last_synced_at FROM notes_sync_state WHERE nextcloud_account_id = ?1",
                 params![nc_account_id],
                 |r| r.get(0),
             )
-            .ok();
+            .optional()?;
         Ok(NotesSyncState {
-            last_synced_at: row,
+            last_synced_at: row.flatten(),
         })
     }
+}
 
-    /// Wipe all notes for an account — called when the user removes
-    /// the NC account so we don't leak stale data.
-    pub fn wipe_notes_for_account(&self, nc_account_id: &str) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM notes WHERE nextcloud_account_id = ?1",
-            params![nc_account_id],
-        )?;
-        conn.execute(
-            "DELETE FROM notes_sync_state WHERE nextcloud_account_id = ?1",
-            params![nc_account_id],
-        )?;
-        Ok(())
-    }
+fn note_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: r.get::<_, i64>("note_id")? as u64,
+        nextcloud_account_id: r.get("nextcloud_account_id")?,
+        etag: r.get("etag")?,
+        modified: r.get("modified_unix")?,
+        title: r.get("title")?,
+        category: r.get("category")?,
+        content: r.get("content")?,
+        favorite: r.get("favorite")?,
+    })
+}
+
+/// Insert a note or replace the one with the same ID.
+fn write_note(
+    conn: &rusqlite::Connection,
+    nc_account_id: &str,
+    note: &Note,
+    now: i64,
+) -> Result<(), CacheError> {
+    conn.prepare_cached(
+        "INSERT INTO notes
+            (nextcloud_account_id, note_id, etag, modified_unix,
+             title, category, content, favorite, cached_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (nextcloud_account_id, note_id) DO UPDATE SET
+            etag           = excluded.etag,
+            modified_unix  = excluded.modified_unix,
+            title          = excluded.title,
+            category       = excluded.category,
+            content        = excluded.content,
+            favorite       = excluded.favorite,
+            cached_at      = excluded.cached_at",
+    )?
+    .execute(params![
+        nc_account_id,
+        note.id as i64,
+        note.etag,
+        note.modified,
+        note.title,
+        note.category,
+        note.content,
+        note.favorite,
+        now,
+    ])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -318,7 +273,7 @@ mod tests {
         cache.apply_notes_delta("nc1", &[n(1, "x", "", 1)]).unwrap();
         cache.apply_notes_delta("nc2", &[n(2, "y", "", 2)]).unwrap();
 
-        cache.wipe_notes_for_account("nc1").unwrap();
+        cache.wipe_nextcloud_account("nc1").unwrap();
         assert_eq!(cache.list_notes("nc1").unwrap().len(), 0);
         assert_eq!(cache.list_notes("nc2").unwrap().len(), 1);
 

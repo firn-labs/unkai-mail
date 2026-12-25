@@ -56,10 +56,15 @@ impl ArchiveStore {
             }
             match self.load(&mut state, &id) {
                 Ok(Some(account)) => found.push(account),
-                Ok(None) if !matches!(state.open[&id].import_state(), Ok(None)) => {}
                 Ok(None) => {
-                    tracing::info!("deleting unfinished archive '{id}'");
-                    self.delete_files(&mut state, &id);
+                    // Not open: the file is gone in the meantime.
+                    let Some(cache) = state.open.get(&id) else {
+                        continue;
+                    };
+                    if matches!(cache.import_state(), Ok(None)) {
+                        tracing::info!("deleting unfinished archive '{id}'");
+                        self.delete_files(&mut state, &id);
+                    }
                 }
                 // Could still hold the user's mail: never delete it.
                 Err(e) => tracing::error!("archive '{id}' can't be opened: {e}"),
@@ -112,7 +117,9 @@ impl ArchiveStore {
             }
             if let Err(e) = self.load(&mut state, &id) {
                 tracing::error!("archive '{id}' can't be opened: {e}");
-            } else if let Some(saved) = state.open[&id].import_state()? {
+            } else if let Some(cache) = state.open.get(&id)
+                && let Some(saved) = cache.import_state()?
+            {
                 found.push((id, saved));
             }
         }

@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::cache::CacheError;
 
@@ -78,6 +78,10 @@ fn apply_scaling_pragmas(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(Duration::from_millis(5000))?;
+    // Take the write lock at the start.  A transaction that reads first
+    // and then writes fails at once if someone else wrote in between;
+    // `busy_timeout` doesn't help there.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     Ok(())
 }
 
