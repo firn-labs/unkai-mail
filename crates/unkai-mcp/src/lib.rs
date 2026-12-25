@@ -66,6 +66,8 @@ pub struct GuardState {
     pub token: Arc<RwLock<Option<String>>>,
     /// For the "vault locked" gate.
     pub cache: Cache,
+    /// Cancelled when this listener is stopped.
+    pub stopped: CancellationToken,
 }
 
 /// A running listener and the knobs to stop it.
@@ -78,6 +80,22 @@ struct RunningServer {
     bound_port: u16,
     cancel: CancellationToken,
     join: tokio::task::JoinHandle<()>,
+}
+
+impl RunningServer {
+    async fn stop(self, why: &str) {
+        tracing::info!(
+            "Stopping MCP server on 127.0.0.1:{} ({why})",
+            self.bound_port
+        );
+        // From here on every request is refused, see `request_guard`.
+        self.cancel.cancel();
+        // Never let a stuck connection block the settings.
+        let limit = std::time::Duration::from_secs(5);
+        if tokio::time::timeout(limit, self.join).await.is_err() {
+            tracing::warn!("MCP server did not shut down within 5s; continuing");
+        }
+    }
 }
 
 /// Snapshot for the AI settings page (`mcp_server_status`).
@@ -157,30 +175,16 @@ impl McpServer {
 
         // Stop whatever no longer matches the desired state.
         if let Some(current) = running.as_ref() {
-            if enabled && current.configured_port == port {
+            if enabled && current.configured_port == port && !current.join.is_finished() {
                 return; // Already in the desired state.
             }
+            let why = if enabled { "port change" } else { "disabled" };
             let current = running.take().expect("checked Some above");
-            tracing::info!(
-                "Stopping MCP server on 127.0.0.1:{} ({})",
-                current.bound_port,
-                if enabled { "port change" } else { "disabled" }
-            );
-            current.cancel.cancel();
-            // Graceful shutdown normally returns quickly (the
-            // cancellation token also tears down live SSE
-            // sessions), but never let a stuck connection wedge
-            // the reconcile path.
-            let join = current.join;
-            if tokio::time::timeout(std::time::Duration::from_secs(5), join)
-                .await
-                .is_err()
-            {
-                tracing::warn!("MCP server did not shut down within 5s; continuing");
-            }
+            current.stop(why).await;
         }
 
         if !enabled {
+            *self.inner.last_error.lock().await = None;
             return;
         }
 
@@ -215,6 +219,7 @@ impl McpServer {
             GuardState {
                 token: self.inner.token.clone(),
                 cache: self.inner.cache.clone(),
+                stopped: cancel.clone(),
             },
             cancel.clone(),
         );
@@ -251,17 +256,7 @@ impl McpServer {
     pub async fn shutdown(&self) {
         let mut running = self.inner.running.lock().await;
         if let Some(current) = running.take() {
-            tracing::info!(
-                "Stopping MCP server on 127.0.0.1:{} (context shutdown)",
-                current.bound_port
-            );
-            current.cancel.cancel();
-            if tokio::time::timeout(std::time::Duration::from_secs(5), current.join)
-                .await
-                .is_err()
-            {
-                tracing::warn!("MCP server did not shut down within 5s; continuing");
-            }
+            current.stop("context shutdown").await;
         }
     }
 
@@ -269,7 +264,7 @@ impl McpServer {
     pub async fn status(&self) -> McpServerStatus {
         let running = self.inner.running.lock().await;
         let last_error = self.inner.last_error.lock().await.clone();
-        match running.as_ref() {
+        match running.as_ref().filter(|r| !r.join.is_finished()) {
             Some(current) => McpServerStatus {
                 running: true,
                 port: Some(current.bound_port),

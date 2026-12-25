@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use rmcp::ErrorData;
-use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
+use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use unkai_core::models::AppSettings;
 use unkai_store::Cache;
 
@@ -105,11 +105,22 @@ pub struct RegisteredTool {
 impl RegisteredTool {
     /// The rmcp `Tool` advertisement for `tools/list`.
     pub fn to_tool(&self) -> Tool {
+        let writes = self.descriptor.access == ToolAccess::Write;
         Tool::new(
             self.descriptor.id,
             self.descriptor.description,
             self.input_schema.clone(),
         )
+        // Lets a client ask the user before a tool changes something.
+        // Nothing here can be undone by the agent, and most of it reaches
+        // other people, so writes don't claim to be harmless.
+        .with_annotations(ToolAnnotations::from_raw(
+            None,
+            Some(!writes),
+            Some(writes),
+            None,
+            Some(writes),
+        ))
     }
 
     /// Run the tool.  Enablement and vault-lock checks happen in
@@ -341,6 +352,26 @@ mod tests {
             Some(caps(true, true, true)),
         )];
         assert!(is_available(&with_talk, talk_tool));
+    }
+
+    #[test]
+    fn clients_can_tell_which_tools_write() {
+        for tool in ToolRegistry::builtin().iter() {
+            let writes = tool.descriptor.access == ToolAccess::Write;
+            let hints = tool.to_tool().annotations.unwrap();
+            assert_eq!(
+                hints.read_only_hint,
+                Some(!writes),
+                "{}",
+                tool.descriptor.id
+            );
+            assert_eq!(
+                hints.destructive_hint,
+                Some(writes),
+                "{}",
+                tool.descriptor.id
+            );
+        }
     }
 
     #[test]

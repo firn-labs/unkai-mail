@@ -12,7 +12,8 @@
 //! The local cache stores *decrypted* plaintext for messages on
 //! auto-unlock accounts, and the FTS index is built from that
 //! plaintext.  Every path that would surface body content — the
-//! `get_message` body and the `search_mail` snippets — therefore
+//! `get_message` body, the `search_mail` snippets, and which words
+//! `search_mail` finds — therefore
 //! checks the message's stored `protection` and withholds content
 //! of PGP/S-MIME-**encrypted** messages behind a marker, unless
 //! the user enabled "Expose decrypted content to AI agents"
@@ -37,14 +38,15 @@ use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
 use unkai_backend::{BackendKind, Connector, Operation};
 use unkai_core::mail_util;
-use unkai_core::models::{Account, Email, OutgoingEmail};
+use unkai_core::models::{Account, Email, OutgoingEmail, is_encrypted};
 use unkai_smtp::build_draft;
 use unkai_store::cache::{SearchFilters, SearchScope};
 
 use crate::registry::{ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
 use crate::util::{
-    arg, internal, invalid, json_result, load_accounts, optional_str, optional_str_list,
-    optional_u32, require_known_account, required_str, required_str_list, required_u32, schema,
+    arg, drafts_folder, find_account, internal, invalid, json_result, load_accounts, optional_str,
+    optional_str_list, optional_u32, required_str, required_str_list, required_u32, schema,
+    truncate_chars,
 };
 
 /// What replaces bodies and snippets of encrypted messages while
@@ -248,11 +250,15 @@ async fn search_mail(
             .clamp(1, MAX_SEARCH_LIMIT),
     };
 
+    let expose = expose_decrypted(&ctx).await;
+    let filters = SearchFilters {
+        ignore_encrypted_text: !expose,
+        ..Default::default()
+    };
     let hits = ctx
         .cache
-        .search_emails(&query, &scope, &SearchFilters::default())
+        .search_emails(&query, &scope, &filters)
         .map_err(|e| internal(format!("search failed: {e}")))?;
-    let expose = expose_decrypted(&ctx).await;
 
     let hits: Vec<Value> = hits
         .into_iter()
@@ -312,7 +318,8 @@ async fn get_message(
                 (body, "text", truncated)
             }
             (_, Some(html)) => {
-                let (body, truncated) = truncate_chars(html_to_text(html), MAX_BODY_CHARS);
+                let (body, truncated) =
+                    truncate_chars(mail_parser::html_to_text(html), MAX_BODY_CHARS);
                 (body, "html-stripped", truncated)
             }
             _ => (String::new(), "empty", false),
@@ -416,7 +423,7 @@ async fn list_folders(
     args: Option<JsonObject>,
 ) -> Result<CallToolResult, ErrorData> {
     let account_id = required_str(&args, "account_id")?;
-    require_known_account(&ctx, &account_id)?;
+    find_account(&ctx, &account_id)?;
 
     let folders = ctx
         .cache
@@ -469,14 +476,7 @@ async fn create_draft(
     let subject = optional_str(&args, "subject")?.unwrap_or_default();
     let body = optional_str(&args, "body")?.unwrap_or_default();
 
-    let account = load_accounts(&ctx)?
-        .into_iter()
-        .find(|a| a.id == account_id)
-        .ok_or_else(|| {
-            invalid(format!(
-                "unknown account_id '{account_id}' — call list_accounts for valid ids"
-            ))
-        })?;
+    let account = find_account(&ctx, &account_id)?;
     BackendKind::of(&account)
         .require(Operation::SaveDraft)
         .map_err(|e| invalid(e.to_string()))?;
@@ -497,6 +497,17 @@ async fn create_draft(
         ),
         None => None,
     };
+    // This would put the reply on the server in plain text, and the user
+    // could send it like that, together with what it quotes.
+    if reply_parent
+        .as_ref()
+        .is_some_and(|parent| is_encrypted(parent.protection.as_deref()))
+    {
+        return Err(invalid(
+            "the message is end-to-end encrypted, and this tool can only write unencrypted \
+             drafts — the user has to reply from Unkai Mail",
+        ));
+    }
 
     let outgoing =
         build_draft_outgoing(&account, to, cc, bcc, subject, body, reply_parent.as_ref());
@@ -521,8 +532,8 @@ pub(crate) struct SavedDraft {
 /// Build the MIME message for `outgoing` and APPEND it to the
 /// account's Drafts folder — the shared write path behind
 /// `create_draft` and the `create_meeting_invite` composite
-/// (#441).  The caller has already ruled out
-/// accounts.
+/// (#441).  The caller has already checked
+/// that the account can save drafts.
 pub(crate) async fn append_draft(
     ctx: &ToolContext,
     account: &Account,
@@ -532,19 +543,7 @@ pub(crate) async fn append_draft(
         .map_err(|e| invalid(format!("could not build the draft message: {e}")))?;
     let message_id = mail_util::extract_message_id(&raw);
 
-    let folders = ctx
-        .cache
-        .get_folders(&account.id)
-        .map_err(|e| internal(format!("cache read failed: {e}")))?;
-    let drafts_folder = mail_util::FolderRole::Drafts
-        .find(&folders)
-        .ok_or_else(|| {
-            ErrorData::invalid_request(
-                "no Drafts folder found in the account's synced folder list — open the account \
-             in Unkai Mail once so its folders are synced",
-                None,
-            )
-        })?;
+    let drafts_folder = drafts_folder(ctx, &account.id)?;
 
     let connector = Connector::new(account, &ctx.cache).map_err(|e| {
         internal(format!(
@@ -608,11 +607,6 @@ pub(crate) fn build_draft_outgoing(
     body: String,
     reply_parent: Option<&Email>,
 ) -> OutgoingEmail {
-    let from = if account.display_name.trim().is_empty() {
-        account.email.clone()
-    } else {
-        format!("{} <{}>", account.display_name, account.email)
-    };
     let (in_reply_to, references) = match reply_parent.and_then(|p| p.message_id.clone()) {
         Some(parent_id) => {
             let parent = reply_parent.expect("checked Some above");
@@ -625,7 +619,7 @@ pub(crate) fn build_draft_outgoing(
 
     OutgoingEmail {
         message_id: None,
-        from,
+        from: account.from_header(),
         to,
         cc,
         bcc,
@@ -646,12 +640,6 @@ pub(crate) fn build_draft_outgoing(
 }
 
 // ── Policy helpers ──────────────────────────────────────────────
-
-/// Is this stored `protection` value an E2E-encrypted message?
-/// (`signed` alone carries no confidential content.)
-fn is_encrypted(protection: Option<&str>) -> bool {
-    matches!(protection, Some("encrypted") | Some("signed-and-encrypted"))
-}
 
 /// The user's live "Expose decrypted content to AI agents" choice.
 async fn expose_decrypted(ctx: &ToolContext) -> bool {
@@ -692,136 +680,6 @@ fn reply_to_ref(args: &Option<JsonObject>) -> Result<Option<(String, u32)>, Erro
             "parameter 'reply_to' must be an object with 'folder' and 'uid'",
         )),
     }
-}
-
-// ── Output helpers ──────────────────────────────────────────────
-
-/// Cut `s` to at most `max` characters on a char boundary.
-/// Returns the (possibly cut) string and whether it was cut.
-fn truncate_chars(s: String, max: usize) -> (String, bool) {
-    match s.char_indices().nth(max) {
-        None => (s, false),
-        Some((byte_index, _)) => (s[..byte_index].to_string(), true),
-    }
-}
-
-/// Best-effort HTML → readable plain text for agents, used when a
-/// message has no `text/plain` part.  Not a sanitizer and not a
-/// renderer: drops `<script>`/`<style>` subtrees, turns block-level
-/// boundaries into newlines, strips every other tag, decodes the
-/// handful of entities mail HTML actually uses, and collapses
-/// blank-line runs.
-fn html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len() / 2);
-    let lower = html.to_ascii_lowercase();
-    let mut rest = 0usize;
-
-    while let Some(open) = html[rest..].find('<') {
-        let open = rest + open;
-        decode_entities_into(&mut out, &html[rest..open]);
-        let Some(close) = html[open..].find('>') else {
-            // Unterminated tag: drop the trailing fragment.
-            rest = html.len();
-            break;
-        };
-        let close = open + close;
-        let tag = lower[open + 1..close].trim_start();
-
-        if tag.starts_with("script") || tag.starts_with("style") {
-            // Skip the whole subtree — its text is code, not
-            // content.  An unclosed element swallows the rest of
-            // the document, which is the safe direction.
-            let closing = if tag.starts_with("script") {
-                "</script"
-            } else {
-                "</style"
-            };
-            match lower[close..].find(closing) {
-                Some(end) => {
-                    let end = close + end;
-                    rest = match lower[end..].find('>') {
-                        Some(gt) => end + gt + 1,
-                        None => html.len(),
-                    };
-                }
-                None => rest = html.len(),
-            }
-            continue;
-        }
-
-        const BLOCK_TAGS: &[&str] = &[
-            "br",
-            "p",
-            "/p",
-            "div",
-            "/div",
-            "li",
-            "/li",
-            "tr",
-            "/tr",
-            "table",
-            "/table",
-            "h1",
-            "/h1",
-            "h2",
-            "/h2",
-            "h3",
-            "/h3",
-            "h4",
-            "/h4",
-            "h5",
-            "/h5",
-            "h6",
-            "/h6",
-            "blockquote",
-            "/blockquote",
-            "ul",
-            "/ul",
-            "ol",
-            "/ol",
-        ];
-        let name: String = tag
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '/')
-            .collect();
-        if BLOCK_TAGS.contains(&name.as_str()) {
-            out.push('\n');
-        }
-        rest = close + 1;
-    }
-    decode_entities_into(&mut out, &html[rest..]);
-
-    // Collapse whitespace: trim line ends, cap blank runs at one.
-    let mut collapsed = String::with_capacity(out.len());
-    let mut blank_run = 0usize;
-    for line in out.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            blank_run += 1;
-            if blank_run > 1 {
-                continue;
-            }
-        } else {
-            blank_run = 0;
-        }
-        if !collapsed.is_empty() {
-            collapsed.push('\n');
-        }
-        collapsed.push_str(line);
-    }
-    collapsed.trim().to_string()
-}
-
-/// Decode the few HTML entities that matter for mail bodies.
-fn decode_entities_into(out: &mut String, text: &str) {
-    let decoded = text
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&");
-    out.push_str(&decoded);
 }
 
 #[cfg(test)]
@@ -1261,6 +1119,56 @@ mod tests {
         assert!(err.message.contains("reply_to"));
     }
 
+    #[tokio::test]
+    async fn an_agent_cannot_guess_encrypted_text() {
+        let ctx = test_context(false);
+        ctx.cache
+            .upsert_message(&message(1, "Hi", "the code is 4711", Some("encrypted")))
+            .unwrap();
+        let search = json!({"query": "body:4711"});
+        let result = invoke(&ctx, "search_mail", search.clone()).await.unwrap();
+        assert_eq!(result_payload(&result)["result_count"], 0);
+
+        ctx.settings.write().await.mcp_expose_decrypted_content = true;
+        let result = invoke(&ctx, "search_mail", search).await.unwrap();
+        assert_eq!(result_payload(&result)["result_count"], 1);
+    }
+
+    #[tokio::test]
+    async fn no_plain_draft_answers_an_encrypted_mail() {
+        let ctx = test_context(true);
+        account_store::add_account(&ctx.cache, account("acc")).unwrap();
+        ctx.cache
+            .upsert_message(&message(1, "Hi", "secret", Some("encrypted")))
+            .unwrap();
+        let err = invoke(
+            &ctx,
+            "create_draft",
+            json!({
+                "account_id": "acc",
+                "to": ["r@example.com"],
+                "reply_to": {"folder": "INBOX", "uid": 1}
+            }),
+        )
+        .await
+        .expect_err("a plain reply should be refused");
+        assert!(err.message.contains("encrypted"));
+    }
+
+    #[test]
+    fn the_sender_is_the_person_not_the_label() {
+        let mut acc = account("acc");
+        acc.display_name = "Work".into();
+        acc.person_name = Some("Morgan, \"Alex\"".into());
+        let to = vec!["r@example.com".into()];
+        let outgoing = build_draft_outgoing(&acc, to, vec![], vec![], "Hi".into(), "".into(), None);
+        let raw = build_draft(&outgoing, None).unwrap();
+        let mail = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let from = mail.from().unwrap().first().unwrap();
+        assert_eq!(from.name(), Some("Morgan, \"Alex\""));
+        assert_eq!(from.address(), Some("alex@example.com"));
+    }
+
     #[test]
     fn draft_outgoing_carries_threading_headers() {
         let account = account("acc");
@@ -1278,7 +1186,7 @@ mod tests {
             "Sounds good.".into(),
             Some(&parent),
         );
-        assert_eq!(outgoing.from, "Alex Morgan <alex@example.com>");
+        assert_eq!(outgoing.from, "\"Alex Morgan\" <alex@example.com>");
         assert_eq!(outgoing.in_reply_to.as_deref(), Some("root@example.com"));
         assert_eq!(
             outgoing.references,
