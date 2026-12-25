@@ -2080,27 +2080,7 @@ pub async fn search_imap_server(
     limit: u32,
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let account = load_account(cache, &account_id)?;
-    if !BackendKind::of(&account).supports(Operation::ServerSearch) {
-        return Ok(Vec::new());
-    }
-
-    let criterion = imap_search_criterion(&query);
-    if criterion.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut client = connect(&account, cache).await?;
-    let hits = client
-        .search_envelopes(&folder, &criterion, None, limit)
-        .await?;
-    let _ = client.logout().await;
-
-    // Warm the cache so the next query is served locally.
-    if !hits.is_empty() {
-        cache.upsert_envelopes_for_account(&account_id, &hits)?;
-    }
-    Ok(hits)
+    search_server(&account_id, &folder, &query, None, limit, cache).await
 }
 
 /// "Load older server-search results" — same shape as
@@ -2120,23 +2100,36 @@ pub async fn search_imap_server_older(
     limit: u32,
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let account = load_account(cache, &account_id)?;
+    search_server(&account_id, &folder, &query, Some(before_uid), limit, cache).await
+}
+
+async fn search_server(
+    account_id: &str,
+    folder: &str,
+    query: &str,
+    before_uid: Option<u32>,
+    limit: u32,
+    cache: &Cache,
+) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+    let account = load_account(cache, account_id)?;
     if !BackendKind::of(&account).supports(Operation::ServerSearch) {
         return Ok(Vec::new());
     }
-    let criterion = imap_search_criterion(&query);
+
+    let criterion = imap_search_criterion(query);
     if criterion.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut client = connect(&account, cache).await?;
     let hits = client
-        .search_envelopes(&folder, &criterion, Some(before_uid), limit)
+        .search_envelopes(folder, &criterion, before_uid, limit)
         .await?;
     let _ = client.logout().await;
 
+    // Warm the cache so the next query is served locally.
     if !hits.is_empty() {
-        cache.upsert_envelopes_for_account(&account_id, &hits)?;
+        cache.upsert_envelopes_for_account(account_id, &hits)?;
     }
     Ok(hits)
 }

@@ -44,7 +44,7 @@ use crate::server_answers;
 use crate::state::{EventReminderState, SharedSettings};
 use crate::support::{
     SyncStatus, dav_create_event_for, dav_update_event_for, load_account, load_dav_account,
-    load_nextcloud_account, nextcloud_session,
+    load_nextcloud_account, nextcloud_session, session_of,
 };
 
 /// Surgical PARTSTAT update for an event already in the user's
@@ -1881,8 +1881,7 @@ pub async fn get_event_partstat_for_user(
     // DAV/local sources the mail-account addresses below carry the
     // identity matching.
     if account.is_nextcloud()
-        && let Ok(app_password) = credentials::get_nextcloud_password(&handle.nextcloud_account_id)
-        && let Ok(session) = Session::new(&account, &app_password)
+        && let Ok(session) = session_of(&account)
         && let Ok(profile) = unkai_nextcloud::fetch_current_user(&session).await
         && let Some(email) = profile.email
     {

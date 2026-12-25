@@ -7,10 +7,9 @@ use std::collections::HashSet;
 use unkai_core::UnkaiError;
 use unkai_nextcloud::Session;
 use unkai_store::Cache;
-use unkai_store::credentials;
 
 use crate::contacts::Written;
-use crate::support::{load_nextcloud_account, nextcloud_session};
+use crate::support::{load_nextcloud_account, nextcloud_session, session_of};
 
 // ── Nextcloud Notes (issue #67) ────────────────────────────────
 //
@@ -192,7 +191,7 @@ impl<'a> NoteWriter<'a> {
         }
         Ok(Self {
             cache,
-            session: Session::new(&account, &credentials::get_nextcloud_password(nc_id)?)?,
+            session: session_of(&account)?,
             nc_id: nc_id.to_string(),
             known: None,
         })

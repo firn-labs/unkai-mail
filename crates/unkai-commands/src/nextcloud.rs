@@ -24,7 +24,7 @@ use unkai_store::nextcloud_store;
 
 use crate::server_answers;
 use crate::support::{
-    LOCAL_ADDRESSBOOK_NAME, ensure_user_id, load_nextcloud_account, nextcloud_session,
+    LOCAL_ADDRESSBOOK_NAME, ensure_user_id, load_nextcloud_account, nextcloud_session, session_of,
 };
 
 // ── Nextcloud ───────────────────────────────────────────────────
@@ -152,7 +152,7 @@ pub async fn refresh_nextcloud_capabilities(
     if !account.is_nextcloud() {
         return Ok(account);
     }
-    let session = Session::new(&account, &credentials::get_nextcloud_password(&nc_id)?)?;
+    let session = session_of(&account)?;
     match fetch_capabilities(&session).await {
         Ok(caps) => {
             account.capabilities = Some(caps);
@@ -185,7 +185,7 @@ pub async fn get_nextcloud_user_email(
     if !account.is_nextcloud() {
         return Ok(None);
     }
-    let session = Session::new(&account, &credentials::get_nextcloud_password(&nc_id)?)?;
+    let session = session_of(&account)?;
     match unkai_nextcloud::user::fetch_current_user(&session).await {
         Ok(profile) => Ok(profile.email),
         Err(e) => {
@@ -784,9 +784,7 @@ pub async fn list_nextcloud_groups(cache: &Cache) -> Result<Vec<NextcloudGroupVi
             continue;
         }
         ensure_user_id(cache, acc).await;
-        let session = credentials::get_nextcloud_password(&acc.id)
-            .and_then(|app_password| Session::new(acc, &app_password));
-        let session = match session {
+        let session = match session_of(acc) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("nc-groups: skipping {} ({e})", acc.id);

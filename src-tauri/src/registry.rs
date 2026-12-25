@@ -511,35 +511,8 @@ pub fn build_profile_handle(
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use unkai_commands::notify::UiNotifier;
+    use unkai_commands::notify::SilentNotifier;
     use unkai_core::models::Folder;
-
-    /// Trait stub — the registry test exercises routing, not
-    /// notification plumbing.
-    struct NullNotifier;
-    impl UiNotifier for NullNotifier {
-        fn folder_counts_changed(&self, _: &str) {}
-        fn new_mail(&self, _: &unkai_commands::notify::NewMailPayload) {}
-        fn mail_flags_updated(&self, _: &unkai_commands::notify::MailFlagsUpdatedPayload) {}
-        fn outbox_updated(&self, _: &unkai_commands::notify::OutboxUpdatedPayload) {}
-        fn calendars_updated(&self, _: &unkai_commands::notify::CalendarsUpdatedPayload) {}
-        fn event_reminder(&self, _: &unkai_commands::notify::EventReminderPayload) {}
-        fn message_reminder(
-            &self,
-            _: &unkai_commands::notify::MessageReminderPayload,
-        ) -> Result<(), unkai_core::UnkaiError> {
-            Ok(())
-        }
-        fn unread_total_changed(&self, _: u32) {}
-        fn unread_by_account_changed(&self, _: &HashMap<String, u32>) {}
-        fn custom_themes_changed(&self) {}
-        fn mail_import_progress(&self, _: &unkai_commands::notify::MailImportProgress) {}
-        fn mail_imports_changed(&self) {}
-        fn profiles_changed(&self) {}
-        fn apply_logo_style(&self, _: &str) -> Result<(), unkai_core::UnkaiError> {
-            Ok(())
-        }
-    }
 
     /// A minimal in-memory ProfileHandle — everything a command
     /// body reaches through the resolution helper, without a Tauri
@@ -554,7 +527,7 @@ mod tests {
             shared: SharedCache::open_in_memory().expect("in-memory shared cache"),
             settings: settings.clone(),
             reminders: Arc::new(EventReminderState::default()),
-            ui: Arc::new(NullNotifier),
+            ui: Arc::new(SilentNotifier),
             profile: Arc::new(ProfileInfo {
                 id: profile_id.to_string(),
                 paths: ProfilePaths::at_root(PathBuf::from("/tmp/unkai-registry-test")),

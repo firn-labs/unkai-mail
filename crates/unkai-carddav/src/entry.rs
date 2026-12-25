@@ -198,7 +198,7 @@ impl Entry for VcardAddress {
             postal_code: next(),
             country: next(),
         };
-        let is_empty = address.parts().iter().all(|part| part.is_empty());
+        let is_empty = address_parts(&address).iter().all(|part| part.is_empty());
         (!is_empty).then_some(address)
     }
 
@@ -216,19 +216,17 @@ impl Entry for VcardAddress {
         let mut parts: Vec<_> = (0..2)
             .map(|at| old.get(at).unwrap_or(&"").to_string())
             .collect();
-        parts.extend(self.parts().map(|part| escape(part)));
+        parts.extend(address_parts(self).map(|part| escape(part)));
         parts.join(";")
     }
 }
 
-impl VcardAddress {
-    fn parts(&self) -> [&String; 5] {
-        [
-            &self.street,
-            &self.locality,
-            &self.region,
-            &self.postal_code,
-            &self.country,
-        ]
-    }
+fn address_parts(address: &VcardAddress) -> [&String; 5] {
+    [
+        &address.street,
+        &address.locality,
+        &address.region,
+        &address.postal_code,
+        &address.country,
+    ]
 }

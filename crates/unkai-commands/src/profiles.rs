@@ -361,33 +361,8 @@ fn delete_account_credentials(cache: &Cache, profile_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::SilentNotifier;
     use std::path::PathBuf;
-
-    /// No-op notifier so the file-only commands can run in tests.
-    struct NullNotifier;
-    impl UiNotifier for NullNotifier {
-        fn folder_counts_changed(&self, _: &str) {}
-        fn new_mail(&self, _: &crate::notify::NewMailPayload) {}
-        fn mail_flags_updated(&self, _: &crate::notify::MailFlagsUpdatedPayload) {}
-        fn outbox_updated(&self, _: &crate::notify::OutboxUpdatedPayload) {}
-        fn calendars_updated(&self, _: &crate::notify::CalendarsUpdatedPayload) {}
-        fn event_reminder(&self, _: &crate::notify::EventReminderPayload) {}
-        fn message_reminder(
-            &self,
-            _: &crate::notify::MessageReminderPayload,
-        ) -> Result<(), UnkaiError> {
-            Ok(())
-        }
-        fn unread_total_changed(&self, _: u32) {}
-        fn unread_by_account_changed(&self, _: &std::collections::HashMap<String, u32>) {}
-        fn custom_themes_changed(&self) {}
-        fn mail_import_progress(&self, _: &crate::notify::MailImportProgress) {}
-        fn mail_imports_changed(&self) {}
-        fn profiles_changed(&self) {}
-        fn apply_logo_style(&self, _: &str) -> Result<(), UnkaiError> {
-            Ok(())
-        }
-    }
 
     /// Unique temp dir removed on drop — same shape as the
     /// migration tests in `unkai_store::profiles`, and for the
@@ -457,7 +432,7 @@ mod tests {
         let id = seeded.profiles[0].id.clone();
 
         let updated = update_profile(
-            &NullNotifier,
+            &SilentNotifier,
             id.clone(),
             Some("  Job  ".into()),
             Some(ProfileIcon::Emoji("🦊".into())),
@@ -472,7 +447,7 @@ mod tests {
 
         // None fields leave the stored values untouched.
         let untouched =
-            update_profile(&NullNotifier, id, None, None, &paths).expect("no-op update");
+            update_profile(&SilentNotifier, id, None, None, &paths).expect("no-op update");
         assert_eq!(untouched.name, "Job");
         assert_eq!(untouched.icon, ProfileIcon::Emoji("🦊".into()));
     }
@@ -484,10 +459,16 @@ mod tests {
         let seeded = seeded_registry(&paths, &["Work"]);
         let id = seeded.profiles[0].id.clone();
 
-        update_profile(&NullNotifier, id.clone(), Some("   ".into()), None, &paths)
-            .expect_err("blank name must be rejected");
         update_profile(
-            &NullNotifier,
+            &SilentNotifier,
+            id.clone(),
+            Some("   ".into()),
+            None,
+            &paths,
+        )
+        .expect_err("blank name must be rejected");
+        update_profile(
+            &SilentNotifier,
             id,
             None,
             Some(ProfileIcon::Named("".into())),
@@ -495,7 +476,7 @@ mod tests {
         )
         .expect_err("empty icon value must be rejected");
         update_profile(
-            &NullNotifier,
+            &SilentNotifier,
             "ghost".into(),
             Some("X".into()),
             None,
@@ -517,7 +498,7 @@ mod tests {
         );
         let other = seeded.profiles[0].id.clone();
         set_startup_mode(
-            &NullNotifier,
+            &SilentNotifier,
             StartupMode::Fixed(vec![id.clone(), other.clone()]),
             &paths,
         )
@@ -527,14 +508,14 @@ mod tests {
             StartupMode::Fixed(vec![id.clone(), other])
         );
         set_startup_mode(
-            &NullNotifier,
+            &SilentNotifier,
             StartupMode::Fixed(vec![id, "ghost".into()]),
             &paths,
         )
         .expect_err("dangling fixed id must be rejected");
-        set_startup_mode(&NullNotifier, StartupMode::Fixed(Vec::new()), &paths)
+        set_startup_mode(&SilentNotifier, StartupMode::Fixed(Vec::new()), &paths)
             .expect_err("empty fixed list must be rejected");
-        set_startup_mode(&NullNotifier, StartupMode::All, &paths).expect("set all");
+        set_startup_mode(&SilentNotifier, StartupMode::All, &paths).expect("set all");
         assert_eq!(get_startup_mode(&paths).expect("get"), StartupMode::All);
     }
 
