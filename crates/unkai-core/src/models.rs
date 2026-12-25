@@ -963,6 +963,11 @@ pub struct Email {
     /// banner's "don't ask twice" behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mdn_handled: Option<String>,
+    /// Whether the message carries a calendar, for example an invitation.
+    /// Only known right after reading the message itself, so always
+    /// `false` for one from the cache.
+    #[serde(default)]
+    pub has_calendar: bool,
 }
 
 /// Metadata for one attachment on a received email.

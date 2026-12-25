@@ -2022,6 +2022,7 @@ impl Cache {
                         reminder_at: r.get(20)?,
                         mdn_requested_to: r.get(21)?,
                         mdn_handled: r.get(22)?,
+                        has_calendar: false,
                     })
                 },
             )
@@ -2758,6 +2759,7 @@ mod tests {
             priority_override: None,
             mdn_requested_to: None,
             mdn_handled: None,
+            has_calendar: false,
         }
     }
 

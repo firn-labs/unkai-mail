@@ -247,6 +247,7 @@ pub(crate) fn parse_readable_message(
         // #416: handled-state is local-only; the cache overlay
         // fills it in.
         mdn_handled: None,
+        has_calendar: mime_parts::find_calendar(&parsed).is_some(),
     })
 }
 

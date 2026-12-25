@@ -312,6 +312,7 @@ fn cached_message(uid: u32, subject: &str, body: &str, protection: Option<&str>)
         reminder_at: None,
         mdn_requested_to: None,
         mdn_handled: None,
+        has_calendar: false,
     }
 }
 

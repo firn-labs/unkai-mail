@@ -732,6 +732,7 @@ mod tests {
             reminder_at: None,
             mdn_requested_to: None,
             mdn_handled: None,
+            has_calendar: false,
         }
     }
 
