@@ -1813,6 +1813,26 @@ const MIGRATIONS: &[&str] = &[
     )
     WHERE thread_id IS NULL;
     "#,
+    // v55 → v56: less work for the background sync.
+    //
+    // `jmap_listings` remembers the server's state of a mailbox when it
+    // was last listed as a whole (see `jmap_ids.rs`).  The two indexes
+    // are for `list_unverified_signed`, which read all mail before.
+    r#"
+    CREATE TABLE jmap_listings (
+        account_id  TEXT NOT NULL,
+        mailbox_id  TEXT NOT NULL,
+        query_state TEXT NOT NULL,
+        PRIMARY KEY (account_id, mailbox_id)
+    );
+
+    CREATE INDEX messages_signed
+        ON messages (account_id, internal_date DESC)
+        WHERE protection = 'signed';
+    CREATE INDEX message_bodies_unverified
+        ON message_bodies (account_id)
+        WHERE protection = 'signed' AND signature_status IS NULL;
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

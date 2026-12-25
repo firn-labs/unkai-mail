@@ -105,7 +105,7 @@ export function attachmentPrimaryActionLabel(att: AttachmentLike): {
 async function openViaNcViewer(
   filename: string,
   contentType: string | null,
-  bytes: number[],
+  bytes: Uint8Array,
 ): Promise<void> {
   // The embedded viewer uploads via Nextcloud WebDAV — generic-DAV /
   // local sources (#413) can't serve it.
@@ -150,7 +150,7 @@ async function openViaNcViewer(
  *  in place. */
 async function openInDesktopApp(
   filename: string,
-  bytes: number[],
+  bytes: Uint8Array,
 ): Promise<void> {
   await api.system.printAttachment({ fileName: filename, bytes })
 }
@@ -163,7 +163,7 @@ async function openInDesktopApp(
  */
 export async function openAttachment(
   att: AttachmentLike,
-  getBytes: () => Promise<number[]>,
+  getBytes: () => Promise<Uint8Array>,
 ): Promise<void> {
   const bytes = await getBytes()
   if (isOfficeAttachment(att) || isPdfAttachment(att)) {

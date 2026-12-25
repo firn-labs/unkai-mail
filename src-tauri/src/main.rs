@@ -23,6 +23,7 @@ mod external_open;
 mod farewell;
 mod flatpak;
 mod granted_paths;
+mod handoff;
 mod navigation;
 mod notifier;
 mod registry;
@@ -35,6 +36,7 @@ use std::sync::Arc;
 
 use registry::{ProfileRegistry, profile_ctx};
 use serde::Serialize;
+use tauri::ipc::Response;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, UriSchemeContext, WindowEvent};
@@ -86,6 +88,7 @@ use unkai_commands::settings::{
 use unkai_commands::state::SystemFontsCache;
 use unkai_commands::support::SyncStatus;
 use unkai_commands::system::ViewerFile;
+use unkai_core::bytes::Bytes;
 use unkai_core::file_name::safe_file_name;
 
 /// Absolute filesystem path to a PNG of our app icon, written at
@@ -519,6 +522,35 @@ async fn switch_window_profile(
     Ok(())
 }
 
+/// File contents for the webview as they are, not as JSON.  Nothing at
+/// all stands for "there is none".
+fn raw(bytes: Vec<u8>) -> Response {
+    Response::new(bytes)
+}
+
+/// Leave something for a window that is about to open, see [`handoff`].
+#[tauri::command]
+fn put_popout_payload(
+    label: String,
+    payload: String,
+    handoffs: State<'_, handoff::Handoffs>,
+) -> Result<(), UnkaiError> {
+    if windows::is_primary_label(&label) {
+        return Err(UnkaiError::Other("only popouts take a payload".into()));
+    }
+    handoffs.put(label, payload);
+    Ok(())
+}
+
+/// What another window left for this one.  Only the first call gets it.
+#[tauri::command]
+fn take_popout_payload(
+    window: tauri::Window,
+    handoffs: State<'_, handoff::Handoffs>,
+) -> Option<String> {
+    handoffs.take(window.label())
+}
+
 /// Map a popout window's label to the calling window's profile
 /// BEFORE the popout is created, so its very first command already
 /// resolves correctly (#535).  The shared frontend popout helper
@@ -664,9 +696,14 @@ fn set_window_identity(
     window: tauri::WebviewWindow,
     reg: State<'_, ProfileRegistry>,
     title: String,
-    icon_png: Option<Vec<u8>>,
+    icon_png: Option<Bytes>,
 ) -> Result<(), UnkaiError> {
-    windows::set_window_identity(&window, &reg, &title, icon_png.as_deref())
+    windows::set_window_identity(
+        &window,
+        &reg,
+        &title,
+        icon_png.as_ref().map(|png| png.0.as_slice()),
+    )
 }
 
 /// "Launch on login" toggle (#131 follow-up, #577).
@@ -1512,10 +1549,12 @@ async fn download_calendar_from_message(
     uid: u32,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Option<Vec<u8>>, UnkaiError> {
+) -> Result<Response, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::calendar::download_calendar_from_message(account_id, folder, uid, &cache).await
+    let bytes =
+        cmds::calendar::download_calendar_from_message(account_id, folder, uid, &cache).await?;
+    Ok(raw(bytes.unwrap_or_default()))
 }
 
 #[tauri::command]
@@ -1527,11 +1566,11 @@ async fn download_decrypted_attachment(
     pgp_passphrase: String,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<u8>, UnkaiError> {
+) -> Result<Response, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
     let keys = KeySource::new(&account_id, &h.ctx.cache)?;
-    cmds::crypto::download_decrypted_attachment(
+    let bytes = cmds::crypto::download_decrypted_attachment(
         account_id,
         folder,
         uid,
@@ -1540,7 +1579,8 @@ async fn download_decrypted_attachment(
         &cache,
         &keys,
     )
-    .await
+    .await?;
+    Ok(raw(bytes))
 }
 
 #[tauri::command]
@@ -1551,10 +1591,12 @@ async fn download_email_attachment(
     part_id: u32,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<u8>, UnkaiError> {
+) -> Result<Response, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::download_email_attachment(account_id, folder, uid, part_id, &cache).await
+    let bytes =
+        cmds::mail::download_email_attachment(account_id, folder, uid, part_id, &cache).await?;
+    Ok(raw(bytes))
 }
 
 #[tauri::command]
@@ -1563,9 +1605,10 @@ async fn download_nextcloud_file(
     path: String,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<u8>, UnkaiError> {
+) -> Result<Response, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::nextcloud::download_nextcloud_file(nc_id, path, &h.ctx.cache).await
+    let bytes = cmds::nextcloud::download_nextcloud_file(nc_id, path, &h.ctx.cache).await?;
+    Ok(raw(bytes))
 }
 
 #[tauri::command(async)]
@@ -2702,9 +2745,10 @@ async fn nextcloud_file_preview(
     size: Option<u32>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Option<Vec<u8>>, UnkaiError> {
+) -> Result<Response, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::nextcloud::nextcloud_file_preview(nc_id, path, size, &h.ctx.cache).await
+    let bytes = cmds::nextcloud::nextcloud_file_preview(nc_id, path, size, &h.ctx.cache).await?;
+    Ok(raw(bytes.unwrap_or_default()))
 }
 
 #[tauri::command]
@@ -2740,13 +2784,13 @@ async fn viewer_close_attachment(
 async fn viewer_open_attachment(
     nc_id: String,
     filename: String,
-    data: Vec<u8>,
+    data: Bytes,
     content_type: Option<String>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<ViewerFile, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::system::viewer_open_attachment(nc_id, filename, data, content_type, &h.ctx.cache).await
+    cmds::system::viewer_open_attachment(nc_id, filename, data.0, content_type, &h.ctx.cache).await
 }
 
 #[tauri::command]
@@ -2775,8 +2819,8 @@ fn parse_eml_file_inline_images(path: String) -> Result<Vec<InlineImageView>, Un
 }
 
 #[tauri::command(async)]
-fn parse_event_invite(bytes: Vec<u8>) -> Result<InviteSummary, UnkaiError> {
-    cmds::calendar::parse_event_invite(bytes)
+fn parse_event_invite(bytes: Bytes) -> Result<InviteSummary, UnkaiError> {
+    cmds::calendar::parse_event_invite(bytes.0)
 }
 
 #[tauri::command(async)]
@@ -2895,8 +2939,8 @@ async fn poll_nextcloud_login(
 }
 
 #[tauri::command]
-async fn print_attachment(file_name: String, bytes: Vec<u8>) -> Result<(), UnkaiError> {
-    cmds::system::print_attachment(file_name, bytes).await
+async fn print_attachment(file_name: String, bytes: Bytes) -> Result<(), UnkaiError> {
+    cmds::system::print_attachment(file_name, bytes.0).await
 }
 
 #[tauri::command]
@@ -3980,13 +4024,13 @@ fn update_profile(
 async fn upload_to_nextcloud(
     nc_id: String,
     path: String,
-    data: Vec<u8>,
+    data: Bytes,
     content_type: Option<String>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<String, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::nextcloud::upload_to_nextcloud(nc_id, path, data, content_type, &h.ctx.cache).await
+    cmds::nextcloud::upload_to_nextcloud(nc_id, path, data.0, content_type, &h.ctx.cache).await
 }
 
 // ── App entry point ─────────────────────────────────────────────
@@ -4118,6 +4162,7 @@ fn main() {
             profile.id.clone(),
         ))
         .manage(farewell::Farewells::default())
+        .manage(handoff::Handoffs::default())
         .manage::<SystemFontsCache>(Arc::new(RwLock::new(Vec::new())))
         // Off the main thread: a list of contacts asks for dozens.
         .register_asynchronous_uri_scheme_protocol("contact-photo", |ctx, request, responder| {
@@ -4160,6 +4205,7 @@ fn main() {
             match event {
                 WindowEvent::Destroyed => {
                     reg.unmap_window(window.label());
+                    window.state::<handoff::Handoffs>().take(window.label());
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     // Minimize-to-tray applies to the static
@@ -4880,6 +4926,8 @@ fn main() {
             open_profile_window,
             switch_window_profile,
             register_popout_window,
+            put_popout_payload,
+            take_popout_payload,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Unkai");

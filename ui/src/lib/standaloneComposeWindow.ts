@@ -19,8 +19,6 @@ export interface ComposePopoutPayload {
   initial: ComposeInitial
 }
 
-const STORAGE_KEY_PREFIX = 'unkai-compose-popout-'
-
 export async function openComposeInStandaloneWindow(
   payload: ComposePopoutPayload,
 ): Promise<void> {
@@ -31,7 +29,6 @@ export async function openComposeInStandaloneWindow(
   // is platform-dependent, so we set it explicitly.
   await openPopout({
     view: 'compose',
-    payloadPrefix: STORAGE_KEY_PREFIX,
     payload,
     window: {
       title: payload.initial.subject || 'Compose — Unkai Mail',
@@ -44,12 +41,5 @@ export async function openComposeInStandaloneWindow(
   })
 }
 
-/** Read + clear the popout payload for the given key.  Called by
- *  `StandaloneCompose.svelte` exactly once at mount.  Returns null
- *  when the key is missing or the JSON is malformed — the caller
- *  falls back to a blank compose so the window isn't useless. */
-export function takeComposePopoutPayload(
-  key: string,
-): ComposePopoutPayload | null {
-  return takePopoutPayload<ComposePopoutPayload>(STORAGE_KEY_PREFIX, key)
-}
+/** See `takePopoutPayload`. */
+export const takeComposePopoutPayload = () => takePopoutPayload<ComposePopoutPayload>()

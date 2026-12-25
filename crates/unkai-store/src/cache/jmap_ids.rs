@@ -63,6 +63,38 @@ impl Cache {
         Ok(())
     }
 
+    /// The server's state of the mailbox when it was last listed as a
+    /// whole.
+    pub fn jmap_listing(
+        &self,
+        account_id: &str,
+        mailbox_id: &str,
+    ) -> Result<Option<String>, CacheError> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT query_state FROM jmap_listings
+                 WHERE account_id = ?1 AND mailbox_id = ?2",
+                params![account_id, mailbox_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_jmap_listing(
+        &self,
+        account_id: &str,
+        mailbox_id: &str,
+        query_state: &str,
+    ) -> Result<(), CacheError> {
+        self.conn()?.execute(
+            "INSERT OR REPLACE INTO jmap_listings (account_id, mailbox_id, query_state)
+             VALUES (?1, ?2, ?3)",
+            params![account_id, mailbox_id, query_state],
+        )?;
+        Ok(())
+    }
+
     /// The messages between two UIDs (both excluded), highest UID first.
     /// Some may no longer be in the mailbox.
     pub fn jmap_ids_between(

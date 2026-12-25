@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * StandaloneSignatureEditor — entry component for a popped-out
-   * signature editor window (#314).  Takes a key from the URL, reads
-   * the launch payload (account id + initial HTML) stashed in
-   * localStorage by the launcher, fetches the full account row, then
+   * signature editor window (#314).  Takes the
+   * launch payload (account id + initial HTML) that the launcher
+   * left for it, fetches the full account row, then
    * mounts the same `RichTextEditor` the settings panel uses, this
    * time filling the whole window so the user gets room to author a
    * long / image-heavy signature.
@@ -31,7 +31,6 @@
   import { applyTheme, installSystemModeListener } from './theme'
   import { m } from '../paraglide/messages'
 
-  let { popoutKey }: { popoutKey: string } = $props()
 
   // The full account row (typed for real in `api/types.ts` since
   // #534).  The popout never touches host / port / passwords; it
@@ -177,7 +176,7 @@
         console.warn('get_app_settings failed in standalone signature editor', e)
       }
 
-      const stashed = takeSignatureEditorPopoutPayload(popoutKey)
+      const stashed = await takeSignatureEditorPopoutPayload()
       if (!stashed) {
         loadError = m.signature_popout_missing_state()
         return

@@ -7,7 +7,7 @@
  * parameter names (camelCased, as Tauri expects on the wire).
  */
 
-import { call } from './core'
+import { call, callForMaybeBytes } from './core'
 import type {
   AttendeeAvailability,
   CalendarEvent,
@@ -109,7 +109,7 @@ export function setNextcloudCalendarMuted(args: {
   return call('set_nextcloud_calendar_muted', args)
 }
 
-export function parseEventInvite(args: { bytes: number[] }): Promise<InviteSummary> {
+export function parseEventInvite(args: { bytes: Uint8Array }): Promise<InviteSummary> {
   return call('parse_event_invite', args)
 }
 
@@ -178,8 +178,8 @@ export function downloadCalendarFromMessage(args: {
   accountId: string
   folder: string
   uid: number
-}): Promise<number[] | null> {
-  return call('download_calendar_from_message', args)
+}): Promise<Uint8Array<ArrayBuffer> | null> {
+  return callForMaybeBytes('download_calendar_from_message', args)
 }
 
 export function parseIcsFile(args: { path: string }): Promise<CalendarEvent[]> {

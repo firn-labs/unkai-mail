@@ -1182,14 +1182,25 @@ impl Cache {
     ) -> Result<Vec<(String, u32, bool, bool)>, CacheError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT m.folder, m.uid, m.is_read, m.is_starred
+            // One half for each place that can say "signed", because an
+            // index can't cover both tables.
+            "SELECT m.folder, m.uid, m.is_read, m.is_starred, m.internal_date
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
              WHERE m.account_id = ?1
+               AND m.protection = 'signed'
                AND m.pending_action IS NULL
-               AND COALESCE(b.protection, m.protection) = 'signed'
+               AND COALESCE(b.protection, 'signed') = 'signed'
                AND b.signature_status IS NULL
-             ORDER BY m.internal_date DESC
+             UNION
+             SELECT m.folder, m.uid, m.is_read, m.is_starred, m.internal_date
+             FROM message_bodies b
+             JOIN messages m USING (account_id, folder, uid)
+             WHERE b.account_id = ?1
+               AND b.protection = 'signed'
+               AND b.signature_status IS NULL
+               AND m.pending_action IS NULL
+             ORDER BY 5 DESC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![account_id, limit as i64], |r| {
@@ -2802,6 +2813,16 @@ mod tests {
 
         let pending = cache.list_unverified_signed("acc", 10).unwrap();
         assert_eq!(pending, vec![("INBOX".to_string(), 1, true, false)]);
+
+        // Only the envelope says so, and then both do.
+        let conn = cache.conn().unwrap();
+        let mark = "UPDATE messages SET protection = 'signed' WHERE uid <= 3";
+        conn.execute(mark, []).unwrap();
+        drop(conn);
+        let pending = cache.list_unverified_signed("acc", 10).unwrap();
+        let mut uids: Vec<_> = pending.iter().map(|p| p.1).collect();
+        uids.sort_unstable();
+        assert_eq!(uids, [1, 3]);
     }
 
     #[test]

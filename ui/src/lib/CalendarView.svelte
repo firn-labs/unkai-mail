@@ -33,6 +33,7 @@
   import * as api from './api'
   import type { ImportCalendarReport } from './api/types'
   import type { UnlistenFn } from '@tauri-apps/api/event'
+  import { layoutWeek } from './weekLayout'
   import { clampToViewport, cursorAnchor, pointerOffsetIn } from './coords'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
@@ -514,142 +515,15 @@
   // Derived: events filtered to the current week, bucketed by day
   // and by all-day-ness. `timed` events get absolute layout inside
   // the grid; `allDay` events stack in the header strip.
-  type PlacedEvent = {
-    event: CalendarEvent
-    topPx: number
-    heightPx: number
-    lane: number
-    laneCount: number
-  }
-  type WeekBucket = {
-    date: Date
-    dayKey: string
-    timed: PlacedEvent[]
-    allDay: CalendarEvent[]
-  }
-  const weekBuckets = $derived.by<WeekBucket[]>(() => {
-    const buckets: WeekBucket[] = weekDays.map((d) => ({
-      date: d,
-      dayKey: dayKey(d),
-      timed: [],
-      allDay: [],
-    }))
-    // Index for O(1) push-by-day-key.
-    const byKey = new Map<string, WeekBucket>()
-    for (const b of buckets) byKey.set(b.dayKey, b)
-
-    for (const ev of events) {
-      // "Uncheck a calendar to hide its events" — drop events from
-      // any calendar the user has toggled off before the (more
-      // expensive) date math.
-      if (mutedCalendarIds.has(eventCalendarId(ev))) continue
-      const start = new Date(ev.start)
-      const end = new Date(ev.end)
-      if (isAllDay(start, end)) {
-        // All-day events live on UTC calendar days (the backend stores
-        // them as `00:00:00Z`–`23:59:59Z`). Use `end - 1ms` as the
-        // inclusive-end boundary so a DURATION:P1D event (end at
-        // midnight UTC of the next day, exclusive per RFC 5545) doesn't
-        // leak onto that next day's bucket. Also covers the DTEND
-        // fix-pending case if a sync hasn't refreshed the cache yet.
-        // dayKey is `YYYY-MM-DD`, so lexicographic compare doubles as
-        // date compare.
-        const startKey = utcDayKey(start)
-        const endKey = utcDayKey(new Date(end.getTime() - 1))
-        for (const bucket of buckets) {
-          if (bucket.dayKey >= startKey && bucket.dayKey <= endKey) {
-            bucket.allDay.push(ev)
-          }
-        }
-        continue
-      }
-      // Timed event: place into the bucket that holds its start day.
-      // Events that cross midnight just render in the starting day
-      // up to 23:59 for now — multi-day non-all-day events are rare
-      // enough (overnight shifts, flights) that a dedicated follow-up
-      // can refine this without changing the data model.
-      const bucket = byKey.get(dayKey(start))
-      if (!bucket) continue
-      const dayStart = startOfDay(bucket.date)
-      const dayEnd = endOfDay(bucket.date)
-      const clampedStart = start < dayStart ? dayStart : start
-      const clampedEnd = end > dayEnd ? dayEnd : end
-      const topPx =
-        (minutesBetween(dayStart, clampedStart)) * PX_PER_MINUTE
-      const heightPx = Math.max(
-        // Enforce a minimum height so a 0-minute point event still
-        // has a visible block to click on.
-        20,
-        minutesBetween(clampedStart, clampedEnd) * PX_PER_MINUTE,
-      )
-      bucket.timed.push({
-        event: ev,
-        topPx,
-        heightPx,
-        lane: 0,
-        laneCount: 1,
-      })
-    }
-
-    // Cluster-aware lane assignment per day.
-    //
-    // Two passes:
-    //
-    // 1. Walk events in start-time order and group consecutive
-    //    overlapping events into a "cluster". An event joins the
-    //    current cluster when its start is before the cluster's
-    //    running bottom (the latest end-time anyone in the cluster
-    //    reaches); otherwise it opens a new cluster. Standalone
-    //    events become single-event clusters.
-    //
-    // 2. Inside each cluster, assign each event to the lowest-numbered
-    //    lane whose previous occupant has already ended — the standard
-    //    overlap-packing algorithm. The cluster's lane count becomes
-    //    the width divisor *for that cluster's events only*, so a
-    //    15:30 event with no neighbours stays full width even on a
-    //    day where 08:00 events are sharing two lanes.
-    for (const bucket of buckets) {
-      bucket.timed.sort((a, b) => a.topPx - b.topPx)
-
-      type Cluster = { events: typeof bucket.timed; bottom: number }
-      const clusters: Cluster[] = []
-      for (const p of bucket.timed) {
-        const last = clusters[clusters.length - 1]
-        if (last && p.topPx < last.bottom) {
-          last.events.push(p)
-          last.bottom = Math.max(last.bottom, p.topPx + p.heightPx)
-        } else {
-          clusters.push({ events: [p], bottom: p.topPx + p.heightPx })
-        }
-      }
-
-      for (const cluster of clusters) {
-        const laneEnds: number[] = [] // each lane's current bottom (px)
-        for (const p of cluster.events) {
-          const bottom = p.topPx + p.heightPx
-          let assigned = -1
-          for (let i = 0; i < laneEnds.length; i++) {
-            if (laneEnds[i] <= p.topPx) {
-              assigned = i
-              laneEnds[i] = bottom
-              break
-            }
-          }
-          if (assigned === -1) {
-            assigned = laneEnds.length
-            laneEnds.push(bottom)
-          }
-          p.lane = assigned
-        }
-        const laneCount = Math.max(1, laneEnds.length)
-        for (const p of cluster.events) {
-          p.laneCount = laneCount
-        }
-      }
-    }
-
-    return buckets
-  })
+  const weekBuckets = $derived(
+    layoutWeek(
+      weekDays,
+      // "Uncheck a calendar to hide its events".
+      events.filter((ev) => !mutedCalendarIds.has(eventCalendarId(ev))),
+      PX_PER_MINUTE,
+    ),
+  )
+  type WeekBucket = (typeof weekBuckets)[number]
 
   $effect(() => {
     void init()
@@ -890,12 +764,6 @@
     out.setDate(out.getDate() - diff)
     return out
   }
-  function startOfDay(d: Date): Date {
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate())
-  }
-  function endOfDay(d: Date): Date {
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)
-  }
   function addDays(d: Date, n: number): Date {
     const out = new Date(d)
     out.setDate(out.getDate() + n)
@@ -904,43 +772,6 @@
   function daysBetween(a: Date, b: Date): number {
     return Math.round((b.getTime() - a.getTime()) / 86400_000)
   }
-  function minutesBetween(a: Date, b: Date): number {
-    return (b.getTime() - a.getTime()) / 60_000
-  }
-  function dayKey(d: Date): string {
-    const y = d.getFullYear()
-    const m = String(d.getMonth() + 1).padStart(2, '0')
-    const dd = String(d.getDate()).padStart(2, '0')
-    return `${y}-${m}-${dd}`
-  }
-  function isAllDay(s: Date, e: Date): boolean {
-    // The backend (`unkai-caldav::ical`) stores `VALUE=DATE` events
-    // as midnight UTC → 23:59:59 UTC of the last covered day. Detect
-    // on the UTC fields, not local ones — otherwise a user east of UTC
-    // sees the event start at e.g. 02:00 (CEST) and isAllDay returns
-    // false, dropping the event into the timed grid as a 22-hour block.
-    if (s.getUTCHours() !== 0 || s.getUTCMinutes() !== 0) return false
-    const hours = (e.getTime() - s.getTime()) / 3600_000
-    if (hours < 23) return false
-    // All-day shapes we actually observe in unkai-caldav output:
-    //   - DURATION:P1D×N  → span is exactly N×24h
-    //   - DTSTART only    → span is 23h59m59s (start + 86399s fallback)
-    //   - DTEND snapped   → span is N×24h - 1s (ical.rs 23:59:59 snap)
-    // All three sit within a minute of a whole-day boundary, so check
-    // that the remainder is close to 0 *or* close to 24.
-    const remainder = hours % 24
-    return remainder < 1 / 60 || remainder > 24 - 1 / 60
-  }
-
-  /** UTC `YYYY-MM-DD` for `d`. Use when matching all-day events (UTC
-      midnight by convention) against a bucket's calendar day. */
-  function utcDayKey(d: Date): string {
-    const y = d.getUTCFullYear()
-    const m = String(d.getUTCMonth() + 1).padStart(2, '0')
-    const dd = String(d.getUTCDate()).padStart(2, '0')
-    return `${y}-${m}-${dd}`
-  }
-
   function fmtTime(iso: string): string {
     return new Date(iso).toLocaleTimeString(undefined, {
       hour: '2-digit',

@@ -215,7 +215,7 @@
      *  image / video thumbnail in the picker dropdown.  Omitted
      *  for non-Compose callers (the picker then falls back to
      *  the typed icon). */
-    data?: number[] | Uint8Array
+    data?: Uint8Array
   }
   let {
     showRemoteImages = false,

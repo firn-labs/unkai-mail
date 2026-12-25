@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * StandaloneCompose — entry component for a popped-out Compose
-   * window (#110).  Takes a key from the URL, reads the payload
+   * window (#110).  Takes the payload
    * (To/Cc/Bcc/subject/body/attachments/From-account/draftSource/…)
-   * stashed in `localStorage` by the launcher, fetches the accounts
+   * that the launcher left for it, fetches the accounts
    * list, then mounts the regular `Compose` component full-window.
    *
    * Closing semantics: `Compose.onclose` here closes the window,
@@ -28,7 +28,6 @@
     email: string
   }
 
-  let { popoutKey }: { popoutKey: string } = $props()
 
   let accounts = $state<MailAccount[]>([])
   let payload = $state<{ accountId: string; initial: ComposeInitial } | null>(
@@ -62,11 +61,11 @@
         return
       }
 
-      // Read the popout payload from localStorage.  When the key is
-      // missing (manual URL fiddling, expired session) fall back to
+      // Take the popout payload.  When there is none (after a reload)
+      // fall back to
       // a blank compose against the first configured account so the
       // window isn't an empty shell.
-      const stashed = takeComposePopoutPayload(popoutKey)
+      const stashed = await takeComposePopoutPayload()
       if (stashed) {
         payload = stashed
       } else if (accounts.length > 0) {

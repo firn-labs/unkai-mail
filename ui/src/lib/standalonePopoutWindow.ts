@@ -4,9 +4,8 @@
  * Every standalone window (compose #110, mail reader #104, .eml
  * viewer #254, event editor #304, signature editor #314, reminder
  * popup #203, NC attachment viewer #162) used to hand-roll the
- * same pattern: stash a payload in `localStorage` under a UUID
- * key → `new WebviewWindow(label, { url: 'index.html?view=…' })`
- * → the standalone component reads-and-deletes on mount.  This
+ * same pattern: leave a payload → `new WebviewWindow(label, { url: 'index.html?view=…' })`
+ * → the standalone component takes it on mount.  This
  * module owns that pattern once, and adds the two #535 duties the
  * copies would each have needed:
  *
@@ -23,15 +22,14 @@
  *      another popout forwards its own parent, so handoffs always
  *      land in the primary window that started the chain.
  *
- * Payload transport stays localStorage: Tauri webview windows
- * sharing an origin share localStorage, so the handoff is one-shot
- * and synchronous — an event-based handshake would need a mount
- * race dance.  NOTE: localStorage caps at ~5–10 MB per origin;
- * very large compose attachments may overflow (accepted for v1).
+ * The payload waits in the memory of the backend, by window label
+ * (`src-tauri/src/handoff.rs`).  Nothing is written to the disk, and
+ * attachments may be as large as they like.
  */
 
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import * as api from './api'
+import { parseWithBytes, stringifyWithBytes } from './bytes'
 import { parentWindowLabel } from './windowContext'
 
 /** The `WebviewWindow` options the popouts actually use. */
@@ -55,10 +53,7 @@ export interface PopoutSpec {
    *  it must stay within the window patterns declared in
    *  `src-tauri/capabilities/default.json`. */
   view: 'mail' | 'mailfile' | 'compose' | 'reminder' | 'event-editor' | 'signature-editor'
-  /** Stash `payload` under `payloadPrefix + key` and put `key=` in
-   *  the URL.  Omit both for popouts that carry their state in the
-   *  URL (`params`) instead. */
-  payloadPrefix?: string
+  /** What the window needs to start; see `takePopoutPayload`. */
   payload?: unknown
   /** Extra URL query params (mail/mailfile state). */
   params?: Record<string, string>
@@ -70,16 +65,11 @@ export interface PopoutSpec {
  * created (not mounted).
  */
 export async function openPopout(spec: PopoutSpec): Promise<WebviewWindow> {
-  const key = crypto.randomUUID().replaceAll('-', '')
-  const label = `${spec.view}-${key}`
+  const label = `${spec.view}-${crypto.randomUUID().replaceAll('-', '')}`
 
   const params = new URLSearchParams({ view: spec.view, ...(spec.params ?? {}) })
-  if (spec.payloadPrefix !== undefined) {
-    // Stash before opening so the new window can read it as soon
-    // as its JS mounts — no race, both windows share the
-    // localStorage origin.
-    localStorage.setItem(spec.payloadPrefix + key, JSON.stringify(spec.payload))
-    params.set('key', key)
+  if (spec.payload !== undefined) {
+    await api.system.putPopoutPayload({ label, payload: stringifyWithBytes(spec.payload) })
   }
   // Handoff events target the primary window that started the
   // chain: a primary window hands its own label down, a popout
@@ -121,20 +111,15 @@ export function openExternalPopout(
 }
 
 /**
- * Read + clear a popout payload.  Called by the standalone
- * component exactly once at mount; returns `null` when the key is
- * missing or the JSON is malformed — each caller has its own
- * fallback (blank compose, load error, close).
+ * The payload of this window.  Only the first call gets it; `null` when
+ * there is none, for example after a reload.
  */
-export function takePopoutPayload<T>(prefix: string, key: string): T | null {
-  const fullKey = prefix + key
-  const raw = localStorage.getItem(fullKey)
-  if (!raw) return null
-  localStorage.removeItem(fullKey)
+export async function takePopoutPayload<T>(): Promise<T | null> {
   try {
-    return JSON.parse(raw) as T
+    const json = await api.system.takePopoutPayload()
+    return json === null ? null : (parseWithBytes(json) as T)
   } catch (e) {
-    console.warn(`takePopoutPayload(${prefix}): malformed JSON`, e)
+    console.warn('takePopoutPayload failed:', e)
     return null
   }
 }

@@ -80,7 +80,7 @@ impl JmapBackend {
         // none of them, there may be older ones we never saw, and those
         // must not get higher numbers later: they would look like new mail.
         let all = if known.is_empty() {
-            self.client.all_ids(mailbox).await?
+            self.client.all_ids(mailbox).await?.0
         } else {
             Vec::new()
         };
@@ -329,7 +329,15 @@ impl MailBackend for JmapBackend {
         let known = self
             .cache
             .jmap_ids_between(&self.account_id, &mailbox, 0, u32::MAX, None)?;
-        let ids = self.client.all_ids(&mailbox).await?;
+        // Most polls find nothing new.  The number of messages is checked
+        // too, in case ours were forgotten since.
+        if let Some(listed) = self.cache.jmap_listing(&self.account_id, &mailbox)? {
+            let (total, state) = self.client.list_state(&mailbox).await?;
+            if state == listed && total == Some(known.len() as u64) {
+                return Ok(known.into_iter().map(|(uid, _)| uid).collect());
+            }
+        }
+        let (ids, state) = self.client.all_ids(&mailbox).await?;
         let there: HashSet<&String> = ids.iter().collect();
         let gone = known.iter().map(|(_, id)| id);
         self.cache.forget_jmap_ids(
@@ -339,6 +347,11 @@ impl MailBackend for JmapBackend {
         )?;
         self.cache
             .assign_jmap_uids(&self.account_id, &mailbox, ids.iter().rev())?;
+        // Servers have to send one, but not all of them may.
+        if !state.is_empty() {
+            self.cache
+                .set_jmap_listing(&self.account_id, &mailbox, &state)?;
+        }
         let uids = self.cache.jmap_uids(&self.account_id, &mailbox, &ids)?;
         Ok(uids.into_values().collect())
     }
@@ -403,7 +416,7 @@ impl MailBackend for JmapBackend {
 
     async fn delete_all_messages(&mut self, folder: &str) -> Result<u32, UnkaiError> {
         let mailbox = self.mailbox(folder).await?;
-        let ids = self.client.all_ids(&mailbox).await?;
+        let (ids, _state) = self.client.all_ids(&mailbox).await?;
         let deleted = self.client.delete_emails(&ids, &mailbox).await?;
         Ok(deleted.len() as u32)
     }

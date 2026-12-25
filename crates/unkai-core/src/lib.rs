@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod archive_id;
+pub mod bytes;
 pub mod content_line;
 pub mod crypto;
 pub mod error;

@@ -5,10 +5,7 @@
  * Mirrors the standalone-compose flow (`standaloneComposeWindow.ts`):
  * the new window is the same Vite bundle but `main.ts` checks
  * `view=reminder` and mounts `StandaloneReminder.svelte` instead of
- * `App.svelte`.  Payload is stashed in `localStorage` under a UUID
- * key and the URL carries just the key — Tauri webview windows that
- * share an origin share `localStorage`, so the popped-out window
- * reads the payload synchronously on mount.
+ * `App.svelte`.
  *
  * Why a separate window instead of an in-app overlay:
  *   * The popup needs to surface even when the main Unkai window
@@ -34,8 +31,6 @@ export interface EventReminderPayload {
   minutesBefore: number
 }
 
-const STORAGE_KEY_PREFIX = 'unkai-reminder-popup-'
-
 /** Window dimensions.  Sized to comfortably fit title + a 2-3 line
  *  summary + the action row, without being so big that it eats the
  *  user's screen real-estate. */
@@ -59,7 +54,6 @@ export async function openReminderInStandaloneWindow(
 
   await openPopout({
     view: 'reminder',
-    payloadPrefix: STORAGE_KEY_PREFIX,
     payload,
     window: {
       title: payload.summary || 'Unkai Reminder',
@@ -80,13 +74,5 @@ export async function openReminderInStandaloneWindow(
   })
 }
 
-/** Read + clear the popout payload for the given key.  Called by
- *  `StandaloneReminder.svelte` exactly once at mount.  Returns null
- *  when the key is missing or the JSON is malformed — the caller
- *  closes the window in that case so we don't surface a useless
- *  reminder. */
-export function takeReminderPopoutPayload(
-  key: string,
-): EventReminderPayload | null {
-  return takePopoutPayload<EventReminderPayload>(STORAGE_KEY_PREFIX, key)
-}
+/** See `takePopoutPayload`. */
+export const takeReminderPopoutPayload = () => takePopoutPayload<EventReminderPayload>()

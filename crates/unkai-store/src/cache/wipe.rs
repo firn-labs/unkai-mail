@@ -7,11 +7,12 @@ use crate::cache::{Cache, CacheError};
 
 /// Tables with an `account_id`.  Bodies, raw messages, previews and the
 /// search index go together with their row in `messages`.
-const MAIL_TABLES: [&str; 6] = [
+const MAIL_TABLES: [&str; 7] = [
     "messages",
     "folders",
     "folder_sync_state",
     "jmap_emails",
+    "jmap_listings",
     "outbox_messages",
     "sent_receipts",
 ];
@@ -126,6 +127,7 @@ mod tests {
                  INSERT INTO folders (account_id, name) VALUES ('a', 'INBOX');
                  INSERT INTO folder_sync_state (account_id, folder) VALUES ('a', 'INBOX');
                  INSERT INTO jmap_emails (account_id, mailbox_id, jmap_id) VALUES ('a', 'm', 'j');
+                 INSERT INTO jmap_listings VALUES ('a', 'm', 's');
                  INSERT INTO outbox_messages (account_id, outgoing_json, queued_at)
                      VALUES ('a', '{}', 0);
                  INSERT INTO sent_receipts (account_id, message_id, requested_at)

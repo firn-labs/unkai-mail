@@ -178,7 +178,8 @@ impl Server {
             .take(limit)
             .map(|(_, id)| id)
             .collect();
-        json!({ "accountId": "acc", "ids": page, "total": hits.len(), "queryState": "1" })
+        let state = format!("{hits:?}");
+        json!({ "accountId": "acc", "ids": page, "total": hits.len(), "queryState": state })
     }
 
     fn email(&self, id: &str) -> Option<Value> {

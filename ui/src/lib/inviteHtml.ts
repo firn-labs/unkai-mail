@@ -1,45 +1,13 @@
 /**
- * inviteHtml — email-safe HTML render helpers for the invitation
- * blocks that "Respond with meeting" and "Insert Talk link" drop
- * into an outgoing message body (#195).
- *
- * Constraints we design around:
- *   • Inline styles only.  Many mail clients strip <style>
- *     blocks, classes carry no meaning across clients.
- *   • System font stack — no @import, no remote @font-face.
- *   • Width capped at 560 px so the card doesn't blow out a
- *     mobile inbox view.
- *   • Detail-row glyphs are emoji (📅 🕐 📍 📝) because every
- *     client renders them; SVG / icon fonts inside email are
- *     unreliable across mail clients.
- *   • Banner image referenced via the project's GitHub raw URL
- *     so the recipient's mail client fetches a real PNG of the
- *     Unkai logo when they permit remote content.  Falls back
- *     gracefully to alt-text if blocked.
- *
- * The visual language across both cards is identical: same
- * gradient header, same surface card, same CTA button shape.
- * That keeps a thread carrying a Talk room *and* a meeting card
- * (the common case) reading as one consistent invitation,
- * not two unrelated stickers.
+ * The blocks that Compose puts into a mail: cards for meetings, Talk
+ * rooms and forms (#195, #572), and the wrappers around quoted and
+ * forwarded mail.  The look of the cards is in `inviteCard.html`.
  */
 
+import template from './inviteCard.html?raw'
 // These values go into text and into attributes, so escape for both.
 import { escapeAttribute as esc } from './mailHtml'
 
-/** Compatibility export — the brand logo lived here as a data
- *  URI for one cycle, before we discovered that many mail
- *  clients and corporate filters strip `<img src="data:…">`
- *  (and any remote URL hits remote-image blocking on first
- *  read). Both paths produced a broken-icon artifact for the
- *  recipient, so the chrome dropped the `<img>` entirely in
- *  favour of a typography-only wordmark.
- *
- *  Kept as an empty string so any external import resolves to
- *  something falsy without breaking the bundle; new code
- *  shouldn't reference it. Remove on next cleanup pass once we
- *  confirm nothing else imports it. */
-export const PUBLIC_UNKAI_LOGO_URL = ''
 /** Format an ISO / Date pair as a single human line:
  *  "Tuesday, May 6 · 14:00 – 15:00".  Locale-aware via Intl,
  *  weekday-first because that's how every mature calendar
@@ -65,98 +33,29 @@ function formatRange(start: Date, end: Date): string {
   return `${datePart} ${timeFmt.format(start)} – ${dateFmt.format(end)} ${timeFmt.format(end)}`
 }
 
-// ── Shared design tokens (inlined into every style attribute) ──
-//
-// Tokens kept as string constants so a future tweak to the
-// invite palette stays a single-file edit.  Values picked to
-// read cleanly on both light and dark mail-client backgrounds —
-// the card sits on its own white surface regardless.
+/** The parts of the cards, shared with the MCP server. */
+const PARTS = new Map(
+  template
+    .split('<!-- part: ')
+    .slice(1)
+    .map((part) => {
+      const end = part.indexOf(' -->')
+      return [part.slice(0, end), part.slice(end + 4).trim()] as const
+    }),
+)
 
-const T = {
-  card: 'background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;box-shadow:0 1px 2px rgba(15,23,42,0.04),0 8px 24px rgba(15,23,42,0.06);overflow:hidden;',
-  headerBg:
-    'background:linear-gradient(135deg,#3b82f6 0%,#6366f1 100%);padding:20px 24px;color:#ffffff;',
-  // Typography-only header: a wordmark inside a soft pill.
-  // Many mail clients strip `<img src="data:…">` URIs for
-  // security, and the previous remote-URL approach hit image-
-  // blocking by default — both left users staring at a broken-
-  // image icon. The pill + wordmark renders identically in every
-  // client because it's pure inline-styled HTML.
-  headerPill:
-    'display:inline-block;padding:7px 14px;border-radius:999px;background:rgba(255,255,255,0.18);',
-  headerWordmark:
-    'font-size:13px;font-weight:700;letter-spacing:0.12em;color:#ffffff;text-transform:uppercase;',
-  body: 'padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#0f172a;',
-  title:
-    'margin:0 0 4px 0;font-size:20px;line-height:1.3;font-weight:600;color:#0f172a;',
-  subtitle:
-    'margin:0;font-size:14px;line-height:1.5;color:#475569;',
-  detailLabel:
-    'font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;',
-  detailValue:
-    'font-size:14px;line-height:1.5;color:#0f172a;margin:2px 0 0 0;',
-  divider: 'height:1px;background:#e2e8f0;margin:20px 0;border:0;',
-  ctaRow: 'margin-top:24px;',
-  ctaButton:
-    'display:inline-block;background:#3b82f6;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 22px;border-radius:10px;letter-spacing:0.01em;',
-  footer:
-    'margin:20px 0 0 0;padding:14px 16px;background:#f8fafc;border-radius:10px;font-size:12px;line-height:1.5;color:#475569;',
-  footerStrong: 'color:#0f172a;font-weight:600;',
-} as const
-
-/** Wrap the card body inside the shared chrome (outer wrapper +
- *  branded header). The header is a typography-only wordmark in
- *  a soft pill — no image, because many mail clients and
- *  corporate filters strip `<img src="data:…">` for security,
- *  and remote URLs hit image-blocking by default, so any image-
- *  based brand element ends up as a broken-icon artifact for the
- *  recipient. The wordmark renders identically in every client.
- *
- *  The outer `data-unkai-block` attribute is the marker the
- *  RichTextEditor's `UnkaiBlock` extension parses into an atom
- *  node — that's how the styled card survives Tiptap's schema
- *  unwrapping when the HTML is loaded into the editor. */
-function chrome(bodyHtml: string, kind: string): string {
-  return `
-<div data-unkai-block="${kind}" style="max-width:560px;margin:16px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-  <div style="${T.card}">
-    <div style="${T.headerBg}">
-      <span style="${T.headerPill}"><span style="${T.headerWordmark}">Unkai Mail</span></span>
-    </div>
-    <div style="${T.body}">
-      ${bodyHtml}
-    </div>
-  </div>
-</div>
-`.trim()
+/** Fill in one part.  The values are HTML, so escape text before.  They
+ *  are not looked at again: a title may contain braces. */
+function part(name: string, values: Record<string, string>): string {
+  const html = PARTS.get(name)
+  if (html === undefined) throw new Error(`no such part: ${name}`)
+  return html.replace(/\{\{(\w+)\}\}/g, (_, key: string) => values[key] ?? '')
 }
 
-/** One detail row: emoji + label + value.  Stacked vertically
- *  so the wrap-around case (long location, long Talk URL) reads
- *  cleanly instead of forcing horizontal scroll. */
-function detailRow(emoji: string, label: string, value: string): string {
-  return `
-<div style="display:flex;gap:12px;align-items:flex-start;margin:14px 0;">
-  <div style="font-size:18px;line-height:1.4;flex-shrink:0;width:24px;text-align:center;">${emoji}</div>
-  <div style="flex:1;min-width:0;">
-    <div style="${T.detailLabel}">${esc(label)}</div>
-    <div style="${T.detailValue}">${value}</div>
-  </div>
-</div>
-`.trim()
-}
-
-/** Footer microcopy block — the "You'll be invited via
- *  Nextcloud" line lives here so it reads as a system-level
- *  note rather than competing with the meeting title. */
-function nextcloudFooter(message: string): string {
-  return `
-<div style="${T.footer}">
-  <span style="${T.footerStrong}">📨 ${esc(message)}</span><br />
-  <span>Accept the invitation in your mail client or directly in Nextcloud — your calendar updates either way.</span>
-</div>
-`.trim()
-}
+const row = (emoji: string, label: string, value: string) => part('row', { emoji, label, value })
+const strong = (text: string) => part('strong', { text: esc(text) })
+const link = (url: string) => part('link', { url: esc(url) })
+const button = (url: string, text: string) => part('button', { url: esc(url), text })
 
 // ── Public renderers ────────────────────────────────────────────
 
@@ -167,42 +66,22 @@ export interface TalkInvite {
   url: string
 }
 
-/** Render-time options for the invite cards.  Currently empty —
- *  the chrome no longer carries a logo image, so there's nothing
- *  to override.  Kept as an exported type so existing call sites
- *  that pass `{}` keep type-checking and we have a place to add
- *  knobs later (theme override, etc.) without churning every
- *  signature. */
-export type InviteRenderOptions = Record<string, never>
-
 /** Render a Talk-meeting invitation card.  Used by Compose's
  *  "Insert Talk link" flow when the user attaches a freshly-
  *  created Talk room to an outgoing message. */
-export function talkInviteHtml(invite: TalkInvite, _opts: InviteRenderOptions = {}): string {
-  const inner = `
-<h1 style="${T.title}">You're invited to a Talk meeting</h1>
-<p style="${T.subtitle}">Click the button below to join the conversation in Nextcloud Talk — works in any modern browser, no install.</p>
-
-<hr style="${T.divider}" />
-
-${detailRow(
-  '💬',
-  'Talk room',
-  `<strong style="font-weight:600;">${esc(invite.name)}</strong>`,
-)}
-${detailRow(
-  '🔗',
-  'Join link',
-  `<a href="${esc(invite.url)}" style="color:#3b82f6;text-decoration:none;word-break:break-all;">${esc(invite.url)}</a>`,
-)}
-
-<div style="${T.ctaRow}">
-  <a href="${esc(invite.url)}" style="${T.ctaButton}">Join Talk meeting →</a>
-</div>
-
-${nextcloudFooter("You'll also be added as a participant in Nextcloud Talk.")}
-`.trim()
-  return chrome(inner, 'talk-invite')
+export function talkInviteHtml(invite: TalkInvite): string {
+  return part('card', {
+    kind: 'talk-invite',
+    title: "You're invited to a Talk meeting",
+    subtitle:
+      'Click the button below to join the conversation in Nextcloud Talk — works in any modern browser, no install.',
+    rows: [
+      row('💬', 'Talk room', strong(invite.name)),
+      row('🔗', 'Join link', link(invite.url)),
+    ].join('\n'),
+    button: button(invite.url, 'Join Talk meeting'),
+    footer: part('footer', { text: "You'll also be added as a participant in Nextcloud Talk." }),
+  })
 }
 
 export interface FormInvite {
@@ -216,29 +95,17 @@ export interface FormInvite {
  *  Compose's "Form" button (after the form shell is minted) and
  *  by FormsView's "Share in mail" action.  Same chrome as the
  *  Talk card so a mail carrying both reads as one invitation. */
-export function formInviteHtml(invite: FormInvite, _opts: InviteRenderOptions = {}): string {
-  const inner = `
-<h1 style="${T.title}">Please fill out this form</h1>
-<p style="${T.subtitle}">Open the link below to answer in your browser — no account or install needed.</p>
-
-<hr style="${T.divider}" />
-
-${detailRow(
-  '📋',
-  'Form',
-  `<strong style="font-weight:600;">${esc(invite.title)}</strong>`,
-)}
-${detailRow(
-  '🔗',
-  'Link',
-  `<a href="${esc(invite.url)}" style="color:#3b82f6;text-decoration:none;word-break:break-all;">${esc(invite.url)}</a>`,
-)}
-
-<div style="${T.ctaRow}">
-  <a href="${esc(invite.url)}" style="${T.ctaButton}">Open form →</a>
-</div>
-`.trim()
-  return chrome(inner, 'form-invite')
+export function formInviteHtml(invite: FormInvite): string {
+  return part('card', {
+    kind: 'form-invite',
+    title: 'Please fill out this form',
+    subtitle: 'Open the link below to answer in your browser — no account or install needed.',
+    rows: [
+      row('📋', 'Form', strong(invite.title)),
+      row('🔗', 'Link', link(invite.url)),
+    ].join('\n'),
+    button: button(invite.url, 'Open form'),
+  })
 }
 
 export interface MeetingInvite {
@@ -263,60 +130,26 @@ export interface MeetingInvite {
 /** Render a calendar-meeting invitation card.  Used after the
  *  user saves an event from the "Respond with meeting" flow —
  *  Compose opens with this block pre-filled in the body. */
-export function meetingInviteHtml(invite: MeetingInvite, _opts: InviteRenderOptions = {}): string {
-  const start = invite.start instanceof Date ? invite.start : new Date(invite.start)
-  const end = invite.end instanceof Date ? invite.end : new Date(invite.end)
-
-  const detailRows: string[] = [
-    detailRow(
-      '📅',
-      'When',
-      `<strong style="font-weight:600;">${esc(formatRange(start, end))}</strong>`,
-    ),
-  ]
-  if (invite.location && invite.location.trim()) {
-    detailRows.push(detailRow('📍', 'Where', esc(invite.location.trim())))
-  }
-  if (invite.talkUrl && invite.talkUrl.trim()) {
-    detailRows.push(
-      detailRow(
-        '💬',
-        'Talk room',
-        `<a href="${esc(invite.talkUrl)}" style="color:#3b82f6;text-decoration:none;word-break:break-all;">${esc(invite.talkUrl)}</a>`,
-      ),
-    )
-  }
-  if (invite.description && invite.description.trim()) {
-    // Preserve plain-text newlines as <br> so an agenda with
-    // line breaks reads correctly.  The text content goes
-    // through `esc` first so any `<` `>` `&` in the user's
-    // notes don't accidentally break the surrounding HTML.
-    const notesHtml = esc(invite.description.trim()).replace(/\r?\n/g, '<br />')
-    detailRows.push(detailRow('📝', 'Notes', notesHtml))
-  }
-
-  const ctaHref = invite.talkUrl && invite.talkUrl.trim() ? invite.talkUrl : null
-  const ctaBlock = ctaHref
-    ? `
-<div style="${T.ctaRow}">
-  <a href="${esc(ctaHref)}" style="${T.ctaButton}">Join Talk meeting →</a>
-</div>
-`.trim()
-    : ''
-
-  const inner = `
-<h1 style="${T.title}">${esc(invite.summary)}</h1>
-<p style="${T.subtitle}">A calendar invitation has been created in Nextcloud and shared with everyone on this thread.</p>
-
-<hr style="${T.divider}" />
-
-${detailRows.join('\n')}
-
-${ctaBlock}
-
-${nextcloudFooter("You'll be invited via Nextcloud — accepting in your mail client adds the event to your calendar.")}
-`.trim()
-  return chrome(inner, 'meeting-invite')
+export function meetingInviteHtml(invite: MeetingInvite): string {
+  const range = formatRange(new Date(invite.start), new Date(invite.end))
+  const location = invite.location?.trim()
+  const talkUrl = invite.talkUrl?.trim()
+  const notes = invite.description?.trim()
+  const rows = [row('📅', 'When', strong(range))]
+  if (location) rows.push(row('📍', 'Where', esc(location)))
+  if (talkUrl) rows.push(row('💬', 'Talk room', link(talkUrl)))
+  if (notes) rows.push(row('📝', 'Notes', esc(notes).replace(/\r?\n/g, '<br />')))
+  return part('card', {
+    kind: 'meeting-invite',
+    title: esc(invite.summary),
+    subtitle:
+      'A calendar invitation has been created in Nextcloud and shared with everyone on this thread.',
+    rows: rows.join('\n'),
+    button: talkUrl ? button(talkUrl, 'Join Talk meeting') : '',
+    footer: part('footer', {
+      text: "You'll be invited via Nextcloud — accepting in your mail client adds the event to your calendar.",
+    }),
+  })
 }
 
 // ── Quoted-history wrapper (#195 follow-up) ─────────────────────

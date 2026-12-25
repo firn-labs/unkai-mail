@@ -9,7 +9,7 @@
  */
 
 import type { OlderPage } from '../olderPages'
-import { call } from './core'
+import { call, callForBytes } from './core'
 import type {
   AttachmentPreviewView,
   Email,
@@ -310,8 +310,8 @@ export function downloadEmailAttachment(args: {
   folder: string
   uid: number
   partId: number
-}): Promise<number[]> {
-  return call('download_email_attachment', args)
+}): Promise<Uint8Array<ArrayBuffer>> {
+  return callForBytes('download_email_attachment', args)
 }
 
 /**

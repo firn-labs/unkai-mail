@@ -13,10 +13,10 @@ import StandaloneSignatureEditor from './lib/StandaloneSignatureEditor.svelte'
 //
 //   ?view=mail&account=…&folder=…&uid=…  → standalone mail reader (#104)
 //   ?view=mailfile&path=…                → view-only .eml from disk (#254)
-//   ?view=compose&key=…                  → standalone compose window (#110)
-//   ?view=reminder&key=…                 → calendar reminder popup (#203)
-//   ?view=event-editor&key=…             → standalone event editor (#304)
-//   ?view=signature-editor&key=…         → standalone signature editor (#314)
+//   ?view=compose                        → standalone compose window (#110)
+//   ?view=reminder                       → calendar reminder popup (#203)
+//   ?view=event-editor                   → standalone event editor (#304)
+//   ?view=signature-editor               → standalone signature editor (#314)
 //   anything else                        → the full 3-pane app
 //
 // Two cross-cutting params ride alongside every route (#535, both
@@ -50,25 +50,13 @@ if (view === 'mail') {
     props: { path: params.get('path') ?? '' },
   })
 } else if (view === 'compose') {
-  app = mount(StandaloneCompose, {
-    target,
-    props: { popoutKey: params.get('key') ?? '' },
-  })
+  app = mount(StandaloneCompose, { target })
 } else if (view === 'reminder') {
-  app = mount(StandaloneReminder, {
-    target,
-    props: { popoutKey: params.get('key') ?? '' },
-  })
+  app = mount(StandaloneReminder, { target })
 } else if (view === 'event-editor') {
-  app = mount(StandaloneEventEditor, {
-    target,
-    props: { popoutKey: params.get('key') ?? '' },
-  })
+  app = mount(StandaloneEventEditor, { target })
 } else if (view === 'signature-editor') {
-  app = mount(StandaloneSignatureEditor, {
-    target,
-    props: { popoutKey: params.get('key') ?? '' },
-  })
+  app = mount(StandaloneSignatureEditor, { target })
 } else {
   app = mount(App, {
     target,

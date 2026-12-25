@@ -44,7 +44,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Error handling
 thiserror = "2"
-anyhow = "1"
 # Logging
 tracing = "0.1"
 tracing-subscriber = "0.3"
@@ -165,14 +164,6 @@ hickory-resolver = "0.26"
 # Windows, Core Text on macOS, fontconfig on Linux) and gives
 # us the family-name list cheaply at app startup.
 font-kit = "0.14"
-# OpenPGP (RFC 4880 / RFC 9580) for end-to-end mail encryption
-# and signing (#57).  Pure-Rust, dual MIT/Apache-2.0 licensed,
-# actively maintained and used in production by Delta Chat.
-# Crate name on crates.io is `pgp`; we alias it locally as `rpgp`
-# in `unkai-crypto`'s Cargo.toml to disambiguate from the protocol
-# acronym.  Pinned at the minor — the 0.x line still ships
-# breaking changes between minors.
-pgp = "0.19"
 # S/MIME (RFC 8551 / RFC 5652 CMS) sign + verify + encrypt +
 # decrypt and PKCS#12 import for the X.509-based half of mail
 # encryption (#338).  Pure Rust bindings around OpenSSL's CMS

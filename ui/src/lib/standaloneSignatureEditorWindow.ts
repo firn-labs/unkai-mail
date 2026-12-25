@@ -6,12 +6,6 @@
  * Vite bundle, but `main.ts` checks `view=signature-editor` and
  * mounts `StandaloneSignatureEditor.svelte` instead of `App.svelte`.
  *
- * The launch payload (which account is being edited, plus the
- * starting HTML) is stashed in `localStorage` under a UUID key and
- * the URL only carries the key.  Tauri webview windows sharing the
- * same origin share localStorage, so the popped-out window reads the
- * payload synchronously on mount.
- *
  * Save flow is auto-save, same as the inline editor in
  * `AccountSettings.svelte` — every keystroke (debounced) writes
  * through `update_account` from inside the popout and emits
@@ -27,7 +21,7 @@ import { openPopout, takePopoutPayload } from './standalonePopoutWindow'
 export interface SignatureEditorPopoutPayload {
   /** Account row id this signature belongs to.  The popout looks
    *  the full account up via `get_accounts` rather than receiving
-   *  the entire row — that keeps the localStorage entry tiny and
+   *  the entire row — that
    *  avoids serialising fields the user isn't allowed to edit from
    *  this window (host / port / passwords stay backend-side). */
   accountId: string
@@ -39,14 +33,11 @@ export interface SignatureEditorPopoutPayload {
   initialHtml: string
 }
 
-const STORAGE_KEY_PREFIX = 'unkai-signature-popout-'
-
 export async function openSignatureEditorInStandaloneWindow(
   payload: SignatureEditorPopoutPayload,
 ): Promise<void> {
   await openPopout({
     view: 'signature-editor',
-    payloadPrefix: STORAGE_KEY_PREFIX,
     payload,
     window: {
       title: `Signature — ${payload.accountLabel}`,
@@ -59,16 +50,8 @@ export async function openSignatureEditorInStandaloneWindow(
   })
 }
 
-/** Read + clear the popout payload for the given key.  Called by
- *  `StandaloneSignatureEditor.svelte` exactly once at mount.
- *  Returns null when the key is missing or the JSON is malformed —
- *  the caller surfaces an inline error and lets the user close the
- *  window manually. */
-export function takeSignatureEditorPopoutPayload(
-  key: string,
-): SignatureEditorPopoutPayload | null {
-  return takePopoutPayload<SignatureEditorPopoutPayload>(STORAGE_KEY_PREFIX, key)
-}
+/** See `takePopoutPayload`. */
+export const takeSignatureEditorPopoutPayload = () => takePopoutPayload<SignatureEditorPopoutPayload>()
 
 /* The popout's event names live in the typed registry in `api/events`
  * (#473); re-exported here so the window helper stays the popout's
