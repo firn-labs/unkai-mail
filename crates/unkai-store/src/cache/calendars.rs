@@ -747,7 +747,32 @@ impl Cache {
     ///
     /// Returns `Ok(None)` if the row isn't cached — callers treat that
     /// as "stale UI; refresh and try again".
+    ///
+    /// Also takes the ID of an occurrence that has no row of its own
+    /// (`{master}::occ::{epoch}`).  It is stored in the object of its
+    /// series, and `recurrence_id` says which one is meant.
     pub fn get_event_server_handle(
+        &self,
+        event_id: &str,
+    ) -> Result<Option<CalendarEventServerHandle>, CacheError> {
+        if let Some(handle) = self.stored_event_handle(event_id)? {
+            return Ok(Some(handle));
+        }
+        let occurrence = event_id.rsplit_once("::occ::").and_then(|(master, epoch)| {
+            let start = Utc.timestamp_opt(epoch.parse().ok()?, 0).single()?;
+            Some((master, start))
+        });
+        let Some((master, start)) = occurrence else {
+            return Ok(None);
+        };
+        let handle = self.stored_event_handle(master)?;
+        Ok(handle.map(|handle| CalendarEventServerHandle {
+            recurrence_id: Some(start),
+            ..handle
+        }))
+    }
+
+    fn stored_event_handle(
         &self,
         event_id: &str,
     ) -> Result<Option<CalendarEventServerHandle>, CacheError> {
@@ -924,6 +949,8 @@ pub struct CalendarEventServerHandle {
     pub uid: String,
     pub href: String,
     pub etag: String,
+    /// Which occurrence of the series is meant, `None` for the series
+    /// itself and for single events.
     pub recurrence_id: Option<DateTime<Utc>>,
     /// The full text/calendar blob as the server last sent it. Useful
     /// for write paths that want to preserve fields the editor doesn't

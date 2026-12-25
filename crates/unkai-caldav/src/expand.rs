@@ -41,7 +41,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use rrule::RRuleSet;
+use rrule::{RRuleError, RRuleSet};
 use tracing::warn;
 
 use unkai_core::models::CalendarEvent;
@@ -86,9 +86,8 @@ pub fn expand_event(
             .collect();
     }
 
-    let zone = tzid.and_then(time_zone::find);
-    let set: RRuleSet = match build_ical_text(master, zone).parse() {
-        Ok(set) => set,
+    let starts = match starts(master, tzid) {
+        Ok(starts) => starts,
         Err(err) => {
             warn!(
                 event_id = %master.id,
@@ -112,14 +111,11 @@ pub fn expand_event(
         .map(|event| (*event).clone())
         .collect();
 
-    // A rule that never matches would otherwise be searched forever.
-    let set = set.limit();
-    for (step, start) in set.into_iter().enumerate() {
-        let start = start.with_timezone(&Utc);
+    for (step, start) in starts.enumerate() {
         if start >= range_end {
             break;
         }
-        if step >= MAX_STEPS || out.len() >= MAX_SHOWN {
+        if step + 1 >= MAX_STEPS || out.len() >= MAX_SHOWN {
             warn!(event_id = %master.id, "a series has too many occurrences to show them all");
             break;
         }
@@ -144,6 +140,19 @@ pub fn expand_event(
     }
     out.sort_by_key(|event| event.start);
     out
+}
+
+/// When the occurrences of a series start, in order and at most
+/// [`MAX_STEPS`] of them.  Changed ones count with their original time.
+pub(crate) fn starts(
+    master: &CalendarEvent,
+    tzid: Option<&str>,
+) -> Result<impl Iterator<Item = DateTime<Utc>> + use<>, RRuleError> {
+    let zone = tzid.and_then(time_zone::find);
+    let set: RRuleSet = build_ical_text(master, zone).parse()?;
+    // A rule that never matches would otherwise be searched forever.
+    let starts = set.limit().into_iter().take(MAX_STEPS);
+    Ok(starts.map(|start| start.with_timezone(&Utc)))
 }
 
 /// Everything the calendar shows between two times: single events, and
@@ -201,8 +210,13 @@ fn build_ical_text(master: &CalendarEvent, zone: Option<chrono_tz::Tz>) -> Strin
         s.push_str(&normalise_rrule(rule, zone));
         s.push('\n');
     }
-    if !master.rdate.is_empty() {
-        s.push_str(&time("RDATE", &master.rdate));
+    let mut extra = master.rdate.clone();
+    // Without a rule the crate would leave out the first occurrence.
+    if master.rrule.is_none() && !extra.contains(&master.start) {
+        extra.push(master.start);
+    }
+    if !extra.is_empty() {
+        s.push_str(&time("RDATE", &extra));
     }
     if !master.exdate.is_empty() {
         s.push_str(&time("EXDATE", &master.exdate));
@@ -741,6 +755,20 @@ mod tests {
         for zone in ["America/Los_Angeles", "Pacific Standard Time"] {
             let (from, to) = (at("2026-06-01T00:00:00Z"), at("2026-07-01T00:00:00Z"));
             assert_eq!(expand_event(&daily, &[], Some(zone), from, to).len(), 3);
+        }
+    }
+
+    #[test]
+    fn listed_dates_include_the_first() {
+        let (start, end) = (at("2026-06-02T10:00:00Z"), at("2026-06-02T11:00:00Z"));
+        let mut event = master("d", start, end, None);
+        let (from, to) = (at("2026-06-01T00:00:00Z"), at("2026-07-01T00:00:00Z"));
+        event.rdate = vec![at("2026-06-05T10:00:00Z")];
+        for _ in 0..2 {
+            let shown = expand_event(&event, &[], None, from, to);
+            assert_eq!(starts(&shown), ["06-02 10:00", "06-05 10:00"]);
+            // Some programs list it as well.
+            event.rdate.push(start);
         }
     }
 }

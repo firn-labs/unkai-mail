@@ -11,12 +11,14 @@ pub use unkai_backend::calendar::{
     refresh_calendar_cache,
 };
 use unkai_backend::calendar::{
-    all_day_range, answer_event, answering_address, app_password_of, change_event_of,
-    create_event_of, expand_calendar_events_in_range, sync_calendar_of,
+    ObjectChange, all_day_range, answer_event, answering_address, app_password_of, change_event_of,
+    change_series_of, create_event_of, expand_calendar_events_in_range, refresh_calendar_of,
+    sync_calendar_of,
 };
 use unkai_backend::{BackendKind, Operation};
 use unkai_caldav::Calendar as CaldavCalendar;
 use unkai_caldav::RawEvent;
+use unkai_caldav::SeriesScope;
 use unkai_caldav::build_ics as caldav_build_ics;
 use unkai_caldav::create_calendar as caldav_create_calendar;
 use unkai_caldav::delete_calendar as caldav_delete_calendar;
@@ -33,6 +35,7 @@ use unkai_nextcloud::resolve_organizer;
 use unkai_store::Cache;
 use unkai_store::account_store;
 use unkai_store::cache::CachedCalendar;
+use unkai_store::cache::CalendarEventServerHandle;
 use unkai_store::cache::CalendarRow;
 use unkai_store::cache::ServerQuestion;
 use unkai_store::credentials;
@@ -755,10 +758,14 @@ pub async fn create_calendar_event(
 /// Only the difference to `input` is written, into the text the server
 /// has.  So a change made elsewhere in the meantime survives, and so does
 /// everything the form doesn't show, such as the rest of a series.
+///
+/// `scope` says how much of a series is meant if `event_id` is one of its
+/// occurrences.
 pub async fn update_calendar_event(
     event_id: String,
     input: CalendarEventInput,
     original: Option<CalendarEventInput>,
+    scope: Option<SeriesScope>,
     cache: &Cache,
     ui: &dyn UiNotifier,
 ) -> Result<CalendarEvent, UnkaiError> {
@@ -779,15 +786,16 @@ pub async fn update_calendar_event(
         event_id: &event_id,
         input: &input,
         original: original.as_ref(),
+        scope: scope.unwrap_or_default(),
         organizer,
     };
-    edit_event_of(&account, &app_password, &edit, cache)
+    let id = edit_event_of(&account, &app_password, &edit, cache)
         .await
         .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &handle.calendar_id, e))?;
 
     let mut out = input_to_calendar_event(&handle.uid, &input);
-    out.recurrence_id = handle.recurrence_id;
-    out.id = event_id;
+    out.recurrence_id = handle.recurrence_id.filter(|_| id == event_id);
+    out.id = id;
     Ok(out)
 }
 
@@ -797,16 +805,19 @@ pub struct EventEdit<'a> {
     pub input: &'a CalendarEventInput,
     /// Without it, the event in the cache counts as the original.
     pub original: Option<&'a CalendarEventInput>,
+    pub scope: SeriesScope,
     /// Address and name, for events that have no organizer yet.
     pub organizer: (String, Option<String>),
 }
 
+/// Returns the ID the event has now: from "this and following" on it
+/// belongs to a new series.
 pub async fn edit_event_of(
     account: &NextcloudAccount,
     app_password: &str,
     edit: &EventEdit<'_>,
     cache: &Cache,
-) -> Result<(), UnkaiError> {
+) -> Result<String, UnkaiError> {
     // Taken once: after a conflict the cache has a newer version, which
     // isn't what the user started from.
     let handle = load_event_handle(cache, edit.event_id)?;
@@ -817,51 +828,111 @@ pub async fn edit_event_of(
     let after = to_event(edit.input);
     let before = match edit.original {
         Some(original) => to_event(original),
-        None => {
-            let cached = unkai_caldav::parse_ics(&handle.ics_raw)?
-                .into_iter()
-                .find(|event| event.recurrence_id == handle.recurrence_id)
-                .ok_or(UnkaiError::Other(
-                    "The event can't be read. Refresh the calendar.".into(),
-                ))?;
-            // The form never has these.
-            CalendarEvent {
-                url: after.url.clone(),
-                ..cached
-            }
-        }
+        // The form never has the URL.
+        None => CalendarEvent {
+            url: after.url.clone(),
+            ..cached_event(&handle)?
+        },
     };
     let (email, name) = &edit.organizer;
-    change_event_of(account, app_password, edit.event_id, cache, &|handle| {
-        unkai_caldav::edit_event(&handle.ics_raw, &before, &after, email, name.as_deref()).map(Some)
+    if edit.scope == SeriesScope::Following {
+        refuse_dividing_foreign_series(account, &handle, email, cache)?;
+        // A conflict would create the new series twice, and invite people
+        // to the first one.
+        let path = &handle.calendar_path;
+        if let Err(e) = refresh_calendar_of(account, app_password, path, cache).await {
+            tracing::warn!("could not refresh the calendar before dividing a series: {e}");
+        }
+    }
+    let written = change_series_of(account, app_password, edit.event_id, cache, &|handle| {
+        let (ics, name) = (&handle.ics_raw, name.as_deref());
+        let edited = unkai_caldav::edit_series(ics, &before, &after, edit.scope, email, name)?;
+        Ok(ObjectChange {
+            body: Some(edited.body),
+            new_series: edited.new_series,
+        })
     })
     .await?;
-    Ok(())
+    Ok(written
+        .new_series_id
+        .unwrap_or_else(|| edit.event_id.to_string()))
+}
+
+/// The event or occurrence as the cache has it.
+fn cached_event(handle: &CalendarEventServerHandle) -> Result<CalendarEvent, UnkaiError> {
+    let events = unkai_caldav::parse_ics(&handle.ics_raw)?;
+    let part = |id| events.iter().find(|event| event.recurrence_id == id);
+    if let Some(event) = part(handle.recurrence_id) {
+        return Ok(event.clone());
+    }
+    // An occurrence like all others.
+    let occurrence = part(None).zip(handle.recurrence_id);
+    let (series, start) = occurrence.ok_or(UnkaiError::Other(
+        "The event can't be read. Refresh the calendar.".into(),
+    ))?;
+    Ok(CalendarEvent {
+        start,
+        end: start + (series.end - series.start),
+        recurrence_id: Some(start),
+        ..series.clone()
+    })
+}
+
+/// The new series would be an invitation its organizer knows nothing of,
+/// and the server would send them an answer to it.
+fn refuse_dividing_foreign_series(
+    account: &NextcloudAccount,
+    handle: &CalendarEventServerHandle,
+    my_address: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    let Some(organizer) = unkai_caldav::organizer_address(&handle.ics_raw) else {
+        return Ok(());
+    };
+    let is_me = |address: &str| unkai_core::address::addresses_match(address, &organizer);
+    let is_mine = account.is_local()
+        || is_me(my_address)
+        || account_store::load_accounts(cache)?
+            .iter()
+            .any(|account| is_me(&account.email));
+    if is_mine {
+        return Ok(());
+    }
+    Err(UnkaiError::Other(
+        "Only the organizer can change a part of this series. \
+         Change only this event or all events."
+            .into(),
+    ))
 }
 
 /// Delete an event from the server and the local cache.  Server-side
 /// iTIP CANCEL notices to attendees are emitted by Nextcloud's
 /// `OCA\DAV\CalDAV\Schedule\IMipPlugin` on the DELETE — no
 /// client-side mail involved.
+///
+/// `scope` is the same as in [`update_calendar_event`].
 pub async fn delete_calendar_event(
     event_id: String,
+    scope: Option<SeriesScope>,
     cache: &Cache,
     ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     let handle = load_event_handle(cache, &event_id)?;
     let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
     let app_password = app_password_of(&account)?;
-    delete_event_of(&account, &app_password, &event_id, cache)
+    let scope = scope.unwrap_or_default();
+    delete_event_of(&account, &app_password, &event_id, scope, cache)
         .await
         .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &handle.calendar_id, e))
 }
 
-/// Delete an event.  If it is a changed occurrence of a series, only that
-/// one goes: they share one object on the server.
+/// Delete an event, or a part of a series: they share one object on the
+/// server.
 pub async fn delete_event_of(
     account: &NextcloudAccount,
     app_password: &str,
     event_id: &str,
+    scope: SeriesScope,
     cache: &Cache,
 ) -> Result<(), UnkaiError> {
     let result = change_event_of(
@@ -870,7 +941,9 @@ pub async fn delete_event_of(
         event_id,
         cache,
         &|handle| match handle.recurrence_id {
-            Some(occurrence) => unkai_caldav::remove_occurrence(&handle.ics_raw, occurrence),
+            Some(occurrence) => {
+                unkai_caldav::remove_from_series(&handle.ics_raw, occurrence, scope)
+            }
             None => Ok(None),
         },
     )

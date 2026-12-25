@@ -2,14 +2,14 @@
 //! changing them, answering invites, and who is busy when.
 
 use serde::Serialize;
-use unkai_caldav::{BusyKind, RawEvent};
+use unkai_caldav::{BusyKind, NewSeries, RawEvent, WriteOutcome};
 use unkai_core::UnkaiError;
 use unkai_core::models::{CalendarEvent, NextcloudAccount};
 use unkai_nextcloud::{Session, resolve_organizer};
 use unkai_store::cache::{CalendarEventRow, CalendarEventServerHandle};
 use unkai_store::{Cache, account_store, credentials};
 
-use crate::dav_write::dav_create_event_for;
+use crate::dav_write::{dav_create_event_for, dav_create_event_with};
 use crate::nextcloud::load_nextcloud_account;
 use crate::server_answers;
 
@@ -223,38 +223,146 @@ pub async fn change_event_of(
     event_id: &str,
     cache: &Cache,
     change: &EventChange<'_>,
-) -> Result<Option<(unkai_caldav::WriteOutcome, String)>, UnkaiError> {
+) -> Result<Option<(WriteOutcome, String)>, UnkaiError> {
+    let change = |handle: &CalendarEventServerHandle| {
+        Ok(ObjectChange {
+            body: change(handle)?,
+            new_series: None,
+        })
+    };
+    let written = change_series_of(account, app_password, event_id, cache, &change).await?;
+    Ok(written.object)
+}
+
+/// What to write in place of an object, and beside it.
+pub struct ObjectChange {
+    /// `None` deletes the object.
+    pub body: Option<String>,
+    /// A series that was split off and becomes an object of its own.
+    pub new_series: Option<NewSeries>,
+}
+
+pub struct ChangeWritten {
+    /// `None` after deleting.
+    pub object: Option<(WriteOutcome, String)>,
+    /// The event ID of the series that was split off.
+    pub new_series_id: Option<String>,
+}
+
+/// Like [`change_event_of`], for a change that can divide a series in two.
+pub async fn change_series_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    event_id: &str,
+    cache: &Cache,
+    change: &(dyn Fn(&CalendarEventServerHandle) -> Result<ObjectChange, UnkaiError> + Sync),
+) -> Result<ChangeWritten, UnkaiError> {
     let mut handle = load_event_handle(cache, event_id)?;
-    let mut body = change(&handle)?;
-    let mut result = write_event(account, app_password, &handle, body.as_deref()).await;
+    let mut new = change(&handle)?;
+    let mut result = write_change(account, app_password, &handle, &new, cache).await;
     if matches!(result, Err(UnkaiError::EtagMismatch(_))) {
         tracing::info!("the event changed on the server, merging");
         refresh_calendar_of(account, app_password, &handle.calendar_path, cache).await?;
         handle = load_event_handle(cache, event_id)?;
-        body = change(&handle)?;
-        result = write_event(account, app_password, &handle, body.as_deref()).await;
+        new = change(&handle)?;
+        result = write_change(account, app_password, &handle, &new, cache).await;
     }
-    let outcome = result?;
+    let (outcome, created) = result?;
 
-    let Some((outcome, body)) = outcome.zip(body) else {
-        cache.apply_event_delta(&handle.calendar_id, &[], &[handle.href], None, None)?;
-        return Ok(None);
-    };
+    let calendar_id = &handle.calendar_id;
+    let mut new_series_id = None;
+    if let Some((created, series)) = created.zip(new.new_series) {
+        cache_written(cache, calendar_id, &created, &series.ics)?;
+        new_series_id = Some(format!("{calendar_id}::{}", series.uid));
+    }
+    let object = outcome.zip(new.body);
+    match &object {
+        Some((outcome, body)) => cache_written(cache, calendar_id, outcome, body)?,
+        None => cache.apply_event_delta(calendar_id, &[], &[handle.href], None, None)?,
+    }
+    Ok(ChangeWritten {
+        object,
+        new_series_id,
+    })
+}
+
+/// Put an object into the cache that is on the server now.
+fn cache_written(
+    cache: &Cache,
+    calendar_id: &str,
+    outcome: &WriteOutcome,
+    body: &str,
+) -> Result<(), UnkaiError> {
     // The whole object, because all parts of a series share the etag.
-    match unkai_caldav::parse_ics(&body) {
+    match unkai_caldav::parse_ics(body) {
         Ok(events) => {
             let rows = raw_event_to_rows(&RawEvent {
                 href: outcome.href.clone(),
                 etag: outcome.etag.clone(),
-                ics_raw: body.clone(),
+                ics_raw: body.to_string(),
                 events,
             });
-            cache.apply_event_delta(&handle.calendar_id, &rows, &[], None, None)?;
+            cache.apply_event_delta(calendar_id, &rows, &[], None, None)?;
         }
         // It is saved, and the next sync brings it.
         Err(e) => tracing::warn!("could not read the event just written: {e}"),
     }
-    Ok(Some((outcome, body)))
+    Ok(())
+}
+
+/// Write the series that was split off, then the object itself.  In the
+/// other order a failure in between would lose events.
+async fn write_change(
+    account: &NextcloudAccount,
+    app_password: &str,
+    handle: &CalendarEventServerHandle,
+    change: &ObjectChange,
+    cache: &Cache,
+) -> Result<(Option<WriteOutcome>, Option<WriteOutcome>), UnkaiError> {
+    let created = match &change.new_series {
+        Some(new) => {
+            let path = &handle.calendar_path;
+            Some(dav_create_event_with(account, app_password, path, &new.uid, &new.ics).await?)
+        }
+        None => None,
+    };
+    let result = write_event(account, app_password, handle, change.body.as_deref()).await;
+    let error = match result {
+        Ok(outcome) => return Ok((outcome, created)),
+        Err(error) => error,
+    };
+    let Some(created) = created.filter(|_| !account.is_local()) else {
+        return Err(error);
+    };
+    // Take the new series back, unless the old one was shortened after
+    // all: the answer can get lost on its way.
+    let is_refused = matches!(
+        error,
+        UnkaiError::EtagMismatch(_) | UnkaiError::CalDavWriteForbidden(_)
+    );
+    if is_refused || is_unchanged(account, app_password, handle, cache).await {
+        let (user, certs) = (&account.username, &account.trusted_certs);
+        let href = &created.href;
+        if let Err(e) = unkai_caldav::delete_new_event(href, user, app_password, certs).await {
+            tracing::warn!("could not take back the new series: {e}");
+        }
+    }
+    Err(error)
+}
+
+/// Does the server still have the version of the object we know?  Not if
+/// it can't be asked.
+async fn is_unchanged(
+    account: &NextcloudAccount,
+    app_password: &str,
+    handle: &CalendarEventServerHandle,
+    cache: &Cache,
+) -> bool {
+    let path = &handle.calendar_path;
+    let refreshed = refresh_calendar_of(account, app_password, path, cache).await;
+    let id = format!("{}::{}", handle.calendar_id, handle.uid);
+    refreshed.is_ok()
+        && matches!(cache.get_event_server_handle(&id), Ok(Some(now)) if now.etag == handle.etag)
 }
 
 /// Replace or delete an object, if it is still the version we know.
@@ -263,12 +371,12 @@ async fn write_event(
     app_password: &str,
     handle: &CalendarEventServerHandle,
     body: Option<&str>,
-) -> Result<Option<unkai_caldav::WriteOutcome>, UnkaiError> {
+) -> Result<Option<WriteOutcome>, UnkaiError> {
     let (href, user, etag) = (&handle.href, &account.username, &handle.etag);
     let certs = &account.trusted_certs;
     match body {
         // Local events only exist in the cache (#413).
-        Some(_) if account.is_local() => Ok(Some(unkai_caldav::WriteOutcome {
+        Some(_) if account.is_local() => Ok(Some(WriteOutcome {
             href: href.clone(),
             etag: uuid::Uuid::new_v4().to_string(),
         })),
@@ -307,7 +415,7 @@ pub async fn refresh_calendar_cache(
     refresh_calendar_of(&account, &app_password, calendar_path, cache).await
 }
 
-async fn refresh_calendar_of(
+pub async fn refresh_calendar_of(
     account: &NextcloudAccount,
     app_password: &str,
     calendar_path: &str,

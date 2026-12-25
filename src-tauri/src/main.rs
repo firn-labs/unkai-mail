@@ -61,6 +61,7 @@ use unkai_store::cache::{SearchFilters, SearchHit, SearchScope};
 use unkai_store::credentials;
 use unkai_store::profiles::{ProfileIcon, ProfileMeta, StartupMode};
 
+use unkai_caldav::SeriesScope;
 use unkai_commands::accounts::ProbedCert;
 use unkai_commands::calendar::{
     AttendeeAvailability, CalendarEventInput, CalendarSummary, ImportCalendarReport, InviteSummary,
@@ -1288,11 +1289,12 @@ async fn decrypt_message(
 #[tauri::command]
 async fn delete_calendar_event(
     event_id: String,
+    scope: Option<SeriesScope>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::calendar::delete_calendar_event(event_id, &h.ctx.cache, h.ctx.ui.as_ref()).await
+    cmds::calendar::delete_calendar_event(event_id, scope, &h.ctx.cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -3844,6 +3846,7 @@ async fn update_calendar_event(
     event_id: String,
     input: CalendarEventInput,
     original: Option<CalendarEventInput>,
+    scope: Option<SeriesScope>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<CalendarEvent, UnkaiError> {
@@ -3852,6 +3855,7 @@ async fn update_calendar_event(
         event_id,
         input,
         original,
+        scope,
         &h.ctx.cache,
         h.ctx.ui.as_ref(),
     )

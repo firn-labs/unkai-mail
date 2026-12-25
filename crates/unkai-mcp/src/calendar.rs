@@ -1030,6 +1030,10 @@ mod tests {
         for event in events {
             assert_eq!(event["attendees"][0]["status"], "ACCEPTED");
         }
+
+        // An agent only sees the IDs of the occurrences.
+        let args = json!({"event_id": events[2]["event_id"], "response": "declined"});
+        invoke(&ctx, "rsvp_event", args).await.unwrap();
     }
 
     #[tokio::test]

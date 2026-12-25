@@ -1233,5 +1233,11 @@
   "files_set_aside": "Unkai Mail could not read these files. It kept them and started with empty ones:\n\n{files}",
   "trusted_senders_restore": "The backup trusts {count} senders you have not trusted here yet. Images in their mails load without asking:\n\n{senders}\n\nTrust them?",
   "draft_conflict_confirm": "This entry was changed somewhere else in the meantime. OK saves your changes over it, Cancel loads the other version.",
-  "event_editor_delete_talk_room_confirm": "A Talk room is linked in this event. Delete the room as well, with its whole history and for everyone in it?"
+  "event_editor_delete_talk_room_confirm": "A Talk room is linked in this event. Delete the room as well, with its whole history and for everyone in it?",
+  "series_scope_edit_title": "Change repeating event",
+  "series_scope_delete_title": "Delete repeating event",
+  "series_scope_this": "Only this event",
+  "series_scope_following": "This and following events",
+  "series_scope_all": "All events of the series",
+  "series_scope_save": "Save"
 }

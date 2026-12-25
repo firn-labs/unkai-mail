@@ -66,14 +66,25 @@ pub async fn dav_create_event_for(
     uid: &str,
     ics: &str,
 ) -> Result<unkai_caldav::WriteOutcome, UnkaiError> {
+    let app_password = crate::calendar::app_password_of(account)?;
+    dav_create_event_with(account, &app_password, calendar_path, uid, ics).await
+}
+
+/// The same for a caller that has the password already.
+pub async fn dav_create_event_with(
+    account: &NextcloudAccount,
+    app_password: &str,
+    calendar_path: &str,
+    uid: &str,
+    ics: &str,
+) -> Result<unkai_caldav::WriteOutcome, UnkaiError> {
     if account.is_local() {
         return Ok(local_ics_outcome(calendar_path, uid));
     }
-    let app_password = credentials::get_nextcloud_password(&account.id)?;
     unkai_caldav::create_event(
         calendar_path,
         &account.username,
-        &app_password,
+        app_password,
         uid,
         ics,
         &account.trusted_certs,
