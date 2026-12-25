@@ -882,52 +882,94 @@ pub async fn create_calendar_event(
     Ok(out)
 }
 
-/// Update an existing VEVENT, keyed by its app-side id.
+/// Update an existing event, keyed by its app-side id.
 ///
-/// Preserves the cached UID and href; everything else comes from the
-/// editor input. The PUT is gated on the cached etag so a concurrent
-/// edit on another device surfaces as a structured error (412 → human-
-/// readable string) instead of overwriting the other change silently.
+/// `original` is what the form showed before the user changed anything.
+/// Only the difference to `input` is written, into the text the server
+/// has.  So a change made elsewhere in the meantime survives, and so does
+/// everything the form doesn't show, such as the rest of a series.
 pub async fn update_calendar_event(
     event_id: String,
     input: CalendarEventInput,
+    original: Option<CalendarEventInput>,
     cache: &Cache,
     ui: &dyn UiNotifier,
 ) -> Result<CalendarEvent, UnkaiError> {
     let handle = load_event_handle(cache, &event_id)?;
     let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
 
-    let mut event = input_to_calendar_event(&handle.uid, &input);
-    // Preserve recurrence info the editor doesn't surface — losing it
-    // would silently demote a recurring series back to a singleton.
-    event.recurrence_id = handle.recurrence_id;
-
     // Only a real Nextcloud has the OCS profile endpoint behind
     // `resolve_organizer` — local sources have no keychain entry at
     // all, and generic DAV servers would just eat a dead request
     // (#413).
-    let (organizer_email, organizer_name) = if account.is_nextcloud() {
-        let app_password = credentials::get_nextcloud_password(&handle.nextcloud_account_id)?;
-        resolve_organizer(&account, &app_password, !event.attendees.is_empty()).await
+    let app_password = app_password_of(&account)?;
+    let organizer = if account.is_nextcloud() {
+        resolve_organizer(&account, &app_password, !input.attendees.is_empty()).await
     } else {
         account.fallback_organizer()
     };
-    let ics = caldav_build_ics(&event, Some(&organizer_email), organizer_name.as_deref());
-    // Use the etag-aware retry helper so a concurrent edit on
-    // another device (NC web, phone) doesn't surface to the
-    // user as "refresh and try again" — it transparently syncs
-    // and re-PUTs once.
-    let outer_calendar_id = handle.calendar_id.clone();
-    let (outcome, handle) = update_event_with_etag_retry(cache, &event_id, &ics)
+    let edit = EventEdit {
+        event_id: &event_id,
+        input: &input,
+        original: original.as_ref(),
+        organizer,
+    };
+    edit_event_of(&account, &app_password, &edit, cache)
         .await
-        .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &outer_calendar_id, e))?;
+        .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &handle.calendar_id, e))?;
 
-    let row = calendar_event_to_row(&event, &outcome.href, &outcome.etag, &ics);
-    cache.upsert_single_event(&handle.calendar_id, &row)?;
-
-    let mut out = event;
+    let mut out = input_to_calendar_event(&handle.uid, &input);
+    out.recurrence_id = handle.recurrence_id;
     out.id = event_id;
     Ok(out)
+}
+
+/// What the user did to an event in the editor.
+pub struct EventEdit<'a> {
+    pub event_id: &'a str,
+    pub input: &'a CalendarEventInput,
+    /// Without it, the event in the cache counts as the original.
+    pub original: Option<&'a CalendarEventInput>,
+    /// Address and name, for events that have no organizer yet.
+    pub organizer: (String, Option<String>),
+}
+
+pub async fn edit_event_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    edit: &EventEdit<'_>,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    // Taken once: after a conflict the cache has a newer version, which
+    // isn't what the user started from.
+    let handle = load_event_handle(cache, edit.event_id)?;
+    let to_event = |input| CalendarEvent {
+        recurrence_id: handle.recurrence_id,
+        ..input_to_calendar_event(&handle.uid, input)
+    };
+    let after = to_event(edit.input);
+    let before = match edit.original {
+        Some(original) => to_event(original),
+        None => {
+            let cached = unkai_caldav::parse_ics(&handle.ics_raw)?
+                .into_iter()
+                .find(|event| event.recurrence_id == handle.recurrence_id)
+                .ok_or(UnkaiError::Other(
+                    "The event can't be read. Refresh the calendar.".into(),
+                ))?;
+            // The form never has these.
+            CalendarEvent {
+                url: after.url.clone(),
+                ..cached
+            }
+        }
+    };
+    let (email, name) = &edit.organizer;
+    change_event_of(account, app_password, edit.event_id, cache, &|handle| {
+        unkai_caldav::edit_event(&handle.ics_raw, &before, &after, email, name.as_deref()).map(Some)
+    })
+    .await?;
+    Ok(())
 }
 
 /// Delete an event from the server and the local cache.  Server-side
@@ -940,12 +982,37 @@ pub async fn delete_calendar_event(
     ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
     let handle = load_event_handle(cache, &event_id)?;
-    let calendar_id = handle.calendar_id.clone();
-    delete_event_with_etag_retry(cache, &event_id, &handle)
+    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
+    let app_password = app_password_of(&account)?;
+    delete_event_of(&account, &app_password, &event_id, cache)
         .await
-        .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &calendar_id, e))?;
-    cache.delete_event_by_id(&event_id)?;
-    Ok(())
+        .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &handle.calendar_id, e))
+}
+
+/// Delete an event.  If it is a changed occurrence of a series, only that
+/// one goes: they share one object on the server.
+pub async fn delete_event_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    event_id: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
+    let result = change_event_of(
+        account,
+        app_password,
+        event_id,
+        cache,
+        &|handle| match handle.recurrence_id {
+            Some(occurrence) => unkai_caldav::remove_occurrence(&handle.ics_raw, occurrence),
+            None => Ok(None),
+        },
+    )
+    .await;
+    match result {
+        // Someone else deleted it first.
+        Err(_) if cache.get_event_server_handle(event_id)?.is_none() => Ok(()),
+        other => other.map(|_| ()),
+    }
 }
 
 // ── Scheduling-assistant availability (#137) ─────────────────
@@ -1758,15 +1825,20 @@ pub async fn respond_to_invite(
             // the cached body, surgically replace just the user's
             // ATTENDEE PARTSTAT (and add SCHEDULE-FORCE-SEND=
             // REPLY), preserve everything else byte-for-byte.
-            let handle = load_event_handle(cache, &existing_id)?;
-            let surgical = unkai_caldav::ical::surgical_set_partstat(
-                &handle.ics_raw,
-                &attendee_email,
-                &partstat,
-                true,
-            );
-            let (out, _) = update_event_with_etag_retry(cache, &existing_id, &surgical).await?;
-            body_put = surgical;
+            let password = app_password_of(&account)?;
+            let written = change_event_of(&account, &password, &existing_id, cache, &|handle| {
+                Ok(Some(unkai_caldav::ical::surgical_set_partstat(
+                    &handle.ics_raw,
+                    &attendee_email,
+                    &partstat,
+                    true,
+                )))
+            })
+            .await?;
+            let Some((out, body)) = written else {
+                return Err(UnkaiError::Other("The event is gone".into()));
+            };
+            body_put = body;
             out
         }
         None => {
@@ -1924,149 +1996,89 @@ pub async fn get_event_partstat_for_user(
     Ok(partstat)
 }
 
-/// `caldav_update_event` with transparent etag-mismatch
-/// recovery.  When the cached etag is stale (another client
-/// edited the same event between our last sync and this PUT)
-/// we sync the parent calendar to pull the new etag, refetch
-/// the server handle, and retry the PUT once.  The user never
-/// sees the "refresh and try again" failure mode.
-///
-/// Caller passes the app-side `event_id` so we can refetch
-/// the handle after the sync — `event_row_id` is stable across
-/// syncs (`{calendar_id}::{uid}`), so the same id resolves to
-/// the freshly-synced row with the new etag.
-///
-/// Returns the (possibly second-attempt) `WriteOutcome` and
-/// the handle it was written against.  A second 412 bubbles
-/// up unwrapped — that means something else (not a simple
-/// stale-cache race) is in conflict, and the caller should
-/// surface it.
-pub async fn update_event_with_etag_retry(
-    cache: &Cache,
-    event_id: &str,
-    ics: &str,
-) -> Result<(unkai_caldav::WriteOutcome, CalendarEventServerHandle), UnkaiError> {
-    let handle = load_event_handle(cache, event_id)?;
-    let account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
-    // Local events can't race another client — no etag dance, just
-    // mint the next revision (#413).
-    if account.is_local() {
-        let outcome = unkai_caldav::WriteOutcome {
-            href: handle.href.clone(),
-            etag: uuid::Uuid::new_v4().to_string(),
-        };
-        return Ok((outcome, handle));
-    }
-    let app_password = credentials::get_nextcloud_password(&handle.nextcloud_account_id)?;
+/// What to write in place of an event's object.  `None` deletes it.
+type EventChange<'a> =
+    dyn Fn(&CalendarEventServerHandle) -> Result<Option<String>, UnkaiError> + Sync + 'a;
 
-    match caldav_update_event(
-        &handle.href,
-        &account.username,
-        &app_password,
-        &handle.etag,
-        ics,
-        &account.trusted_certs,
-    )
-    .await
-    {
-        Ok(o) => Ok((o, handle)),
-        Err(UnkaiError::EtagMismatch(_)) => {
-            tracing::info!("stale etag for {event_id}; refreshing calendar cache and retrying");
-            let cal_path = cache
-                .get_calendar_server_path(&handle.calendar_id)?
-                .map(|(_, p)| p)
-                .ok_or_else(|| {
-                    UnkaiError::Other(format!(
-                        "calendar '{}' is not in the local cache",
-                        handle.calendar_id
-                    ))
-                })?;
-            refresh_calendar_cache(cache, &handle.nextcloud_account_id, &cal_path).await?;
-            let fresh = load_event_handle(cache, event_id)?;
-            let outcome = caldav_update_event(
-                &fresh.href,
-                &account.username,
-                &app_password,
-                &fresh.etag,
-                ics,
-                &account.trusted_certs,
-            )
-            .await?;
-            Ok((outcome, fresh))
+/// Change the object an event is stored in, on the server and in the
+/// cache.
+///
+/// If it changed on the server in the meantime, this gets the new version
+/// and runs `change` again on that.  So `change` has to work on the text
+/// it is given and never bring one of its own.
+///
+/// Returns what was written, `None` after deleting.
+async fn change_event_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    event_id: &str,
+    cache: &Cache,
+    change: &EventChange<'_>,
+) -> Result<Option<(unkai_caldav::WriteOutcome, String)>, UnkaiError> {
+    let mut handle = load_event_handle(cache, event_id)?;
+    let mut body = change(&handle)?;
+    let mut result = write_event(account, app_password, &handle, body.as_deref()).await;
+    if matches!(result, Err(UnkaiError::EtagMismatch(_))) {
+        tracing::info!("the event changed on the server, merging");
+        refresh_calendar_of(account, app_password, &handle.calendar_path, cache).await?;
+        handle = load_event_handle(cache, event_id)?;
+        body = change(&handle)?;
+        result = write_event(account, app_password, &handle, body.as_deref()).await;
+    }
+    let outcome = result?;
+
+    let Some((outcome, body)) = outcome.zip(body) else {
+        cache.apply_event_delta(&handle.calendar_id, &[], &[handle.href], None, None)?;
+        return Ok(None);
+    };
+    // The whole object, because all parts of a series share the etag.
+    match unkai_caldav::parse_ics(&body) {
+        Ok(events) => {
+            let rows = raw_event_to_rows(&RawEvent {
+                href: outcome.href.clone(),
+                etag: outcome.etag.clone(),
+                ics_raw: body.clone(),
+                events,
+            });
+            cache.apply_event_delta(&handle.calendar_id, &rows, &[], None, None)?;
         }
-        Err(e) => Err(e),
+        // It is saved, and the next sync brings it.
+        Err(e) => tracing::warn!("could not read the event just written: {e}"),
+    }
+    Ok(Some((outcome, body)))
+}
+
+/// Replace or delete an object, if it is still the version we know.
+async fn write_event(
+    account: &NextcloudAccount,
+    app_password: &str,
+    handle: &CalendarEventServerHandle,
+    body: Option<&str>,
+) -> Result<Option<unkai_caldav::WriteOutcome>, UnkaiError> {
+    let (href, user, etag) = (&handle.href, &account.username, &handle.etag);
+    let certs = &account.trusted_certs;
+    match body {
+        // Local events only exist in the cache (#413).
+        Some(_) if account.is_local() => Ok(Some(unkai_caldav::WriteOutcome {
+            href: href.clone(),
+            etag: uuid::Uuid::new_v4().to_string(),
+        })),
+        None if account.is_local() => Ok(None),
+        Some(body) => caldav_update_event(href, user, app_password, etag, body, certs)
+            .await
+            .map(Some),
+        None => caldav_delete_event(href, user, app_password, etag, certs)
+            .await
+            .map(|()| None),
     }
 }
 
-/// `caldav_delete_event` with the same transparent etag-mismatch
-/// recovery the update path uses.  When the cached etag is stale
-/// (another client edited the event since our last sync) the
-/// PUT comes back as `EtagMismatch` instead of a wordy
-/// "refresh and try again" error; we sync the parent calendar,
-/// reload the handle with the fresh etag, and retry once.  If
-/// the retry comes back 404 (`caldav_delete_event` reports that
-/// as `Ok(())` per RFC 4918 §9.6 — the resource is already
-/// gone, which is the state we wanted), we surface success too.
-///
-/// Caller passes the already-loaded `handle` so we don't repeat
-/// the cache lookup; in the rare two-step retry case we re-load
-/// internally to pick up the fresh href / etag.
-pub async fn delete_event_with_etag_retry(
-    cache: &Cache,
-    event_id: &str,
-    handle: &CalendarEventServerHandle,
-) -> Result<(), UnkaiError> {
-    let nc_account = load_nextcloud_account(cache, &handle.nextcloud_account_id)?;
-    // Local events only exist in the cache — the caller's
-    // `delete_event_by_id` is the whole delete (#413).
-    if nc_account.is_local() {
-        return Ok(());
+/// Local sources have no password.
+fn app_password_of(account: &NextcloudAccount) -> Result<String, UnkaiError> {
+    if account.is_local() {
+        return Ok(String::new());
     }
-    let app_password = credentials::get_nextcloud_password(&handle.nextcloud_account_id)?;
-
-    match caldav_delete_event(
-        &handle.href,
-        &nc_account.username,
-        &app_password,
-        &handle.etag,
-        &nc_account.trusted_certs,
-    )
-    .await
-    {
-        Ok(()) => Ok(()),
-        Err(UnkaiError::EtagMismatch(_)) => {
-            tracing::info!("stale etag for delete of {event_id}; refreshing calendar and retrying");
-            let cal_path = cache
-                .get_calendar_server_path(&handle.calendar_id)?
-                .map(|(_, p)| p)
-                .ok_or_else(|| {
-                    UnkaiError::Other(format!(
-                        "calendar '{}' is not in the local cache",
-                        handle.calendar_id
-                    ))
-                })?;
-            refresh_calendar_cache(cache, &handle.nextcloud_account_id, &cal_path).await?;
-            // Refresh may have removed the row entirely (someone
-            // else already deleted the event).  Treat that as
-            // success — our intent was "make this event go
-            // away", which is now true.
-            let Some(fresh) = cache
-                .get_event_server_handle(event_id)
-                .map_err(UnkaiError::from)?
-            else {
-                return Ok(());
-            };
-            caldav_delete_event(
-                &fresh.href,
-                &nc_account.username,
-                &app_password,
-                &fresh.etag,
-                &nc_account.trusted_certs,
-            )
-            .await
-        }
-        Err(e) => Err(e),
-    }
+    credentials::get_nextcloud_password(&account.id)
 }
 
 /// Pull the latest events for one calendar via CalDAV
@@ -2082,15 +2094,24 @@ pub async fn refresh_calendar_cache(
     calendar_path: &str,
 ) -> Result<(), UnkaiError> {
     let account = load_nextcloud_account(cache, nc_id)?;
+    let app_password = app_password_of(&account)?;
+    refresh_calendar_of(&account, &app_password, calendar_path, cache).await
+}
+
+async fn refresh_calendar_of(
+    account: &NextcloudAccount,
+    app_password: &str,
+    calendar_path: &str,
+    cache: &Cache,
+) -> Result<(), UnkaiError> {
     // Nothing to refresh for a local-only source (#413) — the cache
     // is already the freshest state there is.
     if account.is_local() {
         return Ok(());
     }
-    let app_password = credentials::get_nextcloud_password(nc_id)?;
     // Look up the local calendar id by path so we can fetch its
     // sync token and apply the delta against it.
-    let calendars = cache.list_calendars(nc_id)?;
+    let calendars = cache.list_calendars(&account.id)?;
     let cal = calendars
         .into_iter()
         .find(|c| c.path == calendar_path)
@@ -2100,7 +2121,7 @@ pub async fn refresh_calendar_cache(
             ))
         })?;
     let ctag = cal.ctag.as_deref();
-    sync_calendar_of(&account, &app_password, &cal.id, &cal.path, ctag, cache).await?;
+    sync_calendar_of(account, app_password, &cal.id, &cal.path, ctag, cache).await?;
     Ok(())
 }
 
