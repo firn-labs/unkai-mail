@@ -15,6 +15,22 @@
 
 import { m } from '../paraglide/messages'
 
+/**
+ * Whether a mail may load remote content without being asked, for a
+ * trusted sender or when the user turned blocking off.
+ *
+ * Not if it was encrypted, unless a valid signature says who wrote it.
+ * Someone who intercepted an encrypted mail can build a new one around it
+ * that puts the decrypted text into the address of an image.  Loading
+ * that would send them the text.
+ */
+export function mayLoadUnasked(mail: {
+  protection?: string | null
+  signature_status?: string | null
+}): boolean {
+  return !mail.protection?.includes('encrypted') || mail.signature_status === 'valid'
+}
+
 /** Shown instead of a blocked image. */
 export const BLOCKED_IMAGE =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'

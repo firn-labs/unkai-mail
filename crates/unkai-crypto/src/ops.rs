@@ -8,16 +8,20 @@
 //! layer and makes the round-trip tests in this module trivially
 //! human-readable when they fail.
 
+use std::borrow::Borrow;
+use std::io::Read;
+
+use rand::rngs::ThreadRng;
 use rpgp::composed::{
-    ArmorOptions, Deserializable, DetachedSignature, Message, MessageBuilder, SignedPublicKey,
-    SignedPublicSubKey, SignedSecretKey, SignedSecretSubKey,
+    ArmorOptions, Deserializable, DetachedSignature, EncryptionSeipdV1, Message, MessageBuilder,
+    SignedPublicSubKey, SignedSecretKey, SignedSecretSubKey, VerificationResult,
 };
 use rpgp::crypto::hash::HashAlgorithm;
 use rpgp::crypto::sym::SymmetricKeyAlgorithm;
-use rpgp::types::KeyDetails;
+use rpgp::types::{KeyDetails, VerifyingKey};
 use unkai_core::UnkaiError;
 
-use crate::keys::{PrivateKey, PublicKey, looks_armored};
+use crate::keys::{KeyState, PrivateKey, PublicKey, looks_armored, subkey_state};
 use crate::types::SignatureStatus;
 
 /// Result of decrypting and verifying a PGP/MIME message in one pass.
@@ -65,24 +69,7 @@ pub fn encrypt(plaintext: &[u8], recipients: &[&PublicKey]) -> Result<Vec<u8>, U
     let mut builder = MessageBuilder::from_bytes("", plaintext.to_vec())
         .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
 
-    for r in recipients {
-        // `pick_encryption_subkey` returns Some(subkey) when the
-        // primary is sign-only (Ed25519 / DSA), None when the
-        // primary is itself encryption-capable (RSA + a few older
-        // shapes).  The if-let dance is the cheapest way to feed
-        // two different concrete EncryptionKey types to the same
-        // builder call site without lifting the type into a `dyn
-        // EncryptionKey` (which the trait doesn't allow).
-        if let Some(subkey) = pick_encryption_subkey(&r.inner)? {
-            builder
-                .encrypt_to_key(&mut rng, subkey)
-                .map_err(|e| UnkaiError::Crypto(format!("encrypt_to_key (subkey) failed: {e}")))?;
-        } else {
-            builder
-                .encrypt_to_key(&mut rng, &r.inner)
-                .map_err(|e| UnkaiError::Crypto(format!("encrypt_to_key failed: {e}")))?;
-        }
-    }
+    add_recipients(&mut rng, &mut builder, recipients)?;
 
     let armored = builder
         .to_armored_string(&mut rng, ArmorOptions::default())
@@ -117,26 +104,9 @@ pub fn sign_and_encrypt(
     let mut builder = MessageBuilder::from_bytes("", plaintext.to_vec())
         .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
 
-    for r in recipients {
-        // `pick_encryption_subkey` returns Some(subkey) when the
-        // primary is sign-only (Ed25519 / DSA), None when the
-        // primary is itself encryption-capable (RSA + a few older
-        // shapes).  The if-let dance is the cheapest way to feed
-        // two different concrete EncryptionKey types to the same
-        // builder call site without lifting the type into a `dyn
-        // EncryptionKey` (which the trait doesn't allow).
-        if let Some(subkey) = pick_encryption_subkey(&r.inner)? {
-            builder
-                .encrypt_to_key(&mut rng, subkey)
-                .map_err(|e| UnkaiError::Crypto(format!("encrypt_to_key (subkey) failed: {e}")))?;
-        } else {
-            builder
-                .encrypt_to_key(&mut rng, &r.inner)
-                .map_err(|e| UnkaiError::Crypto(format!("encrypt_to_key failed: {e}")))?;
-        }
-    }
+    add_recipients(&mut rng, &mut builder, recipients)?;
 
-    // Same if-let dance as `pick_encryption_subkey` above: `SecretKey`
+    // `SecretKey`
     // and `SecretSubkey` are distinct concrete types that both implement
     // `SigningKey`, and `builder.sign` is generic over `impl SigningKey`
     // rather than `dyn SigningKey`, so the call site has to pick one at
@@ -192,30 +162,19 @@ pub fn sign_detached(plaintext: &[u8], signer: &PrivateKey) -> Result<Vec<u8>, U
     Ok(armored.into_bytes())
 }
 
-/// Verify a detached signature.  Returns a `(status, signer_fingerprint)`
-/// pair:
+/// Verify a detached signature.  Returns the status and the fingerprint
+/// of the matching key's primary, for the "Signed by …" chip.
 ///
-/// - [`SignatureStatus::Valid`] + `Some(fingerprint)` — signature
-///   verifies against one of the supplied trusted keys; the fingerprint
-///   is that key's primary fingerprint, for the "Signed by …" chip.
-/// - [`SignatureStatus::UnknownSigner`] + `None` — signature is
-///   well-formed but none of `trusted_keys` was able to verify it.  The
-///   caller can still display the message, just without attribution.
+/// `trusted_keys` is only read until one matches, so that callers can
+/// parse them on demand.  Whether the key belongs to the sender is for
+/// the caller to decide, who knows where the key came from.
 ///
-/// The fingerprint mirrors [`decrypt_and_verify`]'s attribution so the
-/// `multipart/signed` receive path can show the same "Signed by 9F2A…"
-/// chip the signed-and-encrypted path already does.
-///
-/// **Note**: we don't currently produce `Invalid` here because `rpgp`'s
-/// `verify` returns `Err` for both "wrong key" and "tampered" without an
-/// easy way to distinguish — a follow-up could parse the signature's
-/// issuer-id subpacket and compare it against the trusted keys' ids to
-/// promote a key-id-match-but-math-fail to `Invalid`.  Conservative
-/// behaviour for now is to fall back to `UnknownSigner`.
-pub fn verify_detached(
+/// [`SignatureStatus::Invalid`] means that one of these keys is named in
+/// the signature, but didn't sign this content.
+pub fn verify_detached<K: Borrow<PublicKey>>(
     plaintext: &[u8],
     signature: &[u8],
-    trusted_keys: &[&PublicKey],
+    trusted_keys: impl IntoIterator<Item = K>,
 ) -> Result<(SignatureStatus, Option<String>), UnkaiError> {
     let sig = if looks_armored(signature) {
         DetachedSignature::from_armor_single(std::io::Cursor::new(signature))
@@ -226,34 +185,67 @@ pub fn verify_detached(
             .map_err(|e| UnkaiError::Crypto(format!("Failed to parse binary signature: {e}")))?
     };
 
-    for k in trusted_keys {
-        // Try the primary key first, then each subkey.  `rpgp`'s `verify`
-        // only checks the surface we hand it, so a signature emitted by
-        // a sign-capable subkey wouldn't authenticate against the cert's
-        // primary alone — we'd misclassify it as `UnknownSigner` even
-        // though we hold the right cert.  Attribution stays on the
-        // primary fingerprint either way — one identity per sender.
-        let verified = sig.verify(&k.inner, plaintext).is_ok()
-            || k.inner
-                .public_subkeys
-                .iter()
-                .any(|sk| sig.verify(sk, plaintext).is_ok());
-        if verified {
-            return Ok((
-                SignatureStatus::Valid,
-                Some(format!("{:X}", k.inner.fingerprint())),
-            ));
+    let names = |key: &dyn KeyDetails| {
+        sig.signature
+            .issuer_fingerprint()
+            .contains(&&key.fingerprint())
+            || sig
+                .signature
+                .issuer_key_id()
+                .contains(&&key.legacy_key_id())
+    };
+    let mut status = SignatureStatus::UnknownSigner;
+    for key in trusted_keys {
+        let key = key.borrow();
+        let found = find_signer(key, |part| {
+            let (verified, is_named) = match part {
+                Some(sk) => (sig.verify(&sk.key, plaintext).is_ok(), names(&sk.key)),
+                None => {
+                    let primary = &key.inner.primary_key;
+                    (sig.verify(primary, plaintext).is_ok(), names(primary))
+                }
+            };
+            if !verified && is_named {
+                status = SignatureStatus::Invalid;
+            }
+            verified
+        });
+        if let Some(status) = found {
+            return Ok((status, Some(key.fingerprint())));
         }
     }
-    Ok((SignatureStatus::UnknownSigner, None))
+    Ok((status, None))
 }
 
+/// The status of a signature that a part of `key` made, `None` if none of
+/// them did.
+fn find_signer(
+    key: &PublicKey,
+    mut verifies: impl FnMut(Option<&SignedPublicSubKey>) -> bool,
+) -> Option<SignatureStatus> {
+    key.signing_keys()
+        .into_iter()
+        .find(|(part, _)| verifies(*part))
+        .map(|(_, state)| match state {
+            KeyState::Good => SignatureStatus::Valid,
+            KeyState::Expired => SignatureStatus::ValidExpiredCert,
+            KeyState::Revoked => SignatureStatus::RevokedKey,
+        })
+}
+
+/// A few bytes of compressed data can unpack to many gigabytes.  No real
+/// mail is this large.
+const MAX_PLAINTEXT: u64 = 256 * 1024 * 1024;
+/// Each layer of compression multiplies that.  Real mail has one.
+const MAX_COMPRESSION_LAYERS: usize = 2;
+
 /// Decrypt an armored OpenPGP message and, if it carries an inner
-/// signature, verify that signature against `trusted_keys` in one pass.
-pub fn decrypt_and_verify(
+/// signature, verify that against `trusted_keys`, see
+/// [`verify_detached`].
+pub fn decrypt_and_verify<K: Borrow<PublicKey>>(
     ciphertext: &[u8],
     decrypt_key: &PrivateKey,
-    trusted_keys: &[&PublicKey],
+    trusted_keys: impl IntoIterator<Item = K>,
 ) -> Result<DecryptedMessage, UnkaiError> {
     let msg = if looks_armored(ciphertext) {
         let (m, _headers) = Message::from_armor(std::io::Cursor::new(ciphertext))
@@ -283,43 +275,54 @@ pub fn decrypt_and_verify(
             }
         })?;
 
-    let was_signed = decrypted.is_one_pass_signed();
+    // Most programs compress before encrypting, with the signature inside.
+    for _ in 0..MAX_COMPRESSION_LAYERS {
+        if decrypted.is_compressed() {
+            decrypted = decrypted
+                .decompress()
+                .map_err(|e| UnkaiError::Crypto(format!("Failed to unpack the message: {e}")))?;
+        }
+    }
+    if decrypted.is_compressed() {
+        return Err(UnkaiError::Crypto(
+            "The message is compressed too many times".into(),
+        ));
+    }
+    let was_signed = decrypted.is_signed();
 
-    // Drain the literal data first — `verify` checks the cached payload
-    // against the trailing signature packet, so we must read the body
-    // *before* calling verify.
-    let plaintext = decrypted
-        .as_data_vec()
+    // Read everything first — `verify` checks the cached payload against
+    // the trailing signature packet.
+    let mut plaintext = Vec::new();
+    decrypted
+        .by_ref()
+        .take(MAX_PLAINTEXT + 1)
+        .read_to_end(&mut plaintext)
         .map_err(|e| UnkaiError::Crypto(format!("Decrypted message has no literal data: {e}")))?;
+    if plaintext.len() as u64 > MAX_PLAINTEXT {
+        return Err(UnkaiError::Crypto("The message is too large".into()));
+    }
 
-    let (signature_status, signer_fingerprint) = if was_signed {
-        let mut status = SignatureStatus::UnknownSigner;
-        let mut fingerprint = None;
-        for k in trusted_keys {
-            // Try the primary first, then walk the subkeys.  `rpgp`'s
-            // `Message::verify` only checks the key surface we hand it,
-            // so a sign-capable subkey's signature wouldn't authenticate
-            // against the cert's primary alone.  Attribution stays on the
-            // primary fingerprint either way — the UI shows one identity
-            // per sender, not per subkey.
-            let verified = decrypted
-                .verify(&k.inner as &dyn rpgp::types::VerifyingKey)
-                .is_ok()
-                || k.inner.public_subkeys.iter().any(|sk| {
-                    decrypted
-                        .verify(sk as &dyn rpgp::types::VerifyingKey)
-                        .is_ok()
-                });
-            if verified {
-                status = SignatureStatus::Valid;
-                fingerprint = Some(format!("{:X}", k.inner.fingerprint()));
+    let mut signature_status = was_signed.then_some(SignatureStatus::UnknownSigner);
+    let mut signer_fingerprint = None;
+    if was_signed {
+        for key in trusted_keys {
+            let key = key.borrow();
+            let found = find_signer(key, |part| {
+                let part: &dyn VerifyingKey = match part {
+                    Some(subkey) => &subkey.key,
+                    None => &key.inner.primary_key,
+                };
+                decrypted.verify_nested(&[part]).is_ok_and(|results| {
+                    matches!(results.as_slice(), [VerificationResult::Valid(_)])
+                })
+            });
+            if found.is_some() {
+                signature_status = found;
+                signer_fingerprint = Some(key.fingerprint());
                 break;
             }
         }
-        (Some(status), fingerprint)
-    } else {
-        (None, None)
-    };
+    }
 
     Ok(DecryptedMessage {
         plaintext,
@@ -328,63 +331,52 @@ pub fn decrypt_and_verify(
     })
 }
 
-/// Look at a recipient certificate and return the subkey we should
-/// encrypt against — or `None` if the primary itself is encryption-
-/// capable, in which case the caller hands the primary cert
-/// directly to `encrypt_to_key`.
-///
-/// Modern OpenPGP certificates carry a *signing-only* primary
-/// (Ed25519 / EdDSA / DSA) plus one or more encryption-capable
-/// subkeys (ECDH on Curve25519, RSA, X25519, …) — the layout rpgp
-/// emits by default and the one Nextcloud's web UI and most
-/// mainstream tools produce.  Passing the whole `SignedPublicKey`
-/// to `encrypt_to_key` makes rpgp use the *primary*, which fails
-/// with `"EdDSALegacy is only used for signing"` for that common
-/// case.  We scan `public_subkeys` for the first encryption-capable
-/// entry instead.  An error means neither the primary nor any
-/// subkey can encrypt — the cert is signing-only and the caller
-/// should surface this as a real "no usable key for recipient"
-/// failure.
+/// Encrypt to every recipient's preferred part of their key.
+fn add_recipients<R: Read>(
+    rng: &mut ThreadRng,
+    builder: &mut MessageBuilder<'_, R, EncryptionSeipdV1>,
+    recipients: &[&PublicKey],
+) -> Result<(), UnkaiError> {
+    for recipient in recipients {
+        // The primary key and subkeys are different types.
+        match recipient.encryption_key()?.0 {
+            Some(subkey) => builder.encrypt_to_key(&mut *rng, subkey).map(drop),
+            None => builder
+                .encrypt_to_key(&mut *rng, &recipient.inner)
+                .map(drop),
+        }
+        .map_err(|e| {
+            UnkaiError::Crypto(format!(
+                "Failed to encrypt to {}: {e}",
+                recipient.fingerprint()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Pick a sign-capable subkey from our own secret cert — or `None`
-/// if no subkey advertises the `sign` KeyFlag, in which case the caller
-/// signs with the primary directly.
+/// if there is none, in which case the caller signs with the primary
+/// directly.
 ///
-/// We look at the subkey's *binding signatures* rather than the raw
+/// We look at the subkey's *binding signature* rather than the raw
 /// algorithm capability: an RSA subkey can mathematically sign even
 /// when its binding signature only flags it as encryption-only, and
 /// using such a subkey would emit signatures that verifiers (who
-/// correctly consult KeyFlags) would refuse to attribute.  Modern
-/// certs from mainstream tooling encode signing intent in a dedicated
-/// subkey's `sign` KeyFlag, exactly what we match here.
+/// correctly consult KeyFlags) would refuse to attribute.
 fn pick_signing_subkey(cert: &SignedSecretKey) -> Option<&SignedSecretSubKey> {
     cert.secret_subkeys
         .iter()
-        .find(|sk| sk.signatures.iter().any(|sig| sig.key_flags().sign()))
-}
-
-fn pick_encryption_subkey(
-    cert: &SignedPublicKey,
-) -> Result<Option<&SignedPublicSubKey>, UnkaiError> {
-    if cert.algorithm().can_encrypt() {
-        return Ok(None);
-    }
-    cert.public_subkeys
-        .iter()
-        .find(|sk| sk.algorithm().can_encrypt())
-        .map(Some)
-        .ok_or_else(|| {
-            UnkaiError::Crypto(format!(
-                "Public key fp={:X} has no encryption-capable subkey \
-                 (primary algorithm {:?} is sign-only)",
-                cert.fingerprint(),
-                cert.algorithm()
-            ))
-        })
+        .filter(|sk| sk.signatures.iter().any(|sig| sig.key_flags().sign()))
+        .filter(|sk| subkey_state(&sk.key, &sk.signatures) == KeyState::Good)
+        .max_by_key(|sk| sk.key.created_at().as_secs())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NO_KEYS: [&PublicKey; 0] = [];
     use rpgp::composed::{
         ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedPublicKey,
         SubkeyParamsBuilder,
@@ -483,7 +475,7 @@ mod tests {
         let plaintext = b"top secret memo";
 
         let ciphertext = encrypt(plaintext, &[&alice_pub]).expect("encrypt");
-        let decrypted = decrypt_and_verify(&ciphertext, &alice, &[]).expect("decrypt");
+        let decrypted = decrypt_and_verify(&ciphertext, &alice, NO_KEYS).expect("decrypt");
 
         assert_eq!(decrypted.plaintext, plaintext);
         assert_eq!(
@@ -509,7 +501,7 @@ mod tests {
         let payload = b"hello, world";
 
         let sig = sign_detached(payload, &alice).expect("sign");
-        let (status, fingerprint) = verify_detached(payload, &sig, &[&alice_pub]).expect("verify");
+        let (status, fingerprint) = verify_detached(payload, &sig, [&alice_pub]).expect("verify");
 
         assert_eq!(status, SignatureStatus::Valid);
         assert_eq!(
@@ -529,7 +521,7 @@ mod tests {
         let sig = sign_detached(payload, &alice).expect("sign");
         // We hand the verifier only Bob's key.  Alice's signature can't
         // be attributed; status falls back to UnknownSigner.
-        let (status, fingerprint) = verify_detached(payload, &sig, &[&bob_pub]).expect("verify");
+        let (status, fingerprint) = verify_detached(payload, &sig, [&bob_pub]).expect("verify");
 
         assert_eq!(status, SignatureStatus::UnknownSigner);
         assert_eq!(fingerprint, None);
@@ -548,7 +540,7 @@ mod tests {
 
         // Bob decrypts and verifies, treating Alice's key as trusted.
         let decrypted =
-            decrypt_and_verify(&ciphertext, &bob, &[&alice_pub]).expect("decrypt+verify");
+            decrypt_and_verify(&ciphertext, &bob, [&alice_pub]).expect("decrypt+verify");
 
         assert_eq!(decrypted.plaintext, plaintext);
         assert_eq!(decrypted.signature_status, Some(SignatureStatus::Valid));
@@ -584,7 +576,7 @@ mod tests {
         // sign-side picking the subkey *and* the verify-side walking the
         // cert's subkeys — strip either and this test fails.
         let sig = sign_detached(payload, &alice).expect("sign");
-        let (status, _fingerprint) = verify_detached(payload, &sig, &[&alice_pub]).expect("verify");
+        let (status, _fingerprint) = verify_detached(payload, &sig, [&alice_pub]).expect("verify");
 
         assert_eq!(status, SignatureStatus::Valid);
     }
@@ -599,12 +591,112 @@ mod tests {
 
         let ciphertext = sign_and_encrypt(plaintext, &alice, &[&bob_pub]).expect("sign+encrypt");
         let decrypted =
-            decrypt_and_verify(&ciphertext, &bob, &[&alice_pub]).expect("decrypt+verify");
+            decrypt_and_verify(&ciphertext, &bob, [&alice_pub]).expect("decrypt+verify");
 
         assert_eq!(decrypted.plaintext, plaintext);
         assert_eq!(decrypted.signature_status, Some(SignatureStatus::Valid));
         // Attribution stays on the primary fingerprint even though the
         // subkey did the signing — see the comment in `decrypt_and_verify`.
         assert_eq!(decrypted.signer_fingerprint, Some(alice_pub.fingerprint()));
+    }
+
+    /// Keys and signatures over `signed content`, made with GnuPG.
+    macro_rules! from_gpg {
+        ($name:literal) => {
+            (
+                crate::keys::parse_public_key(include_bytes!(concat!(
+                    "../testdata/",
+                    $name,
+                    ".asc"
+                )))
+                .unwrap(),
+                &include_bytes!(concat!("../testdata/", $name, ".sig"))[..],
+            )
+        };
+    }
+
+    fn check(content: &[u8], (key, signature): (PublicKey, &[u8])) -> SignatureStatus {
+        verify_detached(content, signature, [&key]).unwrap().0
+    }
+
+    #[test]
+    fn expired_and_revoked_keys_give_no_green_signature() {
+        let content = b"signed content";
+        // Somebody else signed this key, which must not make it unusable.
+        assert_eq!(check(content, from_gpg!("signed")), SignatureStatus::Valid);
+        assert_eq!(
+            check(content, from_gpg!("old")),
+            SignatureStatus::ValidExpiredCert
+        );
+        assert_eq!(
+            check(content, from_gpg!("gone")),
+            SignatureStatus::RevokedKey
+        );
+    }
+
+    #[test]
+    fn changed_content_makes_a_signature_invalid() {
+        let status = check(b"other content", from_gpg!("signed"));
+        assert_eq!(status, SignatureStatus::Invalid);
+    }
+
+    #[test]
+    fn nobody_encrypts_to_a_key_without_a_part_for_that() {
+        let (key, _) = from_gpg!("gone");
+        assert!(encrypt(b"x", &[&key]).is_err());
+        let (key, _) = from_gpg!("signed");
+        assert!(encrypt(b"x", &[&key]).is_err());
+        assert!(key.names_address("Signed@example.com"));
+    }
+
+    /// The usual RSA key: the primary signs, a subkey encrypts.
+    #[test]
+    fn encrypts_to_the_subkey_although_the_primary_could() {
+        let alice = make_test_keypair_with_signing_subkey("Alice <alice@example.com>");
+        let public = public_view(&alice);
+        let (subkey, _) = public.encryption_key().unwrap();
+        let subkey = subkey.expect("not the primary");
+        assert!(subkey.signatures[0].key_flags().encrypt_comms());
+    }
+
+    #[test]
+    fn reads_compressed_messages_and_their_signature() {
+        use rpgp::types::CompressionAlgorithm;
+
+        let alice = make_test_keypair("Alice <alice@example.com>");
+        let public = public_view(&alice);
+        let message = |content: Vec<u8>| {
+            let mut rng = rand::thread_rng();
+            let mut builder = MessageBuilder::from_bytes("", content)
+                .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
+            builder.compression(CompressionAlgorithm::ZLIB);
+            builder.encrypt_to_key(&mut rng, &public.inner).unwrap();
+            builder.sign(
+                &alice.inner.primary_key,
+                alice.password(),
+                HashAlgorithm::Sha256,
+            );
+            builder.to_vec(&mut rng).unwrap()
+        };
+        let opened = decrypt_and_verify(&message(b"hello".to_vec()), &alice, [&public]).unwrap();
+        assert_eq!(opened.plaintext, b"hello");
+        assert_eq!(opened.signature_status, Some(SignatureStatus::Valid));
+
+        // Far less than this is sent.
+        let bomb = message(vec![0; MAX_PLAINTEXT as usize + 1]);
+        assert!(bomb.len() < 10_000_000);
+        let error = decrypt_and_verify(&bomb, &alice, [&public]).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn a_binary_key_can_be_stored_as_text() {
+        use rpgp::ser::Serialize;
+
+        let (key, _) = from_gpg!("signed");
+        let binary = crate::keys::parse_public_key(&key.inner.to_bytes().unwrap()).unwrap();
+        let armored = binary.to_armored().unwrap();
+        let again = crate::keys::parse_public_key(armored.as_bytes()).unwrap();
+        assert_eq!(again.fingerprint(), key.fingerprint());
     }
 }

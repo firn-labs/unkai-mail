@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { cssLoadsRemote, isRemoteAddress } from './remoteContent'
+import { cssLoadsRemote, isRemoteAddress, mayLoadUnasked } from './remoteContent'
 
 describe('isRemoteAddress', () => {
   test('only what is in the mail itself is local', () => {
@@ -49,5 +49,17 @@ describe('cssLoadsRemote', () => {
       cssLoadsRemote('url(' + part.repeat(20_000))
     }
     expect(performance.now() - start).toBeLessThan(1000)
+  })
+})
+
+describe('mayLoadUnasked', () => {
+  test('an encrypted mail needs a valid signature', () => {
+    expect(mayLoadUnasked({})).toBe(true)
+    expect(mayLoadUnasked({ protection: 'signed', signature_status: 'invalid' })).toBe(true)
+    expect(mayLoadUnasked({ protection: 'encrypted' })).toBe(false)
+    for (const [status, allowed] of [['valid', true], ['signer-mismatch', false], [null, false]] as const) {
+      const mail = { protection: 'signed-and-encrypted', signature_status: status }
+      expect(mayLoadUnasked(mail)).toBe(allowed)
+    }
   })
 })

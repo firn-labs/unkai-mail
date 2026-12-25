@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
 use unkai_core::UnkaiError;
+use unkai_core::address::addresses_match;
 use unkai_core::models::Account;
 use unkai_core::models::Email;
 use unkai_core::models::EmailEnvelope;
@@ -23,7 +24,6 @@ use unkai_store::credentials;
 use unkai_store::link_check;
 
 use crate::compose::pick_sent_folder;
-use crate::crypto::addresses_match;
 use crate::crypto_bridge::{AppCryptoBridge, KeySource};
 use crate::notify::UiNotifier;
 use crate::notify::{MailFlagsUpdatedPayload, NewMailPayload};

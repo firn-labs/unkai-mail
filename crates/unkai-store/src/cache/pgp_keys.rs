@@ -89,6 +89,10 @@ impl Cache {
     /// contact sync without duplicate-key errors — the fingerprint
     /// is the canonical identity, so a re-arriving identical key is
     /// just a no-op in user-facing terms.
+    ///
+    /// One from a contact never replaces one the user imported, and
+    /// keeps its age when the contact is synced again.  Contacts can come
+    /// from a shared address book that others write to.
     pub fn upsert_pgp_public_key(&self, row: &PgpPublicKeyRow) -> Result<(), CacheError> {
         let conn = self.conn()?;
         conn.execute(
@@ -99,7 +103,10 @@ impl Cache {
                 email        = excluded.email,
                 armored_key  = excluded.armored_key,
                 source       = excluded.source,
-                added_at     = excluded.added_at",
+                added_at     = CASE excluded.source
+                    WHEN 'vcard' THEN pgp_public_keys.added_at
+                    ELSE excluded.added_at END
+             WHERE excluded.source <> 'vcard' OR pgp_public_keys.source = 'vcard'",
             params![
                 row.fingerprint,
                 row.email,
@@ -140,7 +147,8 @@ impl Cache {
     /// Look up every cached public key claiming a given email address.
     /// Returns a vec because real-world PGP users can rotate keys —
     /// the Compose layer should typically pick the most recently
-    /// added (which is the order this query returns).
+    /// added (which is the order this query returns).  Those the user
+    /// imported come first, see the upsert.
     pub fn get_pgp_public_keys_for_email(
         &self,
         email: &str,
@@ -149,8 +157,8 @@ impl Cache {
         let mut stmt = conn.prepare(
             "SELECT fingerprint, email, armored_key, source, added_at
              FROM pgp_public_keys
-             WHERE email = ?1
-             ORDER BY added_at DESC",
+             WHERE email = ?1 COLLATE NOCASE
+             ORDER BY source = 'manual' DESC, added_at DESC",
         )?;
         let rows = stmt.query_map(params![email], row_from_columns)?;
         let mut out = Vec::new();
@@ -322,5 +330,49 @@ mod tests {
         );
         // Unknown values fall back to Manual rather than erroring.
         assert_eq!(PgpKeySource::from_db_str("garbage"), PgpKeySource::Manual);
+    }
+
+    #[test]
+    fn a_contact_never_replaces_what_the_user_imported() {
+        let cache = open();
+        let manual = sample_row("AA", Some("alice@example.com"), PgpKeySource::Manual);
+        let mut synced = sample_row("AA", Some("eve@example.com"), PgpKeySource::Vcard);
+        synced.added_at += 100;
+        cache.upsert_pgp_public_key(&manual).unwrap();
+        cache.upsert_pgp_public_key(&synced).unwrap();
+        // Another one for the same address, with a newer date.
+        synced.fingerprint = "BB".into();
+        synced.email = Some("Alice@Example.com".into());
+        cache.upsert_pgp_public_key(&synced).unwrap();
+        // Syncing the contact again doesn't make it newer.
+        synced.added_at += 100;
+        cache.upsert_pgp_public_key(&synced).unwrap();
+
+        let rows = cache
+            .get_pgp_public_keys_for_email("ALICE@example.com")
+            .unwrap();
+        let found: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.fingerprint.as_str(),
+                    r.source,
+                    r.added_at - manual.added_at,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("AA", PgpKeySource::Manual, 0),
+                ("BB", PgpKeySource::Vcard, 100)
+            ]
+        );
+        assert!(
+            cache
+                .get_pgp_public_keys_for_email("eve@example.com")
+                .unwrap()
+                .is_empty()
+        );
     }
 }

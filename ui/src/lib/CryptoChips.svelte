@@ -113,6 +113,15 @@
           <Icon name="warning" size={14} />
           {m.mail_view_chip_signed_invalid()}
         </span>
+      {:else if signatureStatus === 'signer-mismatch' || signatureStatus === 'revoked-key'}
+        <!-- Red: the math is fine, but it doesn't vouch for the sender. -->
+        <span
+          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-error-100 text-error-800 dark:bg-error-900/40 dark:text-error-200"
+          title={signatureStatus === 'revoked-key' ? m.mail_view_chip_signed_revoked_tooltip() : m.mail_view_chip_signed_mismatch_tooltip()}
+        >
+          <Icon name="warning" size={14} />
+          {signatureStatus === 'revoked-key' ? m.mail_view_chip_signed_revoked() : m.mail_view_chip_signed_mismatch()}
+        </span>
       {:else if signatureStatus === 'valid-expired-cert'}
         <!-- Amber: math sound but the signing certificate has expired. -->
         <span

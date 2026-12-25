@@ -1,5 +1,6 @@
 //! Unkai Core — shared types, traits, and domain models for the Unkai mail client.
 
+pub mod address;
 pub mod archive_id;
 pub mod crypto;
 pub mod error;

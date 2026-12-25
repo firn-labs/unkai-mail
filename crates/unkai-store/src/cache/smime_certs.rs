@@ -105,6 +105,10 @@ impl Cache {
     /// contact sync without duplicate-key errors — the fingerprint is
     /// the canonical identity, so a re-arriving identical cert is just
     /// a no-op in user-facing terms.
+    ///
+    /// One from a contact never replaces one the user imported, and
+    /// keeps its age when the contact is synced again.  Contacts can come
+    /// from a shared address book that others write to.
     pub fn upsert_smime_cert(&self, row: &SmimeCertRow) -> Result<(), CacheError> {
         let conn = self.conn()?;
         conn.execute(
@@ -115,7 +119,10 @@ impl Cache {
                 email     = excluded.email,
                 der_cert  = excluded.der_cert,
                 source    = excluded.source,
-                added_at  = excluded.added_at",
+                added_at  = CASE excluded.source
+                    WHEN 'vcard' THEN smime_certs.added_at
+                    ELSE excluded.added_at END
+             WHERE excluded.source <> 'vcard' OR smime_certs.source = 'vcard'",
             params![
                 row.fingerprint,
                 row.email,
@@ -157,14 +164,14 @@ impl Cache {
     /// Returns a vec because a contact can hold more than one cert
     /// (renewal / rotation overlap) — the Compose layer should
     /// typically pick the most recently added (the order this query
-    /// returns).
+    /// returns).  Those the user imported come first, see the upsert.
     pub fn get_smime_certs_for_email(&self, email: &str) -> Result<Vec<SmimeCertRow>, CacheError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT fingerprint, email, der_cert, source, added_at
              FROM smime_certs
-             WHERE email = ?1
-             ORDER BY added_at DESC",
+             WHERE email = ?1 COLLATE NOCASE
+             ORDER BY source = 'manual' DESC, added_at DESC",
         )?;
         let rows = stmt.query_map(params![email], row_from_columns)?;
         let mut out = Vec::new();
@@ -350,6 +357,50 @@ mod tests {
         assert_eq!(
             SmimeCertSource::from_db_str("garbage"),
             SmimeCertSource::Manual
+        );
+    }
+
+    #[test]
+    fn a_contact_never_replaces_what_the_user_imported() {
+        let cache = open();
+        let manual = sample_row("AA", Some("alice@example.com"), SmimeCertSource::Manual);
+        let mut synced = sample_row("AA", Some("eve@example.com"), SmimeCertSource::Vcard);
+        synced.added_at += 100;
+        cache.upsert_smime_cert(&manual).unwrap();
+        cache.upsert_smime_cert(&synced).unwrap();
+        // Another one for the same address, with a newer date.
+        synced.fingerprint = "BB".into();
+        synced.email = Some("Alice@Example.com".into());
+        cache.upsert_smime_cert(&synced).unwrap();
+        // Syncing the contact again doesn't make it newer.
+        synced.added_at += 100;
+        cache.upsert_smime_cert(&synced).unwrap();
+
+        let rows = cache
+            .get_smime_certs_for_email("ALICE@example.com")
+            .unwrap();
+        let found: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.fingerprint.as_str(),
+                    r.source,
+                    r.added_at - manual.added_at,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("AA", SmimeCertSource::Manual, 0),
+                ("BB", SmimeCertSource::Vcard, 100)
+            ]
+        );
+        assert!(
+            cache
+                .get_smime_certs_for_email("eve@example.com")
+                .unwrap()
+                .is_empty()
         );
     }
 }

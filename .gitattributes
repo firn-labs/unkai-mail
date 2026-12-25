@@ -4,3 +4,6 @@
 *.sh text eol=lf
 PKGBUILD text eol=lf
 packaging/flatpak/* text eol=lf
+
+# Signed test data must keep its exact bytes.
+crates/unkai-crypto/testdata/* -text
