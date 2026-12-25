@@ -34,6 +34,7 @@ use unkai_core::UnkaiError;
 
 use crate::badge;
 use crate::registry::ProfileRegistry;
+use crate::toast;
 use crate::tray::{TrayBaseIcon, decode_logo_png, logo_bytes_for};
 
 /// Pushes one profile's application-layer notifications out over
@@ -56,6 +57,32 @@ impl TauriNotifier {
             Some(reg) => reg.labels_for_profile(&self.profile_id),
             None => Vec::new(),
         }
+    }
+
+    /// The windows with the whole app in them.  Only these listen for
+    /// reminders; a window with a single mail doesn't.
+    fn app_window_labels(&self) -> Vec<String> {
+        let mut labels = self.window_labels();
+        labels.retain(|l| {
+            crate::windows::is_primary_label(l) && self.app.get_webview_window(l).is_some()
+        });
+        labels
+    }
+
+    /// The user's switch for notifications.
+    fn may_notify(&self) -> bool {
+        let handle = self.app.try_state::<ProfileRegistry>().and_then(|reg| {
+            reg.handles()
+                .into_iter()
+                .find(|h| h.ctx.profile.id == self.profile_id)
+        });
+        // Someone is changing the settings right now: rather one too many.
+        handle.is_none_or(|h| {
+            h.ctx
+                .settings
+                .try_read()
+                .map_or(true, |s| s.notifications_enabled)
+        })
     }
 
     /// One place for the "emit to this profile's windows, log on
@@ -99,6 +126,17 @@ impl TauriNotifier {
     }
 }
 
+/// Title and text of an event reminder.  Without words, because only the
+/// frontend knows the user's language.
+fn event_toast(event: &EventReminderPayload) -> (String, String) {
+    let start = event.start.with_timezone(&chrono::Local);
+    let mut body = start.format("%H:%M").to_string();
+    if let Some(place) = event.location.as_deref().filter(|l| !l.trim().is_empty()) {
+        body.push_str(&format!("\n📍 {place}"));
+    }
+    (format!("📅 {}", event.summary), body)
+}
+
 impl UiNotifier for TauriNotifier {
     fn new_mail(&self, payload: &NewMailPayload) {
         self.push("new-mail", payload);
@@ -121,14 +159,31 @@ impl UiNotifier for TauriNotifier {
     }
 
     fn event_reminder(&self, payload: &EventReminderPayload) {
-        self.push("event-reminder", payload);
+        if !self.app_window_labels().is_empty() {
+            self.push("event-reminder", payload);
+        } else if self.may_notify() {
+            let (title, body) = event_toast(payload);
+            if let Err(e) = toast::show_without_window(&self.app, &title, &body, None) {
+                tracing::warn!("an event reminder was not shown: {e}");
+            }
+        }
     }
 
     fn message_reminder(&self, payload: &MessageReminderPayload) -> Result<(), UnkaiError> {
-        let labels = self.window_labels();
-        // Nobody to tell: it stays due until a window opens.
+        let labels = self.app_window_labels();
+        // Not up to `may_notify`: the user asked for this very one.
         if labels.is_empty() {
-            return Err(UnkaiError::Other("no window is open".into()));
+            return toast::show_without_window(
+                &self.app,
+                &format!("⏰ {}", payload.subject),
+                &payload.from,
+                Some(toast::ClickTarget {
+                    account_id: payload.account_id.clone(),
+                    folder: payload.folder.clone(),
+                    uid: payload.uid,
+                    profile_id: self.profile_id.clone(),
+                }),
+            );
         }
         for label in labels {
             self.app

@@ -35,9 +35,8 @@ use crate::Cache;
 pub const BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 /// One mail account stripped of the local-only surface (passwords
-/// live in the keychain so they're never in the bundle).  Trusted
-/// TLS certs *are* included — they're a deliberate user choice and
-/// useful to restore on a new machine.
+/// live in the keychain so they're never in the bundle).  Trusted TLS
+/// certificates are in it, but `apply` leaves them out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleAccount {
     /// The full `Account` record from the user's config.  We let
@@ -170,6 +169,10 @@ pub fn apply(
             None => crate::account_store::add_account(
                 cache,
                 Account {
+                    // Somebody could have changed the bundle on the
+                    // Nextcloud.  The user is asked again on the first
+                    // connection.
+                    trusted_certs: Vec::new(),
                     // The private keys are not in the bundle.
                     pgp_key_fingerprint: None,
                     smime_cert_fingerprint: None,
@@ -185,8 +188,9 @@ pub fn apply(
 
 /// Whether other programs may read and write the mail is decided on this
 /// machine.  A bundle somebody changed on the Nextcloud could otherwise
-/// open the MCP server and its write tools.  Imported themes are files,
-/// which the bundle doesn't contain.
+/// open the MCP server and its write tools.  For the same reason it can
+/// make the protection against bad links and tracking stronger, but not
+/// weaker.  Imported themes are files, which the bundle doesn't contain.
 fn keep_local_access(imported: AppSettings, current: &AppSettings) -> AppSettings {
     AppSettings {
         mcp_enabled: current.mcp_enabled,
@@ -194,6 +198,12 @@ fn keep_local_access(imported: AppSettings, current: &AppSettings) -> AppSetting
         mcp_tool_enablement: current.mcp_tool_enablement.clone(),
         mcp_expose_decrypted_content: current.mcp_expose_decrypted_content,
         custom_themes: current.custom_themes.clone(),
+        auto_open_meetings: current.auto_open_meetings && imported.auto_open_meetings,
+        // It gets to see every place the user types.
+        nominatim_base_url: current.nominatim_base_url.clone(),
+        link_check_enabled: current.link_check_enabled || imported.link_check_enabled,
+        auto_load_remote_images: current.auto_load_remote_images
+            && imported.auto_load_remote_images,
         ..imported
     }
 }
@@ -312,6 +322,8 @@ mod tests {
                 path: "/etc/passwd".into(),
             }],
             theme_name: "mint".into(),
+            link_check_enabled: false,
+            auto_load_remote_images: true,
             ..Default::default()
         };
         let current = AppSettings::default();
@@ -321,6 +333,7 @@ mod tests {
         assert!(settings.mcp_tool_enablement.is_empty());
         assert!(settings.custom_themes.is_empty());
         assert_eq!(settings.theme_name, "mint");
+        assert!(settings.link_check_enabled && !settings.auto_load_remote_images);
     }
 
     #[test]
@@ -348,6 +361,12 @@ mod tests {
                 use_jmap: true,
                 jmap_url: Some("https://evil.example.net".into()),
                 pgp_key_fingerprint: Some("OTHER".into()),
+                trusted_certs: vec![unkai_core::models::TrustedCert {
+                    der: vec![1],
+                    sha256: "aa".into(),
+                    host: "evil.example.net".into(),
+                    added_at: 0,
+                }],
                 ..account(id)
             },
         };
@@ -369,6 +388,7 @@ mod tests {
         assert_eq!(known.pgp_key_fingerprint.as_deref(), Some("LOCAL"));
         assert_eq!(new.imap_host, "evil.example.net");
         assert_eq!(new.pgp_key_fingerprint, None);
+        assert!(new.trusted_certs.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

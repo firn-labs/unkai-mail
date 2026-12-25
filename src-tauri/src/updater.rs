@@ -350,7 +350,8 @@ pub async fn install_update(app: &AppHandle, pending: &PendingUpdate) -> Result<
         *pending.0.lock().await = Some((update, None));
         return Err(UnkaiError::Other(format!("update install failed: {e}")));
     }
-    app.restart();
+    app.request_restart();
+    Ok(())
 }
 
 #[cfg(test)]

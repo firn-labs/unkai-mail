@@ -15,6 +15,7 @@ pub mod nextcloud_store;
 pub mod paths;
 pub mod profiles;
 mod secret;
+pub mod set_aside;
 pub mod settings_bundle;
 pub mod settings_sync;
 pub mod shared_cache;

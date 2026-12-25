@@ -122,6 +122,9 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 # MIME / email parsing (headers, bodies, encodings).
 # `full_encoding` reads Chinese, Japanese and Korean character sets.
 mail-parser = { version = "1.0.6", features = ["full_encoding"] }
+# HTML with CSS selectors, to see which text of a mail is hidden.  The
+# version tauri uses anyway.
+dom_query = "0.30"
 # Writes MIME for mails converted from Outlook data files (#658).
 # Without `gethostname`: we never let it invent a Message-ID.
 mail-builder = { version = "2", default-features = false }

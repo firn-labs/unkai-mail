@@ -12,6 +12,8 @@
    */
 
   import { untrack } from 'svelte'
+  import { reportFilesSetAside } from './lib/filesSetAside'
+  import { answerFarewell, mayLeaveAll } from './lib/saveWork'
   import * as api from './lib/api'
   import type { Profile } from './lib/api'
   import { clampToViewport, cursorAnchor } from './lib/coords'
@@ -1105,6 +1107,12 @@
   })
 
   $effect(() => {
+    void reportFilesSetAside()
+    const listening = api.onAppEvent('save-work', () => void answerFarewell())
+    return () => void listening.then((stop) => stop())
+  })
+
+  $effect(() => {
     loadAppPrefs()
     bootstrapNotifications()
     void loadNotificationIconPath()
@@ -1732,6 +1740,10 @@
     if (!to) return
     if (composes.length > 0 && !confirm(m.profiles_switch_discards_drafts())) return
     profileSwitching = true
+    if (!(await mayLeaveAll())) {
+      profileSwitching = false
+      return
+    }
     // Raise the transition screen (#536) before the remap so the
     // old profile's UI never paints mid-teardown.  The dismissal
     // effect above drops it once the new shell has its first frame.

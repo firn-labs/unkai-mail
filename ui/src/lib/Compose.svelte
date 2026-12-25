@@ -445,6 +445,20 @@
   // for a fresh draft) — defensive `setTimeout(0)` so any
   // child autofocus runs first; if a child took focus we
   // leave it alone.
+  // The outbox would send the old version while the user changes it.
+  // The hold runs out by itself some minutes after Compose is closed.
+  $effect(() => {
+    const id = initial?.outboxSource?.id
+    if (id === undefined) return
+    const hold = () =>
+      void api.compose
+        .holdOutboxEntry({ id })
+        .catch((e) => console.warn('holding the outbox mail failed:', e))
+    hold()
+    const timer = setInterval(hold, 60_000)
+    return () => clearInterval(timer)
+  })
+
   $effect(() => {
     if (!wrapperEl) return
     // Don't steal focus while minimised — the wrapper is

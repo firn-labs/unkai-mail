@@ -70,6 +70,11 @@ export function deleteOutboxEntry(args: { id: number }): Promise<void> {
   return call('delete_outbox_entry', args)
 }
 
+/** Keep the background from sending this mail for some minutes. */
+export function holdOutboxEntry(args: { id: number }): Promise<void> {
+  return call('hold_outbox_entry', args)
+}
+
 export function retryOutboxEntry(args: { id: number }): Promise<void> {
   return call('retry_outbox_entry', args)
 }

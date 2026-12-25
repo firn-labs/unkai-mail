@@ -171,17 +171,7 @@ pub fn fido_enroll_passphrase(
     }
     let mut env = unkai_store::cache::key::load_envelope(profile_id)?;
     let master_key = unlocked_master_key(&env, cache)?;
-    let salt = fido::generate_salt()?;
-    let id = fido::generate_passphrase_id()?;
-    let aes_key = fido::derive_passphrase_key(&passphrase, &salt)?;
-    let wrap = fido::wrap_master_key(
-        WrapKind::Passphrase,
-        &master_key,
-        &aes_key,
-        &id,
-        &salt,
-        label,
-    )?;
+    let wrap = fido::wrap_with_passphrase(&master_key, &passphrase, label)?;
     // Single-passphrase invariant: the recovery passphrase is a
     // role, not a per-device entry.  Drop any existing passphrase
     // wrap before adding the new one so re-enrolling cleanly
@@ -201,16 +191,11 @@ pub fn fido_enroll_passphrase(
 /// Returns `true` on success, `false` on a wrong passphrase /
 /// no matching wrap, error on storage / crypto failure.
 pub fn fido_verify_passphrase(passphrase: String, profile_id: &str) -> Result<bool, UnkaiError> {
-    use unkai_store::fido::{self, WrapKind};
+    use unkai_store::fido;
     let passphrase = Zeroizing::new(passphrase);
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
     for wrap in &env.wraps {
-        if wrap.kind != WrapKind::Passphrase {
-            continue;
-        }
-        let salt = fido::decode_b64(&wrap.salt)?;
-        let aes_key = fido::derive_passphrase_key(&passphrase, &salt)?;
-        if fido::unwrap_master_key(wrap, &aes_key).is_ok() {
+        if fido::unwrap_with_passphrase(wrap, &passphrase)?.is_some() {
             return Ok(true);
         }
     }
@@ -392,17 +377,12 @@ pub fn unlock_with_passphrase(
     cache: &Cache,
     profile_id: &str,
 ) -> Result<(), UnkaiError> {
-    use unkai_store::fido::{self, WrapKind};
+    use unkai_store::fido;
     let passphrase = Zeroizing::new(passphrase);
     let _envelope = lock_envelope();
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
     for wrap in &env.wraps {
-        if wrap.kind != WrapKind::Passphrase {
-            continue;
-        }
-        let salt = fido::decode_b64(&wrap.salt)?;
-        let aes_key = fido::derive_passphrase_key(&passphrase, &salt)?;
-        if let Ok(master) = fido::unwrap_master_key(wrap, &aes_key) {
+        if let Some(master) = fido::unwrap_with_passphrase(wrap, &passphrase)? {
             let hex = hex::encode(&master);
             cache
                 .unlock_with_master_key(hex)
@@ -688,6 +668,21 @@ pub async fn mcp_list_tools(settings: &SharedSettings) -> Result<Vec<McpToolView
 //     bundle — it's a per-machine choice.  Restoring on a new
 //     device shouldn't silently start syncing back to the old
 //     server.
+
+/// The files of this profile that couldn't be read and were replaced by
+/// empty ones, by name.  Works while the profile is locked.
+pub fn list_files_set_aside(profile: &ProfileInfo) -> Vec<String> {
+    [
+        profile.paths.cache_db(&profile.id),
+        profile.app_settings_file(),
+    ]
+    .iter()
+    .flat_map(|path| unkai_store::set_aside::copies(path))
+    .map(|copy| copy.display().to_string())
+    // The database's own side files say nothing new.
+    .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
+    .collect()
+}
 
 /// Path inside a user's Nextcloud where the settings bundle
 /// lives.  Sits under the existing `/Unkai Mail` root so it

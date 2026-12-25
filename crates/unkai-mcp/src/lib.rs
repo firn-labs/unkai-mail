@@ -41,6 +41,7 @@ pub mod talk;
 #[cfg(test)]
 pub(crate) mod testutil;
 mod util;
+mod visible_text;
 
 use std::sync::Arc;
 

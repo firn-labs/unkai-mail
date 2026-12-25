@@ -222,7 +222,8 @@ export async function installUpdate(): Promise<void> {
   updater.installing = true
   updater.error = ''
   try {
-    await api.updates.installAppUpdate()
+    // `false`: there is unsaved work, and the user wants to stay.
+    if (!(await api.updates.installAppUpdate())) updater.installing = false
   } catch (e) {
     updater.error = formatError(e) || m.settings_updates_error_install()
     updater.installing = false

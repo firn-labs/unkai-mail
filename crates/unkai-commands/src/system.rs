@@ -90,7 +90,21 @@ fn mark_as_downloaded(path: &std::path::Path) {
     }
 }
 
-#[cfg(not(windows))]
+/// The same for macOS: Gatekeeper then checks the file before it runs.
+#[cfg(target_os = "macos")]
+fn mark_as_downloaded(path: &std::path::Path) {
+    let mark = format!("0081;{:x};Unkai Mail;", chrono::Utc::now().timestamp());
+    match std::process::Command::new("/usr/bin/xattr")
+        .args(["-w", "com.apple.quarantine", &mark])
+        .arg(path)
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        other => tracing::debug!("a saved attachment has no download mark: {other:?}"),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn mark_as_downloaded(_path: &std::path::Path) {}
 
 // ── Viewer in the Nextcloud (issue #65) ───────────────────────

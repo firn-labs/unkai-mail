@@ -43,6 +43,8 @@ export interface AppEventPayloads {
    * listeners re-read via api.profiles. */
   'profiles-changed': null
   'notification-clicked': any
+  /* The window is about to go; answered by `answerFarewell`. */
+  'save-work': null
   'open-compose': any
   /* #229 — update-bundle download progress, targeted at the window
    * that invoked `download_app_update`.  `total` is null when the

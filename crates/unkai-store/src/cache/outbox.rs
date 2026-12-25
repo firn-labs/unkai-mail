@@ -18,9 +18,23 @@ use super::{Cache, CacheError};
 const FIRST_RETRY_SECS: i64 = 30;
 const LONGEST_RETRY_SECS: i64 = 15 * 60;
 
+/// How long a mail stays back after Compose last said it is open. A
+/// window that was closed or crashed must not hold it forever.
+const HOLD_SECS: i64 = 5 * 60;
+
 /// The IDs of the claimed rows, shared by all clones of a [`Cache`].
 #[derive(Clone, Default)]
 pub(super) struct Claims(Arc<Mutex<HashSet<i64>>>);
+
+/// Rows that are open in Compose, and until when they stay back.
+#[derive(Clone, Default)]
+pub(super) struct Holds(Arc<Mutex<HashMap<i64, i64>>>);
+
+impl Holds {
+    fn lock(&self) -> MutexGuard<'_, HashMap<i64, i64>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 impl Claims {
     fn lock(&self) -> MutexGuard<'_, HashSet<i64>> {
@@ -51,10 +65,22 @@ impl Cache {
         })
     }
 
-    /// The rows whose next attempt is due, oldest first.
+    /// The user is editing this mail: don't send the old version behind
+    /// their back. Compose repeats this while it is open.
+    pub fn hold_outbox(&self, id: i64, now: i64) {
+        self.outbox_holds.lock().insert(id, now + HOLD_SECS);
+    }
+
+    /// The rows whose next attempt is due, oldest first, without those on
+    /// hold.
     ///
     /// Only the IDs: with its attachments a row can be many megabytes.
     pub fn due_outbox_ids(&self, now: i64) -> Result<Vec<i64>, CacheError> {
+        let held = {
+            let mut holds = self.outbox_holds.lock();
+            holds.retain(|_, until| *until > now);
+            holds.clone()
+        };
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, attempt_count, last_attempt_at
@@ -75,7 +101,7 @@ impl Cache {
             // The clock could have been set back since.
             let waited =
                 last.is_none_or(|last| last > now || now - last >= wait.min(LONGEST_RETRY_SECS));
-            if waited {
+            if waited && !held.contains_key(&id) {
                 due.push(id);
             }
         }
@@ -349,6 +375,18 @@ mod tests {
         assert!(cache.clone().claim_outbox(id).is_none());
         drop(claim);
         assert!(cache.claim_outbox(id).is_some());
+    }
+
+    #[test]
+    fn a_mail_stays_while_it_is_edited() {
+        let cache = Cache::open_in_memory().unwrap();
+        let id = cache.enqueue_outbox(&mail("acc", "a"), None).unwrap();
+        let now = Utc::now().timestamp();
+        cache.clone().hold_outbox(id, now);
+        assert!(cache.due_outbox_ids(now + 60).unwrap().is_empty());
+        // The edited version can still take its place.
+        assert!(cache.claim_outbox(id).is_some());
+        assert_eq!(cache.due_outbox_ids(now + HOLD_SECS).unwrap(), [id]);
     }
 
     #[test]

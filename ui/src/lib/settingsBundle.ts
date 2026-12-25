@@ -23,7 +23,11 @@
 
 import * as api from './api'
 import { windowProfileReady } from './profileLocalStorage'
-import { TRUSTED_SENDERS_BUNDLE_KEY, trustedSendersLocalKey } from './trustedSenders'
+import {
+  restoreTrustedSenders,
+  TRUSTED_SENDERS_BUNDLE_KEY,
+  trustedSendersLocalKey,
+} from './trustedSenders'
 
 /**
  * `localStorage` keys that carry user-visible state we want to
@@ -104,13 +108,8 @@ export function applyLocalStorage(map: Record<string, string>) {
     // deleting on restore is unrecoverable while keeping a stale
     // local list is a visible, user-fixable state.  So absent ⇒
     // leave the local value alone.
-    const tsKey = trustedSendersLocalKey()
-    if (tsKey) {
-      const v = map[TRUSTED_SENDERS_BUNDLE_KEY]
-      if (v !== undefined) {
-        localStorage.setItem(tsKey, v)
-      }
-    }
+    const v = map[TRUSTED_SENDERS_BUNDLE_KEY]
+    if (v !== undefined) restoreTrustedSenders(v)
   } catch {
     /* storage unavailable — silent */
   }

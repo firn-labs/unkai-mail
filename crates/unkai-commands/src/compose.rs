@@ -644,6 +644,12 @@ pub async fn retry_outbox_entry_with_passphrase(
     .await
 }
 
+/// Compose has this mail open, so the background doesn't send it.  To be
+/// repeated every minute or so.
+pub fn hold_outbox_entry(id: i64, cache: &Cache) {
+    cache.hold_outbox(id, chrono::Utc::now().timestamp());
+}
+
 /// Drop a queued row without sending (#276).  Used by the
 /// "Delete" button in the Outbox row UI.  Idempotent — deleting
 /// a row that's already drained is a no-op.
