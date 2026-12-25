@@ -45,6 +45,7 @@
     MIN_UI_SCALE,
     UI_SCALE_STEP,
   } from './uiScale'
+  import { formatError } from './errors'
   import { m } from '../paraglide/messages'
   import { getLocale, locales } from '../paraglide/runtime'
   import {
@@ -677,43 +678,25 @@
 
   // ── Custom theme import (#132 tier 2) ──────────────────────
   // The picker shows an "Import theme…" button next to the
-  // Theme heading.  Clicking it opens a native file dialog
-  // restricted to `.css` files; the picked path is handed to
-  // the backend's `import_custom_theme` IPC, which copies the
-  // bytes into the app's themes dir, parses out the
-  // `[data-theme="…"]` slug, and persists a `CustomTheme` row.
-  // App.svelte's `custom-themes-changed` listener picks the
-  // change up and re-seeds the theme module's runtime registry,
+  // Theme heading.  The backend opens the file dialog, copies the
+  // file and saves a `CustomTheme` row.  App.svelte's
+  // `custom-themes-changed` listener then updates the theme module,
   // so the new entry appears in the picker without a reload.
   let importingTheme = $state(false)
+  let themeImportError = $state('')
   async function importCustomTheme() {
     if (importingTheme) return
     importingTheme = true
+    themeImportError = ''
     try {
-      const picked = await api.platform.openFileDialog({
-        multiple: false,
-        directory: false,
-        filters: [{ name: 'CSS theme', extensions: ['css'] }],
-      })
-      if (!picked || Array.isArray(picked)) return
-      // tauri-plugin-dialog returns the path as a plain string when
-      // `multiple: false, directory: false` is set.
-      const path = picked
-      const fileName = path.split(/[\\/]/).pop() ?? ''
-      const stem = fileName.replace(/\.css$/i, '')
-      // Reasonable default label — the user can rename later.
-      const label = stem.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-      await api.settings.importCustomTheme({
-        sourcePath: path,
-        label,
-      })
+      if (!(await api.settings.importCustomTheme())) return
       // Re-pull the live settings snapshot — the import added
       // a row to `custom_themes`, and the picker reads it via
       // `pickerThemes` $derived.  Without this refresh the new
       // theme would only appear after a full reload.
       await reloadSettingsSnapshot()
     } catch (e) {
-      console.warn('import_custom_theme failed', e)
+      themeImportError = formatError(e)
     } finally {
       importingTheme = false
     }
@@ -1910,6 +1893,9 @@
               aria-label={m.settings_design_import_theme_button()}
             ><Icon name={importingTheme ? 'loading' : 'upload'} size={14} /></button>
           </div>
+          {#if themeImportError}
+            <p class="text-sm text-error-500 mb-2" role="alert">{themeImportError}</p>
+          {/if}
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {#each pickerThemes as theme (theme.id)}
               {@const active = appSettings.theme_name === theme.id}

@@ -157,11 +157,11 @@ export function dismissCancelledEvent(args: { uid: string }): Promise<void> {
   return call('dismiss_cancelled_event', args)
 }
 
-export function dismissEventReminder(args: { uid: string }): Promise<void> {
+export function dismissEventReminder(args: { key: string }): Promise<void> {
   return call('dismiss_event_reminder', args)
 }
 
-export function snoozeEventReminder(args: { uid: string; snoozeUntilIso: string }): Promise<void> {
+export function snoozeEventReminder(args: { key: string; snoozeUntilIso: string }): Promise<void> {
   return call('snooze_event_reminder', args)
 }
 
@@ -202,4 +202,9 @@ export function geocodeSearch(args: {
 
 export function detectNcMaps(args: { ncId: string }): Promise<NextcloudMapsCapability> {
   return call('detect_nc_maps', args)
+}
+
+/** Choose a file to import. `null` when the user cancels. */
+export function pickCalendarFile(): Promise<string | null> {
+  return call('pick_calendar_file')
 }

@@ -132,7 +132,7 @@
 
   async function dismiss() {
     if (reminder) {
-      void api.calendar.dismissEventReminder({ uid: reminder.uid }).catch(
+      void api.calendar.dismissEventReminder({ key: reminder.key }).catch(
         () => {},
       )
     }
@@ -159,7 +159,7 @@
       console.warn('raising the profile window failed', err)
     }
     await api.emitAppEventToParent('reminder-show-event', { eventId: reminder.eventId })
-    void api.calendar.dismissEventReminder({ uid: reminder.uid }).catch(
+    void api.calendar.dismissEventReminder({ key: reminder.key }).catch(
       () => {},
     )
     await closeSelf()
@@ -170,7 +170,7 @@
     void api.system.openUrl({ url: reminder.meetingUrl }).catch((err) =>
       console.warn('open_url for reminder popup failed', err),
     )
-    void api.calendar.dismissEventReminder({ uid: reminder.uid }).catch(
+    void api.calendar.dismissEventReminder({ key: reminder.key }).catch(
       () => {},
     )
     await closeSelf()
@@ -181,7 +181,7 @@
     const target = snoozeTargetUtc(snoozeChoice, reminder.start)
     if (!target) return
     void api.calendar.snoozeEventReminder({
-      uid: reminder.uid,
+      key: reminder.key,
       snoozeUntilIso: target.toISOString(),
     }).catch((err) => console.warn('snooze_event_reminder failed', err))
     await closeSelf()

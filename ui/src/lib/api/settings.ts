@@ -29,6 +29,7 @@ export function updateAppSettings(args: { newSettings: AppSettings }): Promise<v
 
 export function notifySettingsChanged(args: {
   localStorage: Record<string, unknown>
+  changed: boolean
 }): Promise<void> {
   return call('notify_settings_changed', args)
 }
@@ -73,11 +74,14 @@ export function ncRestoreSettingsBundle(args: { ncId: string }): Promise<Record<
   return call('nc_restore_settings_bundle', args)
 }
 
-export function importCustomTheme(args: {
-  sourcePath: string
-  label?: string | null
-}): Promise<CustomTheme> {
-  return call('import_custom_theme', args)
+/** The backend opens the file picker itself. `null` when the user
+ *  cancels. */
+export function importCustomTheme(): Promise<CustomTheme | null> {
+  return call('import_custom_theme')
+}
+
+export function getCustomThemeCss(args: { id: string }): Promise<string> {
+  return call('get_custom_theme_css', args)
 }
 
 export function removeCustomTheme(args: { id: string }): Promise<void> {

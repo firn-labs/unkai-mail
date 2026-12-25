@@ -19,7 +19,6 @@
     "core:webview:allow-create-webview-window",
     "core:window:allow-close",
     "notification:default",
-    "dialog:allow-open",
     "deep-link:default"
   ]
 }

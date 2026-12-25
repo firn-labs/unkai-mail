@@ -952,11 +952,8 @@
   }
 
   async function pickImportFile() {
-    const picked = await api.platform.openFileDialog({
-      multiple: false,
-      filters: [{ name: 'Contacts', extensions: ['vcf', 'vcard', 'csv'] }],
-    })
-    if (typeof picked === 'string' && importForm) {
+    const picked = await api.contacts.pickContactsFile()
+    if (picked && importForm) {
       importForm.path = picked
       importReport = null
       importError = ''
@@ -1291,52 +1288,17 @@
 
   // ── #143: photo upload + chip-input helpers ─────────────────
 
-  /** Click-to-upload pipeline.  Opens the OS file picker via
-   *  `plugin-dialog`, reads the chosen image as bytes through
-   *  `read_text_from_path`'s sibling Rust command for binary
-   *  files (here we use the dialog filter to constrain to images
-   *  and the FileReader API for the byte read).  Drops the bytes
-   *  into `selectedPhotoBytes` and the MIME into `formPhotoMime`
-   *  so the next save re-emits the avatar with the new image. */
+  /** Click-to-upload: the backend opens the file picker and reads the
+   *  picture.  The next save writes it to the contact. */
   async function pickPhoto() {
     try {
-      const picked = await api.platform.openFileDialog({
-        multiple: false,
-        directory: false,
-        filters: [
-          {
-            name: 'Image',
-            extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'],
-          },
-        ],
-      })
-      if (!picked || Array.isArray(picked)) return
-      // `picked` is the absolute path on disk.  We use the same
-      // `save_bytes_to_path` sibling helper used elsewhere — but
-      // for reading we go through `read_text_from_path`?  No —
-      // that's text-only.  We need binary read; the simplest
-      // path is to fetch via `convertFileSrc` and a fetch call.
-      const url = api.platform.assetUrl(picked)
-      const resp = await fetch(url)
-      const bytes = new Uint8Array(await resp.arrayBuffer())
-      // Sniff the MIME from the file extension since the
-      // response Content-Type may not be set on the asset
-      // protocol.  Defaults to JPEG which is the safest fallback
-      // for NC's contact UI.
-      const ext = picked.split('.').pop()?.toLowerCase() ?? 'jpg'
-      const mime =
-        ext === 'png'
-          ? 'image/png'
-          : ext === 'gif'
-            ? 'image/gif'
-            : ext === 'webp'
-              ? 'image/webp'
-              : 'image/jpeg'
-      selectedPhotoBytes = Array.from(bytes)
-      formPhotoMime = mime
+      const picked = await api.contacts.pickContactPhoto()
+      if (!picked) return
+      selectedPhotoBytes = picked.data
+      formPhotoMime = picked.mime
       photoRemoved = false
     } catch (e) {
-      console.warn('pickPhoto failed', e)
+      formError = formatError(e)
     }
   }
 

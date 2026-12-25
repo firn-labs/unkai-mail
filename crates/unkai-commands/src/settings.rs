@@ -14,6 +14,7 @@ use unkai_store::app_settings;
 use unkai_store::credentials;
 use unkai_store::settings_bundle;
 use unkai_store::settings_sync;
+use zeroize::Zeroizing;
 
 use crate::notify::UiNotifier;
 use crate::state::{ProfileInfo, SettingsSyncNotify, SharedLocalStorage, SharedSettings};
@@ -38,6 +39,21 @@ pub struct FidoCredentialView {
     pub created_at: i64,
 }
 
+impl From<unkai_store::fido::WrappedKey> for FidoCredentialView {
+    fn from(w: unkai_store::fido::WrappedKey) -> Self {
+        Self {
+            kind: match w.kind {
+                unkai_store::fido::WrapKind::FidoPrf => "fido_prf".to_string(),
+                unkai_store::fido::WrapKind::Passphrase => "passphrase".to_string(),
+            },
+            credential_id: w.credential_id,
+            label: w.label,
+            salt: w.salt,
+            created_at: w.created_at,
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FidoStatusView {
@@ -59,16 +75,7 @@ pub fn fido_status(profile_id: &str) -> Result<FidoStatusView, UnkaiError> {
         credentials: env
             .wraps
             .into_iter()
-            .map(|w| FidoCredentialView {
-                kind: match w.kind {
-                    unkai_store::fido::WrapKind::FidoPrf => "fido_prf".to_string(),
-                    unkai_store::fido::WrapKind::Passphrase => "passphrase".to_string(),
-                },
-                credential_id: w.credential_id,
-                label: w.label,
-                salt: w.salt,
-                created_at: w.created_at,
-            })
+            .map(FidoCredentialView::from)
             .collect(),
     })
 }
@@ -80,6 +87,23 @@ pub fn fido_status(profile_id: &str) -> Result<FidoStatusView, UnkaiError> {
 pub fn fido_generate_salt() -> Result<String, UnkaiError> {
     let salt = unkai_store::fido::generate_salt()?;
     Ok(unkai_store::fido::encode_b64(&salt))
+}
+
+/// The master key: from the keychain, or the copy in memory once key
+/// encryption has removed it there.
+fn unlocked_master_key(
+    env: &unkai_store::fido::KeychainEnvelope,
+    cache: &Cache,
+) -> Result<Zeroizing<Vec<u8>>, UnkaiError> {
+    let key = match &env.plain_key {
+        Some(key) => key.clone(),
+        None => cache
+            .master_key_hex()
+            .ok_or_else(|| UnkaiError::Auth("The database is locked. Unlock it first.".into()))?,
+    };
+    hex::decode(Zeroizing::new(key))
+        .map(Zeroizing::new)
+        .map_err(|e| UnkaiError::Storage(format!("master key hex decode: {e}")))
 }
 
 /// Wrap the current master key under a freshly-registered FIDO
@@ -97,19 +121,7 @@ pub fn fido_enroll(
 ) -> Result<(), UnkaiError> {
     use unkai_store::fido;
     let env = unkai_store::cache::key::load_envelope(profile_id)?;
-    // Same fallback as `fido_enroll_passphrase`: prefer the
-    // envelope's plain key, fall back to the in-memory copy
-    // when FIDO-only mode has cleared plain_key.
-    let plain_hex = match env.plain_key.as_deref() {
-        Some(hex) => hex.to_string(),
-        None => cache.master_key_hex().ok_or_else(|| {
-            UnkaiError::Auth(
-                "Cannot enroll a credential while the database is locked — unlock first".into(),
-            )
-        })?,
-    };
-    let master_key = hex::decode(&plain_hex)
-        .map_err(|e| UnkaiError::Storage(format!("master key hex decode: {e}")))?;
+    let master_key = unlocked_master_key(&env, cache)?;
     let credential_id = fido::decode_b64(&credential_id_b64)?;
     let salt = fido::decode_b64(&salt_b64)?;
     let prf_output = fido::decode_b64(&prf_output_b64)?;
@@ -142,21 +154,7 @@ pub fn fido_enroll_passphrase(
         return Err(UnkaiError::Other("passphrase must not be empty".into()));
     }
     let mut env = unkai_store::cache::key::load_envelope(profile_id)?;
-    // Prefer the keychain envelope's plain key (pre-FIDO-only),
-    // fall back to the in-memory copy that `unlock_with_*` stashes
-    // on the Cache.  The fallback is what makes "Change passphrase"
-    // work after the user has flipped Key Encryption on — by that
-    // point envelope.plain_key is None and we'd otherwise refuse.
-    let plain_hex = match env.plain_key.as_deref() {
-        Some(hex) => hex.to_string(),
-        None => cache.master_key_hex().ok_or_else(|| {
-            UnkaiError::Auth(
-                "Cannot enroll a passphrase while the database is locked — unlock first".into(),
-            )
-        })?,
-    };
-    let master_key = hex::decode(&plain_hex)
-        .map_err(|e| UnkaiError::Storage(format!("master key hex decode: {e}")))?;
+    let master_key = unlocked_master_key(&env, cache)?;
     let salt = fido::generate_salt()?;
     let id = fido::generate_passphrase_id()?;
     let aes_key = fido::derive_passphrase_key(&passphrase, &salt)?;
@@ -280,16 +278,7 @@ pub fn database_status(cache: &Cache, profile_id: &str) -> Result<DatabaseStatus
         methods: env
             .wraps
             .into_iter()
-            .map(|w| FidoCredentialView {
-                kind: match w.kind {
-                    unkai_store::fido::WrapKind::FidoPrf => "fido_prf".to_string(),
-                    unkai_store::fido::WrapKind::Passphrase => "passphrase".to_string(),
-                },
-                credential_id: w.credential_id,
-                label: w.label,
-                salt: w.salt,
-                created_at: w.created_at,
-            })
+            .map(FidoCredentialView::from)
             .collect(),
         attempts_remaining,
     })
@@ -544,8 +533,18 @@ pub async fn update_app_settings(
     mcp: &McpServer,
     profile: &ProfileInfo,
 ) -> Result<(), UnkaiError> {
-    app_settings::save_settings(&profile.app_settings_file(), &new_settings)?;
-    *settings.write().await = new_settings;
+    {
+        let mut current = settings.write().await;
+        let new_settings = AppSettings {
+            // These have commands of their own.  The settings page holds a
+            // copy that can be older.
+            custom_themes: current.custom_themes.clone(),
+            logo_style: current.logo_style.clone(),
+            ..new_settings
+        };
+        app_settings::save_settings(&profile.app_settings_file(), &new_settings)?;
+        *current = new_settings;
+    }
     notify.0.notify_one();
     // The MCP server reads `mcp_enabled` / `mcp_port` from these
     // settings — reconcile so a toggle flip takes effect
@@ -683,7 +682,8 @@ pub async fn build_settings_bundle(
     settings_bundle::serialise(&bundle)
 }
 
-/// Apply a previously-exported bundle.  Replaces `app_settings`,
+/// Apply a previously-exported bundle.  Replaces `app_settings` except
+/// for what belongs to this machine,
 /// upserts each account by id, and returns the bundle's
 /// `local_storage` map so the frontend can write each key back
 /// into its own `localStorage`.  The frontend reloads its UI
@@ -693,18 +693,13 @@ pub async fn apply_settings_bundle(
     json: String,
     cache: &Cache,
     settings: &SharedSettings,
-    mcp: &McpServer,
     profile: &ProfileInfo,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
     let bundle = settings_bundle::parse(&json)?;
-    let new_app_settings = bundle.app_settings.clone();
-    let local_storage = settings_bundle::apply(cache, &profile.app_settings_file(), bundle)?;
-    *settings.write().await = new_app_settings;
-    // The imported bundle may flip `mcp_enabled` / `mcp_port`
-    // (#438).  Note the bearer token never travels in a bundle —
-    // a restored machine serves 401s until the user generates a
-    // fresh token here.
-    mcp.reconcile().await;
+    let mut current = settings.write().await;
+    let (new_settings, local_storage) =
+        settings_bundle::apply(cache, &profile.app_settings_file(), &current, bundle)?;
+    *current = new_settings;
     Ok(local_storage)
 }
 
@@ -736,12 +731,11 @@ pub async fn import_settings_bundle_from_path(
     path: &std::path::Path,
     cache: &Cache,
     settings: &SharedSettings,
-    mcp: &McpServer,
     profile: &ProfileInfo,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
     let json = std::fs::read_to_string(path)
         .map_err(|e| UnkaiError::Other(format!("Failed to read {}: {e}", path.display())))?;
-    apply_settings_bundle(json, cache, settings, mcp, profile).await
+    apply_settings_bundle(json, cache, settings, profile).await
 }
 
 /// Frontend-facing view of `settings_sync::SettingsSyncState`.
@@ -771,17 +765,13 @@ pub async fn set_settings_sync_target(
     notify: &SettingsSyncNotify,
     profile: &ProfileInfo,
 ) -> Result<(), UnkaiError> {
-    let sync_file = profile.settings_sync_file();
-    let mut state = settings_sync::load_state(&sync_file)?;
-    if state.target_nc_id == target_nc_id {
-        return Ok(());
-    }
-    state.target_nc_id = target_nc_id;
-    // Flipping the target counts as a "settings changed" event —
-    // the new NC needs a fresh push so a future restore actually
-    // finds something there.
-    state.pending = state.target_nc_id.is_some();
-    settings_sync::save_state(&sync_file, &state)?;
+    settings_sync::update_state(&profile.settings_sync_file(), |state| {
+        if state.target_nc_id != target_nc_id {
+            // The new server needs a copy too.
+            state.pending = target_nc_id.is_some();
+            state.target_nc_id = target_nc_id;
+        }
+    })?;
     notify.0.notify_one();
     Ok(())
 }
@@ -791,13 +781,22 @@ pub async fn set_settings_sync_target(
 /// `localStorage` snapshot in shared state and pings the auto-
 /// sync worker, which debounces and pushes to NC if a target is
 /// set.  No-ops cleanly when sync is off.
+///
+/// Every window also calls it once at its start, with `changed` off:
+/// until then the worker doesn't know the snapshot and would replace the
+/// backup's part of it with nothing.  Only a push still pending from last
+/// time goes out then.
 pub async fn notify_settings_changed(
     local_storage: std::collections::HashMap<String, String>,
+    changed: bool,
     storage: &SharedLocalStorage,
     notify: &SettingsSyncNotify,
+    profile: &ProfileInfo,
 ) -> Result<(), UnkaiError> {
-    *storage.write().await = local_storage;
-    notify.0.notify_one();
+    *storage.write().await = Some(local_storage);
+    if changed || settings_sync::load_state(&profile.settings_sync_file())?.pending {
+        notify.0.notify_one();
+    }
     Ok(())
 }
 
@@ -822,7 +821,7 @@ pub async fn nc_probe_settings_bundle(
         // 404 = no backup, that's the normal first-time path.
         // We map it through to None so the UI can stay quiet
         // instead of surfacing an error toast.
-        Err(UnkaiError::Nextcloud(msg)) if msg.contains("not found") => Ok(None),
+        Err(UnkaiError::NotFound(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -834,14 +833,13 @@ pub async fn nc_restore_settings_bundle(
     nc_id: String,
     cache: &Cache,
     settings: &SharedSettings,
-    mcp: &McpServer,
     profile: &ProfileInfo,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
     let session = nextcloud_session(cache, &nc_id).await?;
     let bytes = unkai_nextcloud::download_file(&session, UNKAI_SETTINGS_FILE).await?;
     let json = String::from_utf8(bytes)
         .map_err(|e| UnkaiError::Storage(format!("settings bundle on NC is not UTF-8: {e}")))?;
-    apply_settings_bundle(json, cache, settings, mcp, profile).await
+    apply_settings_bundle(json, cache, settings, profile).await
 }
 
 /// Switch the running app's icon (tray, window titlebar, taskbar)
@@ -874,97 +872,69 @@ pub async fn set_logo_style(
 
 // ── Custom themes (#132 tier 2) ────────────────────────────────
 //
-// User picks a Skeleton-shape CSS file in the Settings → Design
-// "Import theme…" flow.  The frontend hands us the file's
-// absolute path; we copy the bytes under
-// `<config>/unkai-mail/themes/<id>.css`, parse out the
-// `[data-theme="…"]` slug to use as the picker id, and append a
-// `CustomTheme` record to AppSettings.
-//
-// Removal deletes both the on-disk copy and the AppSettings row;
-// the frontend's theme picker rebuilds from `get_app_settings`
-// after each operation, so no extra plumbing.
+// The user picks a CSS file in the Settings → Design "Import theme…"
+// flow.  We copy it to `themes/<id>.css` in the profile's folder, where
+// `<id>` is what its `[data-theme="…"]` selector says, and append a
+// `CustomTheme` record to AppSettings.  The webview gets the text of the
+// file with `get_custom_theme_css`.
 
-/// Resolve the active profile's user-themes directory (#531).
-/// Created on demand — first import is what creates the folder.
-pub fn custom_themes_dir(profile: &ProfileInfo) -> Result<std::path::PathBuf, UnkaiError> {
-    let dir = profile.themes_dir();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return Err(UnkaiError::Other(format!(
-            "create themes dir {}: {e}",
-            dir.display()
-        )));
-    }
-    Ok(dir)
+/// The theme's name in the first `[data-theme="…"]` selector.
+fn theme_slug(css: &str) -> Option<&str> {
+    let tail = css.split_once("[data-theme=")?.1.trim_start();
+    let quote = tail.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    Some(tail[1..].split_once(quote)?.0.trim())
 }
 
-/// Pull the theme slug out of an imported CSS file by scanning
-/// for the first `[data-theme="…"]` selector.  Falls back to the
-/// file stem when the file doesn't follow Skeleton's convention,
-/// so the user still gets *something* in the picker — just won't
-/// switch unless they edit the CSS to match the slug.
-pub fn extract_theme_slug(css: &str, fallback: &str) -> String {
-    let needle = "[data-theme=";
-    if let Some(idx) = css.find(needle) {
-        let tail = &css[idx + needle.len()..];
-        // Accept both `"foo"` and `'foo'` quoting, tolerate
-        // intra-attribute whitespace.
-        let trimmed = tail.trim_start();
-        if let Some(rest) = trimmed
-            .strip_prefix('"')
-            .or_else(|| trimmed.strip_prefix('\''))
-            && let Some(end) = rest.find(['"', '\''])
-        {
-            let slug = rest[..end].trim();
-            if !slug.is_empty() {
-                return slug.to_string();
-            }
-        }
-    }
-    fallback.to_string()
+/// The name becomes a file name, and a file can come from anywhere.
+fn is_valid_slug(slug: &str) -> bool {
+    (1..=64).contains(&slug.len())
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-/// Copy a user-picked CSS file into the app's themes directory
-/// and append a `CustomTheme` record to AppSettings.  Returns the
-/// freshly-created record so the frontend can register the
-/// runtime stylesheet without re-reading settings.
-///
-/// Soft-fails on a duplicate slug by overwriting the previous
-/// import — that's the natural "I edited the same file and want
-/// to re-import" flow, and avoids forcing the user to remove the
-/// old row first.
+/// Where the file of an imported theme is.  The settings also hold a
+/// whole path, but they can come from a backup of another machine, or
+/// from a stranger: only its last part counts.
+fn theme_file(theme: &CustomTheme, profile: &ProfileInfo) -> Option<std::path::PathBuf> {
+    let name = theme.path.rsplit(['/', '\\']).next()?;
+    let valid = name.ends_with(".css") && !name.contains(':');
+    valid.then(|| profile.themes_dir().join(name))
+}
+
+/// Import a CSS file the user picked and return its record.  A theme
+/// with the same name is replaced, so an edited file can simply be
+/// imported again.
 pub async fn import_custom_theme(
     ui: &dyn UiNotifier,
-    source_path: String,
-    label: Option<String>,
+    source: &std::path::Path,
     settings: &SharedSettings,
     profile: &ProfileInfo,
 ) -> Result<CustomTheme, UnkaiError> {
-    let src = std::path::PathBuf::from(&source_path);
-    if !src.exists() {
-        return Err(UnkaiError::Other(format!(
-            "theme source not found: {source_path}"
-        )));
-    }
-    let css = std::fs::read_to_string(&src)
+    let css = std::fs::read_to_string(source)
         .map_err(|e| UnkaiError::Other(format!("read theme source: {e}")))?;
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("custom-theme")
+    let slug = theme_slug(&css)
+        .ok_or_else(|| {
+            UnkaiError::Other(
+                "This file is no theme: it has no [data-theme=\"…\"] selector.".into(),
+            )
+        })?
         .to_string();
-    let slug = extract_theme_slug(&css, &stem);
-    let dir = custom_themes_dir(profile)?;
+    if !is_valid_slug(&slug) {
+        return Err(UnkaiError::Other(
+            "The name of the theme may only contain letters, digits, - and _.".into(),
+        ));
+    }
+    let dir = profile.themes_dir();
     let dest = dir.join(format!("{slug}.css"));
-    std::fs::write(&dest, &css).map_err(|e| UnkaiError::Other(format!("copy theme file: {e}")))?;
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&dest, &css))
+        .map_err(|e| UnkaiError::Other(format!("copy theme file: {e}")))?;
 
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
     let record = CustomTheme {
-        id: slug.clone(),
-        label: label.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-            // Title-case the slug so "my_theme" reads "My theme"
-            // rather than something the user has to fix manually.
-            stem.replace(['_', '-'], " ")
-        }),
+        id: slug,
+        label: theme_label(&stem),
         description: "Imported theme".to_string(),
         path: dest.to_string_lossy().to_string(),
     };
@@ -982,6 +952,33 @@ pub async fn import_custom_theme(
     Ok(record)
 }
 
+/// `my_dark-theme` → `My Dark Theme`.
+fn theme_label(file_stem: &str) -> String {
+    let words = file_stem.split(['_', '-', ' ']).filter(|w| !w.is_empty());
+    let words = words.map(|word| {
+        let (first, rest) = word.split_at(word.chars().next().map_or(0, char::len_utf8));
+        first.to_uppercase() + rest
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// The style sheet of an imported theme.
+pub async fn get_custom_theme_css(
+    id: String,
+    settings: &SharedSettings,
+    profile: &ProfileInfo,
+) -> Result<String, UnkaiError> {
+    let file = settings
+        .read()
+        .await
+        .custom_themes
+        .iter()
+        .find(|t| t.id == id)
+        .and_then(|t| theme_file(t, profile))
+        .ok_or_else(|| UnkaiError::Other(format!("no imported theme '{id}'")))?;
+    std::fs::read_to_string(file).map_err(|e| UnkaiError::Other(format!("read theme '{id}': {e}")))
+}
+
 /// Remove a user-imported theme — drops both the on-disk CSS and
 /// the AppSettings row.  No-op when the id isn't found so the UI
 /// can fire-and-forget without checking first.
@@ -991,13 +988,13 @@ pub async fn remove_custom_theme(
     settings: &SharedSettings,
     profile: &ProfileInfo,
 ) -> Result<(), UnkaiError> {
-    let path: Option<String> = {
+    let file = {
         let mut s = settings.write().await;
-        let path = s
+        let file = s
             .custom_themes
             .iter()
             .find(|t| t.id == id)
-            .map(|t| t.path.clone());
+            .and_then(|t| theme_file(t, profile));
         s.custom_themes.retain(|t| t.id != id);
         // If the removed theme was the active one, drop back to
         // the default so the UI doesn't try to render a missing
@@ -1006,13 +1003,62 @@ pub async fn remove_custom_theme(
             s.theme_name = "cerberus".into();
         }
         app_settings::save_settings(&profile.app_settings_file(), &s)?;
-        path
+        file
     };
-    if let Some(p) = path
-        && let Err(e) = std::fs::remove_file(&p)
+    if let Some(file) = file
+        && let Err(e) = std::fs::remove_file(&file)
     {
-        tracing::warn!("remove theme file {p}: {e}");
+        tracing::warn!("remove theme file {}: {e}", file.display());
     }
     ui.custom_themes_changed();
     Ok(())
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn the_theme_name_is_a_safe_file_name() {
+        for css in [
+            "[data-theme=\"my-theme_2\"] {}",
+            "a{} [data-theme= 'my-theme_2']",
+        ] {
+            assert_eq!(theme_slug(css), Some("my-theme_2"));
+        }
+        assert_eq!(theme_slug("body {}"), None);
+        assert!(is_valid_slug("my-theme_2"));
+        for bad in ["", "../../x", "a/b", "C:x", "a b", "a.b"] {
+            assert!(!is_valid_slug(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_theme_never_points_outside_the_themes_folder() {
+        let profile = ProfileInfo {
+            id: "p".into(),
+            paths: unkai_store::ProfilePaths::at_root("root".into()),
+        };
+        let file = |path: &str| {
+            let theme = CustomTheme {
+                id: "x".into(),
+                label: String::new(),
+                description: String::new(),
+                path: path.into(),
+            };
+            theme_file(&theme, &profile)
+        };
+        let expected = profile.themes_dir().join("x.css");
+        assert_eq!(file("/elsewhere/x.css"), Some(expected.clone()));
+        assert_eq!(file("C:\\elsewhere\\x.css"), Some(expected));
+        assert_eq!(file("/home/jane/.profile"), None);
+        assert_eq!(file(".."), None);
+    }
+
+    #[test]
+    fn labels_are_readable() {
+        assert_eq!(theme_label("my_dark-theme"), "My Dark Theme");
+        assert_eq!(theme_label("über"), "Über");
+        assert_eq!(theme_label(""), "");
+    }
 }

@@ -21,6 +21,7 @@
 mod badge;
 mod external_open;
 mod flatpak;
+mod granted_paths;
 mod notifier;
 mod registry;
 mod tray;
@@ -536,12 +537,12 @@ fn rebuild_decoration_input_region(_win: &tauri::WebviewWindow) {}
 
 // ── Native file dialogs (#477) ──────────────────────────────────
 //
-// The dialog and the file IO it gates both live on the Rust side,
-// so no raw filesystem path ever crosses the IPC boundary.  The
-// webview can only trigger purpose-specific flows (save this
+// The dialog and the file IO it gates both live on the Rust side.
+// The webview can only trigger purpose-specific flows (save this
 // attachment, export/import the settings bundle) — a compromised
 // webview gets "ask the user for a location", never arbitrary
-// file read/write.  The callback-based plugin API is bridged to
+// file read/write.  If it has to name the file again later, see
+// `granted_paths`.  The callback-based plugin API is bridged to
 // async via a oneshot channel; the `blocking_*` variants would
 // pin a runtime worker thread for as long as the dialog is open.
 
@@ -1646,12 +1647,12 @@ async fn dismiss_cancelled_event(
 
 #[tauri::command]
 fn dismiss_event_reminder(
-    uid: String,
+    key: String,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::calendar::dismiss_event_reminder(uid, &h.ctx.reminders)
+    cmds::calendar::dismiss_event_reminder(key, &h.ctx.reminders)
 }
 
 #[tauri::command]
@@ -1715,16 +1716,6 @@ async fn download_nextcloud_file(
 ) -> Result<Vec<u8>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::nextcloud::download_nextcloud_file(nc_id, path, &h.ctx.cache).await
-}
-
-#[tauri::command]
-async fn edit_outbox_entry(
-    id: i64,
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<OutboxRowDto, UnkaiError> {
-    let h = profile_ctx(&window, &reg)?;
-    cmds::compose::edit_outbox_entry(id, &h.ctx.cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -2011,16 +2002,41 @@ async fn remove_archive(
     cmds::archives::remove_archive(account_id, &h.ctx.archives).await
 }
 
+/// Let the user pick a picture for a contact and read it.
+#[tauri::command]
+async fn pick_contact_photo(
+    app: AppHandle,
+) -> Result<Option<cmds::contacts::PickedPhoto>, UnkaiError> {
+    let filter = ("Image", &["png", "jpg", "jpeg", "gif", "webp"][..]);
+    match pick_open_path(&app, "Choose photo", filter).await? {
+        Some(path) => cmds::contacts::read_contact_photo(&path).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn pick_calendar_file(app: AppHandle) -> Result<Option<String>, UnkaiError> {
+    let picked = pick_open_path(&app, "Import calendar", ("Calendar", &["ics"])).await?;
+    Ok(picked.map(|path| granted_paths::grant(&path)))
+}
+
+#[tauri::command]
+async fn pick_contacts_file(app: AppHandle) -> Result<Option<String>, UnkaiError> {
+    let filter = ("Contacts", &["vcf", "vcard", "csv"][..]);
+    let picked = pick_open_path(&app, "Import contacts", filter).await?;
+    Ok(picked.map(|path| granted_paths::grant(&path)))
+}
+
 #[tauri::command]
 async fn pick_mail_file(app: AppHandle) -> Result<Option<String>, UnkaiError> {
     let extensions = cmds::archives::mail_file_extensions();
     let picked = pick_open_path(&app, "Open mail file", ("Mail files", &extensions)).await?;
-    Ok(picked.map(|path| path.display().to_string()))
+    Ok(picked.map(|path| granted_paths::grant(&path)))
 }
 
 #[tauri::command]
 async fn inspect_mail_file(path: String) -> Result<cmds::archives::MailFileContents, UnkaiError> {
-    cmds::archives::inspect_mail_file(path).await
+    cmds::archives::inspect_mail_file(granted_paths::check(path)?).await
 }
 
 #[tauri::command]
@@ -2038,6 +2054,7 @@ async fn start_mail_import(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
+    granted_paths::check(request.path.display().to_string())?;
     let h = profile_ctx(&window, &reg)?;
     cmds::archives::start_mail_import(request, &h.ctx).await
 }
@@ -2405,6 +2422,7 @@ async fn import_calendar_file(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<ImportCalendarReport, UnkaiError> {
+    let path = granted_paths::check(path)?;
     let h = profile_ctx(&window, &reg)?;
     cmds::calendar::import_calendar_file(calendar_id, path, &h.ctx.cache, h.ctx.ui.as_ref()).await
 }
@@ -2418,6 +2436,7 @@ async fn import_contacts_file(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<ImportContactsReport, UnkaiError> {
+    let path = granted_paths::check(path)?;
     let h = profile_ctx(&window, &reg)?;
     cmds::contacts::import_contacts_file(
         nc_id,
@@ -2429,22 +2448,22 @@ async fn import_contacts_file(
     .await
 }
 
+/// Let the user pick a theme file and import it.  `None` when they
+/// cancel.
 #[tauri::command]
 async fn import_custom_theme(
-    source_path: String,
-    label: Option<String>,
+    app: AppHandle,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<CustomTheme, UnkaiError> {
+) -> Result<Option<CustomTheme>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::settings::import_custom_theme(
-        h.ctx.ui.as_ref(),
-        source_path,
-        label,
-        &h.ctx.settings,
-        &h.ctx.profile,
-    )
-    .await
+    let Some(path) = pick_open_path(&app, "Import theme", ("CSS theme", &["css"])).await? else {
+        return Ok(None);
+    };
+    let ui = h.ctx.ui.as_ref();
+    cmds::settings::import_custom_theme(ui, &path, &h.ctx.settings, &h.ctx.profile)
+        .await
+        .map(Some)
 }
 
 /// Result of a completed `import_settings_bundle`: where the bundle
@@ -2480,7 +2499,6 @@ async fn import_settings_bundle(
         &path,
         &h.ctx.cache,
         &h.ctx.settings,
-        &h.mcp,
         &h.ctx.profile,
     )
     .await?;
@@ -2813,14 +2831,8 @@ async fn nc_restore_settings_bundle(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::settings::nc_restore_settings_bundle(
-        nc_id,
-        &h.ctx.cache,
-        &h.ctx.settings,
-        &h.mcp,
-        &h.ctx.profile,
-    )
-    .await
+    cmds::settings::nc_restore_settings_bundle(nc_id, &h.ctx.cache, &h.ctx.settings, &h.ctx.profile)
+        .await
 }
 
 #[tauri::command]
@@ -2838,11 +2850,19 @@ async fn nextcloud_file_preview(
 #[tauri::command]
 async fn notify_settings_changed(
     local_storage: std::collections::HashMap<String, String>,
+    changed: bool,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::settings::notify_settings_changed(local_storage, &h.local_storage, &h.sync_notify).await
+    cmds::settings::notify_settings_changed(
+        local_storage,
+        changed,
+        &h.local_storage,
+        &h.sync_notify,
+        &h.ctx.profile,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2886,12 +2906,12 @@ fn open_url(url: String) -> Result<(), UnkaiError> {
 
 #[tauri::command]
 fn parse_eml_file(path: String) -> Result<unkai_core::models::Email, UnkaiError> {
-    cmds::mail::parse_eml_file(path)
+    cmds::mail::parse_eml_file(granted_paths::check(path)?)
 }
 
 #[tauri::command]
 fn parse_eml_file_inline_images(path: String) -> Result<Vec<InlineImageView>, UnkaiError> {
-    cmds::mail::parse_eml_file_inline_images(path)
+    cmds::mail::parse_eml_file_inline_images(granted_paths::check(path)?)
 }
 
 #[tauri::command]
@@ -2901,7 +2921,7 @@ fn parse_event_invite(bytes: Vec<u8>) -> Result<InviteSummary, UnkaiError> {
 
 #[tauri::command]
 fn parse_ics_file(path: String) -> Result<Vec<unkai_core::models::CalendarEvent>, UnkaiError> {
-    cmds::calendar::parse_ics_file(path)
+    cmds::calendar::parse_ics_file(granted_paths::check(path)?)
 }
 
 #[tauri::command]
@@ -3131,6 +3151,16 @@ async fn remove_contact_from_category(
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     cmds::contacts::remove_contact_from_category(contact_id, category, &h.ctx.cache).await
+}
+
+#[tauri::command]
+async fn get_custom_theme_css(
+    id: String,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<String, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::settings::get_custom_theme_css(id, &h.ctx.settings, &h.ctx.profile).await
 }
 
 #[tauri::command]
@@ -3734,13 +3764,13 @@ fn smime_remove_public_cert(
 
 #[tauri::command]
 fn snooze_event_reminder(
-    uid: String,
+    key: String,
     snooze_until_iso: String,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::calendar::snooze_event_reminder(uid, snooze_until_iso, &h.ctx.reminders)
+    cmds::calendar::snooze_event_reminder(key, snooze_until_iso, &h.ctx.reminders)
 }
 
 #[tauri::command]
@@ -4696,6 +4726,9 @@ fn main() {
             list_archives,
             rename_archive,
             remove_archive,
+            pick_calendar_file,
+            pick_contact_photo,
+            pick_contacts_file,
             pick_mail_file,
             inspect_mail_file,
             list_import_accounts,
@@ -4752,7 +4785,6 @@ fn main() {
             retry_outbox_entry,
             retry_outbox_entry_with_passphrase,
             delete_outbox_entry,
-            edit_outbox_entry,
             save_draft,
             tombstone_draft_for_expunge,
             expunge_draft_after_send,
@@ -4919,6 +4951,7 @@ fn main() {
             delete_urlhaus_auth_key,
             set_logo_style,
             import_custom_theme,
+            get_custom_theme_css,
             remove_custom_theme,
             check_mail_now,
             dismiss_event_reminder,

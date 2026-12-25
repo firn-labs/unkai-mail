@@ -2006,6 +2006,30 @@ pub fn load_contact_handle(
         })
 }
 
+/// A picture the user picked for a contact.
+#[derive(Debug, Serialize)]
+pub struct PickedPhoto {
+    pub mime: &'static str,
+    pub data: Vec<u8>,
+}
+
+/// The photo becomes part of the vCard, and every sync carries it.
+const MAX_PHOTO_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Read a picture for a contact.
+pub async fn read_contact_photo(path: &std::path::Path) -> Result<PickedPhoto, UnkaiError> {
+    let failed = |e| UnkaiError::Other(format!("read photo: {e}"));
+    if tokio::fs::metadata(path).await.map_err(failed)?.len() > MAX_PHOTO_BYTES {
+        return Err(UnkaiError::Other(
+            "This picture is too large for a contact (10 MB at most).".into(),
+        ));
+    }
+    let data = tokio::fs::read(path).await.map_err(failed)?;
+    let mime = unkai_core::image::media_type(&data)
+        .ok_or_else(|| UnkaiError::Other("This file is no picture Unkai knows.".into()))?;
+    Ok(PickedPhoto { mime, data })
+}
+
 #[cfg(test)]
 pub mod vcard_key_decode_tests {
     use super::{Cache, ContactRow, VcardKeyMaterial, classify_vcard_key_value, get_contacts};

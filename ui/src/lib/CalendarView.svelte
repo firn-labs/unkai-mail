@@ -1128,11 +1128,8 @@
   }
 
   async function pickImportFile() {
-    const picked = await api.platform.openFileDialog({
-      multiple: false,
-      filters: [{ name: 'Calendar', extensions: ['ics'] }],
-    })
-    if (typeof picked === 'string' && importForm) {
+    const picked = await api.calendar.pickCalendarFile()
+    if (picked && importForm) {
       importForm.path = picked
       importReport = null
       importError = ''

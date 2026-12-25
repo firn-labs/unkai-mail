@@ -6,9 +6,10 @@
 //! machine-global state (the system-font cache) is still handed to
 //! `Builder::manage` directly.  Nothing here knows either way.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use chrono::{DateTime, Utc};
 use tokio::sync::RwLock;
 use unkai_core::models::AppSettings;
 use unkai_core::{UnkaiError, archive_id};
@@ -95,27 +96,76 @@ impl ProfileInfo {
     }
 }
 
-/// In-memory state for the event-reminder pipeline.
+/// What the user and the scanner decided about event reminders.
 ///
-/// `fired`: set of `(uid, minutes_before)` pairs we've already
-///   pushed a notification for.  Pruned on each scan to drop
-///   entries whose event has already started (the reminder is
-///   moot once the event is in progress).
-/// `dismissed`: UIDs the user explicitly silenced for the rest
-///   of the meeting cycle (e.g. after clicking through to join
-///   the room — surfaced via the `dismiss_event_reminder` IPC).
-/// `snoozes`: UID → "fire again at this time" map populated by
-///   the `snooze_event_reminder` IPC when the user picks one of
-///   the snooze options on the popup window (#203 follow-up).
-///   While a snooze is pending the scanner skips the event's
-///   normal VALARM-driven reminders entirely; once `now`
-///   crosses the snooze time the scanner fires a synthetic
-///   reminder and removes the entry.
+/// The keys name one occurrence of an event, see `occurrence_key`.  Lives
+/// in memory only: after a restart a reminder can come again, but only
+/// within the short time around its moment.
 #[derive(Default)]
-pub struct EventReminderState {
-    pub fired: Mutex<HashSet<(String, i32)>>,
-    pub dismissed: Mutex<HashSet<String>>,
-    pub snoozes: Mutex<std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>>,
+pub struct EventReminderState(Mutex<HashMap<String, OccurrenceState>>);
+
+#[derive(Default)]
+struct OccurrenceState {
+    /// Lead times in minutes that have already fired.
+    fired: HashSet<i32>,
+    /// No more reminders, for example because the user joined early.
+    dismissed: bool,
+    /// Nothing until then, then one reminder.
+    snoozed_until: Option<DateTime<Utc>>,
+}
+
+/// What the scanner should do with an occurrence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReminderTurn {
+    Silent,
+    SnoozeOver,
+    Normal,
+}
+
+impl EventReminderState {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, OccurrenceState>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn dismiss(&self, key: String) {
+        self.lock().entry(key).or_default().dismissed = true;
+    }
+
+    pub fn snooze(&self, key: String, until: DateTime<Utc>) {
+        self.lock().entry(key).or_default().snoozed_until = Some(until);
+    }
+
+    /// Whose turn it is.  Ends a snooze that is over.
+    pub fn check(&self, key: &str, now: DateTime<Utc>) -> ReminderTurn {
+        let mut all = self.lock();
+        let Some(state) = all.get_mut(key) else {
+            return ReminderTurn::Normal;
+        };
+        match state.snoozed_until {
+            _ if state.dismissed => ReminderTurn::Silent,
+            Some(until) if now < until => ReminderTurn::Silent,
+            Some(_) => {
+                state.snoozed_until = None;
+                ReminderTurn::SnoozeOver
+            }
+            None => ReminderTurn::Normal,
+        }
+    }
+
+    /// Whether the reminder with this lead time hasn't fired yet.
+    /// Remembers that it has now.
+    pub fn first_time(&self, key: &str, minutes_before: i32) -> bool {
+        self.lock()
+            .entry(key.to_string())
+            .or_default()
+            .fired
+            .insert(minutes_before)
+    }
+
+    /// Forget all occurrences but these.
+    pub fn retain(&self, keys: &HashSet<String>) {
+        self.lock().retain(|key, _| keys.contains(key));
+    }
 }
 
 // ── App-settings commands ──────────────────────────────────────
@@ -129,8 +179,10 @@ pub type SystemFontsCache = Arc<RwLock<Vec<String>>>;
 
 /// Latest `localStorage` snapshot the frontend has shared with
 /// us.  The auto-sync worker reads from here so it can assemble
-/// a complete bundle without an additional IPC round-trip.
-pub type SharedLocalStorage = Arc<RwLock<std::collections::HashMap<String, String>>>;
+/// a complete bundle without an additional IPC round-trip.  `None`
+/// until a window has reported one: a push without it would delete that
+/// part of the backup.
+pub type SharedLocalStorage = Arc<RwLock<Option<HashMap<String, String>>>>;
 
 /// Notify channel used to wake the auto-sync worker.  Each
 /// `notify_one()` call coalesces with any already-pending wakeup,
@@ -138,3 +190,41 @@ pub type SharedLocalStorage = Arc<RwLock<std::collections::HashMap<String, Strin
 /// once the debounce window expires.
 #[derive(Clone)]
 pub struct SettingsSyncNotify(pub Arc<tokio::sync::Notify>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_counts_for_one_occurrence() {
+        let state = EventReminderState::default();
+        let now = Utc::now();
+        state.dismiss("standup@1".into());
+        assert_eq!(state.check("standup@1", now), ReminderTurn::Silent);
+        assert_eq!(state.check("standup@2", now), ReminderTurn::Normal);
+        assert!(state.first_time("standup@2", 15));
+        assert!(!state.first_time("standup@2", 15));
+        assert!(state.first_time("standup@2", 5));
+    }
+
+    #[test]
+    fn a_snooze_fires_once() {
+        let state = EventReminderState::default();
+        let now = Utc::now();
+        let later = now + chrono::Duration::minutes(5);
+        state.snooze("a@1".into(), later);
+        assert_eq!(state.check("a@1", now), ReminderTurn::Silent);
+        assert_eq!(state.check("a@1", later), ReminderTurn::SnoozeOver);
+        assert_eq!(state.check("a@1", later), ReminderTurn::Normal);
+    }
+
+    #[test]
+    fn started_occurrences_are_forgotten() {
+        let state = EventReminderState::default();
+        state.dismiss("a@1".into());
+        state.dismiss("b@1".into());
+        state.retain(&HashSet::from(["b@1".to_string()]));
+        assert_eq!(state.check("a@1", Utc::now()), ReminderTurn::Normal);
+        assert_eq!(state.check("b@1", Utc::now()), ReminderTurn::Silent);
+    }
+}

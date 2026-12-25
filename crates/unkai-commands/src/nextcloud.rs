@@ -464,7 +464,7 @@ pub async fn nextcloud_file_preview(
         Ok(bytes) => Ok(Some(bytes)),
         // The 404 ("no preview available") path is legitimate —
         // surface as None so the picker just shows the icon.
-        Err(UnkaiError::Nextcloud(_)) => Ok(None),
+        Err(UnkaiError::NotFound(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }

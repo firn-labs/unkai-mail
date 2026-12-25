@@ -2193,66 +2193,27 @@ pub async fn download_calendar_from_message(
     Ok(bytes)
 }
 
-/// Suppress further reminders for the given UID until the user
-/// reopens the editor or the in-memory state is reset (process
-/// restart).  Called from JS when the user clicks Dismiss on
-/// the reminder popup or joins a meeting early so we don't
-/// pester them mid-event.
-pub fn dismiss_event_reminder(uid: String, state: &EventReminderState) -> Result<(), UnkaiError> {
-    {
-        let mut d = state
-            .dismissed
-            .lock()
-            .expect("event-reminder dismissed mutex");
-        d.insert(uid.clone());
-    }
-    {
-        let mut f = state.fired.lock().expect("event-reminder fired mutex");
-        f.retain(|(u, _)| u != &uid);
-    }
-    {
-        // Snooze and dismiss are mutually exclusive — clear any
-        // pending snooze on the same UID so it doesn't fire after
-        // the user has already dismissed the event entirely.
-        let mut s = state.snoozes.lock().expect("event-reminder snoozes mutex");
-        s.remove(&uid);
-    }
+/// No more reminders for the occurrence with this key, which came with
+/// the reminder.  Called when the user clicks Dismiss on the reminder
+/// popup or joins a meeting early.
+pub fn dismiss_event_reminder(key: String, state: &EventReminderState) -> Result<(), UnkaiError> {
+    state.dismiss(key);
     Ok(())
 }
 
-/// Schedule a re-fire for the given UID at `snooze_until_iso`
-/// (RFC 3339 / ISO 8601 in UTC).  Called from JS when the user
-/// picks a "Remind me in …" option on the reminder popup.
-///
-/// While a snooze is pending the scanner skips the event's
-/// normal VALARM-driven reminders (so the user doesn't get
-/// double-toasted from both sources).  Once `now` crosses the
-/// snooze moment the next scan tick fires a synthetic reminder
-/// and removes the entry.
+/// Remind again at `snooze_until_iso` (RFC 3339) and not before.  Called
+/// when the user picks a "Remind me in …" option on the reminder popup.
 pub fn snooze_event_reminder(
-    uid: String,
+    key: String,
     snooze_until_iso: String,
     state: &EventReminderState,
 ) -> Result<(), UnkaiError> {
-    let snooze_until = chrono::DateTime::parse_from_rfc3339(&snooze_until_iso)
-        .map_err(|e| {
-            UnkaiError::Other(format!(
-                "snooze_event_reminder: invalid timestamp '{snooze_until_iso}': {e}"
-            ))
-        })?
-        .with_timezone(&chrono::Utc);
-    {
-        let mut s = state.snoozes.lock().expect("event-reminder snoozes mutex");
-        s.insert(uid.clone(), snooze_until);
-    }
-    {
-        // Drop any stale `fired` entry so the scanner is willing
-        // to re-fire when the snooze elapses.  Without this the
-        // dedupe key `(uid, minutes_before)` would block the
-        // post-snooze synthetic reminder.
-        let mut f = state.fired.lock().expect("event-reminder fired mutex");
-        f.retain(|(u, _)| u != &uid);
-    }
+    let until = chrono::DateTime::parse_from_rfc3339(&snooze_until_iso).map_err(|e| {
+        UnkaiError::Other(format!(
+            "snooze_event_reminder: invalid timestamp '{snooze_until_iso}': {e}"
+        ))
+    })?;
+    state.snooze(key, until.with_timezone(&chrono::Utc));
     Ok(())
 }
 

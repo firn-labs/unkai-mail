@@ -9,8 +9,8 @@ use unkai_core::models::OutgoingEmail;
 use unkai_jmap::JmapClient;
 use unkai_smtp::{PlannedEnvelope, Protection, SmtpClient, build_draft, build_outgoing_message};
 use unkai_store::Cache;
-use unkai_store::OutboxRow;
 use unkai_store::credentials;
+use unkai_store::{OutboxClaim, OutboxRow};
 
 use crate::crypto_bridge::AppCryptoBridge;
 use crate::mail::emit_mail_flags_updated;
@@ -18,9 +18,6 @@ use crate::notify::OutboxUpdatedPayload;
 use crate::notify::UiNotifier;
 use crate::state::AppContext;
 use crate::support::{load_account, pick_drafts_folder, should_clean_cache_for_delete};
-
-/// How often the claim on an outbox row is renewed while it is sent.
-const CLAIM_RENEWAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 // ── SMTP commands ───────────────────────────────────────────────
 
@@ -48,9 +45,8 @@ pub struct RepliedToRef {
 
 /// Source row for the edit-from-outbox flow (#276).  Tells
 /// `send_email` "I'm replacing the queued row with this id" —
-/// the row is removed before the new copy is enqueued so the
-/// queue never holds two versions of the same message during a
-/// resend.  Optional on every send; absent for ordinary sends
+/// the new copy takes its place in one step, so the queue never
+/// holds two versions of the same message.  Optional on every send; absent for ordinary sends
 /// (compose / reply / forward) and for retries that re-fire
 /// the existing queued row in place.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -111,7 +107,6 @@ pub async fn send_email(
     // it, so encrypted rows that fail to drain surface a clear
     // "needs interactive retry" error and the Compose retry path
     // can re-prompt.
-    let _ = pgp_passphrase.as_deref(); // referenced lower in the drain branch
 
     // Validate up-front: building the lettre Message rejects bad
     // addresses, missing bodies, etc.  Doing it here means
@@ -137,27 +132,24 @@ pub async fn send_email(
             None => None,
         };
 
-    // #276 follow-up — drop the source row before enqueueing the
-    // edit so the queue holds at most one copy of this message at
-    // any moment.  Idempotent: a `remove_outbox` for an id that's
-    // already drained / been deleted is a no-op (zero rows
-    // affected, no error).  Done before the new INSERT so a
-    // failure in this branch can't leak a duplicate.
-    if let Some(src) = outbox_source.as_ref()
-        && let Err(e) = cache.remove_outbox(src.id)
-    {
-        tracing::warn!("remove source outbox row {} failed: {e}", src.id);
-    }
+    // A row that is being sent right now can't be replaced any more.
+    let source = outbox_source
+        .map(|src| claim_outbox(cache, src.id))
+        .transpose()?;
 
-    let entry_id = cache.enqueue_outbox(&unkai_store::OutboxEnqueue {
-        account_id: account_id.clone(),
-        outgoing_json,
-        replied_to_json,
-        from_header,
-        to_display,
-        subject,
-        skip_sent_copy: email.skip_sent_copy,
-    })?;
+    let entry_id = cache.enqueue_outbox(
+        &unkai_store::OutboxEnqueue {
+            account_id: account_id.clone(),
+            outgoing_json,
+            replied_to_json,
+            from_header,
+            to_display,
+            subject,
+            skip_sent_copy: email.skip_sent_copy,
+        },
+        source.as_ref(),
+    )?;
+    drop(source);
 
     // Tell the frontend the queue grew so the synthetic Outbox
     // folder appears in the sidebar (no-op when the drain task
@@ -179,7 +171,6 @@ pub async fn send_email(
             &spawned.cache,
             entry_id,
             pgp_passphrase.as_deref(),
-            false,
         )
         .await;
     });
@@ -193,14 +184,16 @@ pub async fn send_email(
     Ok(entry_id)
 }
 
-/// Drive one queued outbox row through SMTP / JMAP.  Removes the
-/// row on success, records the error on failure (the row stays
-/// for the next sweep).  Used by:
-///
-///   * the spawned task `send_email` kicks off after enqueue,
-///   * the `retry_outbox_entry` Tauri command (manual retry from
-///     the UI),
-///   * the periodic drain sweep in `background_sync_loop`.
+/// Claim an outbox row, or say why it can't be changed now.
+fn claim_outbox(cache: &Cache, entry_id: i64) -> Result<OutboxClaim, UnkaiError> {
+    cache.claim_outbox(entry_id).ok_or_else(|| {
+        UnkaiError::Other("This mail is being sent right now. Try again in a moment.".into())
+    })
+}
+
+/// Try to send one mail from the outbox.  Its row goes on success and
+/// keeps the error otherwise.  Does nothing if someone else is already
+/// sending it.
 ///
 /// Best-effort by design: any failure in the post-send Sent
 /// APPEND / answered-flag flip is logged and the row is still
@@ -208,85 +201,24 @@ pub async fn send_email(
 /// missing local-side bookkeeping will reconcile on the next
 /// envelope fetch).
 pub async fn try_drain_outbox_entry(ui: &dyn UiNotifier, cache: &Cache, entry_id: i64) {
-    let _ = try_drain_outbox_entry_with_passphrase(ui, cache, entry_id, None, false).await;
+    let _ = try_drain_outbox_entry_with_passphrase(ui, cache, entry_id, None).await;
 }
 
-/// Variant of [`try_drain_outbox_entry`] that carries a freshly-
-/// prompted PGP passphrase forward to the SMTP send (#57).  Used by
-/// the IPC entry point right after `send_email` enqueues; every
-/// other caller (periodic sweep, manual retry) drops back to the
-/// no-passphrase shape above and the encryption path surfaces a
-/// clear "needs interactive retry" error.
-///
-/// Returns the inner send result so callers that need to surface a
-/// precise error inline (the Outbox encrypted-retry UI in
-/// `retry_outbox_entry_with_passphrase`, #341) can do so.  The cache
-/// is still mutated internally either way — `remove_outbox` on
-/// success, `record_outbox_failure` on error — so fire-and-forget
-/// callers see no behavioural change and can ignore the result.
-/// Returns `Ok(())` for the "row vanished mid-drain" and "claim held
-/// by another drain" no-op branches; those aren't errors the user
-/// needs to see.
-///
-/// `force_claim` (#341 follow-up): the CAS-style claim in
-/// `claim_outbox_for_drain` refuses a re-claim inside a 30 s window
-/// to keep the post-enqueue spawn and the periodic sweep from
-/// racing.  That guard is wrong for the user-driven retry path: a
-/// freshly-failed row has `last_attempt_at = now`, so a user click
-/// inside the next 30 s would be refused and this function would
-/// return `Ok` without actually running — closing the passphrase
-/// panel deceptively.  `force_claim = true` switches to the
-/// unconditional `force_claim_outbox_for_drain` for the manual-
-/// retry case (no concurrent drain exists — the previous attempt
-/// already failed, otherwise the row would be gone).  All
-/// automatic callers pass `false` so the existing race protection
-/// stays in force for them.
+/// Like [`try_drain_outbox_entry`], with a passphrase the user just
+/// typed (#57) and with the error, so that Compose and the outbox can
+/// show it (#341).  Without a passphrase, a mail that needs one fails
+/// with an error that asks for it.
 pub async fn try_drain_outbox_entry_with_passphrase(
     ui: &dyn UiNotifier,
     cache: &Cache,
     entry_id: i64,
     pgp_passphrase: Option<&str>,
-    force_claim: bool,
 ) -> Result<(), UnkaiError> {
-    // Claim the row before doing any real work (#292 follow-up).
-    // Without this guard, the spawned drain `send_email` kicks off
-    // and the periodic `drain_outbox_sweep` can both reach this
-    // function for the same `entry_id` — each reads the row, each
-    // pushes it through SMTP + APPEND-to-Sent, and the recipient
-    // receives the same mail twice.  A 30 s TTL is comfortable for
-    // any healthy SMTP roundtrip and short enough that a crashed
-    // drain stops blocking retries quickly.
-    let claim_outcome = if force_claim {
-        cache.force_claim_outbox_for_drain(entry_id)
-    } else {
-        cache.claim_outbox_for_drain(entry_id, 30)
-    };
-    match claim_outcome {
-        Ok(true) => {}
-        Ok(false) => {
-            // Force-claim returns `false` only when the row has
-            // vanished — same shape as the TTL claim's "row gone"
-            // outcome.  TTL claim also returns `false` when another
-            // drain holds the row inside the 30 s window; that
-            // branch is unreachable in `force_claim = true` calls.
-            tracing::debug!(
-                "try_drain_outbox_entry: skipping entry {entry_id}, claim held by another drain or row gone"
-            );
-            return Ok(());
-        }
-        Err(e) => {
-            tracing::warn!("claim_outbox_for_drain({entry_id}) failed: {e}");
-            return Err(e.into());
-        }
-    }
-
-    let row = match cache.get_outbox(entry_id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return Ok(()), // Already removed (manual delete, race with another drain).
-        Err(e) => {
-            tracing::warn!("get_outbox({entry_id}) failed: {e}");
-            return Err(e.into());
-        }
+    // Two senders at once would send the mail twice (#292).
+    let claim = claim_outbox(cache, entry_id)?;
+    // The row is gone if another one was faster or the user deleted it.
+    let Some(row) = cache.get_outbox(entry_id)? else {
+        return Ok(());
     };
 
     let email: OutgoingEmail = match serde_json::from_str(&row.outgoing_json) {
@@ -294,8 +226,7 @@ pub async fn try_drain_outbox_entry_with_passphrase(
         Err(e) => {
             // Hard-failed deserialise — almost certainly a schema
             // change upstream.  Record the error so the user can
-            // see it on the row and decide to delete; don't keep
-            // retrying forever on a malformed row.
+            // see it on the row and decide to delete.
             let msg = format!("malformed outbox payload: {e}");
             if let Err(c) = cache.record_outbox_failure(entry_id, &msg) {
                 tracing::warn!("record_outbox_failure failed: {c}");
@@ -314,25 +245,14 @@ pub async fn try_drain_outbox_entry_with_passphrase(
                 }
             });
 
-    let account = match load_account(cache, &row.account_id) {
-        Ok(a) => a,
-        Err(e) => {
-            // Account was removed while a row was queued.  Drop
-            // the row — there's nowhere to send from.
-            tracing::warn!(
-                "outbox drain dropping row {entry_id}: account '{}' missing: {e}",
-                row.account_id
-            );
-            let _ = cache.remove_outbox(entry_id);
-            emit_outbox_updated(cache, ui);
-            return Err(e);
-        }
-    };
+    // Removing an account removes its rows too, so this only fails if
+    // the database can't be read.  The mail stays.
+    let account = load_account(cache, &row.account_id)?;
 
     // Outbox sweeps (no passphrase) surface "needs interactive
     // retry" for encrypted rows; the first-attempt path from
     // `send_email` carries the freshly-prompted passphrase forward.
-    let send = run_send_pipeline(
+    let send_result = run_send_pipeline(
         ui,
         cache,
         &account,
@@ -340,12 +260,12 @@ pub async fn try_drain_outbox_entry_with_passphrase(
         &email,
         replied_to.as_ref(),
         pgp_passphrase,
-    );
-    let send_result = keep_claimed(cache, entry_id, send).await;
+    )
+    .await;
 
     match send_result {
         Ok(()) => {
-            if let Err(e) = cache.remove_outbox(entry_id) {
+            if let Err(e) = cache.remove_outbox(&claim) {
                 tracing::warn!("remove_outbox after success failed: {e}");
             }
             emit_outbox_updated(cache, ui);
@@ -362,24 +282,6 @@ pub async fn try_drain_outbox_entry_with_passphrase(
             }
             emit_outbox_updated(cache, ui);
             Err(e)
-        }
-    }
-}
-
-/// Renew the claim on an outbox row while `work` runs.  A big mail on a
-/// slow line takes longer than the claim lasts, and the next sweep would
-/// send it a second time.
-async fn keep_claimed<T>(cache: &Cache, entry_id: i64, work: impl Future<Output = T>) -> T {
-    let mut work = std::pin::pin!(work);
-    let mut renew = tokio::time::interval(CLAIM_RENEWAL);
-    loop {
-        tokio::select! {
-            result = &mut work => return result,
-            _ = renew.tick() => {
-                if let Err(e) = cache.force_claim_outbox_for_drain(entry_id) {
-                    tracing::warn!("renewing the claim on outbox row {entry_id} failed: {e}");
-                }
-            }
         }
     }
 }
@@ -640,8 +542,8 @@ pub struct OutboxRowDto {
     pub last_attempt_at: Option<i64>,
     pub last_error: Option<String>,
     pub skip_sent_copy: bool,
-    /// Full `OutgoingEmail` JSON.  Parsed on the frontend by
-    /// `edit_outbox_entry`'s caller; opaque on the list view.
+    /// Full `OutgoingEmail` JSON.  The frontend parses it to show or
+    /// edit the mail.
     pub outgoing_json: String,
     pub replied_to_json: Option<String>,
 }
@@ -731,17 +633,11 @@ pub async fn retry_outbox_entry_with_passphrase(
     pgp_passphrase: String,
     ctx: &AppContext,
 ) -> Result<(), UnkaiError> {
-    // `force_claim = true`: the previous attempt already failed
-    // (otherwise the row would be gone), so the 30 s TTL guard would
-    // refuse the re-claim and silently no-op back to the panel —
-    // closing it without actually retrying.  No concurrent drain
-    // exists in the manual-retry case, so force is safe.
     try_drain_outbox_entry_with_passphrase(
         ctx.ui.as_ref(),
         &ctx.cache,
         id,
         Some(pgp_passphrase.as_str()),
-        true,
     )
     .await
 }
@@ -754,27 +650,9 @@ pub async fn delete_outbox_entry(
     cache: &Cache,
     ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
-    cache.remove_outbox(id)?;
+    cache.remove_outbox(&claim_outbox(cache, id)?)?;
     emit_outbox_updated(cache, ui);
     Ok(())
-}
-
-/// Pull a queued row's `OutgoingEmail` (and replied-to ref) for
-/// re-opening in Compose (#276).  Removes the row from the queue
-/// — the new send Compose triggers will create a fresh row.  If
-/// the user cancels Compose without sending, the original
-/// content is gone; the user can resend manually if needed.
-pub async fn edit_outbox_entry(
-    id: i64,
-    cache: &Cache,
-    ui: &dyn UiNotifier,
-) -> Result<OutboxRowDto, UnkaiError> {
-    let row = cache
-        .get_outbox(id)?
-        .ok_or_else(|| UnkaiError::Other(format!("outbox row {id} not found")))?;
-    cache.remove_outbox(id)?;
-    emit_outbox_updated(cache, ui);
-    Ok(dto_from_row(row))
 }
 
 /// Best-effort: stamp the local cache row + the server's "answered" flag

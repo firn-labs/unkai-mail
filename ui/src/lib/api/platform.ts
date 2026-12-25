@@ -1,6 +1,6 @@
 /**
  * Desktop-platform affordances that aren't backend commands (#473):
- * native file dialogs, OS notifications via the plugin, and the
+ * OS notifications via the plugin, and the
  * custom-protocol asset URLs (`contact-photo://`,
  * `unkai-logo://`) that `convertFileSrc` turns into webview-loadable
  * URLs.
@@ -9,28 +9,19 @@
  * `@tauri-apps/*` imports so the desktop-only surface is enumerable in
  * one file — this module IS the list of what a non-desktop build would
  * have to re-provide.
+ *
+ * File dialogs are not here: the Rust side opens them (`pick_*` and
+ * `import_*` commands), because it only reads files that were chosen
+ * in a dialog of its own.
  */
 
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { open as dialogOpen, type OpenDialogOptions } from '@tauri-apps/plugin-dialog'
 import {
   isPermissionGranted,
   requestPermission,
   sendNotification,
   type Options as NotificationOptions,
 } from '@tauri-apps/plugin-notification'
-
-/* ── file dialogs ──────────────────────────────────────────────── */
-//
-// Open-picker only. There is deliberately no save-dialog wrapper:
-// every "save to disk" flow pairs the dialog with the file IO on
-// the Rust side (#477 — `save_attachment_as`,
-// `export_settings_bundle`), so the webview never handles a
-// writable filesystem path.
-
-export function openFileDialog(options?: OpenDialogOptions): Promise<string | string[] | null> {
-  return dialogOpen(options)
-}
 
 /* ── notifications (plugin path — the richer per-OS toast path is
  *    the `send_native_notification` backend command in api/system) ── */

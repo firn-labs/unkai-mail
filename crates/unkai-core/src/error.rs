@@ -77,6 +77,11 @@ pub enum UnkaiError {
     #[error("No encryption key available for recipient: {0}")]
     CryptoKeyNotFound(String),
 
+    /// A file or folder that isn't on the Nextcloud.  For many callers
+    /// that is a normal answer, such as "no backup yet".
+    #[error("Not found on the Nextcloud: {0}")]
+    NotFound(String),
+
     #[error("{0}")]
     Other(String),
 }
