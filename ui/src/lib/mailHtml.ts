@@ -20,8 +20,16 @@ const FORBIDDEN_TAGS = [
   'base', 'meta', 'link', 'style',
 ]
 
+/** Attributes that act on something outside of the mail or without a
+ *  click: `for` presses a button of the app that has the given `id`. */
+const FORBIDDEN_ATTRIBUTES = [
+  'for', 'autofocus', 'autoplay', 'popover', 'popovertarget', 'popovertargetaction',
+  'accesskey', 'tabindex', 'contenteditable', 'ping', 'download',
+]
+
 const MAIL_CONFIG = {
   FORBID_TAGS: FORBIDDEN_TAGS,
+  FORBID_ATTR: FORBIDDEN_ATTRIBUTES,
   ADD_ATTR: ['target'],
   FORCE_BODY: true,
 }
@@ -29,6 +37,7 @@ const MAIL_CONFIG = {
 const NOTE_CONFIG = {
   // Task lists need their checkbox.
   FORBID_TAGS: FORBIDDEN_TAGS.filter((tag) => tag !== 'input'),
+  FORBID_ATTR: FORBIDDEN_ATTRIBUTES,
   // DOMPurify's default list of harmless links, plus the `mail://`
   // links that notes use to point at a message.
   ALLOWED_URI_REGEXP:

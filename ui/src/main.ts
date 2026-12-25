@@ -1,6 +1,7 @@
 import { mount } from 'svelte'
 import './app.css'
 import App from './App.svelte'
+import { installLinkGuard } from './lib/links'
 import StandaloneMail from './lib/StandaloneMail.svelte'
 import StandaloneMailFile from './lib/StandaloneMailFile.svelte'
 import StandaloneCompose from './lib/StandaloneCompose.svelte'
@@ -30,6 +31,9 @@ import StandaloneSignatureEditor from './lib/StandaloneSignatureEditor.svelte'
 const params = new URLSearchParams(window.location.search)
 const target = document.getElementById('app')!
 const view = params.get('view')
+
+// A link must never replace the app with a website.
+installLinkGuard()
 
 let app
 if (view === 'mail') {

@@ -32,6 +32,7 @@
    */
 
   import * as api from './api'
+  import { formatAddress, lastAddress } from './fromHeader'
   import { onDestroy } from 'svelte'
   import EmailKindChip from './EmailKindChip.svelte'
 
@@ -138,17 +139,6 @@
   const DEBOUNCE_MS = 150
   const LIMIT = 8  // max dropdown rows; bigger lists scroll
 
-  /** Extract the trailing token (the part after the last , or ;). */
-  function currentToken(s: string): { token: string; prefix: string } {
-    // Find the last separator; everything after is what the user is
-    // actively typing. Everything before (+ separator + trailing
-    // whitespace) is preserved verbatim when we commit a selection.
-    const match = s.match(/^(.*[,;]\s*)?(.*)$/s)
-    const prefix = match?.[1] ?? ''
-    const token = (match?.[2] ?? '').trimStart()
-    return { token, prefix }
-  }
-
   async function runSearch(query: string) {
     if (query.length < 2) {
       suggestions = []
@@ -209,24 +199,9 @@
     const token =
       pickMode === 'replace-address'
         ? value.trim()
-        : currentToken(value).token
+        : lastAddress(value).token
     if (debounceTimer !== null) window.clearTimeout(debounceTimer)
     debounceTimer = window.setTimeout(() => runSearch(token), DEBOUNCE_MS)
-  }
-
-  /**
-   * Format a contact + chosen email into an RFC-style address.
-   * Prefer `"Display Name" <addr@x>` when a display name is
-   * present so the SMTP send path gets a friendly From header;
-   * bare address if not.
-   */
-  function formatAddress(c: Contact, addr: string): string {
-    if (!addr) return ''
-    if (c.display_name && c.display_name !== addr) {
-      const safe = c.display_name.replace(/"/g, '\\"')
-      return `"${safe}" <${addr}>`
-    }
-    return addr
   }
 
   function pickContact(c: Contact, email: string) {
@@ -238,9 +213,9 @@
       inputEl?.focus()
       return
     }
-    const { prefix } = currentToken(value)
-    const formatted = formatAddress(c, email)
-    if (!formatted) return
+    const { prefix } = lastAddress(value)
+    if (!email) return
+    const formatted = formatAddress(c.display_name, email)
     // Insert the selected address and a trailing `, ` so the user can
     // keep typing the next one without extra keystrokes.
     value = `${prefix}${formatted}, `
@@ -255,16 +230,10 @@
    *  an email are silently skipped (they wouldn't survive an
    *  SMTP send anyway). */
   function pickList(m: MailingListSuggestion) {
-    const { prefix } = currentToken(value)
+    const { prefix } = lastAddress(value)
     const formatted = m.members
       .filter((mm) => mm.email)
-      .map((mm) => {
-        if (mm.displayName && mm.displayName !== mm.email) {
-          const safe = mm.displayName.replace(/"/g, '\\"')
-          return `"${safe}" <${mm.email}>`
-        }
-        return mm.email
-      })
+      .map((mm) => formatAddress(mm.displayName, mm.email))
       .join(', ')
     if (!formatted) return
     value = `${prefix}${formatted}, `

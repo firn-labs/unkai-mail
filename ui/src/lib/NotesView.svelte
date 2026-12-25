@@ -87,11 +87,13 @@
      *  preview pane; the parent composes the corresponding view /
      *  account / folder / message state changes. */
     onopenmail?: (accountId: string, folder: string, uid: number) => void
+    autoLoadRemoteImages?: boolean
   }
   const {
     oncompose,
     mailAccountId = null,
     onopenmail,
+    autoLoadRemoteImages = false,
   }: Props = $props()
 
   // ── State ───────────────────────────────────────────────────
@@ -882,7 +884,7 @@
     if (!note) return
     oncompose({
       subject: note.title || m.notes_view_untitled_note(),
-      body: note.content,
+      bodyText: note.content,
       bodyAboveSignature: true,
     })
   }
@@ -1323,7 +1325,8 @@
               {showPreview}
               accountId={mailAccountId}
               {onopenmail}
-              onmailto={(init) => oncompose(init)}
+              noteId={selectedId}
+              {autoLoadRemoteImages}
             />
           {/if}
         {/if}

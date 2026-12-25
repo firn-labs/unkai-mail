@@ -16,7 +16,7 @@
    * is tracked separately.
    */
 
-  import { bareAddress, splitAddress } from './fromHeader'
+  import { bareAddress, formatAddress, splitAddress, splitAddressList } from './fromHeader'
   import * as api from './api'
   import { escapeAttribute, escapeHtml, escapeTextToHtml, htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
@@ -105,7 +105,11 @@
     cc?: string
     bcc?: string
     subject?: string
-    body?: string
+    /** The body as HTML.  Text from anywhere else, like a link or a
+        note, belongs into `bodyText`. */
+    bodyHtml?: string
+    /** The body as plain text, shown exactly as it is. */
+    bodyText?: string
     in_reply_to?: number | null
     /** Files to pre-attach. Used by `FilesView`'s "New mail with
         attachment" action so the user can pick files in the Files
@@ -132,7 +136,7 @@
         saves the event in EventEditor — Compose then opens with
         a styled HTML invite card pre-filled in the body. */
     meetingInvite?: MeetingInvite
-    /** When `true`, `body` is interpreted as user-authored
+    /** When `true`, the body is interpreted as user-authored
         content (not a quoted reply / forward history) and lands
         *above* the signature in the editor — the layout becomes
         "empty paragraphs → body → signature" instead of the
@@ -185,14 +189,12 @@
      *  version.  Cancelling Compose leaves the source row
      *  alone — no send means no replacement. */
     outboxSource?: { id: number }
-    /** Skip the automatic signature insertion in
-     *  `initialBodyHtml` (#276 follow-up).  Set on the edit-
-     *  from-outbox path because the queued body already carries
-     *  the signature from the original send; without this we'd
-     *  stack a second one and the user would see two. */
+    /** The body is finished and is used as it is, for a mail that was in
+     *  Compose before (#276 follow-up).  It has its signature and cards
+     *  already, and a second one would be stacked on top. */
     skipSignatureInsert?: boolean
     /** Whether the user already sees the remote images of the mail that
-     *  `body` comes from.  Otherwise the editor doesn't load them. */
+     *  the body comes from.  Otherwise the editor doesn't load them. */
     remoteImagesShown?: boolean
     /** Pre-enable the PGP encrypt + sign toggle on mount (#341).
      *  Set by App.svelte's Reply path when the user is responding
@@ -208,6 +210,48 @@
     /** How a mail that is edited again was protected.  Without it an
      *  encrypted mail would go out as plain text. */
     protection?: Protection
+    /** Choices and unfinished business of a mail that moves to another
+     *  Compose.  Only `reopenable` fills this in. */
+    carriedOver?: CarriedOver
+  }
+
+  interface CarriedOver {
+    requestReadReceipt?: boolean
+    requestDeliveryReceipt?: boolean
+    ncAccountId?: string
+    ncHasForms?: boolean
+    /** Made for this mail, so discarding it removes them again. */
+    talkRoomToken?: string | null
+    talkRoomIsPublic?: boolean
+    talkRoomParticipants?: string[]
+    pendingTalkParticipants?: string[]
+    createdTalkLink?: { name: string; url: string } | null
+    createdFormId?: number | null
+    createdShares?: ShareLink[]
+    /** Goes into the calendar once the mail is sent. */
+    stagedEvent?: StagedMeetingEvent | null
+  }
+
+  // ── Stage-on-send meeting event (#152) ──────────────────────
+  // The "Event" button mounts EventEditor in `stage` mode.  On
+  // save we cache the editor's draft here; the actual CalDAV
+  // create runs only after `send_email` succeeds, so a discarded
+  // mail leaves no orphaned event behind.  Talk room (when the
+  // user opted in) IS minted up-front because its URL has to
+  // embed in the body.  `cancel` removes it again, because the
+  // EventEditor records the new room into the same
+  // `talkRoomToken` slot.
+  interface StagedMeetingEvent {
+    summary: string
+    start: string
+    end: string
+    attendees: string[]
+    location?: string | null
+    description?: string | null
+    calendarId: string
+    /** Opaque payload that round-trips into
+     *  `create_calendar_event` on send-success. */
+    input: unknown
   }
 
   /** `encryption_mode` and `signing_enabled` of an outgoing mail. */
@@ -467,20 +511,10 @@
   )
   const fromAddress = $derived(fromAccount?.email ?? '')
   /** RFC-5322 From: header value, including the human's full
-   *  name when set on the account.  Falls back to the bare
-   *  email when neither `person_name` nor `display_name` is
-   *  populated.  Quotes the name to keep characters like
-   *  commas / periods from breaking the header parser on the
-   *  receiving side. */
-  const fromHeader = $derived.by(() => {
-    if (!fromAccount) return fromAddress
-    const name = (fromAccount.person_name ?? fromAccount.display_name ?? '').trim()
-    if (!name) return fromAddress
-    // Escape any internal quotes so the surrounding pair stays
-    // balanced even if the user typed a `"` in their name.
-    const escaped = name.replace(/"/g, '\\"')
-    return `"${escaped}" <${fromAddress}>`
-  })
+   *  name when set on the account. */
+  const fromHeader = $derived(
+    formatAddress(fromAccount?.person_name ?? fromAccount?.display_name, fromAddress),
+  )
 
   // ── Form state ──────────────────────────────────────────────
   // Seeded from `initial` (reply / forward / "share this file" entry
@@ -488,13 +522,6 @@
   // persistence now goes through the Drafts IMAP folder via the
   // Save draft button, so there's nothing to rehydrate from here.
 
-  /** Does this initial prefill carry quoted reply / forward content?
-      Other prefills (FilesView attachments, TalkView links) leave the
-      body empty, so the user is effectively starting a blank compose
-      with extras and should still get the signature appended. */
-  function isReplyOrForward(init?: ComposeInitial): boolean {
-    return !!(init && (init.body || init.in_reply_to))
-  }
   // svelte-ignore state_referenced_locally
   let to = $state(initial?.to ?? '')
   // svelte-ignore state_referenced_locally
@@ -510,7 +537,7 @@
     onsubjectchange?.(subject)
   })
   // svelte-ignore state_referenced_locally
-  let body = $state(initial?.body ?? '')
+  const carriedOver = initial?.carriedOver
   // svelte-ignore state_referenced_locally
   let attachments = $state<Attachment[]>(initial?.attachments ?? [])
   /** Promise of the currently-in-flight `persistDraftToImap` call,
@@ -637,7 +664,8 @@
    *  below can re-PUT the new label.  Otherwise the audit trail
    *  in Nextcloud's "Shared with others" list freezes whatever
    *  the recipients were when the user clicked Share. */
-  let createdShares = $state<ShareLink[]>([])
+  // svelte-ignore state_referenced_locally
+  let createdShares = $state<ShareLink[]>(carriedOver?.createdShares ?? [])
 
   // Debounced label-update effect: when `shareLabel` changes AND we
   // already have minted shares, push the new label.  Debounced so
@@ -699,8 +727,7 @@
   let insertedSignatureHtml: string | null = null
 
   // The editor content as HTML — kept in sync via the RichTextEditor's
-  // onchange callback. The initial body (from reply/forward/draft) is
-  // plain text, so we convert newlines to <br> for the WYSIWYG view.
+  // onchange callback.
   // svelte-ignore state_referenced_locally
   let bodyHtml = $state(initialBodyHtml())
 
@@ -761,10 +788,19 @@
       return html
     }
   }
+  // Not with every key press: it reads the whole mail, and a long
+  // conversation would make typing slow.
+  let bodyMentionsAttachment = $state(false)
+  $effect(() => {
+    if (attachmentMentionDismissed || attachments.length > 0) return
+    const html = bodyHtml
+    const timer = setTimeout(() => {
+      bodyMentionsAttachment = mentionsAttachment(bodyToPlainTextForMentionCheck(html))
+    }, 400)
+    return () => clearTimeout(timer)
+  })
   const showAttachmentMentionWarning = $derived(
-    !attachmentMentionDismissed
-      && attachments.length === 0
-      && mentionsAttachment(bodyToPlainTextForMentionCheck(bodyHtml)),
+    !attachmentMentionDismissed && attachments.length === 0 && bodyMentionsAttachment,
   )
 
   // Cards (Talk + meeting + quoted-history) all live IN the
@@ -795,12 +831,15 @@
          5. body — plain-text reply or the styled
             `<div data-unkai-block="quoted-history">` for replies
 
-      Drafts re-opened from the Drafts folder skip steps 1+2 —
-      the saved HTML already contains whatever the user had at
-      the time, so we render that verbatim rather than
-      double-stamping breaklines or a signature. */
+      A mail that was in Compose before (a draft, a queued mail, one
+      that moves to its own window) is shown as it is.  It has all
+      of this already. */
   function initialBodyHtml(): string {
-    if (initial?.draftSource) {
+    // HTML is only what was given as HTML.  A link or a note can hold
+    // tags as well, and the user would not see that they do something.
+    const given = initial?.bodyHtml ?? escapeTextToHtml(initial?.bodyText ?? '')
+
+    if (initial?.draftSource || initial?.skipSignatureInsert) {
       // Saved draft body already carries the signature from the
       // user's previous save — pin `insertedSignatureHtml` to the
       // current account's signature so the late-load `$effect`
@@ -809,15 +848,14 @@
       // trip would stack a fresh signature on top of the prior
       // one because the effect's `insertedSignatureHtml === null`
       // branch would re-stamp on every re-open (#292 follow-up).
-      // Mirrors the `skipSignatureInsert` else-branch below.
       const embeddedSig = signatureBlock(
         (accounts.find((a) => a.id === accountId) ?? accounts[0])?.signature,
       )
       if (embeddedSig) insertedSignatureHtml = embeddedSig
-      return textToHtml(body)
+      return given
     }
 
-    let html = textToHtml(body)
+    let html = given
 
     let lead = '<p></p><p></p>'
 
@@ -853,26 +891,12 @@
     // time so replies open with the user's name already attached.
     // If the account list hasn't loaded yet, we skip and let the
     // signature `$effect` append on first frame instead.
-    //
-    // `skipSignatureInsert` (#276) opts out entirely — set on the
-    // edit-from-outbox path because the queued body already
-    // carries the signature from the original send.  We also
-    // pin `insertedSignatureHtml` to the embedded signature so
-    // the late-load `$effect` doesn't try to add a second one
-    // when the accounts list resolves.
-    if (!initial?.skipSignatureInsert) {
-      const initSig = signatureBlock(
-        (accounts.find((a) => a.id === accountId) ?? accounts[0])?.signature,
-      )
-      if (initSig) {
-        lead += initSig
-        insertedSignatureHtml = initSig
-      }
-    } else {
-      const embeddedSig = signatureBlock(
-        (accounts.find((a) => a.id === accountId) ?? accounts[0])?.signature,
-      )
-      if (embeddedSig) insertedSignatureHtml = embeddedSig
+    const initSig = signatureBlock(
+      (accounts.find((a) => a.id === accountId) ?? accounts[0])?.signature,
+    )
+    if (initSig) {
+      lead += initSig
+      insertedSignatureHtml = initSig
     }
 
     return lead + html
@@ -981,14 +1005,6 @@
   // svelte-ignore state_referenced_locally
   let showCcBcc = $state(!!cc || !!bcc)
 
-  /** Naively convert plain text (with newlines) into minimal HTML. */
-  function textToHtml(text: string): string {
-    if (!text) return ''
-    // If it already looks like HTML (from a draft/forward), return as-is.
-    if (/<[a-z][\s\S]*>/i.test(text)) return text
-    return escapeTextToHtml(text)
-  }
-
   /** Strip HTML tags to produce a plain-text fallback for `body_text`.
    *
    * `textContent` alone loses all line structure because it ignores
@@ -1083,7 +1099,8 @@
   // receipt can be matched back and shown as status on the sent
   // mail.  Defaults off per message — receipts are an explicit ask,
   // and most recipients' clients let them decline anyway.
-  let requestReadReceipt = $state(false)
+  // svelte-ignore state_referenced_locally
+  let requestReadReceipt = $state(carriedOver?.requestReadReceipt ?? false)
 
   // Delivery-confirmation request toggle (#461, RFC 3461 DSN).
   // When on, the send path asks the mail server for a delivery
@@ -1094,7 +1111,8 @@
   // from the recipient's client — but it's equally best-effort:
   // servers that don't implement DSN deliver the mail without a
   // report, so the toggle never blocks a send.
-  let requestDeliveryReceipt = $state(false)
+  // svelte-ignore state_referenced_locally
+  let requestDeliveryReceipt = $state(carriedOver?.requestDeliveryReceipt ?? false)
 
   // #341 — when the sending account has opted into "Unlock
   // automatically" we hide the inline passphrase input entirely
@@ -1223,7 +1241,7 @@
     // so the check stays dark for the S/MIME stack for now.
     if (!encryptEnabled || cryptoStack !== 'pgp') return []
     const seen = new Set<string>()
-    for (const piece of [...splitAddrs(to), ...splitAddrs(cc), ...splitAddrs(bcc)]) {
+    for (const piece of [...splitAddressList(to), ...splitAddressList(cc), ...splitAddressList(bcc)]) {
       const bare = bareAddress(piece).toLowerCase()
       if (bare && bare.includes('@')) seen.add(bare)
     }
@@ -1312,19 +1330,23 @@
   // remain a Compose-side feature — they're a meeting-link helper,
   // not a calendar entry.
   let showTalkModal = $state(false)
-  let ncAccountId = $state('')
+  // svelte-ignore state_referenced_locally
+  let ncAccountId = $state(carriedOver?.ncAccountId ?? '')
   /** The Talk room created during this compose session (if any).
       Used solely for body-block injection of the join link — no
       longer threaded into a calendar event from this surface. */
-  let createdTalkLink = $state<{ name: string; url: string } | null>(null)
+  // svelte-ignore state_referenced_locally
+  let createdTalkLink = $state(carriedOver?.createdTalkLink ?? null)
   /** Token of the room behind `createdTalkLink` — needed by
       `add_talk_participant` when we sync recipients back into the
       room on Send. */
-  let talkRoomToken: string | null = null
+  // svelte-ignore state_referenced_locally
+  let talkRoomToken: string | null = carriedOver?.talkRoomToken ?? null
   /** Tracks the room's current public/private state so the
       after-send sync can downgrade to private without an extra
       round-trip when every recipient turned out internal. */
-  let talkRoomIsPublic: boolean = false
+  // svelte-ignore state_referenced_locally
+  let talkRoomIsPublic: boolean = carriedOver?.talkRoomIsPublic ?? false
   /** In-session cache of "is this address an internal NC user?"
       so a recipient typed in both To and Cc only costs a single
       sharees lookup.  `null` value = looked up, no match. */
@@ -1351,14 +1373,16 @@
   }
   /** Lower-cased bare addresses we've already POSTed to Talk's
       participant endpoint, so the post-save sync skips them. */
-  const talkRoomParticipants = new Set<string>()
+  // svelte-ignore state_referenced_locally
+  const talkRoomParticipants = new Set<string>(carriedOver?.talkRoomParticipants)
   /** Bare addresses the user wants invited to the Talk room but we
       haven't POSTed yet (#86: defer until Send so a discarded draft
       doesn't leak invites).  Compose accumulates these from the
       modal flow; `send()` calls `add_talk_participants` for the lot
       once the mail actually sends.  `cancel()` ignores them — the
       room itself gets DELETEd so any pending invites are moot. */
-  let pendingTalkParticipants = $state<string[]>([])
+  // svelte-ignore state_referenced_locally
+  let pendingTalkParticipants = $state<string[]>(carriedOver?.pendingTalkParticipants ?? [])
   // (Removed `talkLinkInjected` flag — the previous editor-
   // injection path needed dedupe to avoid duplicate <p>💬 …</p>
   // blocks. With Talk invites now held as `pendingTalkInvite`
@@ -1410,13 +1434,15 @@
       picked — the Forms app is optional on a Nextcloud server, so
       the button explains itself instead of failing on the create
       call.  Same gate the IconRail applies to the Forms view. */
-  let ncHasForms = false
+  // svelte-ignore state_referenced_locally
+  let ncHasForms = carriedOver?.ncHasForms ?? false
   let formTitle = $state('')
   let creatingForm = $state(false)
   let formError = $state('')
   /** Form minted during this compose session, for cancel cleanup.
       Nulled out on send / save-draft. */
-  let createdFormId: number | null = null
+  // svelte-ignore state_referenced_locally
+  let createdFormId: number | null = carriedOver?.createdFormId ?? null
 
   async function openFormModal() {
     error = ''
@@ -1473,31 +1499,8 @@
     }
   }
 
-  // ── Stage-on-send meeting event (#152) ──────────────────────
-  // The "Event" button mounts EventEditor in `stage` mode.  On
-  // save we cache the editor's draft here; the actual CalDAV
-  // create runs only after `send_email` succeeds, so a discarded
-  // mail leaves no orphaned event behind.  Talk room (when the
-  // user opted in) IS minted up-front because its URL has to
-  // embed in the body — Compose's existing cancel-time Talk
-  // cleanup (line ~1465) handles rollback automatically because
-  // the EventEditor records the new room into the same
-  // `talkRoomToken` slot.
-  interface StagedMeetingEvent {
-    summary: string
-    start: string
-    end: string
-    attendees: string[]
-    location?: string | null
-    description?: string | null
-    calendarId: string
-    /** Opaque payload that round-trips into
-     *  `create_calendar_event` on send-success — same shape the
-     *  editor builds in create mode.  Typed `unknown` because
-     *  Compose doesn't need to introspect it. */
-    input: unknown
-  }
-  let stagedEvent = $state<StagedMeetingEvent | null>(null)
+  // svelte-ignore state_referenced_locally
+  let stagedEvent = $state<StagedMeetingEvent | null>(carriedOver?.stagedEvent ?? null)
   let showEventEditor = $state(false)
   let editorCalendars = $state<CalendarSummary[]>([])
   let editorDraftSeed = $state<{
@@ -1631,7 +1634,7 @@
   /** Combined To + Cc list as bare/RFC-formatted address strings,
       ready to seed CreateTalkRoomModal / EventEditor's attendee inputs. */
   function recipients(): string[] {
-    return [...splitAddrs(to), ...splitAddrs(cc)]
+    return [...splitAddressList(to), ...splitAddressList(cc)]
   }
 
   /** Insert a Talk invite card into the editor body when the
@@ -1864,9 +1867,9 @@
         accountId: src?.accountId ?? fromAccountId,
         email: {
           from: fromHeader,
-          to: splitAddrs(to),
-          cc: splitAddrs(cc),
-          bcc: splitAddrs(bcc),
+          to: splitAddressList(to),
+          cc: splitAddressList(cc),
+          bcc: splitAddressList(bcc),
           reply_to: null,
           subject,
           body_text: htmlToPlainBody(bodyHtmlForSubmission()),
@@ -1892,14 +1895,6 @@
     } else {
       currentDraftSource = null
     }
-  }
-
-  // Split a comma/semicolon-separated address list into trimmed addresses.
-  function splitAddrs(s: string): string[] {
-    return s
-      .split(/[,;]/)
-      .map((a) => a.trim())
-      .filter(Boolean)
   }
 
   // ── Contact picker (`@` mention) data plumbing ─────────────
@@ -1959,7 +1954,7 @@
     const participants: ContactSuggestion[] = []
 
     for (const field of [to, cc]) {
-      for (const piece of splitAddrs(field)) {
+      for (const piece of splitAddressList(field)) {
         const { name, email } = splitAddress(piece) ?? { name: '', email: piece }
         if (!email) continue
         const key = email.toLowerCase()
@@ -2015,15 +2010,13 @@
   function onContactPicked(c: ContactSuggestion) {
     const seen = new Set<string>()
     for (const f of [to, cc, bcc]) {
-      for (const piece of splitAddrs(f)) {
+      for (const piece of splitAddressList(f)) {
         const e = bareAddress(piece).toLowerCase()
         if (e) seen.add(e)
       }
     }
     if (seen.has(c.email.toLowerCase())) return
-    const formatted = c.label && c.label !== c.email
-      ? `"${c.label.replace(/"/g, '\\"')}" <${c.email}>`
-      : c.email
+    const formatted = formatAddress(c.label, c.email)
     const trimmed = cc.trim()
     cc = trimmed
       ? `${trimmed}${trimmed.endsWith(',') ? ' ' : ', '}${formatted}, `
@@ -2045,7 +2038,7 @@
   function mergeIntoRecipients(addresses: string[]) {
     const have = new Set<string>()
     for (const field of [to, cc, bcc]) {
-      for (const a of splitAddrs(field)) {
+      for (const a of splitAddressList(field)) {
         const bare = bareAddress(a).toLowerCase()
         if (bare) have.add(bare)
       }
@@ -2058,7 +2051,7 @@
       additions.push(a)
     }
     if (additions.length === 0) return
-    const current = splitAddrs(to)
+    const current = splitAddressList(to)
     to = [...current, ...additions].join(', ')
   }
 
@@ -2127,6 +2120,41 @@
     attachments = attachments.filter((_, idx) => idx !== i)
   }
 
+  /** Everything another Compose needs to go on with this mail. */
+  function reopenable(): ComposeInitial {
+    return {
+      to,
+      cc,
+      bcc,
+      subject,
+      bodyHtml: bodyHtmlForSubmission(),
+      // The cards and the signature are in the body.
+      skipSignatureInsert: true,
+      attachments: [...attachments],
+      in_reply_to: initial?.in_reply_to ?? null,
+      repliedTo: initial?.repliedTo,
+      outboxSource: initial?.outboxSource,
+      // The live pointer: minimising saves the draft under a new UID.
+      draftSource: $state.snapshot(currentDraftSource) ?? undefined,
+      remoteImagesShown: initial?.remoteImagesShown,
+      protection: protectionFields(),
+      carriedOver: {
+        requestReadReceipt,
+        requestDeliveryReceipt,
+        ncAccountId,
+        ncHasForms,
+        talkRoomToken,
+        talkRoomIsPublic,
+        talkRoomParticipants: [...talkRoomParticipants],
+        pendingTalkParticipants: [...pendingTalkParticipants],
+        createdTalkLink: $state.snapshot(createdTalkLink),
+        createdFormId,
+        createdShares: $state.snapshot(createdShares),
+        stagedEvent: $state.snapshot(stagedEvent),
+      },
+    }
+  }
+
   async function send() {
     // Re-entrancy guard (#292 follow-up): `send()` is async and the
     // first `await api.compose.tombstoneDraftForExpunge(…)` yields
@@ -2148,7 +2176,7 @@
     sending = true
 
     error = ''
-    const toList = splitAddrs(to)
+    const toList = splitAddressList(to)
     if (toList.length === 0) {
       error = 'At least one recipient is required.'
       sending = false
@@ -2183,15 +2211,16 @@
     const snap = {
       fromAccountId,
       fromHeader,
-      to,
-      cc,
-      bcc,
+      reopenable: reopenable(),
       subject,
-      body,
       bodyHtml: bodyHtmlForSubmission(),
+      protection: protectionFields(),
+      pgpPassphrase: needsPassphrase ? pgpPassphrase : null,
+      requestReadReceipt,
+      requestDeliveryReceipt,
       toList,
-      ccList: splitAddrs(cc),
-      bccList: splitAddrs(bcc),
+      ccList: splitAddressList(cc),
+      bccList: splitAddressList(bcc),
       attachments: [...attachments],
       talkRoomToken,
       talkRoomIsPublic,
@@ -2227,7 +2256,7 @@
       // background pipeline can fire `create_calendar_event`
       // *after* `send_email` succeeds.  We clear the in-scope
       // `stagedEvent` below to disarm any cancel-time rollback.
-      stagedEvent,
+      stagedEvent: $state.snapshot(stagedEvent),
     }
 
     // Disarm the delete-on-discard cleanups *now* — once the modal
@@ -2294,6 +2323,13 @@
         // legs are best-effort and swallow their own errors).
         error = formatError(e) || 'Failed to send'
         sending = false
+        // Nothing was sent, so all of this still belongs to the mail.
+        const kept = snap.reopenable.carriedOver
+        talkRoomToken = kept?.talkRoomToken ?? null
+        pendingTalkParticipants = kept?.pendingTalkParticipants ?? []
+        createdFormId = kept?.createdFormId ?? null
+        createdShares = kept?.createdShares ?? []
+        stagedEvent = kept?.stagedEvent ?? null
       }
       return
     }
@@ -2325,12 +2361,13 @@
   async function runSendPipeline(snap: {
     fromAccountId: string
     fromHeader: string
-    to: string
-    cc: string
-    bcc: string
+    reopenable: ComposeInitial
     subject: string
-    body: string
     bodyHtml: string
+    protection: Protection
+    pgpPassphrase: string | null
+    requestReadReceipt: boolean
+    requestDeliveryReceipt: boolean
     toList: string[]
     ccList: string[]
     bccList: string[]
@@ -2372,11 +2409,11 @@
           attachments: snap.attachments,
           in_reply_to: parentMessageId,
           references: newReferences,
-          ...protectionFields(),
+          ...snap.protection,
           // #416: ask the recipient's client to send a read receipt.
-          request_read_receipt: requestReadReceipt,
+          request_read_receipt: snap.requestReadReceipt,
           // #461: ask the receiving server for a delivery confirmation.
-          request_delivery_receipt: requestDeliveryReceipt,
+          request_delivery_receipt: snap.requestDeliveryReceipt,
         },
         // #255: lets the backend stamp `\Answered` on the
         // original + persist `replied_kind` for the mail-list
@@ -2401,7 +2438,7 @@
         // mode, or S/MIME sign-only); S/MIME encrypt and plaintext
         // sends pass null.  Cleared the moment the IPC resolves so it
         // doesn't linger across re-renders.
-        pgpPassphrase: needsPassphrase ? pgpPassphrase : null,
+        pgpPassphrase: snap.pgpPassphrase,
       })
       // Wipe the in-memory passphrase before yielding back to the
       // outer flow so a successful send doesn't leave it sitting
@@ -2428,25 +2465,7 @@
       }
       onsendfailed?.({
         errorMessage: msg,
-        draft: {
-          to: snap.to,
-          cc: snap.cc,
-          bcc: snap.bcc,
-          subject: snap.subject,
-          body: snap.body,
-          attachments: snap.attachments,
-          in_reply_to: snap.initialAtSend?.in_reply_to ?? null,
-          // Carry the answered-tracking ref into the recovery
-          // draft so a successful retry still flips `\Answered`
-          // on the original (#255).
-          repliedTo: snap.initialAtSend?.repliedTo,
-          nextcloudLinks: snap.initialAtSend?.nextcloudLinks,
-          talkLink: snap.initialAtSend?.talkLink,
-          formLink: snap.initialAtSend?.formLink,
-          protection: protectionFields(),
-          draftSource: snap.draftSource ?? undefined,
-          remoteImagesShown: snap.initialAtSend?.remoteImagesShown,
-        },
+        draft: snap.reopenable,
         fromAccountId: snap.fromAccountId,
       })
       return
@@ -2583,32 +2602,11 @@
     try {
       await openComposeInStandaloneWindow({
         accountId: fromAccountId,
-        initial: {
-          to,
-          cc,
-          bcc,
-          subject,
-          body,
-          attachments,
-          // Preserve the reply / draft / external-share context the
-          // current modal was opened with so the popped-out window
-          // continues to behave as a reply / draft edit / etc.
-          in_reply_to: initial?.in_reply_to ?? null,
-          nextcloudLinks: initial?.nextcloudLinks,
-          talkLink: initial?.talkLink,
-          formLink: initial?.formLink,
-          // Use the live `currentDraftSource` so a popout after a
-          // minimize-save points at the post-APPEND UID, not the
-          // mount-time pointer (which is null for a brand-new
-          // compose).  Without this the popped-out window would
-          // re-save without `replaceSource` and leave a duplicate
-          // in Drafts.
-          draftSource: currentDraftSource ?? undefined,
-          remoteImagesShown: initial?.remoteImagesShown,
-        },
+        initial: reopenable(),
       })
     } catch (e) {
       console.warn('openComposeInStandaloneWindow failed', e)
+      error = m.compose_popout_failed()
       return
     }
     // Close the modal silently — the popped-out window owns the

@@ -21,7 +21,9 @@
 
   import * as api from './api'
   import { sanitizeMailHtml } from './mailHtml'
-  import { hideRemoteContent } from './remoteContent'
+  import { blockRemoteContent } from './remoteContent'
+  import { prepareLinks } from './links'
+  import MailBody from './MailBody.svelte'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import Icon from './Icon.svelte'
   import PasswordInput from './PasswordInput.svelte'
@@ -32,6 +34,7 @@
     row: OutboxRowDto
     /** The setting of the same name. */
     autoLoadRemoteImages?: boolean
+    linkCheckEnabled?: boolean
     /** Re-open this queued message in Compose for editing.  Same
      *  callback shape OutboxList used to forward; App.svelte
      *  deserialises the row's `OutgoingEmail`, opens Compose
@@ -39,7 +42,7 @@
      *  replaces the queued copy. */
     onedit: (row: OutboxRowDto) => void
   }
-  let { row, autoLoadRemoteImages = false, onedit }: Props = $props()
+  let { row, autoLoadRemoteImages = false, linkCheckEnabled = true, onedit }: Props = $props()
 
   /** True while a retry / delete invoke is in flight against
    *  this row.  Disables both buttons so a user with a slow
@@ -219,11 +222,13 @@
 
   // Our own mail, but the quote in it can track us.
   const cleanBody = $derived(parsed?.body_html ? sanitizeMailHtml(parsed.body_html) : '')
-  const rendered = $derived(
-    autoLoadRemoteImages || imagesShownFor === row.id
-      ? { html: cleanBody, hadBlocked: false }
-      : hideRemoteContent(cleanBody),
-  )
+  const rendered = $derived.by(() => {
+    const doc = new DOMParser().parseFromString(cleanBody, 'text/html')
+    const showImages = autoLoadRemoteImages || imagesShownFor === row.id
+    const hadBlocked = !showImages && blockRemoteContent(doc)
+    const urls = prepareLinks(doc)
+    return { html: doc.body.innerHTML, hadBlocked, urls }
+  })
 
   /** True when this queued message will exercise the PGP private
    *  key on send — either full `multipart/encrypted` (encryption
@@ -417,9 +422,12 @@
         {#if rendered.hadBlocked}
           <RemoteImagesBanner onshow={() => (imagesShownFor = row.id)} />
         {/if}
-        <div class="px-6 py-4 outbox-body" style="background:white;color:#111">
-          {@html rendered.html}
-        </div>
+        <MailBody
+          html={rendered.html}
+          urls={rendered.urls}
+          checkLinks={linkCheckEnabled}
+          class="email-html-body email-html-body--white"
+        />
       {:else if parsed.body_text}
         <pre class="px-6 py-4 text-sm whitespace-pre-wrap wrap-break-word font-mono">{parsed.body_text}</pre>
       {:else}
@@ -430,13 +438,3 @@
     </section>
   {/if}
 </div>
-
-<style>
-  .outbox-body :global(img) {
-    max-width: 100%;
-    height: auto;
-  }
-  .outbox-body :global(table) {
-    max-width: 100%;
-  }
-</style>

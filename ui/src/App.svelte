@@ -18,7 +18,8 @@
   import { isNextcloudSource } from './lib/ncSources'
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import { htmlToText, quotableBody } from './lib/mailHtml'
-  import { bareAddress } from './lib/fromHeader'
+  import { bareAddress, joinAddressList } from './lib/fromHeader'
+  import { setMailtoHandler } from './lib/links'
   import Icon from './lib/Icon.svelte'
   import PasswordInput from './lib/PasswordInput.svelte'
   import IconRail, { type RailView } from './lib/IconRail.svelte'
@@ -67,9 +68,8 @@
   import {
     forwardedMailHtml,
     quotedHistoryHtml,
-    type MeetingInvite,
   } from './lib/inviteHtml'
-  import { parseMailtoUrl } from './lib/mailtoUrl'
+  import { parseMailtoUrl, type MailtoParsed } from './lib/mailtoUrl'
   import SearchBar, {
     type SearchScope,
     type SearchFilters,
@@ -1356,8 +1356,9 @@
         'edit-draft-from-mail',
         (e: { payload: { mail: DraftMail } }) => onEditDraft(e.payload.mail),
       )
+      setMailtoHandler((init) => openCompose(init))
       unlistenMailtoFromMail = await api.onAppEvent('mailto-from-mail', (e: {
-        payload: { init: { to?: string; cc?: string; bcc?: string; subject?: string; body?: string } }
+        payload: { init: MailtoParsed }
       }) => openCompose(e.payload.init))
       // #304 — "Respond with meeting" from a popped-out mail
       // window.  Both the EventEditor and the resulting Compose
@@ -1383,45 +1384,9 @@
       }) => {
         const { saved, replyTo } = e.payload
         if (!saved || !replyTo) return
-        const loc = (saved.location ?? '').trim()
-        const isUrl = /^https?:\/\//i.test(loc)
-        const meetingInvite: MeetingInvite = {
-          summary: saved.summary,
-          start: saved.start,
-          end: saved.end,
-          location: isUrl ? null : loc || null,
-          description: saved.description ?? null,
-          talkUrl: isUrl ? loc : null,
-        }
-        // Bare-address compare so a "Name" <addr> self entry is
-        // still excluded from Cc (see `onMeetingEditorSaved`).
-        const selfAddr = activeAccountEmail.toLowerCase()
-        const others = [...replyTo.to, ...replyTo.cc].filter((a) => {
-          const addr = bareAddress(a)
-          return addr && addr.toLowerCase() !== selfAddr
-        })
-        const initial: ComposeInitial = {
-          to: replyTo.from,
-          cc: others.length > 0 ? others.join(', ') : undefined,
-          subject: replySubject(replyTo.subject),
-          body: quoteBody(
-            replyTo.from,
-            replyTo.date,
-            replyTo.body_text,
-            replyTo.body_html,
-          ),
-          remoteImagesShown: replyTo.remote_images_shown,
-          meetingInvite,
-          repliedTo: {
-            accountId: replyTo.account_id,
-            folder: replyTo.folder,
-            uid: replyTo.uid,
-            kind: 'meeting',
-          },
-        }
         void openComposeInStandaloneWindow({
           accountId: sendingAccountId(replyTo.account_id),
-          initial,
+          initial: buildMeetingReplyInitial(replyTo, saved),
         }).catch((err) =>
           console.warn(
             'openComposeInStandaloneWindow from #304 meeting flow failed',
@@ -2331,6 +2296,10 @@
       attachments: unknown[]
       encryption_mode?: string | null
       signing_enabled?: boolean
+      in_reply_to?: string | null
+      references?: string[]
+      request_read_receipt?: boolean
+      request_delivery_receipt?: boolean
     }
     try {
       outgoing = JSON.parse(row.outgoingJson)
@@ -2348,6 +2317,9 @@
             folder: parsed.folder,
             uid: parsed.uid,
             kind: parsed.kind,
+            // The parent is the last of the references (RFC 5322).
+            parentMessageId: outgoing.in_reply_to ?? null,
+            parentReferences: (outgoing.references ?? []).slice(0, -1),
           }
         }
       } catch (e) {
@@ -2355,17 +2327,22 @@
       }
     }
     openCompose({
-      to: outgoing.to.join(', '),
-      cc: outgoing.cc.length > 0 ? outgoing.cc.join(', ') : undefined,
-      bcc: outgoing.bcc.length > 0 ? outgoing.bcc.join(', ') : undefined,
+      to: joinAddressList(outgoing.to),
+      cc: joinAddressList(outgoing.cc),
+      bcc: joinAddressList(outgoing.bcc),
       subject: outgoing.subject,
-      body: outgoing.body_html || outgoing.body_text || '',
+      bodyHtml: outgoing.body_html || undefined,
+      bodyText: outgoing.body_text ?? '',
       attachments: outgoing.attachments as never,
       repliedTo,
       outboxSource: { id: row.id },
       protection: {
         encryption_mode: outgoing.encryption_mode,
         signing_enabled: outgoing.signing_enabled,
+      },
+      carriedOver: {
+        requestReadReceipt: outgoing.request_read_receipt,
+        requestDeliveryReceipt: outgoing.request_delivery_receipt,
       },
       skipSignatureInsert: true,
     })
@@ -2403,9 +2380,7 @@
       initialError: payload.errorMessage,
     })
     // Re-arm the outbox-edit flag on the recovery entry when the
-    // failed one was itself an outbox edit.  The draft snapshot
-    // doesn't carry `outboxSource` (Compose's runSendPipeline
-    // omits it), so we can't recover this from the draft alone.
+    // failed one was itself an outbox edit.
     if (failedOpenedAsEditOfOutbox) {
       const entry = composes.find((c) => c.id === newId)
       if (entry) entry.openedAsEditOfOutbox = true
@@ -2628,11 +2603,14 @@
     return wasEncrypted(mail) && mail.attachments.length > 0
   }
 
-  function buildReplyInitial(mail: ReplyableMail): ComposeInitial {
+  function buildReplyInitial(
+    mail: ReplyableMail,
+    kind: NonNullable<ComposeInitial['repliedTo']>['kind'] = 'reply',
+  ): ComposeInitial {
     return {
-      to: mail.from,
+      to: joinAddressList([mail.from]),
       subject: replySubject(mail.subject),
-      body: quoteBody(mail.from, mail.date, mail.body_text, mail.body_html),
+      bodyHtml: quoteBody(mail.from, mail.date, mail.body_text, mail.body_html),
       remoteImagesShown: mail.remote_images_shown,
       // #341 — Reply to an encrypted thread keeps the thread
       // encrypted by default.  The Compose layer reads this and
@@ -2645,7 +2623,8 @@
         accountId: mail.account_id,
         folder: mail.folder,
         uid: mail.uid,
-        kind: 'reply',
+        // #255 — also picks the icon in the mail list.
+        kind,
         // RFC 5322 threading anchors (#277).  Carrying these on
         // the reply context lets Compose stamp `In-Reply-To` /
         // `References` on the outgoing message so other clients
@@ -2656,30 +2635,40 @@
     }
   }
 
-  function buildReplyAllInitial(mail: ReplyableMail): ComposeInitial {
+  /** Everyone else who got the mail. */
+  function otherRecipients(mail: ReplyableMail): string {
     // Bare-address compare: To/Cc pieces may carry display names,
     // so a raw compare would fail to drop the user's own address
     // and reply-all would CC them on their own reply.
     const self = activeAccountEmail.toLowerCase()
-    const others = [...mail.to, ...mail.cc].filter((a) => {
-      const addr = bareAddress(a)
-      return addr && addr.toLowerCase() !== self
-    })
+    return joinAddressList(
+      [...mail.to, ...mail.cc].filter((a) => {
+        const addr = bareAddress(a)
+        return addr && addr.toLowerCase() !== self
+      }),
+    )
+  }
+
+  function buildReplyAllInitial(mail: ReplyableMail): ComposeInitial {
+    return { ...buildReplyInitial(mail, 'reply-all'), cc: otherRecipients(mail) }
+  }
+
+  /** The answer to a thread the user planned a meeting for (#195). */
+  function buildMeetingReplyInitial(mail: ReplyableMail, saved: SavedEvent): ComposeInitial {
+    // "Make it a Talk conversation" writes the link into LOCATION, like
+    // NC's Calendar app does.  Anything else there is a real place.
+    const loc = (saved.location ?? '').trim()
+    const isUrl = /^https?:\/\//i.test(loc)
     return {
-      to: mail.from,
-      cc: others.join(', '),
-      subject: replySubject(mail.subject),
-      body: quoteBody(mail.from, mail.date, mail.body_text, mail.body_html),
-      remoteImagesShown: mail.remote_images_shown,
-      // #341 — same rationale as buildReplyInitial.
-      encryptByDefault: wasEncrypted(mail),
-      repliedTo: {
-        accountId: mail.account_id,
-        folder: mail.folder,
-        uid: mail.uid,
-        kind: 'reply-all',
-        parentMessageId: mail.message_id ?? null,
-        parentReferences: mail.references_ids ?? [],
+      ...buildReplyInitial(mail, 'meeting'),
+      cc: otherRecipients(mail) || undefined,
+      meetingInvite: {
+        summary: saved.summary,
+        start: saved.start,
+        end: saved.end,
+        location: isUrl ? null : loc || null,
+        description: saved.description ?? null,
+        talkUrl: isUrl ? loc : null,
       },
     }
   }
@@ -2952,14 +2941,12 @@
     // body no longer work and have to be inserted again.
     const attachments = await downloadForwardAttachments(mail, passphrase)
     openCompose({
-      to: mail.to.join(', '),
-      cc: mail.cc.join(', '),
-      bcc: (mail.bcc ?? []).join(', '),
+      to: joinAddressList(mail.to),
+      cc: joinAddressList(mail.cc),
+      bcc: joinAddressList(mail.bcc ?? []),
       subject: mail.subject,
-      // Prefer the HTML body — the editor is a rich-text editor and
-      // will pass the HTML through unchanged (`textToHtml` detects
-      // tags). Fall back to plain text for the rare HTML-less draft.
-      body: mail.body_html ?? mail.body_text ?? '',
+      bodyHtml: mail.body_html || undefined,
+      bodyText: mail.body_text ?? '',
       remoteImagesShown: mail.remote_images_shown,
       attachments,
       encryptByDefault: wasEncrypted(mail),
@@ -2994,7 +2981,7 @@
     })
     return {
       subject: forwardSubject(mail.subject),
-      body: `<p></p><p></p>${block}`,
+      bodyHtml: `<p></p><p></p>${block}`,
       remoteImagesShown: mail.remote_images_shown,
     }
   }
@@ -3253,14 +3240,11 @@
    *  a plain-text property, so we ship a quoted-headers + body block
    *  rather than HTML.
    *
-   *  Returns `null` when there's nothing useful to insert — either
-   *  the body is empty, or the source thread is still encrypted and
-   *  no decrypted body is in the cache.  In the encrypted-but-not-
-   *  decrypted case we deliberately skip the description: we don't
-   *  want a header-only stub that looks like a failed quote, and
-   *  silently shipping a half-block would be confusing. */
+   *  Returns `null` when there's nothing to insert: the body is empty,
+   *  or the mail was encrypted.  The calendar server stores the event
+   *  as plain text and sends it to everyone invited. */
   function buildMeetingHistoryDescription(mail: ReplyableMail): string | null {
-    if (needsDecryptForReply(mail)) return null
+    if (wasEncrypted(mail)) return null
 
     let body = (mail.body_text ?? '').trim()
     if (!body && mail.body_html) {
@@ -3441,69 +3425,12 @@
     meetingDraft = null
     if (!saved || !ctx) return
 
-    // The Talk URL gets written into LOCATION when "Make it a
-    // Talk conversation" is checked (mirrors what NC's Calendar
-    // app does — keeps an iCalendar-canonical place for the
-    // join link).  We split the field heuristically: if the
-    // location starts with http(s)://, treat it as the Talk URL
-    // and leave the physical-location row empty; otherwise it's
-    // a real address / room name and there's no Talk URL.
-    const loc = (saved.location ?? '').trim()
-    const isUrl = /^https?:\/\//i.test(loc)
-    const meetingInvite: MeetingInvite = {
-      summary: saved.summary,
-      start: saved.start,
-      end: saved.end,
-      location: isUrl ? null : loc || null,
-      description: saved.description ?? null,
-      talkUrl: isUrl ? loc : null,
-    }
-
     // No source thread (e.g. the editor was opened from an .ics
     // file we got handed via the OS, #254) — just save the event
     // and bow out.  No reply Compose makes sense without an
     // email to reply to.
     if (!ctx.replyTo) return
-
-    // Open Compose as a reply to the original thread, with the
-    // styled meeting card pre-filled into the body.  Existing
-    // reply ergonomics (To from From, Re: subject prefix, quoted
-    // body) match what `onReply` already produces.
-    const original = ctx.replyTo
-    // Compare on the *bare* address — To/Cc pieces can be in
-    // "Name" <addr> form, so a raw string compare never matches
-    // the user's bare email and would leave them CC'd on their
-    // own invite (same idiom as `prepareMeetingDraft`).
-    const self = activeAccountEmail.toLowerCase()
-    const others = [...original.to, ...original.cc].filter((a) => {
-      const addr = bareAddress(a)
-      return addr && addr.toLowerCase() !== self
-    })
-    openCompose({
-      to: original.from,
-      cc: others.length > 0 ? others.join(', ') : undefined,
-      subject: replySubject(original.subject),
-      // Body holds the styled quoted-history block; the meeting
-      // card lands above it via `initialBodyHtml` in Compose,
-      // which prepends `meetingInvite`-rendered HTML.
-      body: quoteBody(
-        original.from,
-        original.date,
-        original.body_text,
-        original.body_html,
-      ),
-      remoteImagesShown: original.remote_images_shown,
-      meetingInvite,
-      // #255 — flag the original as `\Answered` once the meeting
-      // reply lands.  The icon distinguishes "respond with
-      // meeting" from a plain reply or reply-all.
-      repliedTo: {
-        accountId: original.account_id,
-        folder: original.folder,
-        uid: original.uid,
-        kind: 'meeting',
-      },
-    })
+    openCompose(buildMeetingReplyInitial(ctx.replyTo, saved))
   }
 
   // ── OS file-association handoff (#254) ─────────────────────────
@@ -4051,6 +3978,7 @@
           oncompose={openCompose}
           mailAccountId={activeAccountId}
           onopenmail={openMailRef}
+          autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
         />
       </div>
     {:else if currentView === 'tasks'}
@@ -4167,6 +4095,7 @@
           <OutboxView
             row={selectedOutboxRow}
             autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
+            linkCheckEnabled={appPrefs?.link_check_enabled ?? true}
             onedit={onEditOutbox}
           />
         </div>
@@ -4195,7 +4124,6 @@
           isSentFolder={isSentFolder}
           oneditdraft={onEditDraft}
           onmessageremoved={onMessageRemoved}
-          onmailto={(init) => openCompose(init)}
           bind:refreshing={mailViewRefreshing}
         />
       {/if}

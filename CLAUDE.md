@@ -249,13 +249,29 @@ The webview can call the backend, so script from a mail would run with the right
 
 - **`ui/src/lib/mailHtml.ts` is the only place that sanitises.** Everything the app didn't write (mail bodies, drafts, quotes, notes) goes through it before it reaches `{@html}`, `innerHTML` or the editor. Plain text is always escaped, even if it looks like HTML, because the sender decides what is in it. To get the text out of HTML use `htmlToText`, never a detached `<div>`: that already runs event handlers.
 - **The CSP in `src-tauri/tauri.conf.json`** only runs the app's own scripts. A new external resource (map, CDN, custom protocol) must be added there, and it only takes effect in a built app, not under `cargo tauri dev`. Remote images stay allowed because of "Show images", so the CSP doesn't block tracking images; `remoteContent.ts` does. `style-src` is excluded from Tauri's changes, as the hashes it adds would disable `'unsafe-inline'` and with it the formatting of mails.
+- **Everything foreign sits in a `.foreign-html` box** (`app.css`). The inline styles of a mail stay, and `position: fixed` could otherwise draw a fake dialog over the app.
+- **Compose takes `bodyHtml` or `bodyText`.** Text from a link, a note or a mail without HTML goes into `bodyText`, never into `bodyHtml` because it "looks like HTML".
+
+### Links
+
+- **`ui/src/lib/links.ts` handles every link.** The app is a web page, so a link that nobody handles replaces it with a website. `installLinkGuard` (in `main.ts`, so in every window) sends clicks to the browser and `mailto:` to Compose. A component that handles a link itself calls `preventDefault()`; don't call `stopPropagation()` without it. `src-tauri/src/navigation.rs` refuses to leave the app as a second line of defence: a new embedded page or external popout has to be added there.
+- **Links have many forms.** `<area>`, SVG, MathML, `//host` and `https:\\host` all work in a browser. Use `linkAt` and `webAddress`, never `closest('a')` and `startsWith('http')`.
+- **`MailBody.svelte` shows a mail**, with link check and warning. The caller sanitises, blocks remote content and then runs `prepareLinks`, which makes the tooltip the real address. The check follows the links in the body, and a click before it is done waits for it.
 
 ### Remote content and hostile text
 
 - **`ui/src/lib/remoteContent.ts` is the only place that blocks remote content** (images, CSS, video posters, SVG, ...). Every view of a mail uses it together with `RemoteImagesBanner.svelte`: the reader, opened files, the outbox and the quote in Compose. It works on a parsed document that is not on screen, because an element in the page starts loading at once. Block in the view only: the document in the editor and the sent mail keep the original addresses, and the editor's HTML comes from `currentHtml()`, never `getHTML()`, which would load the images of a quote.
 - **The bytes tell what an image is**, never the type a contact or mail gives it: `unkai_core::image::media_type`. SVG is not on its list, because it can contain script.
 - **IDs and links from a mail are never trusted.** `open_url` only opens `http`, `https` and `tel`; don't call `open::that` with anything else a mail or server supplied. Never act on IDs found in a mail body, not even in our own `data-unkai-*` attributes: a quote is written by a stranger. IDs in a URL path go through `unkai_core::url::path_segment`.
-- **Text from strangers must be parsed in linear time.** A regular expression that can start anywhere and scan far (`<([^>]+)>`, `-{5,}x`) freezes the app on 100,000 brackets. Use `fromHeader.ts` for `Name <address>` and `linkify.ts` for URLs in text, and add a test with huge input for new parsers.
+- **Text from strangers must be parsed in linear time.** A regular expression that can start anywhere and scan far (`<([^>]+)>`, `-{5,}x`) freezes the app on 100,000 brackets. Use `fromHeader.ts` for `Name <address>` and lists of them and `linkify.ts` for URLs in text, and add a test with huge input for new parsers.
+
+- **Recipient fields are built with `joinAddressList` / `formatAddress` and read with `splitAddressList`**, never with `join(', ')` or `split(',')`. A sender picks their own name, and `eve@example.com, Alex` would add a recipient to every answer.
+
+### What must survive in the reader and in Compose
+
+- **After every `await` in MailView ask `whileOpen()`** whether the same mail is still open. Otherwise the answer for one mail changes the next one, and "Delete" hits the wrong mail. Problems with an action go into `actionError`, which leaves the mail on screen; `error` replaces it.
+- **A mail moves to another Compose only through `reopenable()`** (own window, failed send). It keeps the protection, the reply context and everything made for the mail (meeting, Talk room, shares, form). New state that the send depends on belongs in there, and into the snapshot in `send()`, because the component is gone while the mail is sent.
+- **The text of an encrypted mail never goes into a calendar event.** The server stores it readable and sends it to all attendees.
 
 ### Inline body images — `cid:` (#471)
 

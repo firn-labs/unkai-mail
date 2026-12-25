@@ -11,10 +11,12 @@
   interface Props {
     /** `From:` of the mail.  With it the user can also trust the sender. */
     from?: string | null
+    /** For something other than a mail. */
+    message?: string
     /** The user wants to see the images, now or always. */
     onshow: () => void
   }
-  let { from = null, onshow }: Props = $props()
+  let { from = null, message = m.remote_images_blocked(), onshow }: Props = $props()
 </script>
 
 <div
@@ -22,7 +24,7 @@
 >
   <span class="shrink-0 inline-flex items-center gap-2">
     <Icon name="shield-image-blocked" size={24} />
-    {m.remote_images_blocked()}
+    {message}
   </span>
   <button type="button" class="btn btn-sm preset-outlined-surface-500" onclick={onshow}>
     {m.remote_images_show()}

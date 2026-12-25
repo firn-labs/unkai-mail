@@ -18,7 +18,7 @@
    * pre-resolve which is which on the client.
    */
 
-  import { bareAddress } from './fromHeader'
+  import { bareAddress, splitAddressList } from './fromHeader'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import * as api from './api'
@@ -103,7 +103,7 @@
   function buildParticipants() {
     const out: { kind: 'email'; value: string }[] = []
     const seen = new Set<string>()
-    for (const piece of participantsText.split(/[,;]/)) {
+    for (const piece of splitAddressList(participantsText)) {
       const addr = bareAddress(piece)
       if (!addr) continue
       const key = addr.toLowerCase()

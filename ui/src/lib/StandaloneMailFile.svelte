@@ -19,6 +19,10 @@
   import * as api from './api'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { sanitizeMailHtml } from './mailHtml'
+  import { prepareLinks } from './links'
+  import type { LinkSafetySummary } from './linkSafety'
+  import LinkSafetyBox from './LinkSafetyBox.svelte'
+  import MailBody from './MailBody.svelte'
   import { blockRemoteContent } from './remoteContent'
   import { isSenderTrusted } from './trustedSenders'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
@@ -69,6 +73,7 @@
       try {
         const prefs = await api.settings.getAppSettings()
         autoLoadRemoteImages = prefs.auto_load_remote_images ?? false
+        checkLinks = prefs.link_check_enabled ?? true
         applyTheme(prefs.theme_name, prefs.theme_mode)
         unlistenSystemMode = installSystemModeListener(
           prefs.theme_mode,
@@ -121,24 +126,23 @@
 
   let autoLoadRemoteImages = $state(false)
   let showImages = $state(false)
+  let checkLinks = $state(true)
+  let linkSafety = $state<LinkSafetySummary | null>(null)
 
   // The same rules as in MailView.  A file from disk is a mail like any
   // other: opening it must not tell the sender.
   const cleanBody = $derived(email?.body_html ? sanitizeMailHtml(email.body_html) : '')
 
   const rendered = $derived.by(() => {
-    if (!cleanBody) return { html: '', hadBlocked: false }
+    if (!cleanBody) return { html: '', hadBlocked: false, urls: [] }
     const doc = new DOMParser().parseFromString(cleanBody, 'text/html')
-    for (const a of doc.querySelectorAll('a[href]')) {
-      a.setAttribute('target', '_blank')
-      a.setAttribute('rel', 'noopener noreferrer')
-    }
     const hadBlocked = !showImages && !autoLoadRemoteImages && blockRemoteContent(doc)
+    const urls = prepareLinks(doc)
     // #471 — `cid:` sources point at the file's own MIME parts; the
     // webview can't resolve that scheme, so swap in the object URLs
     // built from the bytes we read back off disk.
     applyInlineImages(doc, inlineImageUrls, inlineImagesLoading)
-    return { html: doc.body.innerHTML, hadBlocked }
+    return { html: doc.body.innerHTML, hadBlocked, urls }
   })
 
   function formatFullDate(iso: string): string {
@@ -218,14 +222,20 @@
       {/if}
     </header>
 
+    <LinkSafetyBox summary={linkSafety} />
+
     <section class="flex-1 overflow-auto">
       {#if rendered.html}
         {#if rendered.hadBlocked}
           <RemoteImagesBanner from={email.from} onshow={() => (showImages = true)} />
         {/if}
-        <div class="px-6 py-4 mail-body" style="background:white;color:#111">
-          {@html rendered.html}
-        </div>
+        <MailBody
+          html={rendered.html}
+          urls={rendered.urls}
+          {checkLinks}
+          bind:summary={linkSafety}
+          class="email-html-body email-html-body--white"
+        />
       {:else if email.body_text}
         <pre class="px-6 py-4 text-sm whitespace-pre-wrap wrap-break-word font-mono">{email.body_text}</pre>
       {:else}
@@ -236,13 +246,3 @@
     </section>
   {/if}
 </div>
-
-<style>
-  .mail-body :global(img) {
-    max-width: 100%;
-    height: auto;
-  }
-  .mail-body :global(table) {
-    max-width: 100%;
-  }
-</style>

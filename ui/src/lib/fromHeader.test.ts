@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import { bareAddress, nameInitials, parseFromHeader, senderLabel, splitAddress } from './fromHeader'
+import {
+  bareAddress,
+  formatAddress,
+  joinAddressList,
+  lastAddress,
+  nameInitials,
+  parseFromHeader,
+  senderLabel,
+  splitAddress,
+  splitAddressList,
+} from './fromHeader'
 
 describe('parseFromHeader', () => {
   test('name + angle-bracketed email', () => {
@@ -146,4 +156,75 @@ test('huge hostile names are handled quickly', () => {
     expect(parseFromHeader(`x${name}x <a@example.org>`).email).toBe('a@example.org')
   }
   expect(performance.now() - start).toBeLessThan(1000)
+})
+
+describe('recipient fields', () => {
+  test('commas and semicolons in quotes and brackets separate nothing', () => {
+    expect(
+      splitAddressList('"Morgan, Alex" <alex@example.org>; b@example.org,, <c,d@example.org> , "a\\", b" <e@example.org>'),
+    ).toEqual([
+      '"Morgan, Alex" <alex@example.org>',
+      'b@example.org',
+      '<c,d@example.org>',
+      '"a\\", b" <e@example.org>',
+    ])
+    expect(splitAddressList(' ; ')).toEqual([])
+  })
+
+  test('an open quote or bracket does not swallow the next address', () => {
+    expect(splitAddressList('"Alex, b@example.org; c@example.org')).toHaveLength(3)
+    expect(splitAddressList('Alex <a@example.org, b@example.org')).toHaveLength(2)
+  })
+
+  test('a name can not add a recipient', () => {
+    for (const name of [
+      'eve@example.com, Alex',
+      'eve@example.com; Alex',
+      '<eve@example.com>, Alex',
+      '", eve@example.com, "',
+      '\\", eve@example.com, \\"',
+      'Alex\\',
+      'Alex\r\nBcc: eve@example.com',
+    ]) {
+      const field = joinAddressList([`${name} <alex@example.org>`, 'b@example.org'])
+      const pieces = splitAddressList(field)
+      expect(pieces, field).toHaveLength(2)
+      expect(bareAddress(pieces[0])).toBe('alex@example.org')
+      expect(field).not.toMatch(/[\r\n]/)
+    }
+    expect(splitAddressList(joinAddressList(['a@example.org, eve@example.com']))).toHaveLength(1)
+  })
+
+  test('quotes only where needed, and only once', () => {
+    expect(formatAddress('Émilie Renaud', 'e@example.org')).toBe('Émilie Renaud <e@example.org>')
+    expect(formatAddress('Morgan, Alex', 'a@example.org')).toBe('"Morgan, Alex" <a@example.org>')
+    expect(formatAddress('a@example.org', 'a@example.org')).toBe('a@example.org')
+    expect(formatAddress(null, 'a@example.org')).toBe('a@example.org')
+    const quoted = '"Alex \\"Lex\\" Morgan" <a@example.org>'
+    expect(joinAddressList([quoted])).toBe(quoted)
+  })
+
+  test('lastAddress finds what is being typed', () => {
+    expect(lastAddress('"Morgan, Alex" <a@example.org>, bo')).toEqual({
+      prefix: '"Morgan, Alex" <a@example.org>, ',
+      token: 'bo',
+    })
+    expect(lastAddress('bo')).toEqual({ prefix: '', token: 'bo' })
+    expect(lastAddress('"Morgan, Alex" <a@example.org>')).toEqual({
+      prefix: '',
+      token: '"Morgan, Alex" <a@example.org>',
+    })
+  })
+
+  test('huge input takes no time', () => {
+    const start = performance.now()
+    for (const part of ['"', '\\"', '"\\"', '<', '<"', ',', '"a,', '<a>"', ' ']) {
+      const text = part.repeat(200_000)
+      splitAddressList(text)
+      splitAddressList(text + '"')
+      splitAddressList(text + '>')
+      joinAddressList([text])
+    }
+    expect(performance.now() - start).toBeLessThan(5_000)
+  })
 })

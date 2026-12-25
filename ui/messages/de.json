@@ -1207,5 +1207,19 @@
   "remote_images_show": "Bilder anzeigen",
   "remote_images_always_show": "Immer anzeigen von {sender}",
   "remote_images_placeholder_alt": "(blockiertes Bild)",
-  "remote_images_placeholder_title": "Nicht geladen. Zum Laden auf „Bilder anzeigen“ klicken."
+  "remote_images_placeholder_title": "Nicht geladen. Zum Laden auf „Bilder anzeigen“ klicken.",
+  "quoted_show_history": "Bisherigen Verlauf anzeigen",
+  "quoted_show_forwarded": "Weitergeleitete Nachrichten anzeigen",
+  "compose_popout_failed": "Die E-Mail konnte nicht in ein eigenes Fenster verschoben werden. Vielleicht sind die Anhänge zu groß.",
+  "mail_body_label": "Inhalt der E-Mail",
+  "link_unsafe_title": "Dieser Link steht auf URLhaus",
+  "link_unsafe_exact": "Genau diese Adresse wurde als schädlich gemeldet.",
+  "link_unsafe_domain": "Andere Adressen auf dieser Domain wurden als schädlich gemeldet. Diese hier steht nicht auf der Liste, aber die Domain hat schon Schadsoftware verbreitet.",
+  "link_unsafe_threat": "Bedrohung: {threat}",
+  "link_unsafe_cancel": "Abbrechen",
+  "link_unsafe_delete_mail": "E-Mail löschen",
+  "link_unsafe_open": "Link trotzdem öffnen",
+  "mail_view_remove_failed": "Die Nachricht, die du gerade verschoben oder gelöscht hast, ist noch da. ({error})",
+  "mail_view_error_dismiss": "Schließen",
+  "note_images_blocked": "Die Bilder in dieser Notiz wurden nicht geladen, weil ihr Server sonst erfährt, dass du sie geöffnet hast."
 }
