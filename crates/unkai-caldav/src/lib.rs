@@ -14,9 +14,9 @@
 //!   `RECURRENCE-ID` overrides land as separate rows sharing a UID.
 //!   The [`expand`] module then turns a master + overrides + a
 //!   date window into concrete occurrences for the UI.
-//! - UTC, all-day, and named-TZID events (via `chrono-tz`) all
-//!   resolve accurately. Only unknown TZIDs and DST-gap edge cases
-//!   fall back to UTC (logged at `warn`).
+//! - UTC, all-day, and named-TZID events (see [`time_zone`]) all
+//!   resolve accurately. Only unknown TZIDs fall back to UTC (logged at
+//!   `warn`).
 //! - Write path covers VEVENT create / update / delete via PUT /
 //!   DELETE with `If-Match` etags (RFC 5545 + RFC 4918 §10.5). The
 //!   editor builds a `CalendarEvent`, [`ical::build_ics`] renders it,
@@ -31,11 +31,12 @@ pub mod ical;
 mod probe;
 pub mod sync;
 pub mod tasks;
+pub mod time_zone;
 pub mod write;
 
 pub use calendars::{create_calendar, delete_calendar, update_calendar};
 pub use discovery::{Calendar, list_calendars, resolve_calendar_home};
-pub use edit::{edit_event, remove_occurrence};
+pub use edit::{edit_event, edit_task, remove_occurrence};
 pub use expand::{expand_event, expand_events};
 pub use freebusy::{BusyKind, BusyPeriod, nc_principal_home, query_free_busy};
 pub use ical::{build_ics, parse_ics};

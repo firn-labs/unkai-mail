@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use unkai_caldav::build_vtodo_ics as caldav_build_vtodo_ics;
 use unkai_caldav::create_task as caldav_create_task;
 use unkai_caldav::delete_task as caldav_delete_task;
+use unkai_caldav::edit_task as caldav_edit_task;
 use unkai_caldav::list_task_lists as caldav_list_task_lists;
 use unkai_caldav::sync_tasks as caldav_sync_tasks;
 use unkai_caldav::update_task as caldav_update_task;
@@ -326,8 +327,12 @@ pub async fn save_task_edit(
     edit: TaskEdit,
     cache: &Cache,
 ) -> Result<Task, UnkaiError> {
-    let put = async |mut task: Task, etag: &str| {
-        let ics = caldav_build_vtodo_ics(&task, edit.due_tz.as_deref());
+    let zone = edit.due_tz.as_deref();
+    let put = async |before: &Task, mut task: Task, etag: &str| {
+        let ics = match before.ics_raw.trim() {
+            "" => caldav_build_vtodo_ics(&task, zone),
+            _ => caldav_edit_task(&before.ics_raw, before, &task, zone)?,
+        };
         let (user, certs) = (&account.username, &account.trusted_certs);
         let outcome = caldav_update_task(&task.href, user, app_password, etag, &ics, certs).await?;
         task.etag = outcome.etag;
@@ -335,14 +340,14 @@ pub async fn save_task_edit(
         cache.upsert_task(&task.task_list_id, &task)?;
         Ok(task)
     };
-    match put(edit.task.clone(), &edit.etag).await {
+    match put(&edit.base, edit.task.clone(), &edit.etag).await {
         Err(UnkaiError::EtagMismatch(_)) if edit.etag == edit.base.etag => {
             let (list_id, uid) = (&edit.base.task_list_id, &edit.base.uid);
             tracing::info!("task {uid} changed on the server; merging");
             sync_task_list_of(account, app_password, list_id, cache).await?;
             let theirs = load_task(cache, list_id, uid)?;
-            let etag = theirs.etag.clone();
-            put(merge_task(&edit.base, &edit.task, theirs), &etag).await
+            let merged = merge_task(&edit.base, &edit.task, theirs.clone());
+            put(&theirs, merged, &theirs.etag).await
         }
         done => done,
     }

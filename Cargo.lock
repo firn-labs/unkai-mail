@@ -2923,15 +2923,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ical"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b7cab7543a8b7729a19e2c04309f902861293dcdae6558dfbeb634454d279f6"
-dependencies = [
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "ico"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7350,7 +7341,6 @@ version = "0.7.2"
 dependencies = [
  "chrono",
  "chrono-tz",
- "ical",
  "quick-xml",
  "reqwest 0.12.28",
  "rrule",
@@ -7368,7 +7358,7 @@ name = "unkai-carddav"
 version = "0.7.2"
 dependencies = [
  "base64 0.23.1",
- "ical",
+ "chrono",
  "reqwest 0.12.28",
  "serde",
  "thiserror 2.0.21",

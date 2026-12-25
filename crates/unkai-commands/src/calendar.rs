@@ -22,6 +22,7 @@ use unkai_caldav::sync_calendar as caldav_sync_calendar;
 use unkai_caldav::update_calendar as caldav_update_calendar;
 use unkai_caldav::update_event as caldav_update_event;
 use unkai_core::UnkaiError;
+use unkai_core::content_line;
 use unkai_core::models::CalendarEvent;
 use unkai_core::models::EventAttendee;
 use unkai_core::models::EventReminder;
@@ -1509,8 +1510,8 @@ pub struct InviteSummary {
 /// `From:` header for the recipient of the RSVP REPLY — which is
 /// what RFC 5546 says the organiser address tracks anyway.
 pub fn parse_event_invite(bytes: Vec<u8>) -> Result<InviteSummary, UnkaiError> {
-    let body = String::from_utf8(bytes)
-        .map_err(|e| UnkaiError::Protocol(format!("invite is not UTF-8: {e}")))?;
+    // One wrong character in a note is no reason to hide an invitation.
+    let body = String::from_utf8_lossy(&bytes).into_owned();
     let events = unkai_caldav::ical::parse_ics(&body)
         .map_err(|e| UnkaiError::Protocol(format!("could not parse calendar invite: {e}")))?;
     let event = events
@@ -1535,22 +1536,19 @@ pub fn parse_event_invite(bytes: Vec<u8>) -> Result<InviteSummary, UnkaiError> {
     })
 }
 
-/// Pull the calendar-level `METHOD:` value out of a raw ICS body
-/// without round-tripping through a full parser.  iTIP defines
-/// the line as a single token after the colon (REQUEST / REPLY /
-/// CANCEL / etc.); we just normalise to upper case so JS-side
-/// equality checks don't have to be case-insensitive.
-pub fn extract_calendar_method(ics: &str) -> Option<String> {
-    for line in ics.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("METHOD:") {
-            let m = rest.trim();
-            if !m.is_empty() {
-                return Some(m.to_uppercase());
-            }
-        }
-    }
-    None
+/// What an iTIP message asks for (`REQUEST`, `CANCEL`, ...), in upper case.
+///
+/// Only the property of the calendar itself counts: the text of an event
+/// can contain the same word.
+fn extract_calendar_method(ics: &str) -> Option<String> {
+    let method = content_line::parse(ics)
+        .iter()
+        .find(|component| component.name == "VCALENDAR")?
+        .property("METHOD")?
+        .value
+        .trim()
+        .to_uppercase();
+    Some(method).filter(|method| !method.is_empty())
 }
 
 /// Generate a `METHOD:REPLY` iCalendar body for the user's RSVP
@@ -2455,4 +2453,30 @@ pub async fn import_calendar_file(
     }
     writer.show_new_events();
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_method_of_an_invite_comes_from_the_calendar() {
+        let invite = |method: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\n{method}BEGIN:VEVENT\r\nUID:u\r\nSUMMARY:Lunch\r\n\
+                 DTSTART:20260101T100000Z\r\nDESCRIPTION:Hello\r\n METHOD:CANCEL\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let method = |ics: String| parse_event_invite(ics.into_bytes()).unwrap().method;
+        assert_eq!(method(invite("")), None);
+        for line in ["METHOD:request\r\n", "method;X-A=\"b:c\":REQ\r\n UEST\r\n"] {
+            assert_eq!(method(invite(line)).as_deref(), Some("REQUEST"));
+        }
+        // Latin-1, although iCalendar is UTF-8.
+        let mut bytes = invite("").into_bytes();
+        let at = bytes.windows(5).position(|w| w == b"Lunch").unwrap();
+        bytes[at + 1] = 0xFC;
+        assert_eq!(parse_event_invite(bytes).unwrap().uid, "u");
+    }
 }

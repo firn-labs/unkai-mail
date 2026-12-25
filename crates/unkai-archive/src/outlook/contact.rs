@@ -4,6 +4,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use unkai_carddav::vcard::{
     ParsedVcard, VcardAddress, VcardEmail, VcardImpp, VcardPhone, VcardStructuredName, build_vcard,
 };
+use unkai_core::image;
 
 use super::item::{Bytes, Item, KEYWORDS, Prop, Set, stable_uuid};
 
@@ -87,7 +88,7 @@ pub fn contact_to_vcard(item: &dyn Item, note: Option<String>, photo: Option<&[u
             urls.push(url);
         }
     }
-    let photo = photo.and_then(|data| Some((image_type(data)?, data.to_vec())));
+    let photo = photo.and_then(|data| Some((image::media_type(data)?, data.to_vec())));
 
     build_vcard(&ParsedVcard {
         uid: uid(item),
@@ -220,19 +221,6 @@ fn member_address(entry: &[u8]) -> Option<String> {
     };
     let address = text.split('\0').nth(2)?.trim();
     address.contains('@').then(|| address.to_string())
-}
-
-fn image_type(data: &[u8]) -> Option<&'static str> {
-    let types: [(&[u8], _); 4] = [
-        (b"\xFF\xD8\xFF", "image/jpeg"),
-        (b"\x89PNG", "image/png"),
-        (b"GIF8", "image/gif"),
-        (b"BM", "image/bmp"),
-    ];
-    types
-        .iter()
-        .find(|(start, _)| data.starts_with(start))
-        .map(|(_, mime)| *mime)
 }
 
 #[cfg(test)]

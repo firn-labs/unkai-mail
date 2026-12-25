@@ -119,15 +119,6 @@ allow = [
 ]
 exceptions = []
 
-# Some crates declare their licence via `license-file = "./LICENSE"`
-# rather than the `license = "..."` SPDX field, which cargo-deny
-# can't auto-resolve.  We hand it the SPDX expression here, with
-# the upstream LICENSE file as the source of truth.
-[[licenses.clarify]]
-crate = "ical"
-expression = "Apache-2.0"
-license-files = []
-
 # ── Bans ────────────────────────────────────────────────────────
 [bans]
 multiple-versions = "warn"

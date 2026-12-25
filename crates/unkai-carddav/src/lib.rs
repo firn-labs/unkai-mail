@@ -57,14 +57,17 @@
 //! synced from elsewhere.
 
 pub mod discovery;
+mod edit;
+mod entry;
 pub mod sync;
 pub mod vcard;
 pub mod write;
 
 pub use discovery::{Addressbook, list_addressbooks, resolve_addressbook_home};
+pub use edit::edit_vcard;
 pub use sync::{RawContact, sync_addressbook};
 pub use vcard::{
     ParsedVcard, VcardAddress, VcardEmail, VcardImpp, VcardPhone, VcardStructuredName, build_vcard,
-    parse_vcard, parse_vcards, unescape_text,
+    parse_vcard, parse_vcards,
 };
 pub use write::{WriteOutcome, create_contact, delete_contact, update_contact};

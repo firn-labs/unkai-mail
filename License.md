@@ -44,7 +44,7 @@ The following packages are distributed under the MIT License:
 `open`, `hex`, `async-imap`, `futures`, `async-trait`, `tokio-rustls`,
 `rustls-pki-types`, `rcgen`, `tokio-util`, `sha2`, `lettre`, `mail-parser`,
 `mail-builder`, `encoding_rs`, `outlook-pst` (Microsoft, patched copy in
-`vendor/outlook-pst`), `quick-xml`, `ical`, `base64`, `aes-gcm`,
+`vendor/outlook-pst`), `quick-xml`, `base64`, `aes-gcm`,
 `pbkdf2`, `hmac`, `uuid`, `hickory-resolver`, `font-kit`, `pgp` (rpgp),
 `rand`, `zeroize`, `flate2`,
 `axum`, `tauri`,
@@ -109,7 +109,7 @@ with downstream consumers who require it):
 **Rust crates**: `serde`, `thiserror`, `anyhow`, `reqwest`, `chrono`,
 `chrono-tz`, `dirs`, `keyring`, `r2d2`, `r2d2_sqlite`, `getrandom`,
 `open`, `hex`, `async-imap`, `futures`, `rustls`, `tokio-rustls`,
-`rustls-pki-types`, `rcgen`, `mail-parser`, `ical`, `base64`, `aes-gcm`,
+`rustls-pki-types`, `rcgen`, `mail-parser`, `base64`, `aes-gcm`,
 `pbkdf2`, `hmac`, `uuid`, `hickory-resolver`, `font-kit`,
 `pgp` (rpgp), `rand`, `openssl`, `zeroize`, `flate2`, `rmcp`, `tauri`,
 `tauri-build`,

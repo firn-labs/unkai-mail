@@ -2,8 +2,10 @@
 
 pub mod address;
 pub mod archive_id;
+pub mod content_line;
 pub mod crypto;
 pub mod error;
+pub mod image;
 pub mod mail_util;
 pub mod merge;
 pub mod models;
