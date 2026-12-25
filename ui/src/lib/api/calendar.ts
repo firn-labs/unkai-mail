@@ -17,6 +17,7 @@ import type {
   ImportCalendarReport,
   InviteSummary,
   NextcloudMapsCapability,
+  SeriesScope,
   SyncCalendarsReport,
   SyncStatus,
 } from './types'
@@ -29,16 +30,22 @@ export function createCalendarEvent(args: {
 }
 
 /** `original` is the input as it was before the user changed anything.
- *  Only the difference is saved. */
+ *  Only the difference is saved.  `scope` matters for an occurrence of a
+ *  repeating event; without it only this one changes.  The answer has the
+ *  ID the event has now: "this and following" makes a new series. */
 export function updateCalendarEvent(args: {
   eventId: string
   input: CalendarEventInput
   original: CalendarEventInput
+  scope?: SeriesScope
 }): Promise<CalendarEvent> {
   return call('update_calendar_event', args)
 }
 
-export function deleteCalendarEvent(args: { eventId: string }): Promise<void> {
+export function deleteCalendarEvent(args: {
+  eventId: string
+  scope?: SeriesScope
+}): Promise<void> {
   return call('delete_calendar_event', args)
 }
 

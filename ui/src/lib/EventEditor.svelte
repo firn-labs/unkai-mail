@@ -44,6 +44,8 @@
   import EventPlanner from './EventPlanner.svelte'
   import LocationField from './LocationField.svelte'
   import MapPreview from './MapPreview.svelte'
+  import SeriesScopeDialog from './SeriesScopeDialog.svelte'
+  import type { SeriesScope } from './api/types'
   import { findTalkUrl, linkify } from './linkify'
   import { linkAt } from './links'
   import { splitAddress, splitAddressList } from './fromHeader'
@@ -334,7 +336,7 @@
   // whole editor.
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || scopeQuestion) return
       if (
         document.querySelector(
           '[role="listbox"], [role="dialog"][aria-label="Pick a date"]',
@@ -1104,6 +1106,24 @@
   }
 
   // ── Save / delete ───────────────────────────────────────────
+  /** Open while we ask which part of a repeating event is meant. */
+  let scopeQuestion = $state<{
+    action: 'edit' | 'delete'
+    answer: (scope: SeriesScope | null) => void
+  } | null>(null)
+  /** `null` if the user changed their mind. */
+  function askScope(action: 'edit' | 'delete'): Promise<SeriesScope | null> {
+    return new Promise((resolve) => {
+      scopeQuestion = {
+        action,
+        answer: (scope) => {
+          scopeQuestion = null
+          resolve(scope)
+        },
+      }
+    })
+  }
+
   /** Flatten the three role-bucketed attendee lists into the
    *  single array the backend expects.  Each bucket already
    *  carries the right `role`; PARTSTAT (`status`) is preserved
@@ -1429,16 +1449,21 @@
         // The answer goes its own way (it is a reply to the organizer).
         // Everything else the user changed is saved as usual before it.
         const rest = partstatChanged ? { ...input, attendees: withOldPartstat(input.attendees) } : input
-        if (!partstatChanged || JSON.stringify(rest) !== JSON.stringify(originalInput)) {
-          await api.calendar.updateCalendarEvent({
-            eventId: event.id,
+        let eventId = event.id
+        if (JSON.stringify(rest) !== JSON.stringify(originalInput)) {
+          const scope = event.recurrence_id ? await askScope('edit') : 'this'
+          if (!scope) return
+          const saved = await api.calendar.updateCalendarEvent({
+            eventId,
             input: rest,
             original: originalInput,
+            scope,
           })
+          eventId = saved.id
         }
         if (partstatChanged) {
           await api.calendar.rsvpExistingEvent({
-            eventId: event.id,
+            eventId,
             partstat: newPartstat,
             attendeeHint: myAttendee?.email ?? null,
           })
@@ -1487,13 +1512,21 @@
 
   async function remove() {
     if (mode !== 'edit' || !event) return
-    if (!confirm(`Delete "${event.summary || '(no title)'}"?`)) return
+    let scope: SeriesScope = 'all'
+    if (event.recurrence_id) {
+      const picked = await askScope('delete')
+      if (!picked) return
+      scope = picked
+    } else if (!confirm(`Delete "${event.summary || '(no title)'}"?`)) {
+      return
+    }
     deleting = true
     error = ''
     try {
-      let room = await ownTalkRoom()
+      // The other events of a series still meet in the room.
+      let room = scope === 'all' ? await ownTalkRoom() : null
       if (room && !confirm(m.event_editor_delete_talk_room_confirm())) room = null
-      await api.calendar.deleteCalendarEvent({ eventId: event.id })
+      await api.calendar.deleteCalendarEvent({ eventId: event.id, scope })
 
       if (room) await dropTalkRoom(room)
 
@@ -2283,4 +2316,14 @@
       }}
     />
   {/if}
+{/if}
+
+{#if scopeQuestion}
+  {@const { action, answer } = scopeQuestion}
+  <SeriesScopeDialog
+    {action}
+    title={event?.summary || '(no title)'}
+    onpick={answer}
+    oncancel={() => answer(null)}
+  />
 {/if}

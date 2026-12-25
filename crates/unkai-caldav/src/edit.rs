@@ -21,11 +21,19 @@ use crate::ical::{
 };
 use crate::time_zone;
 
+mod series;
+
+pub use series::{
+    NewSeries, SeriesEdit, SeriesScope, edit_series, organizer_address, remove_from_series,
+};
+
 /// Do to `ics` what turns `before` into `after`.
 ///
 /// Both come from the same form, so a field the form doesn't have is
 /// equal in both and stays as it is.  `after.recurrence_id` says which
-/// part of a series is meant, `None` is the series itself.
+/// part of a series is meant, `None` is the series itself.  An occurrence
+/// that was like the others so far gets an entry of its own.  For more
+/// than one occurrence there is [`edit_series`].
 pub fn edit_event(
     ics: &str,
     before: &CalendarEvent,
@@ -34,42 +42,17 @@ pub fn edit_event(
     organizer_name: Option<&str>,
 ) -> Result<String, UnkaiError> {
     let mut object = Object::parse(ics, "VEVENT");
+    if let Some(occurrence) = after.recurrence_id
+        && object.event(Some(occurrence)).is_err()
+    {
+        series::add_occurrence(&mut object, occurrence)?;
+    }
     let event = object.event(after.recurrence_id)?;
     if !event.apply(before, after) {
         return Ok(ics.to_string());
     }
-    if event.has("ATTENDEE") && !event.has("ORGANIZER") {
-        event
-            .properties
-            .push(organizer_line(organizer_email, organizer_name));
-    }
-    event.stamp(organizer_email);
+    event.finish(organizer_email, organizer_name);
     Ok(object.render())
-}
-
-/// Take one occurrence out of a series.  `None` if nothing would be left
-/// and the whole object has to be deleted.
-pub fn remove_occurrence(
-    ics: &str,
-    occurrence: DateTime<Utc>,
-) -> Result<Option<String>, UnkaiError> {
-    let mut object = Object::parse(ics, "VEVENT");
-    object.event(Some(occurrence))?;
-    object.pieces.retain(|piece| match piece {
-        Piece::Entry(event) => event.recurrence_id() != Some(occurrence),
-        Piece::Line(_) => true,
-    });
-    let Ok(series) = object.event(None) else {
-        // We were only invited to single occurrences.
-        let any_left = object.pieces.iter().any(|p| matches!(p, Piece::Entry(_)));
-        return Ok(any_left.then(|| object.render()));
-    };
-    // Without this the series would show the original occurrence again.
-    let start = series.line("DTSTART").unwrap_or_default().to_string();
-    let excluded = time_line("EXDATE", occurrence, &start, is_date(&start));
-    series.properties.push(excluded);
-    series.stamp("");
-    Ok(Some(object.render()))
 }
 
 /// Do to the task in `ics` what turns `before` into `after`, like
@@ -96,19 +79,21 @@ pub fn edit_task(
 }
 
 /// A calendar object: events or tasks, and all the lines around them.
+#[derive(Clone)]
 struct Object {
     /// `VEVENT` or `VTODO`.
     kind: &'static str,
     pieces: Vec<Piece>,
 }
 
+#[derive(Clone)]
 enum Piece {
     Line(String),
     Entry(Entry),
 }
 
 /// One event or task, as unfolded lines.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entry {
     properties: Vec<String>,
     /// Alarms and the like, with their BEGIN and END.
@@ -236,6 +221,14 @@ impl Entry {
         let property = Property::parse(self.line("RECURRENCE-ID")?)?;
         let times = parse_datetime_list(&property, &property.value).ok()?;
         times.into_iter().next()
+    }
+
+    /// The last step of a change by the user.
+    fn finish(&mut self, my_address: &str, my_name: Option<&str>) {
+        if self.has("ATTENDEE") && !self.has("ORGANIZER") {
+            self.properties.push(organizer_line(my_address, my_name));
+        }
+        self.stamp(my_address);
     }
 
     /// Say that this is a new version.
@@ -682,22 +675,6 @@ mod tests {
             ..other.clone()
         };
         assert!(edit_event(MEETING, &other, &missing, ME, None).is_err());
-    }
-
-    #[test]
-    fn a_removed_occurrence_does_not_come_back() {
-        let moved = parse_ics(SERIES).unwrap()[1].recurrence_id.unwrap();
-        let new = remove_occurrence(SERIES, moved).unwrap().unwrap();
-        assert!(new.contains("EXDATE;TZID=Europe/Berlin:20260112T100000\r\n"));
-        let events = parse_ics(&new).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].exdate, [moved]);
-
-        // An invitation to a single occurrence.
-        let start = SERIES.find("BEGIN:VEVENT").unwrap();
-        let second = SERIES.rfind("BEGIN:VEVENT").unwrap();
-        let single = format!("{}{}", &SERIES[..start], &SERIES[second..]);
-        assert!(remove_occurrence(&single, moved).unwrap().is_none());
     }
 
     const TASK: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:other\r\n\

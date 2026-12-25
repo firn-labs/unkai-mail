@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use mock_server::{Answer, Request, multistatus, response};
+use unkai_caldav::SeriesScope;
 use unkai_carddav::Addressbook;
 use unkai_commands::calendar::{CalendarEventInput, EventEdit};
 use unkai_commands::tasks::TaskEdit;
 use unkai_commands::{calendar, contacts, tasks};
 use unkai_core::UnkaiError;
-use unkai_core::models::{NextcloudAccount, Task};
+use unkai_core::models::{CalendarEvent, NextcloudAccount, Task};
 use unkai_store::{Cache, nextcloud_store};
 
 const PASSWORD: &str = "app-password";
@@ -34,6 +35,8 @@ struct State {
     per_answer: Option<usize>,
     /// Answer every sync with a page that isn't WebDAV.
     login_page: bool,
+    /// Fail when this file is written.
+    refused: Option<String>,
 }
 
 impl State {
@@ -131,6 +134,9 @@ impl State {
                 let known = self.files.get(path).map(|(etag, _)| format!("\"{etag}\""));
                 if !request.if_match.is_empty() && known.as_ref() != Some(&request.if_match) {
                     return (412, String::new());
+                }
+                if self.refused.as_deref() == Some(path) {
+                    return (500, String::new());
                 }
                 match method {
                     "PUT" => self.put(path, &request.body),
@@ -232,7 +238,17 @@ impl Server {
         format!("nc1::{}{CALENDARS}events/::{rest}", self.account.server_url)
     }
 
-    async fn edit_event(&self, id: &str, old: &str, new: &str) -> Result<(), UnkaiError> {
+    async fn edit_event(&self, id: &str, old: &str, new: &str) -> Result<String, UnkaiError> {
+        self.edit_part(id, old, new, SeriesScope::This).await
+    }
+
+    async fn edit_part(
+        &self,
+        id: &str,
+        old: &str,
+        new: &str,
+        scope: SeriesScope,
+    ) -> Result<String, UnkaiError> {
         let form = |summary: &str| -> CalendarEventInput {
             serde_json::from_value(serde_json::json!({
                 "summary": summary,
@@ -245,9 +261,29 @@ impl Server {
             event_id: &self.event_id(id),
             input: &form(new),
             original: Some(&form(old)),
+            scope,
             organizer: ("jane@example.com".into(), None),
         };
         calendar::edit_event_of(&self.account, PASSWORD, &edit, &self.cache).await
+    }
+
+    async fn delete_part(&self, id: &str, scope: SeriesScope) -> Result<(), UnkaiError> {
+        let id = self.event_id(id);
+        calendar::delete_event_of(&self.account, PASSWORD, &id, scope, &self.cache).await
+    }
+
+    /// Day and title of the events in January.
+    fn january(&self) -> Vec<String> {
+        let calendar = format!("nc1::{}{CALENDARS}events/", self.account.server_url);
+        let (from, to) = ("2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z");
+        let events = unkai_backend::calendar::expand_calendar_events_in_range(
+            &self.cache,
+            &[calendar],
+            from.parse().unwrap(),
+            to.parse().unwrap(),
+        );
+        let line = |e: &CalendarEvent| format!("{} {}", e.start.format("%d"), e.summary);
+        events.unwrap().iter().map(line).collect()
     }
 
     fn task(&self) -> Task {
@@ -540,27 +576,111 @@ async fn changing_one_occurrence_keeps_the_series() {
     let body = server.body(&path);
     assert!(body.contains("RRULE:FREQ=DAILY") && body.contains("SUMMARY:Later"));
 
-    calendar::delete_event_of(
-        &server.account,
-        PASSWORD,
-        &server.event_id(id),
-        &server.cache,
-    )
-    .await
-    .unwrap();
+    server.delete_part(id, SeriesScope::This).await.unwrap();
     let body = server.body(&path);
     assert!(body.contains("EXDATE:20260102T100000Z") && body.contains("RRULE"));
     assert!(!body.contains("SUMMARY:Later"));
 
-    calendar::delete_event_of(
-        &server.account,
-        PASSWORD,
-        &server.event_id("e1"),
-        &server.cache,
-    )
-    .await
-    .unwrap();
+    server.delete_part("e1", SeriesScope::This).await.unwrap();
     assert!(server.cached().is_empty());
+}
+
+/// Daily from January 1 to 5.
+fn daily() -> String {
+    event("e1").replace("SUMMARY", "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY")
+}
+
+/// The ID the calendar gives an occurrence that has no row of its own.
+const JANUARY_3: &str = "e1::occ::1767434400";
+
+#[tokio::test]
+async fn an_unchanged_occurrence_can_be_changed_and_deleted() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/e1.ics");
+    server.set(|s| s.put(&path, &daily()));
+    server.sync_calendars().await;
+    // Someone else changes the event in the meantime.
+    server.set(|s| {
+        let theirs = daily().replace("SUMMARY", "LOCATION:Room 2\r\nSUMMARY");
+        s.put(&path, &theirs);
+    });
+
+    let id = server.edit_event(JANUARY_3, "e1", "Mine").await.unwrap();
+    assert_eq!(id, server.event_id(JANUARY_3));
+    assert_eq!(
+        server.january(),
+        ["01 e1", "02 e1", "03 Mine", "04 e1", "05 e1"]
+    );
+    assert_eq!(server.body(&path).matches("LOCATION:Room 2").count(), 2);
+
+    // The old ID still works.
+    server
+        .delete_part(JANUARY_3, SeriesScope::This)
+        .await
+        .unwrap();
+    assert_eq!(server.january(), ["01 e1", "02 e1", "04 e1", "05 e1"]);
+    // What isn't in the series can't be deleted.
+    let other = "e1::occ::1767434401";
+    assert!(server.delete_part(other, SeriesScope::This).await.is_err());
+
+    let last = "e1::occ::1767520800";
+    server
+        .delete_part(last, SeriesScope::Following)
+        .await
+        .unwrap();
+    assert_eq!(server.january(), ["01 e1", "02 e1"]);
+    server.delete_part(last, SeriesScope::All).await.unwrap();
+    assert!(server.cached().is_empty());
+}
+
+#[tokio::test]
+async fn this_and_following_become_a_new_series() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/e1.ics");
+    server.set(|s| s.put(&path, &daily()));
+    server.sync_calendars().await;
+
+    let scope = SeriesScope::Following;
+    let id = server.edit_part(JANUARY_3, "e1", "New", scope).await;
+    let expected = ["01 e1", "02 e1", "03 New", "04 New", "05 New"];
+    assert_eq!(server.january(), expected);
+    let new = unkai_backend::calendar::load_event_handle(&server.cache, &id.unwrap()).unwrap();
+    assert_ne!(new.uid, "e1");
+    // The server has the same.
+    server.set(|s| assert_eq!(s.files.len(), 2));
+    server.sync_calendars().await;
+    assert_eq!(server.january(), expected);
+}
+
+#[tokio::test]
+async fn a_failed_division_leaves_one_series() {
+    let server = Server::start().await;
+    let path = format!("{CALENDARS}events/e1.ics");
+    server.set(|s| {
+        s.put(&path, &daily());
+        s.refused = Some(path.clone());
+    });
+    server.sync_calendars().await;
+    let scope = SeriesScope::Following;
+    assert!(
+        server
+            .edit_part(JANUARY_3, "e1", "New", scope)
+            .await
+            .is_err()
+    );
+    server.set(|s| assert_eq!(s.files.keys().collect::<Vec<_>>(), [&path]));
+    server.sync_calendars().await;
+    assert_eq!(server.january().len(), 5);
+
+    // Nor does an invited person divide the series.
+    server.set(|s| {
+        s.refused = None;
+        let theirs = daily().replace("SUMMARY", "ORGANIZER:mailto:boss@example.com\r\nSUMMARY");
+        s.put(&path, &theirs);
+    });
+    server.sync_calendars().await;
+    let error = server.edit_part(JANUARY_3, "e1", "New", scope).await;
+    assert!(error.unwrap_err().to_string().contains("organizer"));
 }
 
 fn invite(place: &str) -> String {

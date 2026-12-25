@@ -152,6 +152,8 @@ export type AttachmentPreviewView = any
 export type AttendeeAvailability = any
 export type CalendarEvent = any
 export type CalendarEventInput = any
+/** Which part of a repeating event a change applies to. */
+export type SeriesScope = 'this' | 'following' | 'all'
 export type CalendarSummary = any
 export type Contact = any
 export type ContactCategoryView = any

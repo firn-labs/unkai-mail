@@ -36,7 +36,10 @@ pub mod write;
 
 pub use calendars::{create_calendar, delete_calendar, update_calendar};
 pub use discovery::{Calendar, list_calendars, resolve_calendar_home};
-pub use edit::{edit_event, edit_task, remove_occurrence};
+pub use edit::{
+    NewSeries, SeriesEdit, SeriesScope, edit_event, edit_series, edit_task, organizer_address,
+    remove_from_series,
+};
 pub use expand::{expand_event, expand_events};
 pub use freebusy::{BusyKind, BusyPeriod, nc_principal_home, query_free_busy};
 pub use ical::{build_ics, parse_ics};

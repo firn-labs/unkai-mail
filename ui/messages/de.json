@@ -1233,5 +1233,11 @@
   "files_set_aside": "Unkai Mail konnte diese Dateien nicht lesen. Sie wurden aufgehoben und durch leere ersetzt:\n\n{files}",
   "trusted_senders_restore": "Die Sicherung vertraut {count} Absendern, denen du hier noch nicht vertraust. Bilder in ihren Mails laden ohne Nachfrage:\n\n{senders}\n\nIhnen vertrauen?",
   "draft_conflict_confirm": "Dieser Eintrag wurde inzwischen anderswo geändert. OK speichert deine Änderungen darüber, Abbrechen lädt die andere Version.",
-  "event_editor_delete_talk_room_confirm": "In diesem Termin ist ein Talk-Raum verlinkt. Soll der Raum auch gelöscht werden, mit dem ganzen Verlauf und für alle darin?"
+  "event_editor_delete_talk_room_confirm": "In diesem Termin ist ein Talk-Raum verlinkt. Soll der Raum auch gelöscht werden, mit dem ganzen Verlauf und für alle darin?",
+  "series_scope_edit_title": "Wiederkehrenden Termin ändern",
+  "series_scope_delete_title": "Wiederkehrenden Termin löschen",
+  "series_scope_this": "Nur diesen Termin",
+  "series_scope_following": "Diesen und alle folgenden Termine",
+  "series_scope_all": "Alle Termine der Serie",
+  "series_scope_save": "Speichern"
 }
