@@ -41,8 +41,14 @@ pub fn add_account(
     cache: &Cache,
     notify: &SettingsSyncNotify,
 ) -> Result<(), UnkaiError> {
-    credentials::store_imap_password(&account.id, &password)?;
+    let id = account.id.clone();
     account_store::add_account(cache, account)?;
+    // An account without a password can't do anything, and a password
+    // without an account would stay in the keychain forever.
+    if let Err(e) = credentials::store_imap_password(&id, &password) {
+        account_store::remove_account(cache, &id)?;
+        return Err(e);
+    }
     notify.0.notify_one();
     Ok(())
 }

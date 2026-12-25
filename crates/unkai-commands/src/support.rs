@@ -13,6 +13,7 @@ use unkai_caldav::create_event as caldav_create_event;
 use unkai_caldav::update_event as caldav_update_event;
 use unkai_carddav::create_contact as carddav_create_contact;
 use unkai_core::UnkaiError;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
 use unkai_core::models::NextcloudAccount;
 use unkai_store::Cache;
@@ -164,14 +165,7 @@ pub fn should_clean_cache_for_delete(result: &Result<(), UnkaiError>) -> bool {
     matches!(result, Ok(()) | Err(UnkaiError::MessageGone))
 }
 
-/// Pick the most likely Drafts folder name from the cached folder list.
-/// Same strategy as `pick_sent_folder`: prefer the IMAP `\Drafts`
-/// special-use attribute, fall back to common English / German / French
-/// names so accounts that haven't been synced yet still land in the
-/// right place.  The heuristic itself lives in
-/// `unkai_core::mail_util` (#440) so the MCP `create_draft` tool
-/// shares it.
-pub fn pick_drafts_folder(account_id: &str, cache: &Cache) -> Option<String> {
-    let folders = cache.get_folders(account_id).ok()?;
-    unkai_core::mail_util::pick_drafts_folder(&folders)
+/// The folder an account uses for `role`, from the cached folder list.
+pub fn folder_for(role: FolderRole, account_id: &str, cache: &Cache) -> Option<String> {
+    role.find(&cache.get_folders(account_id).ok()?)
 }

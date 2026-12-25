@@ -8,35 +8,133 @@
 
 use crate::models::Folder;
 
-/// Pick the most likely Drafts folder from a cached folder list.
-///
-/// Prefers folders flagged with the IMAP `\Drafts` special-use
-/// attribute (the canonical, locale-independent answer) and falls
-/// back to common localized folder names.
-pub fn pick_drafts_folder(folders: &[Folder]) -> Option<String> {
-    let usable = || folders.iter().filter(|f| f.can_hold_mail());
-    if let Some(by_attr) = usable().find(|f| {
-        f.attributes
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case("drafts") || a.eq_ignore_ascii_case("\\drafts"))
-    }) {
-        return Some(by_attr.name.clone());
+/// What a mailbox uses one of its folders for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderRole {
+    Drafts,
+    Sent,
+    Trash,
+    Junk,
+    Archive,
+}
+
+impl FolderRole {
+    const ALL: [Self; 5] = [
+        Self::Drafts,
+        Self::Sent,
+        Self::Trash,
+        Self::Junk,
+        Self::Archive,
+    ];
+
+    /// The special-use attribute of RFC 6154.
+    pub fn attribute(self) -> &'static str {
+        match self {
+            Self::Drafts => "\\Drafts",
+            Self::Sent => "\\Sent",
+            Self::Trash => "\\Trash",
+            Self::Junk => "\\Junk",
+            Self::Archive => "\\Archive",
+        }
     }
 
-    const NAME_HINTS: &[&str] = &[
-        "drafts",
-        "draft",
-        "entwürfe",
-        "entwurf",
-        "brouillons",
-        "brouillon",
-    ];
-    usable()
-        .find(|f| {
-            let lower = f.name.to_lowercase();
-            NAME_HINTS.iter().any(|h| lower.contains(h))
+    /// Usual names, for servers that don't mark their folders.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Drafts => &[
+                "drafts",
+                "draft",
+                "entwürfe",
+                "entwurf",
+                "brouillons",
+                "brouillon",
+            ],
+            Self::Sent => &[
+                "sent",
+                "sent items",
+                "sent messages",
+                "sent mail",
+                "sent-mail",
+                "gesendet",
+                "gesendete elemente",
+                "gesendete objekte",
+                "envoyés",
+                "messages envoyés",
+                "éléments envoyés",
+            ],
+            Self::Trash => &[
+                "trash",
+                "bin",
+                "deleted",
+                "deleted items",
+                "deleted messages",
+                "papierkorb",
+                "gelöscht",
+                "gelöschte elemente",
+                "gelöschte objekte",
+                "corbeille",
+                "éléments supprimés",
+            ],
+            Self::Junk => &[
+                "junk",
+                "junk mail",
+                "junk email",
+                "junk e-mail",
+                "junk-e-mail",
+                "spam",
+                "bulk mail",
+                "courrier indésirable",
+                "indésirables",
+            ],
+            Self::Archive => &[
+                "archive",
+                "archives",
+                "archiv",
+                "archivé",
+                "archivés",
+                "all mail",
+                "alle nachrichten",
+            ],
+        }
+    }
+
+    /// The role a folder with this name usually has.
+    pub fn of_name(name: &str) -> Option<Self> {
+        let name = name.trim().to_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|role| role.names().contains(&name.as_str()))
+    }
+
+    /// The role the server gave a folder.
+    pub fn of_attributes(folder: &Folder) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.marks(folder))
+    }
+
+    /// The attributes come with or without the backslash.
+    fn marks(self, folder: &Folder) -> bool {
+        folder.attributes.iter().any(|a| {
+            a.trim_start_matches('\\')
+                .eq_ignore_ascii_case(&self.attribute()[1..])
         })
-        .map(|f| f.name.clone())
+    }
+
+    /// The folder with this role: the one the server marked, else the
+    /// topmost one with a usual name.
+    ///
+    /// Only the whole name counts.  Deleted mail goes there without a
+    /// question, so `Cabin` must not pass for `bin`.
+    pub fn find(self, folders: &[Folder]) -> Option<String> {
+        let usable = || folders.iter().filter(|f| f.can_hold_mail());
+        usable()
+            .find(|f| self.marks(f))
+            .or_else(|| {
+                usable()
+                    .filter(|f| Self::of_name(f.path().last().unwrap_or_default()) == Some(self))
+                    .min_by_key(|f| f.path().count())
+            })
+            .map(|f| f.name.clone())
+    }
 }
 
 /// Pull the `Message-ID` header value out of a raw RFC 822 message.
@@ -80,9 +178,9 @@ mod tests {
         for attribute in ["NoSelect", "Extension(\"\\\\NonExistent\")", "\\Noselect"] {
             let container = folder("Drafts", &[attribute]);
             assert!(!container.can_hold_mail(), "{attribute}");
-            let folders = [container, folder("Drafts/Mine", &["\\HasNoChildren"])];
-            let picked = pick_drafts_folder(&folders);
-            assert_eq!(picked.as_deref(), Some("Drafts/Mine"));
+            let folders = [container, folder("Mine/Drafts", &["\\HasNoChildren"])];
+            let picked = FolderRole::Drafts.find(&folders);
+            assert_eq!(picked.as_deref(), Some("Mine/Drafts"));
         }
     }
 
@@ -98,14 +196,40 @@ mod tests {
     #[test]
     fn drafts_by_special_use_attribute_wins_over_name() {
         let folders = [folder("Drafts", &[]), folder("Oddly-Named", &["\\Drafts"])];
-        assert_eq!(pick_drafts_folder(&folders).as_deref(), Some("Oddly-Named"));
+        assert_eq!(
+            FolderRole::Drafts.find(&folders).as_deref(),
+            Some("Oddly-Named")
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_name_is_not_enough() {
+        let folders = ["Cabin", "Robinson", "Presents", "Projects/Trash", "Trash"];
+        let folders = folders.map(|name| folder(name, &[]));
+        let find = |role: FolderRole| role.find(&folders);
+        assert_eq!(find(FolderRole::Trash).as_deref(), Some("Trash"));
+        assert_eq!(find(FolderRole::Sent), None);
+        assert_eq!(FolderRole::Trash.find(&folders[..3]), None);
+    }
+
+    #[test]
+    fn a_name_counts_below_a_namespace() {
+        let mut sent = folder("INBOX.Sent Items", &[]);
+        sent.delimiter = Some(".".into());
+        let found = FolderRole::Sent.find(&[sent]);
+        assert_eq!(found.as_deref(), Some("INBOX.Sent Items"));
+        let all_mail = [folder("[Gmail]/All Mail", &[])];
+        assert!(FolderRole::Archive.find(&all_mail).is_some());
     }
 
     #[test]
     fn drafts_by_localized_name_fallback() {
         let folders = [folder("INBOX", &[]), folder("Entwürfe", &[])];
-        assert_eq!(pick_drafts_folder(&folders).as_deref(), Some("Entwürfe"));
-        assert_eq!(pick_drafts_folder(&[folder("INBOX", &[])]), None);
+        assert_eq!(
+            FolderRole::Drafts.find(&folders).as_deref(),
+            Some("Entwürfe")
+        );
+        assert_eq!(FolderRole::Drafts.find(&[folder("INBOX", &[])]), None);
     }
 
     #[test]

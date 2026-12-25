@@ -23,6 +23,7 @@ use unkai_store::cache::SmimeCertSource;
 use unkai_store::credentials;
 
 use crate::contacts::ContactKey;
+use zeroize::Zeroizing;
 
 /// Pick the passphrase that should unlock this account's PGP key
 /// for one operation (#341).
@@ -44,11 +45,14 @@ use crate::contacts::ContactKey;
 /// passphrase-consuming command) keeps the precedence consistent —
 /// any future operation that takes a passphrase should call this
 /// helper instead of inventing its own resolution.
-pub fn resolve_pgp_passphrase(account_id: &str, supplied: &str) -> Result<String, UnkaiError> {
+pub fn resolve_pgp_passphrase(
+    account_id: &str,
+    supplied: &str,
+) -> Result<Zeroizing<String>, UnkaiError> {
     if !supplied.is_empty() {
-        return Ok(supplied.to_string());
+        return Ok(Zeroizing::new(supplied.to_string()));
     }
-    credentials::get_pgp_passphrase(account_id)
+    credentials::get_pgp_passphrase(account_id).map(Zeroizing::new)
 }
 
 /// S/MIME counterpart to [`resolve_pgp_passphrase`] (#338).  Same
@@ -58,11 +62,14 @@ pub fn resolve_pgp_passphrase(account_id: &str, supplied: &str) -> Result<String
 /// missing entry surfaces as `UnkaiError::Auth` so the receive bridge's
 /// best-effort loader treats it as "no S/MIME passphrase available" and
 /// leaves the identity unloaded.
-pub fn resolve_smime_passphrase(account_id: &str, supplied: &str) -> Result<String, UnkaiError> {
+pub fn resolve_smime_passphrase(
+    account_id: &str,
+    supplied: &str,
+) -> Result<Zeroizing<String>, UnkaiError> {
     if !supplied.is_empty() {
-        return Ok(supplied.to_string());
+        return Ok(Zeroizing::new(supplied.to_string()));
     }
-    credentials::get_smime_passphrase(account_id)
+    credentials::get_smime_passphrase(account_id).map(Zeroizing::new)
 }
 
 /// The keys to read an account's mail with.

@@ -201,7 +201,7 @@
 
   // ── Trash detection (#504) ──────────────────────────────────
   // Gates the "Restore to Inbox" affordances (context-menu entry +
-  // hover quick-action).  Mirrors the Rust-side `pick_trash_folder`
+  // hover quick-action).  Mirrors the Rust-side `FolderRole::Trash`
   // name-hint list — the authoritative `\Trash` special-use
   // attribute lives on the server and we don't propagate it to the
   // frontend yet, so this is the same pragmatic heuristic App.svelte

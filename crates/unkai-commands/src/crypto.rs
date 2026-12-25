@@ -4,7 +4,6 @@
 
 use unkai_backend::{BackendKind, connect};
 use unkai_core::UnkaiError;
-use unkai_core::address::addresses_match;
 use unkai_core::models::Email;
 use unkai_store::Cache;
 use unkai_store::account_store;
@@ -16,6 +15,7 @@ use unkai_store::credentials;
 use zeroize::Zeroizing;
 
 use crate::crypto_bridge::{AppCryptoBridge, KeySource, remember_own_certificate};
+use crate::mail::add_local_state;
 use crate::state::SettingsSyncNotify;
 use crate::support::load_account;
 
@@ -90,20 +90,8 @@ pub async fn decrypt_message(
                 if let Ok(Some(env)) = cache.get_message(&account_id, &folder, uid) {
                     decrypted.is_read = env.is_read;
                     decrypted.is_starred = env.is_starred;
-                    // #414: local-only state, same overlay reason.
-                    decrypted.is_pinned = env.is_pinned;
-                    decrypted.priority_override = env.priority_override;
-                    // #416: same overlay + self-request suppression
-                    // as the network path below.
-                    decrypted.mdn_handled = env.mdn_handled;
                 }
-                if decrypted
-                    .mdn_requested_to
-                    .as_deref()
-                    .is_some_and(|dnt| addresses_match(dnt, &account.email))
-                {
-                    decrypted.mdn_requested_to = None;
-                }
+                add_local_state(&mut decrypted, &account, uid, cache);
                 if let Err(e) = cache.upsert_message(&decrypted) {
                     tracing::warn!("cache.upsert_message after offline decrypt failed: {e}");
                 }
@@ -137,29 +125,7 @@ pub async fn decrypt_message(
     // is_read=true when it has no IMAP / JMAP context.
     decrypted.is_read = envelope_email.is_read;
     decrypted.is_starred = envelope_email.is_starred;
-    // #414/#415/#416: pin + priority-override + reminder +
-    // receipt-handled live only in the cache; the server-side
-    // envelope fetch above can't carry them.
-    if let Ok(Some((is_pinned, priority_override, reminder_at, mdn_handled))) =
-        cache.envelope_local_state(&account_id, &folder, uid)
-    {
-        decrypted.is_pinned = is_pinned;
-        decrypted.priority_override = priority_override;
-        decrypted.reminder_at = reminder_at;
-        decrypted.mdn_handled = mdn_handled;
-    }
-
-    // #416: same self-request suppression as `fetch_message_inner` —
-    // our own sent copies carry our own address in
-    // `Disposition-Notification-To`, and a receipt to ourselves is
-    // meaningless.
-    if decrypted
-        .mdn_requested_to
-        .as_deref()
-        .is_some_and(|dnt| addresses_match(dnt, &account.email))
-    {
-        decrypted.mdn_requested_to = None;
-    }
+    add_local_state(&mut decrypted, &account, uid, cache);
 
     if let Err(e) = cache.upsert_message(&decrypted) {
         tracing::warn!("cache.upsert_message after decrypt failed: {e}");
@@ -365,6 +331,11 @@ pub async fn pgp_import_private_key(
     drop(parsed);
 
     credentials::store_pgp_private_key(&account_id, armored_key.as_str())?;
+    // "Unlock automatically" stays on, and the old key's passphrase
+    // doesn't open the new one.
+    if credentials::has_pgp_passphrase(&account_id)? {
+        credentials::store_pgp_passphrase(&account_id, passphrase.as_str())?;
+    }
 
     // Update the account row so the AccountSettings UI sees the
     // fingerprint on its next reload without having to crack open
@@ -676,6 +647,10 @@ pub fn smime_import_pkcs12(
     drop(parsed);
 
     credentials::store_smime_private_cert(&account_id, &p12_bytes)?;
+    // As with a PGP key.
+    if credentials::has_smime_passphrase(&account_id)? {
+        credentials::store_smime_passphrase(&account_id, passphrase.as_str())?;
+    }
 
     // Cache the fingerprint on the account row so the status read stays
     // cheap.  Load + save preserves every other field, matching the

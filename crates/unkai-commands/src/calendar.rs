@@ -30,6 +30,7 @@ use unkai_core::models::NextcloudAccount;
 use unkai_nextcloud::{Session, resolve_organizer};
 use unkai_store::Cache;
 use unkai_store::account_store;
+use unkai_store::cache::CachedCalendar;
 use unkai_store::cache::CalendarEventRow;
 use unkai_store::cache::CalendarEventServerHandle;
 use unkai_store::cache::CalendarRow;
@@ -127,6 +128,21 @@ pub struct CalendarSummary {
     pub read_only: bool,
 }
 
+impl From<CachedCalendar> for CalendarSummary {
+    fn from(c: CachedCalendar) -> Self {
+        Self {
+            id: c.id,
+            nextcloud_account_id: c.nextcloud_account_id,
+            display_name: c.display_name,
+            color: c.color,
+            last_synced_at: c.last_synced_at,
+            hidden: c.hidden,
+            muted: c.muted,
+            read_only: c.read_only,
+        }
+    }
+}
+
 /// Summary returned to the UI after a calendar sync run.
 ///
 /// Per-calendar counts let the UI say "Personal: 4 new, 0 removed"
@@ -158,16 +174,7 @@ pub async fn list_nextcloud_calendars(
         return Ok(cache
             .list_calendars(&nc_id)?
             .into_iter()
-            .map(|c| CalendarSummary {
-                id: c.id,
-                nextcloud_account_id: c.nextcloud_account_id,
-                display_name: c.display_name,
-                color: c.color,
-                last_synced_at: c.last_synced_at,
-                hidden: c.hidden,
-                muted: c.muted,
-                read_only: c.read_only,
-            })
+            .map(CalendarSummary::from)
             .collect());
     }
     let app_password = credentials::get_nextcloud_password(&nc_id)?;
@@ -446,19 +453,7 @@ pub fn get_cached_calendars(
     cache: &Cache,
 ) -> Result<Vec<CalendarSummary>, UnkaiError> {
     let cached = cache.list_calendars(&nc_id)?;
-    Ok(cached
-        .into_iter()
-        .map(|c| CalendarSummary {
-            id: c.id,
-            nextcloud_account_id: c.nextcloud_account_id,
-            display_name: c.display_name,
-            color: c.color,
-            last_synced_at: c.last_synced_at,
-            hidden: c.hidden,
-            muted: c.muted,
-            read_only: c.read_only,
-        })
-        .collect())
+    Ok(cached.into_iter().map(CalendarSummary::from).collect())
 }
 
 // ── Calendar management commands (Issue #82) ─────────────────
@@ -762,39 +757,6 @@ pub fn input_to_calendar_event(uid: &str, input: &CalendarEventInput) -> Calenda
     }
 }
 
-/// Convert a `CalendarEvent` (post-write) into the row shape the cache
-/// expects. Used by both `create_calendar_event` and
-/// `update_calendar_event` so the local cache reflects the new state
-/// without waiting for the next sync round.
-pub fn calendar_event_to_row(
-    event: &CalendarEvent,
-    href: &str,
-    etag: &str,
-    ics_raw: &str,
-) -> CalendarEventRow {
-    CalendarEventRow {
-        uid: event.id.clone(),
-        recurrence_id: event.recurrence_id,
-        href: href.to_string(),
-        etag: etag.to_string(),
-        summary: event.summary.clone(),
-        description: event.description.clone(),
-        start: event.start,
-        end: event.end,
-        location: event.location.clone(),
-        rrule: event.rrule.clone(),
-        rdate: event.rdate.clone(),
-        exdate: event.exdate.clone(),
-        url: event.url.clone(),
-        transparency: event.transparency.clone(),
-        attendees: event.attendees.clone(),
-        reminders: event.reminders.clone(),
-        latitude: event.latitude,
-        longitude: event.longitude,
-        ics_raw: ics_raw.to_string(),
-    }
-}
-
 /// Inspect a CalDAV-write error for the 403/404 permission signal
 /// and, if present, mark the affected calendar as `read_only` in
 /// the local cache.  Best-effort: failures here are logged and
@@ -873,8 +835,15 @@ pub async fn create_calendar_event(
         .await
         .inspect_err(|e| flag_calendar_read_only_on_forbidden(ui, cache, &calendar_id, e))?;
 
-    let row = calendar_event_to_row(&event, &outcome.href, &outcome.etag, &ics);
-    cache.upsert_single_event(&calendar_id, &row)?;
+    let raw = RawEvent {
+        href: outcome.href,
+        etag: outcome.etag,
+        ics_raw: ics,
+        events: vec![event.clone()],
+    };
+    for row in raw_event_to_rows(&raw) {
+        cache.upsert_single_event(&calendar_id, &row)?;
+    }
 
     // Re-derive the app-side id the same way `event_row_id` does so the
     // returned event matches what `get_cached_events` will surface.
@@ -1322,7 +1291,7 @@ pub async fn geocode_search(
         }
         // Cache row exists but is corrupt — fall through to a
         // fresh fetch and let the new payload overwrite it.
-        tracing::warn!("geocode_cache: corrupt row for {query:?}, refetching");
+        tracing::warn!("geocode_cache: corrupt row, refetching");
     }
 
     let hits = crate::geocode::nominatim_search(&query, &lang, &base_url).await?;
@@ -1711,59 +1680,13 @@ pub async fn respond_to_invite(
     };
     tracing::info!("RSVP: using attendee identity {attendee_email}");
 
-    // Parse the inbound ICS, flip the matching attendee's PARTSTAT,
-    // and (for TENTATIVE) override TRANSP so the calendar renders
-    // it differently.
     let events = unkai_caldav::ical::parse_ics(&raw_ics)
         .map_err(|e| UnkaiError::Protocol(format!("could not parse invite: {e}")))?;
-    let mut event = events
+    let uid = events
         .into_iter()
         .next()
-        .ok_or_else(|| UnkaiError::Protocol("invite has no VEVENT".into()))?;
-
-    // Flip the matching ATTENDEE's PARTSTAT.  When no row
-    // matches — common for aliases, forwarded invites, or any
-    // case where the user's mail-account address differs from
-    // what the organiser typed into ATTENDEE — we ADD a fresh
-    // row with the user's address instead of failing.  Sabre's
-    // iTIP broker keys "is this PUT an RSVP from this user?"
-    // off the principal-email match against the ATTENDEE list,
-    // and an inserted row satisfies that check exactly the same
-    // as a mutated one.  A REPLY then goes out from NC's iMIP
-    // plugin with PARTSTAT carrying the user's chosen response.
-    let mut matched = false;
-    for att in event.attendees.iter_mut() {
-        if att.email.eq_ignore_ascii_case(attendee_email.trim()) {
-            att.status = Some(partstat.clone());
-            // Force iMIP dispatch on the responding row — see
-            // EventAttendee::force_send_reply.  Without this,
-            // Sabre may process the PARTSTAT change locally
-            // but skip the outbound iMIP to the organiser if
-            // its "should this notify?" heuristics decline.
-            att.force_send_reply = true;
-            matched = true;
-        }
-    }
-    if !matched {
-        tracing::info!(
-            "RSVP for {attendee_email}: address not in original ATTENDEE list, \
-             adding a new row with PARTSTAT={partstat}"
-        );
-        event.attendees.push(EventAttendee {
-            email: attendee_email.trim().to_string(),
-            common_name: None,
-            status: Some(partstat.clone()),
-            role: Some("REQ-PARTICIPANT".into()),
-            force_send_reply: true,
-        });
-    }
-    if partstat == "TENTATIVE" {
-        event.transparency = Some("TRANSPARENT".into());
-    } else {
-        // ACCEPTED + DECLINED => OPAQUE so the slot blocks (or
-        // would block, before the DECLINE-side DELETE wipes it).
-        event.transparency = Some("OPAQUE".into());
-    }
+        .ok_or_else(|| UnkaiError::Protocol("invite has no VEVENT".into()))?
+        .id;
 
     // PUT strategy — Sabre's CalDAV-Schedule plugin only fires a
     // REPLY iMIP when it sees a PARTSTAT diff against the
@@ -1797,19 +1720,14 @@ pub async fn respond_to_invite(
     // via a single-calendar CalDAV sync first, so a soft-delete
     // bounces back into the cache and we route through the
     // update path.
-    let mut existing_id = cache.find_event_id_by_uid(&event.id)?;
+    let mut existing_id = cache.find_event_id_by_uid(&uid)?;
     if existing_id.is_none() {
         if let Err(e) = refresh_calendar_cache(cache, &nc_id, &calendar_path).await {
             tracing::warn!("RSVP: pre-PUT cache refresh failed (continuing): {e}");
         }
-        existing_id = cache.find_event_id_by_uid(&event.id)?;
+        existing_id = cache.find_event_id_by_uid(&uid)?;
     }
-    // Track the body we actually PUT — used to mirror into the
-    // cache afterwards, so the next surgical edit operates on
-    // the body that's really on the server (not a regenerated
-    // approximation).
-    let body_put: String;
-    let put_outcome = match existing_id {
+    match existing_id {
         Some(existing_id) => {
             // Surgical-edit path.  Sabre's iTIP broker only
             // dispatches REPLY iMIP when the diff between the
@@ -1833,11 +1751,9 @@ pub async fn respond_to_invite(
                 )))
             })
             .await?;
-            let Some((out, body)) = written else {
+            if written.is_none() {
                 return Err(UnkaiError::Other("The event is gone".into()));
-            };
-            body_put = body;
-            out
+            }
         }
         None => {
             // Step 1 with surgical edit on the inbound ICS so
@@ -1850,8 +1766,7 @@ pub async fn respond_to_invite(
                 "NEEDS-ACTION",
                 false,
             );
-            let first =
-                dav_create_event_for(&account, &calendar_path, &event.id, &step1_body).await?;
+            let first = dav_create_event_for(&account, &calendar_path, &uid, &step1_body).await?;
 
             // Step 2 — update keyed on the etag we just got, with
             // the user's chosen PARTSTAT + SCHEDULE-FORCE-SEND.
@@ -1864,17 +1779,17 @@ pub async fn respond_to_invite(
                 true,
             );
             let out = dav_update_event_for(&account, &first.href, &first.etag, &step2_body).await?;
-            body_put = step2_body;
-            out
+            // So that the calendar shows it without waiting for the
+            // next sync.
+            let rows = raw_event_to_rows(&RawEvent {
+                events: unkai_caldav::ical::parse_ics(&step2_body)?,
+                href: out.href,
+                etag: out.etag,
+                ics_raw: step2_body,
+            });
+            cache.apply_event_delta(&calendar_id, &rows, &[], None, None)?;
         }
-    };
-
-    // Mirror the new state into the local cache so CalendarView
-    // shows the accepted/tentative event without waiting for the
-    // next sync — and so the *next* surgical edit operates on
-    // the body that's actually on the server.
-    let row = calendar_event_to_row(&event, &put_outcome.href, &put_outcome.etag, &body_put);
-    cache.upsert_single_event(&calendar_id, &row)?;
+    }
 
     // DECLINED used to also DELETE the resource here ("no
     // clutter").  That removed user-declined events from the
@@ -1891,8 +1806,8 @@ pub async fn respond_to_invite(
     // re-renders the right state on reopen.  This mirrors what's
     // now on the server but avoids a CalDAV round-trip just for
     // UI feedback.
-    if let Err(e) = cache.upsert_rsvp_response(&event.id, &partstat) {
-        tracing::warn!("failed to persist RSVP response for {}: {e}", event.id);
+    if let Err(e) = cache.upsert_rsvp_response(&uid, &partstat) {
+        tracing::warn!("failed to persist RSVP response for {}: {e}", uid);
     }
     Ok(())
 }

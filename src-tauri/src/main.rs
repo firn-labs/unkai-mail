@@ -399,9 +399,10 @@ fn set_app_user_model_id() {
 //
 // Contacts come from servers and other people, so the bytes decide what a
 // photo is, never the type stored with it. SVG and HTML could run script.
-fn contact_photo_protocol(
-    ctx: UriSchemeContext<'_, tauri::Wry>,
-    request: tauri::http::Request<Vec<u8>>,
+fn contact_photo_response(
+    app: &AppHandle,
+    webview_label: &str,
+    request: &tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<std::borrow::Cow<'static, [u8]>> {
     use tauri::http::{HeaderValue, Response, StatusCode, header};
 
@@ -413,8 +414,8 @@ fn contact_photo_protocol(
     let id = percent_decode(request.uri().path().trim_start_matches('/'));
     // Resolve the requesting webview's profile (#533): avatars come
     // out of that profile's cache, same as every command.
-    let reg = ctx.app_handle().state::<ProfileRegistry>();
-    let handle = match reg.handle_for_label(ctx.webview_label()) {
+    let reg = app.state::<ProfileRegistry>();
+    let handle = match reg.handle_for_label(webview_label) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("contact-photo request from unresolvable webview: {e}");
@@ -728,6 +729,9 @@ fn register_popout_window(
         return Err(UnkaiError::Other(
             "popout labels must not collide with profile windows".into(),
         ));
+    }
+    if window.app_handle().get_webview_window(&label).is_some() {
+        return Err(UnkaiError::Other("this window is already open".into()));
     }
     let profile_id = reg.profile_for_label(window.label());
     reg.map_window(&label, &profile_id);
@@ -1119,7 +1123,7 @@ async fn check_mail_now(
     cmds::mail::check_mail_now(&h.ctx).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn check_urls(
     urls: Vec<String>,
     window: tauri::Window,
@@ -1389,7 +1393,7 @@ async fn create_talk_room(
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn database_status(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -1398,7 +1402,7 @@ fn database_status(
     cmds::settings::database_status(&h.ctx.cache, &h.ctx.profile.id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn debug_link_check(
     url: String,
     window: tauri::Window,
@@ -1561,6 +1565,7 @@ async fn delete_profile(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<(), UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
+    let is_open = |label: &str| app.get_webview_window(label).is_some();
     // The body owns the refusal policy; the shell only knows which
     // profiles are live: the caller's own, and every profile some
     // window is currently mapped to (#535).  Pre-flight the policy
@@ -1568,7 +1573,7 @@ async fn delete_profile(
     cmds::profiles::ensure_deletable(
         &id,
         &h.ctx.profile.id,
-        &reg.profiles_with_windows(),
+        &reg.profiles_with_windows(is_open),
         reg.paths(),
     )?;
     // A window-less profile may still hold an open runtime context
@@ -1579,7 +1584,7 @@ async fn delete_profile(
     // Snapshot the refusal set AFTER the await: a window opened
     // for the target profile during the shutdown must trip the
     // body's re-check, not slip past a stale vector.
-    let open = reg.profiles_with_windows();
+    let open = reg.profiles_with_windows(is_open);
     let active = h.ctx.profile.id.clone();
     let paths = reg.paths().clone();
     let ui = h.ctx.ui.clone();
@@ -1631,7 +1636,7 @@ async fn detect_nc_maps(
     cmds::calendar::detect_nc_maps(nc_id, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn disable_fido_only_mode(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -1730,7 +1735,7 @@ async fn download_nextcloud_file(
     cmds::nextcloud::download_nextcloud_file(nc_id, path, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn enable_fido_only_mode(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -1884,7 +1889,7 @@ async fn fetch_unified_special_envelopes(
     cmds::mail::fetch_unified_special_envelopes(special, limit, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fido_enroll(
     credential_id_b64: String,
     salt_b64: String,
@@ -1904,7 +1909,7 @@ fn fido_enroll(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fido_enroll_passphrase(
     passphrase: String,
     label: String,
@@ -1920,7 +1925,7 @@ fn fido_generate_salt() -> Result<String, UnkaiError> {
     cmds::settings::fido_generate_salt()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fido_remove(
     credential_id_b64: String,
     window: tauri::Window,
@@ -1930,7 +1935,7 @@ fn fido_remove(
     cmds::settings::fido_remove(credential_id_b64, &h.ctx.profile.id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fido_status(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -1939,7 +1944,7 @@ fn fido_status(
     cmds::settings::fido_status(&h.ctx.profile.id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fido_verify_passphrase(
     passphrase: String,
     window: tauri::Window,
@@ -1949,7 +1954,7 @@ fn fido_verify_passphrase(
     cmds::settings::fido_verify_passphrase(passphrase, &h.ctx.profile.id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fido_verify_prf(
     credential_id_b64: String,
     prf_output_b64: String,
@@ -2051,7 +2056,7 @@ async fn inspect_mail_file(path: String) -> Result<cmds::archives::MailFileConte
     cmds::archives::inspect_mail_file(granted_paths::check(path)?).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_import_accounts(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2071,7 +2076,7 @@ async fn start_mail_import(
     cmds::archives::start_mail_import(request, &h.ctx).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_mail_imports(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2110,7 +2115,7 @@ fn cancel_mail_import(
     Ok(cmds::archives::cancel_mail_import(&import_id, &h.ctx))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_accounts(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2128,7 +2133,7 @@ async fn get_app_settings(
     cmds::settings::get_app_settings(&h.ctx.settings).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_attachment_previews(
     account_id: String,
     folder: String,
@@ -2161,7 +2166,7 @@ async fn get_attendee_availability(
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cached_calendars(
     nc_id: String,
     window: tauri::Window,
@@ -2171,7 +2176,7 @@ fn get_cached_calendars(
     cmds::calendar::get_cached_calendars(nc_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cached_envelopes(
     account_id: String,
     folder: String,
@@ -2184,7 +2189,7 @@ fn get_cached_envelopes(
     cmds::mail::get_cached_envelopes(account_id, folder, limit, &cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cached_events(
     calendar_ids: Vec<String>,
     range_start: chrono::DateTime<chrono::Utc>,
@@ -2196,7 +2201,7 @@ fn get_cached_events(
     cmds::calendar::get_cached_events(calendar_ids, range_start, range_end, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cached_folders(
     account_id: String,
     window: tauri::Window,
@@ -2207,7 +2212,7 @@ fn get_cached_folders(
     cmds::mail::get_cached_folders(account_id, &cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_cached_message(
     account_id: String,
     folder: String,
@@ -2220,7 +2225,7 @@ fn get_cached_message(
     cmds::mail::get_cached_message(account_id, folder, uid, &cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_calendars_sync_status(
     nc_id: String,
     window: tauri::Window,
@@ -2230,7 +2235,7 @@ fn get_calendars_sync_status(
     cmds::calendar::get_calendars_sync_status(nc_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_contact_photo(
     contact_id: String,
     window: tauri::Window,
@@ -2240,7 +2245,7 @@ fn get_contact_photo(
     cmds::contacts::get_contact_photo(contact_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_contacts(
     nc_id: Option<String>,
     window: tauri::Window,
@@ -2250,7 +2255,7 @@ fn get_contacts(
     cmds::contacts::get_contacts(nc_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_contacts_sync_status(
     nc_id: String,
     window: tauri::Window,
@@ -2269,7 +2274,7 @@ fn get_current_profile(
     Ok(cmds::profiles::get_current_profile(&h.ctx.profile))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_envelopes_by_thread(
     account_id: String,
     folder: String,
@@ -2293,7 +2298,7 @@ async fn get_event_partstat_for_user(
     cmds::calendar::get_event_partstat_for_user(uid, attendee_hint, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_link_check_status(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2302,7 +2307,7 @@ fn get_link_check_status(
     cmds::mail::get_link_check_status(&h.ctx.shared)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_nextcloud_accounts(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2368,7 +2373,7 @@ fn get_startup_mode(reg: State<'_, ProfileRegistry>) -> Result<StartupMode, Unka
     cmds::profiles::get_startup_mode(reg.paths())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_tasks_sync_status(
     nc_id: String,
     window: tauri::Window,
@@ -2378,7 +2383,7 @@ fn get_tasks_sync_status(
     cmds::tasks::get_tasks_sync_status(nc_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_total_unread(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2387,7 +2392,7 @@ fn get_total_unread(
     cmds::mail::get_total_unread(&h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_unified_cached_envelopes(
     folder: String,
     limit: u32,
@@ -2398,7 +2403,7 @@ fn get_unified_cached_envelopes(
     cmds::mail::get_unified_cached_envelopes(folder, limit, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_unified_special_cached_envelopes(
     special: String,
     limit: u32,
@@ -2409,7 +2414,7 @@ fn get_unified_special_cached_envelopes(
     cmds::mail::get_unified_special_cached_envelopes(special, limit, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_unread_counts_by_account(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2418,7 +2423,7 @@ fn get_unread_counts_by_account(
     cmds::mail::get_unread_counts_by_account(&h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_wipe_policy(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2520,7 +2525,7 @@ async fn import_settings_bundle(
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn is_event_in_calendar(
     uid: String,
     window: tauri::Window,
@@ -2530,7 +2535,7 @@ fn is_event_in_calendar(
     cmds::calendar::is_event_in_calendar(uid, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn is_invite_cancelled(
     uid: String,
     window: tauri::Window,
@@ -2549,7 +2554,7 @@ async fn list_all_outbox(
     cmds::compose::list_all_outbox(&h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_contact_categories(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2558,7 +2563,7 @@ fn list_contact_categories(
     cmds::contacts::list_contact_categories(&h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_contact_groups(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -2616,7 +2621,7 @@ async fn list_nextcloud_groups(
     cmds::nextcloud::list_nextcloud_groups(&h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_nextcloud_notes(
     nc_id: String,
     window: tauri::Window,
@@ -2657,7 +2662,7 @@ async fn list_nextcloud_shares(
     cmds::nextcloud::list_nextcloud_shares(nc_id, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_nextcloud_task_lists(
     nc_id: String,
     window: tauri::Window,
@@ -2667,7 +2672,7 @@ fn list_nextcloud_task_lists(
     cmds::tasks::list_nextcloud_task_lists(nc_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_nextcloud_tasks(
     nc_id: String,
     window: tauri::Window,
@@ -2911,37 +2916,37 @@ async fn viewer_sweep_temp(
     cmds::system::viewer_sweep_temp(nc_id, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_url(url: String) -> Result<(), UnkaiError> {
     cmds::system::open_url(url)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn parse_eml_file(path: String) -> Result<unkai_core::models::Email, UnkaiError> {
     cmds::mail::parse_eml_file(granted_paths::check(path)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn parse_eml_file_inline_images(path: String) -> Result<Vec<InlineImageView>, UnkaiError> {
     cmds::mail::parse_eml_file_inline_images(granted_paths::check(path)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn parse_event_invite(bytes: Vec<u8>) -> Result<InviteSummary, UnkaiError> {
     cmds::calendar::parse_event_invite(bytes)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn parse_ics_file(path: String) -> Result<Vec<unkai_core::models::CalendarEvent>, UnkaiError> {
     cmds::calendar::parse_ics_file(granted_paths::check(path)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_disable_unlock_automatically(account_id: String) -> Result<(), UnkaiError> {
     cmds::crypto::pgp_disable_unlock_automatically(account_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_enable_unlock_automatically(
     account_id: String,
     passphrase: String,
@@ -2949,7 +2954,7 @@ fn pgp_enable_unlock_automatically(
     cmds::crypto::pgp_enable_unlock_automatically(account_id, passphrase)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_get_account_key_status(
     account_id: String,
     window: tauri::Window,
@@ -2959,7 +2964,7 @@ fn pgp_get_account_key_status(
     cmds::crypto::pgp_get_account_key_status(account_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_get_keys_for_email(
     email: String,
     window: tauri::Window,
@@ -2969,7 +2974,7 @@ fn pgp_get_keys_for_email(
     cmds::crypto::pgp_get_keys_for_email(email, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_has_unlock_automatically(account_id: String) -> Result<bool, UnkaiError> {
     cmds::crypto::pgp_has_unlock_automatically(account_id)
 }
@@ -2993,7 +2998,7 @@ async fn pgp_import_private_key(
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_import_public_key(
     armored_key: String,
     email_hint: Option<String>,
@@ -3004,7 +3009,7 @@ fn pgp_import_public_key(
     cmds::crypto::pgp_import_public_key(armored_key, email_hint, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_list_public_keys(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -3013,7 +3018,7 @@ fn pgp_list_public_keys(
     cmds::crypto::pgp_list_public_keys(&h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_remove_private_key(
     account_id: String,
     window: tauri::Window,
@@ -3023,7 +3028,7 @@ fn pgp_remove_private_key(
     cmds::crypto::pgp_remove_private_key(account_id, &h.ctx.cache, &h.sync_notify)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pgp_remove_public_key(
     fingerprint: String,
     window: tauri::Window,
@@ -3078,7 +3083,7 @@ async fn probe_mail_certificates(
 }
 
 #[allow(clippy::too_many_arguments)] // Tauri command: invoke parameters plus the profile-routing pair
-#[tauri::command]
+#[tauri::command(async)]
 fn put_attachment_preview(
     account_id: String,
     folder: String,
@@ -3094,7 +3099,7 @@ fn put_attachment_preview(
     cmds::mail::put_attachment_preview(account_id, folder, uid, part_id, mime, base64, &cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn record_cancelled_invite(
     uid: String,
     window: tauri::Window,
@@ -3331,7 +3336,7 @@ async fn save_draft(
     cmds::compose::save_draft(account_id, email, replace_source, &h.ctx.cache).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search_contacts(
     query: String,
     limit: u32,
@@ -3342,7 +3347,7 @@ fn search_contacts(
     cmds::contacts::search_contacts(query, limit, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search_emails(
     query: String,
     scope: Option<SearchScope>,
@@ -3643,7 +3648,7 @@ fn set_urlhaus_auth_key(key: String, reg: State<'_, ProfileRegistry>) -> Result<
     cmds::mail::set_urlhaus_auth_key(key, reg.shared())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_wipe_policy(
     policy: WipePolicyView,
     window: tauri::Window,
@@ -3653,12 +3658,12 @@ fn set_wipe_policy(
     cmds::settings::set_wipe_policy(policy, &h.ctx.profile.id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_disable_unlock_automatically(account_id: String) -> Result<(), UnkaiError> {
     cmds::crypto::smime_disable_unlock_automatically(account_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_enable_unlock_automatically(
     account_id: String,
     passphrase: String,
@@ -3669,7 +3674,7 @@ fn smime_enable_unlock_automatically(
     cmds::crypto::smime_enable_unlock_automatically(account_id, passphrase, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_get_account_cert_status(
     account_id: String,
     window: tauri::Window,
@@ -3679,7 +3684,7 @@ fn smime_get_account_cert_status(
     cmds::crypto::smime_get_account_cert_status(account_id, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_get_certs_for_email(
     email: String,
     window: tauri::Window,
@@ -3689,12 +3694,12 @@ fn smime_get_certs_for_email(
     cmds::crypto::smime_get_certs_for_email(email, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_has_unlock_automatically(account_id: String) -> Result<bool, UnkaiError> {
     cmds::crypto::smime_has_unlock_automatically(account_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_import_pkcs12(
     account_id: String,
     pkcs12_base64: String,
@@ -3712,7 +3717,7 @@ fn smime_import_pkcs12(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_import_public_cert(
     cert_data: String,
     email_hint: Option<String>,
@@ -3723,7 +3728,7 @@ fn smime_import_public_cert(
     cmds::crypto::smime_import_public_cert(cert_data, email_hint, &h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_list_public_certs(
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
@@ -3732,7 +3737,7 @@ fn smime_list_public_certs(
     cmds::crypto::smime_list_public_certs(&h.ctx.cache)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_remove_private_cert(
     account_id: String,
     window: tauri::Window,
@@ -3742,7 +3747,7 @@ fn smime_remove_private_cert(
     cmds::crypto::smime_remove_private_cert(account_id, &h.ctx.cache, &h.sync_notify)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smime_remove_public_cert(
     fingerprint: String,
     window: tauri::Window,
@@ -3870,7 +3875,7 @@ async fn tombstone_draft_for_expunge(
 
 /// Can mail of this account or archive be decrypted without asking for a
 /// passphrase?
-#[tauri::command]
+#[tauri::command(async)]
 fn unlocks_automatically(
     account_id: String,
     window: tauri::Window,
@@ -3894,7 +3899,7 @@ async fn try_auto_decrypt_message(
     cmds::crypto::try_auto_decrypt_message(account_id, folder, uid, &cache, &keys).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn unlock_with_passphrase(
     passphrase: String,
     window: tauri::Window,
@@ -3904,7 +3909,7 @@ fn unlock_with_passphrase(
     cmds::settings::unlock_with_passphrase(passphrase, &h.ctx.cache, &h.ctx.profile.id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn unlock_with_prf(
     credential_id_b64: String,
     prf_output_b64: String,
@@ -4269,7 +4274,14 @@ fn main() {
             profile.id.clone(),
         ))
         .manage::<SystemFontsCache>(Arc::new(RwLock::new(Vec::new())))
-        .register_uri_scheme_protocol("contact-photo", contact_photo_protocol)
+        // Off the main thread: a list of contacts asks for dozens.
+        .register_asynchronous_uri_scheme_protocol("contact-photo", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let label = ctx.webview_label().to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(contact_photo_response(&app, &label, &request));
+            });
+        })
         .register_uri_scheme_protocol("unkai-logo", logo_protocol)
         // Window lifecycle ↔ profile registry (#533/#535).  One
         // handler for every window — primary or popout — so none
