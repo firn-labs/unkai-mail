@@ -698,6 +698,7 @@ mod tests {
             priority_override: None,
             mdn_requested_to: None,
             mdn_handled: None,
+            has_calendar: false,
         }
     }
 

@@ -50,6 +50,14 @@ pub fn find_by_type<'m>(message: &'m Message<'_>, types: &[&str]) -> Option<Mess
     })
 }
 
+/// The calendar in a message, for example of an invitation.
+pub fn find_calendar<'m>(message: &'m Message<'_>) -> Option<MessagePart<'m>> {
+    find_by_type(
+        message,
+        &["text/calendar", "application/ics", "application/ical"],
+    )
+}
+
 /// `type/subtype` of a part, for icons and for opening the file.
 pub fn mime_type(part: &MessagePart<'_>) -> String {
     match part.content_type() {

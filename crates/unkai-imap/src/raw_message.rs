@@ -54,8 +54,7 @@ pub fn calendar_payload(raw: &[u8]) -> Result<Option<Vec<u8>>, UnkaiError> {
     let parsed = MessageParser::default()
         .parse(raw)
         .ok_or_else(|| UnkaiError::Protocol("Failed to parse message".into()))?;
-    let types = ["text/calendar", "application/ics", "application/ical"];
-    Ok(mime_parts::find_by_type(&parsed, &types).map(|part| part.decoded().into_owned()))
+    Ok(mime_parts::find_calendar(&parsed).map(|part| part.decoded().into_owned()))
 }
 
 #[cfg(test)]
@@ -75,6 +74,7 @@ mod tests {
     fn finds_attachments_by_their_listed_id() {
         let email = parse_stored_message(INVITE.as_bytes(), "a", "In:box", 7).unwrap();
         assert_eq!(email.id, "In:box:7");
+        assert!(email.has_calendar);
         let pdf = email
             .attachments
             .iter()
@@ -91,6 +91,7 @@ mod tests {
             References: <a@x>\r\n <b@x>\r\n\r\nhi";
         let email = parse_stored_message(raw, "a", "f", 1).unwrap();
         assert_eq!(email.message_id.as_deref(), Some("c@x"));
+        assert!(!email.has_calendar);
         assert_eq!(email.in_reply_to.as_deref(), Some("b@x"));
         assert_eq!(email.references_ids, ["a@x", "b@x"]);
     }
