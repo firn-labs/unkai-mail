@@ -71,7 +71,8 @@
   let serverInput = $state('')
   let error = $state('')
   let connecting = $state(false)      // true while a login is in flight
-  let pollTimer: number | null = null // setInterval handle, so we can cancel
+  /** The login that is on now.  Cancel and a new start change it. */
+  let login = 0
   // Shown so the user can click/copy the URL if auto-open didn't work.
   let pendingLoginUrl = $state('')
 
@@ -79,9 +80,12 @@
   // IMAP-side prompt.
   let trustedCerts = $state<TrustedCert[]>([])
   let pendingCert = $state<ProbedCert | null>(null)
+  /** The servers of the two. */
+  let trustedFor = ''
+  let pendingCertFor = ''
 
   // Cleanup: cancel any in-flight polling if the component unmounts.
-  $effect(() => () => stopPolling())
+  $effect(() => () => void (login += 1))
 
   /** Heuristic: does `msg` look like a TLS-trust failure?  Same
    *  fingerprint-style match `AccountSetup.svelte` uses for IMAP. */
@@ -113,6 +117,11 @@
     }
   }
 
+  function hostOf(url: string): string {
+    const target = hostPortFromUrl(url)
+    return target ? `${target.host}:${target.port}` : ''
+  }
+
   async function handleNcCertError() {
     pendingCert = null
     const url = serverInput.trim()
@@ -128,6 +137,7 @@
         port: target.port,
       })
       pendingCert = probed
+      pendingCertFor = hostOf(normalised)
     } catch (e: any) {
       error = m.nextcloud_connect_cert_probe_failed({
         reason: formatError(e) || m.nextcloud_connect_unknown_error(),
@@ -138,6 +148,7 @@
   function trustPendingNcCert() {
     if (!pendingCert) return
     trustedCerts = mergeTrustedCerts(trustedCerts, toTrustedCerts([pendingCert]))
+    trustedFor = pendingCertFor
     pendingCert = null
     // Retry the connect now that the chain is trusted.
     void startConnect()
@@ -158,7 +169,10 @@
     // never supports plain http in practice, so we don't add that path.
     const normalised = /^https?:\/\//.test(url) ? url : `https://${url}`
 
+    // Trust belongs to one server.
+    if (trustedFor !== hostOf(normalised)) trustedCerts = []
     connecting = true
+    const mine = ++login
     try {
       const init = await api.nextcloud.startNextcloudLogin({
         serverUrl: normalised,
@@ -167,6 +181,7 @@
         // cert via the prompt.
         trustedCerts: trustedCerts.length > 0 ? trustedCerts : null,
       })
+      if (mine !== login) return
       // Fire-and-forget the browser open — if it fails the user can
       // copy the URL manually from the fallback shown below.
       try {
@@ -175,8 +190,9 @@
         console.warn('open_url failed, user must open manually', e)
       }
       pendingLoginUrl = init.login_url
-      beginPolling(init)
+      void pollLogin(init, mine)
     } catch (e) {
+      if (mine !== login) return
       const msg = formatError(e) || m.nextcloud_connect_error_start_failed()
       // TLS trust failure → kick off the probe + cert prompt.
       // Anything else falls through as a regular error toast.
@@ -190,47 +206,38 @@
     }
   }
 
-  function beginPolling(init: LoginFlowInit) {
-    // 2-second cadence is a compromise between UI responsiveness and
-    // not hammering the NC server. Login Flow v2 tokens live for ~20
-    // minutes; we stop on success, cancel, or any unexpected error.
-    pollTimer = window.setInterval(async () => {
+  /** Ask every two seconds, one question after the other, until the
+   *  user has answered in the browser.  The token of the login flow
+   *  lives for about 20 minutes. */
+  async function pollLogin(init: LoginFlowInit, mine: number) {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      if (mine !== login) return
       try {
         const result = await api.nextcloud.pollNextcloudLogin({
           pollEndpoint: init.poll_endpoint,
           pollToken: init.poll_token,
-          // Same trust list rides the polling call so the
-          // post-success `fetch_capabilities` probe and the saved
-          // account record both pick it up (#253).
+          // The saved account keeps the trusted certificates (#253).
           trustedCerts: trustedCerts.length > 0 ? trustedCerts : null,
         })
-        if (result) {
-          stopPolling()
-          connecting = false
-          pendingLoginUrl = ''
-          serverInput = ''
-          onconnected(result)
-        }
+        if (!result) continue
+        // After a cancel in the last moment the account is there all
+        // the same, and the user has to see it.
+        onconnected(result)
+        if (mine !== login) return
+        serverInput = ''
       } catch (e) {
-        stopPolling()
-        connecting = false
-        pendingLoginUrl = ''
+        if (mine !== login) return
         error = formatError(e) || m.nextcloud_connect_error_login_failed()
       }
-    }, 2000)
-  }
-
-  function stopPolling() {
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer)
-      pollTimer = null
+      cancelConnect()
+      return
     }
   }
 
+  /** Nothing to tell Nextcloud: the token expires by itself. */
   function cancelConnect() {
-    // The server-side token just expires on its own — nothing to tell
-    // Nextcloud. Local teardown is enough.
-    stopPolling()
+    login += 1
     connecting = false
     pendingLoginUrl = ''
   }

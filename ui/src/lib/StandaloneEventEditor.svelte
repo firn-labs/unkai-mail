@@ -49,6 +49,7 @@
   let draft = $state<RehydratedDraft | null>(null)
   let replyTo = $state<unknown>(null)
   let loadError = $state('')
+  let closing = $state(false)
 
   $effect(() => {
     let unlistenSystem: (() => void) | null = null
@@ -90,7 +91,9 @@
     }
   }
 
-  function closeWindow() {
+  async function closeWindow(rest?: Promise<unknown>) {
+    closing = true
+    await rest
     void getCurrentWindow().close()
   }
 
@@ -105,7 +108,6 @@
         console.warn('event-editor-saved-from-popout emit failed', e)
       },
     )
-    closeWindow()
   }
 </script>
 
@@ -115,7 +117,7 @@
   >
     {loadError}
   </div>
-{:else if draft}
+{:else if draft && !closing}
   <!-- EventEditor's own `inStandaloneWindow` branch supplies the
        full-window surface, so we don't wrap it ourselves — wrapping
        would letterbox the form again (#304 follow-up). -->
@@ -131,6 +133,6 @@
   <div
     class="h-screen w-screen flex items-center justify-center text-sm text-surface-500 bg-surface-50 dark:bg-surface-900"
   >
-    Loading…
+    {closing ? 'Saving…' : 'Loading…'}
   </div>
 {/if}

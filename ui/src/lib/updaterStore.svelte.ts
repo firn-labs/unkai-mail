@@ -26,6 +26,7 @@
  */
 
 import * as api from './api'
+import { changeAppSettings } from './appSettings'
 import { formatError } from './errors'
 import { m } from '../paraglide/messages'
 
@@ -235,17 +236,13 @@ export async function installUpdate(): Promise<void> {
   }
 }
 
-/** Persist one updater-prefs mutation with the whole-struct
- *  re-fetch that keeps other panels' fields intact (the
- *  `update_app_settings` contract — see AiSettings' saveMcp),
- *  then refresh the store mirrors.  Returns the fresh settings so
+/** Save a change of the updater settings, then refresh the store
+ *  mirrors.  Returns the fresh settings so
  *  the settings page can hand them up to AccountSettings/App. */
 export async function saveUpdaterPrefs(
   mutate: (s: AppSettingsUpdater) => void,
 ): Promise<AppSettingsUpdater> {
-  const fresh = (await api.settings.getAppSettings()) as AppSettingsUpdater
-  mutate(fresh)
-  await api.settings.updateAppSettings({ newSettings: fresh })
+  const fresh: AppSettingsUpdater = await changeAppSettings(mutate)
   updater.autoCheck = fresh.update_auto_check
   updater.autoDownload = fresh.update_auto_download
   updater.channel = fresh.update_channel || 'stable'

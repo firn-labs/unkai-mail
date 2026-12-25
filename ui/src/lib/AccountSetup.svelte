@@ -68,6 +68,9 @@
   let imapHost = $state('')
   let imapPort = $state(993)    // 993 = standard IMAP-over-TLS port
   let smtpHost = $state('')
+  /** What was filled in for the user, and for which domain.  With another
+   *  address it has to go: the password would be sent to the old server. */
+  let filled = { domain: '', imapHost: '', smtpHost: '' }
   let smtpPort = $state(587)    // 587 = standard SMTP submission port
   let useJmap = $state(false)
   // JMAP session base URL. Filled by a provider preset that ships
@@ -121,6 +124,7 @@
     presetAutoApplied = auto
     if (id === 'auto') {
       discoveryHint = null
+      void autoFillServers()
       return
     }
     const p = presets.find((x) => x.id === id)
@@ -129,6 +133,7 @@
     imapPort = p.imap_port
     smtpHost = p.smtp_host
     smtpPort = p.smtp_port
+    filled = { domain: '', imapHost, smtpHost }
     jmapUrl = p.jmap_url ?? ''
     useJmap = !!p.jmap_url
     discoveryHint = m.account_setup_provider_hint_applied({
@@ -404,41 +409,56 @@
     source: 'autoconfig-domain' | 'autoconfig-ispdb' | 'srv' | 'preset'
   }
 
+  let lastDiscovery = 0
   async function autoFillServers() {
     if (!email.includes('@')) return
-    const domain = email.split('@')[1]
+    const domain = email.split('@')[1].trim().toLowerCase()
+    if (!domain) return
     // A hand-picked preset wins over anything the email domain says —
     // the user explicitly chose it. Auto-matched presets get
     // re-evaluated so changing the address to another provider's
     // domain doesn't leave stale settings behind.
     if (selectedPresetId !== 'auto' && !presetAutoApplied) return
     const matched = presets.find((p) =>
-      p.domains.includes(domain.trim().toLowerCase()),
+      p.domains.includes(domain),
     )
     if (matched) {
-      applyPreset(matched.id, true)
+      if (matched.id !== selectedPresetId) applyPreset(matched.id, true)
       return
     }
-    if (presetAutoApplied) {
-      // Previous auto-match no longer applies — fall back to
-      // discovery below (it only fills blank fields, so nothing
-      // the user typed is lost).
-      selectedPresetId = 'auto'
-      presetAutoApplied = false
+    if (domain === filled.domain && imapHost && smtpHost) return
+    selectedPresetId = 'auto'
+    presetAutoApplied = false
+    // Only what the user typed stays.
+    if (imapHost === filled.imapHost) imapHost = ''
+    if (smtpHost === filled.smtpHost) smtpHost = ''
+    jmapUrl = ''
+    useJmap = false
+    filled = { domain, imapHost: '', smtpHost: '' }
+    const fill = (imap: { host: string; port?: number }, smtp: { host: string; port?: number }) => {
+      if (!imapHost) {
+        filled.imapHost = imapHost = imap.host
+        if (imap.port) imapPort = imap.port
+      }
+      if (!smtpHost) {
+        filled.smtpHost = smtpHost = smtp.host
+        if (smtp.port) smtpPort = smtp.port
+      }
     }
     discoveryHint = null
     discovering = true
+    const mine = ++lastDiscovery
     try {
       const found = await api.accounts.discoverAccountSettings({
         email: email.trim(),
       })
+      // Meanwhile the address or the provider was changed.
+      if (filled.domain !== domain) return
       if (found) {
-        // Only overwrite blank fields so a user mid-edit doesn't
-        // lose what they typed. Same posture as the old heuristic.
-        if (!imapHost) imapHost = found.imap_host
-        imapPort = found.imap_port
-        if (!smtpHost) smtpHost = found.smtp_host
-        smtpPort = found.smtp_port
+        fill(
+          { host: found.imap_host, port: found.imap_port },
+          { host: found.smtp_host, port: found.smtp_port },
+        )
         const label =
           found.source === 'autoconfig-domain'
             ? m.account_setup_discovery_label_provider()
@@ -453,12 +473,12 @@
     } catch (e) {
       console.warn('discover_account_settings failed:', e)
     } finally {
-      discovering = false
+      if (mine === lastDiscovery) discovering = false
     }
+    if (filled.domain !== domain) return
 
     // Fallback heuristic when discovery returns nothing.
-    if (!imapHost) imapHost = `imap.${domain}`
-    if (!smtpHost) smtpHost = `smtp.${domain}`
+    fill({ host: `imap.${domain}` }, { host: `smtp.${domain}` })
     discoveryHint = m.account_setup_discovery_hint_fallback({ domain })
   }
 

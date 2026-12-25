@@ -10,7 +10,7 @@
   import * as api from './api'
   import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import type { Account, FolderIconRule, ProbedCert } from './api'
-  import { accountsStore } from './accountsStore.svelte'
+  import { accountsStore, changeAccount } from './accountsStore.svelte'
   import { isNextcloudSource } from './ncSources'
   import ArchivesSettings from './ArchivesSettings.svelte'
   import NextcloudSettings from './NextcloudSettings.svelte'
@@ -45,6 +45,7 @@
     MIN_UI_SCALE,
     UI_SCALE_STEP,
   } from './uiScale'
+  import { changeAppSettings, changedFields } from './appSettings'
   import { formatError } from './errors'
   import { m } from '../paraglide/messages'
   import { getLocale, locales } from '../paraglide/runtime'
@@ -511,7 +512,7 @@
       if (path) showBackupStatus('done', `Saved to ${path}`)
       else backupStatus = { kind: 'idle', msg: '' }
     } catch (e: any) {
-      showBackupStatus('error', e?.message ?? String(e))
+      showBackupStatus('error', formatError(e))
     }
   }
   async function onUploadClick() {
@@ -532,7 +533,7 @@
         backupStatus = { kind: 'idle', msg: '' }
       }
     } catch (e: any) {
-      showBackupStatus('error', e?.message ?? String(e))
+      showBackupStatus('error', formatError(e))
     }
   }
   async function onRestoreFromNcClick() {
@@ -550,7 +551,7 @@
       await loadAppSettings()
       await loadAccounts()
     } catch (e: any) {
-      showBackupStatus('error', e?.message ?? String(e))
+      showBackupStatus('error', formatError(e))
     }
   }
 
@@ -586,9 +587,25 @@
     }
   }
 
+  /** The settings as last loaded or saved.  Only what the user changed
+   *  since is saved, other places write settings too. */
+  // svelte-ignore state_referenced_locally
+  let savedSettings: AppSettings = $state.snapshot(appSettings)
+  function showSettings(fresh: AppSettings) {
+    appSettings = fresh
+    savedSettings = $state.snapshot(appSettings)
+  }
+
+  async function saveChangedSettings() {
+    const wanted = $state.snapshot(appSettings)
+    const changed = changedFields(savedSettings, wanted)
+    await changeAppSettings((s) => Object.assign(s, changed))
+    savedSettings = wanted
+  }
+
   async function loadAppSettings() {
     try {
-      appSettings = await api.settings.getAppSettings()
+      showSettings(await api.settings.getAppSettings())
     } catch (e: any) {
       console.warn('failed to load app settings', e)
     }
@@ -606,7 +623,7 @@
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = setTimeout(async () => {
       try {
-        await api.settings.updateAppSettings({ newSettings: appSettings })
+        await saveChangedSettings()
         prefsSaveStatus = 'saved'
         // Settings changed → kick the auto-sync worker so a
         // recovery push to the configured Nextcloud (#168)
@@ -719,7 +736,7 @@
   async function reloadSettingsSnapshot() {
     try {
       const fresh = await api.settings.getAppSettings()
-      appSettings = fresh
+      showSettings(fresh)
       onappprefschanged?.({ ...fresh })
     } catch (e) {
       console.warn('get_app_settings refresh failed', e)
@@ -822,14 +839,10 @@
     trustBusy = true
     trustError = ''
     try {
-      const updated: Account = {
-        ...trustPrompt.account,
-        trusted_certs: mergeTrustedCerts(
-          trustPrompt.account.trusted_certs,
-          toTrustedCerts(trustPrompt.servers),
-        ),
-      }
-      await api.accounts.updateAccount({ account: updated })
+      const { id, trusted_certs } = trustPrompt.account
+      await changeAccount(id, {
+        trusted_certs: mergeTrustedCerts(trusted_certs, toTrustedCerts(trustPrompt.servers)),
+      })
       trustPrompt = null
       await loadAccounts()
     } catch (e: any) {
@@ -863,9 +876,7 @@
           // The Rust `update_account` takes the full Account record;
           // sending the in-place edited copy is fine because we never
           // mutate fields the user can't edit here (host/port/etc).
-          await api.accounts.updateAccount({
-            account: { ...account, signature: next.trim() || null },
-          })
+          await changeAccount(account.id, { signature: next.trim() || null })
           sigSaveStatus[account.id] = 'saved'
           setTimeout(() => {
             if (sigSaveStatus[account.id] === 'saved') sigSaveStatus[account.id] = ''
@@ -959,7 +970,7 @@
   async function onEmojiChange(account: Account, next: string | null) {
     account.emoji = next
     try {
-      await api.accounts.updateAccount({ account: { ...account, emoji: next } })
+      await changeAccount(account.id, { emoji: next })
     } catch (e) {
       console.warn('failed to save account emoji', e)
     }
@@ -1037,15 +1048,12 @@
     }
     serverSaveStatus[account.id] = 'saving'
     try {
-      const updated: Account = {
-        ...account,
+      await changeAccount(account.id, {
         imap_host: draft.imap_host.trim(),
         imap_port: draft.imap_port,
         smtp_host: draft.smtp_host.trim(),
         smtp_port: draft.smtp_port,
-      }
-      await api.accounts.updateAccount({ account: updated })
-      Object.assign(account, updated)
+      })
 
       const newPassword = passwordDrafts[account.id] ?? ''
       if (newPassword) {
@@ -1068,9 +1076,7 @@
     const next = raw.trim() || null
     account.person_name = next
     try {
-      await api.accounts.updateAccount({
-        account: { ...account, person_name: next },
-      })
+      await changeAccount(account.id, { person_name: next })
     } catch (e) {
       console.warn('failed to save sender name', e)
     }
@@ -1101,7 +1107,7 @@
       if ((a.sort_order ?? 0) !== i) {
         a.sort_order = i
         try {
-          await api.accounts.updateAccount({ account: { ...a, sort_order: i } })
+          await changeAccount(a.id, { sort_order: i })
         } catch (e) {
           console.warn('failed to save account sort order', e)
         }
@@ -1114,9 +1120,7 @@
     iconSaveStatus[account.id] = 'saving'
     account.folder_icons = rules
     try {
-      await api.accounts.updateAccount({
-        account: { ...account, folder_icons: rules },
-      })
+      await changeAccount(account.id, { folder_icons: rules })
       iconSaveStatus[account.id] = 'saved'
       setTimeout(() => {
         if (iconSaveStatus[account.id] === 'saved') iconSaveStatus[account.id] = ''
@@ -2349,7 +2353,7 @@
          fields back to what they were at mount. -->
     <AiSettings
       onsettingschanged={(fresh) => {
-        appSettings = fresh as unknown as AppSettings
+        showSettings(fresh as unknown as AppSettings)
         onappprefschanged?.({ ...appSettings })
       }}
     />
@@ -2362,7 +2366,7 @@
          can't roll the updater fields back. -->
     <UpdatesSettings
       onsettingschanged={(fresh) => {
-        appSettings = fresh as unknown as AppSettings
+        showSettings(fresh as unknown as AppSettings)
         onappprefschanged?.({ ...appSettings })
       }}
     />
@@ -2700,9 +2704,7 @@
             // pending, so persist explicitly here so the new
             // process boots with the right locale even on a
             // slow disk.
-            void api.settings.updateAppSettings({
-              newSettings: appSettings,
-            }).finally(() => {
+            void saveChangedSettings().finally(() => {
               void api.system.restartApp()
             })
           }}

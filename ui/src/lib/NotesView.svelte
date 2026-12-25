@@ -34,9 +34,10 @@
 
   import * as api from './api'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
-  import { isNextcloudSource } from './ncSources'
-  import { onDestroy, onMount } from 'svelte'
+  import { useNextcloudSource } from './nextcloudSource.svelte'
+  import { autosave, mayLeave, OpenDraft } from './openDraft.svelte'
   import { formatError } from './errors'
+  import type { MessageRef } from './messageRef'
   import { m } from '../paraglide/messages'
   import type { ComposeInitial } from './Compose.svelte'
   import Icon from './Icon.svelte'
@@ -44,13 +45,6 @@
   import SearchInput from './SearchInput.svelte'
   import NotesMarkdownEditor from './NotesMarkdownEditor.svelte'
   import { resizableSidebar } from './resizableSidebar'
-
-  interface NextcloudAccount {
-    id: string
-    server_url: string
-    username: string
-    display_name?: string | null
-  }
 
   /** Mirrors `unkai_core::models::Note`. */
   interface Note {
@@ -63,6 +57,9 @@
     content: string
     favorite: boolean
   }
+
+  /** What the editor changes. */
+  type NoteDraft = Pick<Note, 'title' | 'content'>
 
   /** Sidebar selection — either a virtual bucket or a real
    *  category path.  Kept as a discriminated union so the filter
@@ -86,7 +83,7 @@
      *  the user clicks an in-Note Unkai mail reference in the
      *  preview pane; the parent composes the corresponding view /
      *  account / folder / message state changes. */
-    onopenmail?: (accountId: string, folder: string, uid: number) => void
+    onopenmail?: (mail: MessageRef) => void
     autoLoadRemoteImages?: boolean
   }
   const {
@@ -97,8 +94,23 @@
   }: Props = $props()
 
   // ── State ───────────────────────────────────────────────────
-  let accounts = $state<NextcloudAccount[]>([])
-  let accountId = $state('')
+  const source = useNextcloudSource({
+    everyMs: 120_000,
+    clear: () => {
+      notes = []
+      closeNote()
+      selection = { kind: 'all' }
+      searchQuery = ''
+      loadPendingFolders()
+    },
+    refresh: async (background) => {
+      if (!background) await loadFromCache()
+      await syncNow()
+    },
+    onerror: (e) => (error = formatError(e) || m.notes_view_err_load_accounts()),
+  })
+  const accounts = $derived(source.accounts)
+  const accountId = $derived(source.accountId)
   let notes = $state<Note[]>([])
   let loading = $state(false)
   let error = $state('')
@@ -168,52 +180,14 @@
 
   /** Currently selected note id, or `null` for the empty-state pane. */
   let selectedId = $state<number | null>(null)
-  /** Working copy of the selected note's editable fields. */
-  let draftTitle = $state('')
-  let draftContent = $state('')
-  let draftCategory = $state('')
-  /** etag we last loaded the open note at — sent back on update so
-   *  the server can reject (412) if a concurrent edit landed. */
-  let draftEtag = $state('')
-  let saveStatus = $state<'' | 'saving' | 'saved' | 'error'>('')
+  /** Working copy of the selected note. */
+  let draft = $state.raw<OpenDraft<NoteDraft> | null>(null)
+  autosave(() => draft)
   /** Show the markdown preview pane alongside the editor.  Off by
    *  default — the source-only view is what most users want most
    *  of the time, the toggle is for double-checking rendering. */
   let showPreview = $state(false)
 
-  const REFRESH_INTERVAL_MS = 120_000
-  let pollTimer: number | null = null
-
-  onMount(async () => {
-    await loadAccounts()
-  })
-
-  onDestroy(() => {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    if (saveTimer !== null) clearTimeout(saveTimer)
-  })
-
-  async function loadAccounts() {
-    try {
-      // Nextcloud-app feature — skip generic-DAV / local sources (#413).
-      const list = (
-        await api.nextcloud.getNextcloudAccounts()
-      ).filter(isNextcloudSource)
-      accounts = list
-      if (list.length >= 1 && !accountId) {
-        accountId = list[0].id
-        loadPendingFolders()
-        await loadFromCache()
-        startPolling()
-        void syncNow()
-      }
-    } catch (e) {
-      error = formatError(e) || m.notes_view_err_load_accounts()
-    }
-  }
-
-  /** Header sync button — the same round-trip the timer runs, but
-   *  with the `loading` icon swap so the user sees it working. */
   async function manualSync() {
     if (syncing) return
     syncing = true
@@ -225,54 +199,33 @@
   }
 
   async function selectAccount(id: string) {
-    accountId = id
-    notes = []
-    selectedId = null
-    selection = { kind: 'all' }
-    searchQuery = ''
-    loadPendingFolders()
-    await loadFromCache()
-    startPolling()
-    void syncNow()
+    if (await mayLeave(draft)) await source.select(id)
   }
 
-  function startPolling() {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    pollTimer = window.setInterval(() => {
-      void syncNow()
-    }, REFRESH_INTERVAL_MS)
-  }
-
-  /** Cache read — instant, offline-safe.  Always paints something
-   *  before the network has a chance to come back. */
   async function loadFromCache() {
     if (!accountId) return
+    const isCurrent = source.watch()
     loading = true
     error = ''
     try {
       const list = await api.notes.listNextcloudNotes({ ncId: accountId })
-      notes = list
-      if (selectedId != null && !list.some((n) => n.id === selectedId)) {
-        selectedId = null
-      }
+      if (isCurrent()) notes = list
     } catch (e) {
-      error = formatError(e) || m.notes_view_err_load()
+      if (isCurrent()) error = formatError(e) || m.notes_view_err_load()
     } finally {
-      loading = false
+      if (isCurrent()) loading = false
     }
   }
 
-  /** Network refresh — pulls every note from NC, applies the
-   *  delta to the cache, then refreshes our in-memory list.
-   *  Runs from the boot path, the 120 s polling timer, and the
-   *  header sync button (via `manualSync`, which adds the
-   *  loading-icon swap).  Silent on failure unless the cache is
-   *  empty — then the `error` string explains the blank list. */
+  /** Fetch the server's notes.  A failure only shows when there is
+   *  nothing else to show. */
   async function syncNow() {
     if (!accountId) return
+    const isCurrent = source.watchList()
     try {
       const list = await api.notes.syncNextcloudNotes({ ncId: accountId })
-      notes = list
+      if (!isCurrent()) return
+      showSynced(list)
       // Drop any pending folder that the server now reports as
       // having at least one note in it — the folder is no longer
       // "pending" once it's a real category.
@@ -296,14 +249,11 @@
           savePendingFolders()
         }
       }
-      if (selectedId != null && !list.some((n) => n.id === selectedId)) {
-        selectedId = null
-      }
     } catch (e) {
       // Surface only when the user has nothing else to look at —
       // background polling errors (we have a populated cache) are
       // noise that don't help the user.
-      if (notes.length === 0) {
+      if (isCurrent() && notes.length === 0) {
         error = formatError(e) || m.notes_view_err_sync()
       } else {
         console.warn('background notes sync failed', e)
@@ -535,28 +485,8 @@
     const path = folderDeleteConfirm.path
     folderOpBusy = true
     try {
-      // Walk affected notes once (caching from the closure
-      // doesn't help — the list mutates as we update each one).
-      const targets = notesInFolderTree(path)
-      for (const n of targets) {
-        const updated = await api.notes.updateNextcloudNote({
-          ncId: accountId,
-          noteId: n.id,
-          etag: n.etag,
-          title: null,
-          content: null,
-          category: '',
-          favorite: null,
-        })
-        const rest = notes.filter((x) => x.id !== updated.id)
-        notes = [updated, ...rest].sort((a, b) => b.modified - a.modified)
-      }
-      if (pendingFolders.has(path)) {
-        const next = new Set(pendingFolders)
-        next.delete(path)
-        pendingFolders = next
-        savePendingFolders()
-      }
+      for (const note of notesInFolderTree(path)) await changeNote(note, { category: '' })
+      if (pendingFolders.has(path)) forgetPendingFolder(path)
       if (
         selection.kind === 'category'
         && (selection.path === path || selection.path.startsWith(path + '/'))
@@ -597,32 +527,51 @@
    *  splice + pending-folder promotion + etag refresh) lives in
    *  one place. */
   async function moveNoteToCategory(note: Note, path: string) {
-    if (!accountId) return
     if (note.category === path) return
     try {
-      const updated = await api.notes.updateNextcloudNote({
-        ncId: accountId,
-        noteId: note.id,
-        etag: note.etag,
-        title: null,
-        content: null,
-        category: path,
-        favorite: null,
-      })
-      const rest = notes.filter((x) => x.id !== updated.id)
-      notes = [updated, ...rest].sort((a, b) => b.modified - a.modified)
-      if (selectedId === updated.id) draftEtag = updated.etag
-      // Promote a pending folder to real once a note actually
-      // lives in it.
-      if (path && pendingFolders.has(path)) {
-        const next = new Set(pendingFolders)
-        next.delete(path)
-        pendingFolders = next
-        savePendingFolders()
-      }
+      await changeNote(note, { category: path })
     } catch (e) {
       error = formatError(e) || m.notes_view_err_move()
     }
+  }
+
+  /** Change something about a note besides its text. */
+  async function changeNote(
+    note: Note,
+    change: { category?: string; favorite?: boolean },
+  ): Promise<void> {
+    const write = async (etag: string) => {
+      const updated = await api.notes.updateNextcloudNote({
+        ncId: note.nextcloud_account_id,
+        noteId: note.id,
+        etag,
+        ...change,
+      })
+      putNote(updated)
+      return updated.etag
+    }
+    if (!draft || selectedId !== note.id) {
+      await write(note.etag)
+    } else if (!(await draft.change(write))) {
+      throw new Error(m.draft_not_saved())
+    }
+  }
+
+  /** Show a note as the server has it now. */
+  function putNote(note: Note) {
+    source.wrote()
+    if (note.nextcloud_account_id !== accountId) return
+    const rest = notes.filter((n) => n.id !== note.id)
+    notes = [note, ...rest].sort((a, b) => b.modified - a.modified)
+    // A folder with a note in it is a real one.
+    if (pendingFolders.has(note.category)) forgetPendingFolder(note.category)
+  }
+
+  function forgetPendingFolder(path: string) {
+    const next = new Set(pendingFolders)
+    next.delete(path)
+    pendingFolders = next
+    savePendingFolders()
   }
 
   async function pickMoveTarget(path: string) {
@@ -689,15 +638,16 @@
    *  the click was deliberate, the recovery path is "create a
    *  new note" since a quick action shouldn't get in the user's
    *  way every time). */
-  async function quickDeleteNote(note: Note) {
-    if (!accountId) return
+  async function deleteNote(note: Note) {
     try {
-      await api.notes.deleteNextcloudNote({ ncId: accountId, noteId: note.id })
+      await api.notes.deleteNextcloudNote({
+        ncId: note.nextcloud_account_id,
+        noteId: note.id,
+      })
+      source.wrote()
+      if (note.nextcloud_account_id !== accountId) return
       notes = notes.filter((n) => n.id !== note.id)
-      if (selectedId === note.id) {
-        selectedId = null
-        saveStatus = ''
-      }
+      if (selectedId === note.id) closeNote()
     } catch (e) {
       error = formatError(e) || m.notes_view_err_delete()
     }
@@ -747,130 +697,87 @@
   })
 
   // ── Note CRUD wired to the new write-through commands ───────
-  function openNote(note: Note) {
-    selectedId = note.id
-    draftTitle = note.title
-    draftContent = note.content
-    draftCategory = note.category
-    draftEtag = note.etag
-    saveStatus = ''
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
+  let opening = 0
+  async function openNote(note: Note) {
+    if (note.id === selectedId) return
+    const mine = ++opening
+    if ((await mayLeave(draft)) && mine === opening) showNote(note)
+  }
+
+  function showNote(note: Note) {
+    const ncId = note.nextcloud_account_id
+    const noteId = note.id
+    const mine = new OpenDraft(draftOf(note), note.etag, {
+      save: async (changes, etag) => {
+        const updated = await api.notes.updateNextcloudNote({ ncId, noteId, etag, ...changes })
+        putNote(updated)
+        return updated.etag
+      },
+      onconflict: async () => {
+        const newer = await api.notes.getNextcloudNote({ ncId, noteId })
+        if (confirm(m.draft_conflict_confirm())) return newer.etag
+        putNote(newer)
+        if (draft === mine) showNote(newer)
+        return null
+      },
+    })
+    selectedId = noteId
+    draft = mine
+  }
+
+  function draftOf(note: Note): NoteDraft {
+    return { title: note.title, content: note.content }
+  }
+
+  /** The open note is gone, or makes room for another account. */
+  function closeNote() {
+    draft?.discard()
+    draft = null
+    selectedId = null
+  }
+
+  /** The list as a sync found it, and the open note with it. */
+  function showSynced(list: Note[]) {
+    const open = list.find((n) => n.id === selectedId)
+    if (open) draft?.refresh(draftOf(open), open.etag)
+    // Deleted elsewhere, but there is text that isn't saved.
+    const kept = !open && draft?.dirty ? notes.filter((n) => n.id === selectedId) : []
+    if (!open && kept.length === 0) closeNote()
+    notes = [...list, ...kept]
   }
 
   async function newNote() {
-    if (!accountId) return
-    // If the sidebar is sitting on a category, drop the new note
-    // there — matches how every other folder-aware app handles
-    // "+ New" while a folder is selected.
-    const initialCategory =
-      selection.kind === 'category' ? selection.path : ''
+    if (!accountId || !(await mayLeave(draft))) return
+    // A note made inside a folder belongs to that folder.
+    const category = selection.kind === 'category' ? selection.path : ''
     try {
       const created = await api.notes.createNextcloudNote({
         ncId: accountId,
         title: '',
         content: '',
-        category: initialCategory,
+        category,
       })
-      notes = [created, ...notes]
-      // If the new note's category was a pending folder, it's no
-      // longer pending — drop it.
-      if (initialCategory && pendingFolders.has(initialCategory)) {
-        const next = new Set(pendingFolders)
-        next.delete(initialCategory)
-        pendingFolders = next
-        savePendingFolders()
-      }
-      openNote(created)
+      putNote(created)
+      if (created.nextcloud_account_id === accountId) showNote(created)
     } catch (e) {
       error = formatError(e) || m.notes_view_err_create()
     }
   }
 
   async function deleteSelected() {
-    if (!accountId || selectedId == null) return
     const note = notes.find((n) => n.id === selectedId)
     if (!note) return
     const label = note.title.trim() || m.notes_view_this_note()
-    if (!confirm(m.notes_view_delete_confirm({ title: label }))) return
-    try {
-      await api.notes.deleteNextcloudNote({ ncId: accountId, noteId: note.id })
-      notes = notes.filter((n) => n.id !== note.id)
-      selectedId = null
-      saveStatus = ''
-    } catch (e) {
-      error = formatError(e) || m.notes_view_err_delete()
-    }
+    if (confirm(m.notes_view_delete_confirm({ title: label }))) await deleteNote(note)
   }
 
   async function toggleFavorite() {
-    if (!accountId || selectedId == null) return
     const note = notes.find((n) => n.id === selectedId)
     if (!note) return
     try {
-      const updated = await api.notes.updateNextcloudNote({
-        ncId: accountId,
-        noteId: note.id,
-        etag: note.etag,
-        title: null,
-        content: null,
-        category: null,
-        favorite: !note.favorite,
-      })
-      const rest = notes.filter((n) => n.id !== updated.id)
-      notes = [updated, ...rest].sort((a, b) => b.modified - a.modified)
-      if (selectedId === updated.id) draftEtag = updated.etag
+      await changeNote(note, { favorite: !note.favorite })
     } catch (e) {
       error = formatError(e) || m.notes_view_err_favorite()
-    }
-  }
-
-  // ── Auto-save (title + content, debounced) ──────────────────
-  let saveTimer: ReturnType<typeof setTimeout> | null = null
-
-  function scheduleSave() {
-    if (selectedId == null || !accountId) return
-    saveStatus = 'saving'
-    if (saveTimer !== null) clearTimeout(saveTimer)
-    saveTimer = setTimeout(saveNow, 800)
-  }
-
-  async function saveNow() {
-    if (selectedId == null || !accountId) return
-    const id = selectedId
-    const titleNow = draftTitle
-    const contentNow = draftContent
-    const categoryNow = draftCategory
-    try {
-      const updated = await api.notes.updateNextcloudNote({
-        ncId: accountId,
-        noteId: id,
-        etag: draftEtag,
-        title: titleNow,
-        content: contentNow,
-        category: categoryNow,
-        favorite: null,
-      })
-      const rest = notes.filter((n) => n.id !== updated.id)
-      notes = [updated, ...rest].sort((a, b) => b.modified - a.modified)
-      // If the category we just saved was a pending folder, it's
-      // now real — drop it from the pending set.
-      if (categoryNow && pendingFolders.has(categoryNow)) {
-        const next = new Set(pendingFolders)
-        next.delete(categoryNow)
-        pendingFolders = next
-        savePendingFolders()
-      }
-      if (id === selectedId) draftEtag = updated.etag
-      saveStatus = 'saved'
-      setTimeout(() => {
-        if (saveStatus === 'saved') saveStatus = ''
-      }, 1500)
-    } catch (e) {
-      console.warn('save note failed', e)
-      saveStatus = 'error'
     }
   }
 
@@ -880,8 +787,8 @@
    *  it; without it the recipient gets "(blank) → signature →
    *  note content" which reads as a forwarded artefact. */
   function sendAsMail() {
-    const note = notes.find((n) => n.id === selectedId)
-    if (!note) return
+    if (!draft) return
+    const note = draft.values
     oncompose({
       subject: note.title || m.notes_view_untitled_note(),
       bodyText: note.content,
@@ -1152,9 +1059,8 @@
           <Select
             size="xs"
             class="w-full"
-            value={accountId}
+            bind:value={() => accountId, (v) => void selectAccount(v)}
             options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
-            onchange={(v) => void selectAccount(v)}
           />
         </div>
       {/if}
@@ -1238,7 +1144,7 @@
                   aria-label={m.notes_view_delete()}
                   onclick={(e) => {
                     e.stopPropagation()
-                    void quickDeleteNote(n)
+                    void deleteNote(n)
                   }}
                 >
                   <Icon name="trash" size={16} />
@@ -1252,7 +1158,7 @@
 
     <!-- Editor pane -->
     <div class="flex-1 min-w-0 flex flex-col">
-        {#if selectedId == null}
+        {#if !draft}
           <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
             {m.notes_view_editor_empty()}
           </div>
@@ -1263,14 +1169,13 @@
               <input
                 class="input flex-1 text-base font-semibold px-3 py-2 rounded-lg"
                 placeholder={m.notes_view_title_placeholder()}
-                bind:value={draftTitle}
-                oninput={scheduleSave}
+                bind:value={draft.values.title}
               />
-              {#if saveStatus === 'saving'}
+              {#if draft.status === 'saving'}
                 <span class="text-xs text-surface-400">{m.notes_view_saving()}</span>
-              {:else if saveStatus === 'saved'}
+              {:else if draft.status === 'saved'}
                 <span class="text-xs text-success-500">{m.notes_view_saved()}</span>
-              {:else if saveStatus === 'error'}
+              {:else if draft.status === 'error'}
                 <span class="text-xs text-error-500">{m.notes_view_save_failed()}</span>
               {/if}
               <!-- Icon-only action row on the project's single
@@ -1320,8 +1225,7 @@
             </div>
 
             <NotesMarkdownEditor
-              bind:value={draftContent}
-              onchange={() => scheduleSave()}
+              bind:value={draft.values.content}
               {showPreview}
               accountId={mailAccountId}
               {onopenmail}

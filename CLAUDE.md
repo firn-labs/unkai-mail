@@ -115,6 +115,17 @@ All backend IPC in the frontend goes through the typed layer in [`ui/src/lib/api
 - **DTO types**: `api/types.ts` holds placeholder `any` aliases for backend DTOs. Tightening them is **lazy**, like the i18n migration: replace an alias with a real interface whenever you touch code that consumes it; don't open a bulk-typing PR.
 - **Allowed exceptions** (window plumbing only, enforced by the guard test): `standalone*Window.ts` files may use `@tauri-apps/api/webviewWindow` — in practice only the shared popout helper `standalonePopoutWindow.ts` (#535) still does; the per-kind wrappers and `attachmentOpen.ts` go through it. Standalone components may use `@tauri-apps/api/window` to close themselves; type-only imports from `@tauri-apps/api/event` are fine anywhere. **Never spawn a popout by hand** — `openPopout()` owns the payload stash, the label, the parent-window threading, and the profile registration; a hand-rolled `new WebviewWindow` silently binds the popout to the startup profile.
 
+## Shared frontend building blocks
+
+Each of these replaced several copies that had drifted apart. Use them instead of writing the same thing again.
+
+- **A mail is a `MessageRef`** (`messageRef.ts`: account + folder + UID). UIDs repeat across folders and accounts, so never select, compare or key mails by UID alone, and never fill in the active account for a mail: in the unified inbox and in search the row knows its own. Replies, moves and drafts go out from the mail's account. `mailLink` / `parseMailLink` handle `mail://` links.
+- **Folder roles come from `folderRole.ts` / `folderRolesStore`**, never from matching names in a component. The name list is the same as `FolderRole::names` in Rust.
+- **Settings are changed with `changeAppSettings(change)`, accounts with `changeAccount(id, change)`.** The backend takes whole objects. Both read the current one first and save in turn, so an older copy on screen can't undo what another window wrote. Never call `updateAppSettings` or `updateAccount` directly.
+- **Views of a Nextcloud account use `useNextcloudSource`** for account choice and polling. Take `source.watch()` (or `watchList()` for a whole list) before an `await` and ask it afterwards; call `source.wrote()` after every change on the server.
+- **Editors that save by themselves use `OpenDraft` + `autosave`.** They send only changed fields, one save after the other, keep the rest when the user moves on (`mayLeave`), and ask when the item was changed elsewhere. Other changes to the open item (move, star) go through `draft.change()`.
+- **Searches while typing number their requests** and drop every answer but the last. Picking a result or leaving the field ends the search too.
+
 ## Backend command layer: the `unkai-commands` crate (#476)
 
 The backend twin of the `api/` layer above. Every `#[tauri::command]` body, the background loops, and the crypto bridge live in `crates/unkai-commands` — a crate with **no `tauri` dependency**. `src-tauri/src/main.rs` holds only thin `#[tauri::command]` shims (extract managed state → delegate) plus the desktop shell: tray, menus, windows, native notifications, deep links, URI-scheme protocols.

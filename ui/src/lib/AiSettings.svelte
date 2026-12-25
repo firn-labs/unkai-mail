@@ -35,6 +35,7 @@
    */
 
   import * as api from './api'
+  import { changeAppSettings } from './appSettings'
   import { formatError } from './errors'
   import { notifySettingsChanged } from './settingsBundle'
   import Icon from './Icon.svelte'
@@ -203,17 +204,12 @@
   }
 
   // ── Saving ───────────────────────────────────────────────────
-  /** Re-fetch the live settings, apply one MCP mutation, save the
-   *  whole object back.  The re-fetch is what keeps this panel
-   *  from clobbering changes made elsewhere since our last load. */
   async function saveMcp(mutate: (s: AppSettingsMcp) => void) {
     if (saving) return
     saving = true
     error = ''
     try {
-      const fresh = await api.settings.getAppSettings()
-      mutate(fresh)
-      await api.settings.updateAppSettings({ newSettings: fresh })
+      const fresh = await changeAppSettings(mutate)
       settings = fresh
       onsettingschanged?.(fresh)
       // Kick the Nextcloud settings-sync worker (#168) — the MCP

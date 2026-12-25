@@ -26,6 +26,7 @@
    */
   import Icon from './Icon.svelte'
   import * as api from './api'
+  import { formatError } from './errors'
   import { pointerOffsetIn, visualDeltaToLayout } from './coords'
   import { m } from '../paraglide/messages'
 
@@ -164,9 +165,12 @@
   })
 
   // ── Data loading ─────────────────────────────────────────────
+  let lastLoad = 0
   async function loadAvailability(start: Date, end: Date) {
+    const mine = ++lastLoad
     if (attendees.length === 0) {
       availability = []
+      loading = false
       return
     }
     loading = true
@@ -178,12 +182,13 @@
         rangeStart: start.toISOString(),
         rangeEnd: end.toISOString(),
       })
-      availability = result
+      if (mine === lastLoad) availability = result
     } catch (e) {
-      loadError = String(e)
+      if (mine !== lastLoad) return
+      loadError = formatError(e)
       availability = []
     } finally {
-      loading = false
+      if (mine === lastLoad) loading = false
     }
   }
 

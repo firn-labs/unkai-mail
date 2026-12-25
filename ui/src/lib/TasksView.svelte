@@ -36,9 +36,10 @@
    */
 
   import * as api from './api'
-  import { isNextcloudSource } from './ncSources'
-  import { onDestroy, onMount } from 'svelte'
+  import { useNextcloudSource } from './nextcloudSource.svelte'
+  import { autosave, mayLeave, OpenDraft } from './openDraft.svelte'
   import { formatError } from './errors'
+  import { parseMailLink, type MessageRef } from './messageRef'
   import { m } from '../paraglide/messages'
   import DateField from './DateField.svelte'
   import Icon from './Icon.svelte'
@@ -46,13 +47,6 @@
   import SearchInput from './SearchInput.svelte'
   import TimeField from './TimeField.svelte'
   import { resizableSidebar } from './resizableSidebar'
-
-  interface NextcloudAccount {
-    id: string
-    server_url: string
-    username: string
-    display_name?: string | null
-  }
 
   /** Mirrors `unkai_core::models::TaskList`. */
   interface TaskList {
@@ -107,12 +101,27 @@
     /** `mail://acc/folder/uid` link handler — the same handler
      *  NotesView uses for inline mail references.  Clicking a
      *  task's source-mail chip routes through this. */
-    onopenmail?: (accountId: string, folder: string, uid: number) => void
+    onopenmail?: (mail: MessageRef) => void
   }
   const { onopenmail }: Props = $props()
 
-  let accounts = $state<NextcloudAccount[]>([])
-  let accountId = $state('')
+  const source = useNextcloudSource({
+    everyMs: 120_000,
+    clear: () => {
+      lists = []
+      tasks = []
+      closeTask()
+      selection = { kind: 'all' }
+      searchQuery = ''
+    },
+    refresh: async (background) => {
+      if (!background) await loadFromCache()
+      await syncNow()
+    },
+    onerror: (e) => (error = formatError(e) || m.tasks_view_err_load_accounts()),
+  })
+  const accounts = $derived(source.accounts)
+  const accountId = $derived(source.accountId)
   let lists = $state<TaskList[]>([])
   let tasks = $state<Task[]>([])
   let loading = $state(false)
@@ -124,69 +133,30 @@
   let syncing = $state(false)
   let selection = $state<Selection>({ kind: 'all' })
 
-  let selectedUid = $state<string | null>(null)
-  let draftSummary = $state('')
-  let draftDescription = $state('')
-  /** Local-zone date half of the due editor (`YYYY-MM-DD`).  Paired
-   *  with `draftDueTime` to drive the shared DateField + TimeField
-   *  components — same split EventEditor uses for VEVENT start /
-   *  end so both views speak the same picker UX. */
-  let draftDueDate = $state('')
-  /** Local-zone time half of the due editor (`HH:MM`).  Empty when
-   *  the task has no due date OR when the user wants an all-day
-   *  due (we still write the time as `00:00` in that case — VTODO
-   *  doesn't model "due without a time of day" separately). */
-  let draftDueTime = $state('')
-  /** Set true by `openTask` right before it overwrites the due
-   *  fields, so the auto-save `$effect` watching them can tell
-   *  "loaded from server" apart from "user picked a new date".
-   *  Reset back to false on the next effect run.  Without this,
-   *  every click on a task row would round-trip a PUT through
-   *  the server that didn't actually change anything. */
-  let skipNextDueSave = $state(false)
-  let draftPriority = $state(0)
-  let draftEtag = $state('')
-  let draftListId = $state('')
-  let saveStatus = $state<'' | 'saving' | 'saved' | 'error'>('')
+  /** What the editor changes.  Date and time are local; no date means
+   *  no reminder. */
+  interface TaskDraft {
+    summary: string
+    description: string
+    priority: number
+    date: string
+    time: string
+  }
+
+  /** The open task.  Two lists can hold a task with the same UID. */
+  let selectedKey = $state<string | null>(null)
+  let draft = $state.raw<OpenDraft<TaskDraft> | null>(null)
+  autosave(() => draft)
+
+  function taskKey(t: Task): string {
+    return `${t.task_list_id}\n${t.uid}`
+  }
 
   /** Search query for the list pane — independent of sidebar
    *  selection so the user can search "within Personal" or
    *  "across all tasks" without switching. */
   let searchQuery = $state('')
 
-  const REFRESH_INTERVAL_MS = 120_000
-  let pollTimer: number | null = null
-  let saveTimer: ReturnType<typeof setTimeout> | null = null
-
-  onMount(async () => {
-    await loadAccounts()
-  })
-
-  onDestroy(() => {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    if (saveTimer !== null) clearTimeout(saveTimer)
-  })
-
-  async function loadAccounts() {
-    try {
-      // Nextcloud-app feature — skip generic-DAV / local sources (#413).
-      const list = (
-        await api.nextcloud.getNextcloudAccounts()
-      ).filter(isNextcloudSource)
-      accounts = list
-      if (list.length >= 1 && !accountId) {
-        accountId = list[0].id
-        await loadFromCache()
-        startPolling()
-        void syncNow()
-      }
-    } catch (e) {
-      error = formatError(e) || m.tasks_view_err_load_accounts()
-    }
-  }
-
-  /** Header sync button — the same round-trip the timer runs, but
-   *  with the `loading` icon swap so the user sees it working. */
   async function manualSync() {
     if (syncing) return
     syncing = true
@@ -198,26 +168,12 @@
   }
 
   async function selectAccount(id: string) {
-    accountId = id
-    lists = []
-    tasks = []
-    selectedUid = null
-    selection = { kind: 'all' }
-    searchQuery = ''
-    await loadFromCache()
-    startPolling()
-    void syncNow()
-  }
-
-  function startPolling() {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    pollTimer = window.setInterval(() => {
-      void syncNow()
-    }, REFRESH_INTERVAL_MS)
+    if (await mayLeave(draft)) await source.select(id)
   }
 
   async function loadFromCache() {
     if (!accountId) return
+    const isCurrent = source.watch()
     loading = true
     error = ''
     try {
@@ -225,53 +181,55 @@
         api.tasks.listNextcloudTaskLists({ ncId: accountId }),
         api.tasks.listNextcloudTasks({ ncId: accountId }),
       ])
+      if (!isCurrent()) return
       lists = tl
       tasks = ts
-      // If the selected task no longer exists post-cache reload,
-      // drop the editor pane back to the empty state.
-      if (selectedUid != null && !ts.some((t) => t.uid === selectedUid)) {
-        selectedUid = null
-      }
     } catch (e) {
-      error = formatError(e) || m.tasks_view_err_load()
+      if (isCurrent()) error = formatError(e) || m.tasks_view_err_load()
     } finally {
-      loading = false
+      if (isCurrent()) loading = false
     }
   }
 
-  /** Discovery + per-list sync, in series.  Network refresh — the
-   *  cache read above is what paints the view; this just keeps
-   *  things up-to-date in the background. */
+  /** Sync the lists, then the tasks of each.  One broken list doesn't
+   *  stop the others. */
   async function syncNow(askAgain = false) {
     if (!accountId) return
+    const ncId = accountId
+    const sameAccount = source.watch()
+    const isCurrent = source.watchList()
     try {
-      const tl = await api.tasks.syncNextcloudTaskLists({
-        ncId: accountId,
-        askAgain,
-      })
+      const tl = await api.tasks.syncNextcloudTaskLists({ ncId, askAgain })
+      if (!sameAccount()) return
       lists = tl
-      // Sync each list's contents in series so a slow server
-      // doesn't fan out N parallel requests.
-      let latestTasks: Task[] = tasks
+      // Every answer holds the tasks of all lists.
+      let latest: Task[] | null = null
       for (const list of tl) {
         try {
-          latestTasks = await api.tasks.syncNextcloudTasks({
-            ncId: accountId,
-            listId: list.id,
-          })
+          latest = await api.tasks.syncNextcloudTasks({ ncId, listId: list.id })
         } catch (e) {
-          // One list failing shouldn't kill the whole sync.
           console.warn(`sync_nextcloud_tasks failed for ${list.id}`, e)
         }
+        if (!sameAccount()) return
       }
-      tasks = latestTasks
+      if (latest && isCurrent()) showSynced(latest)
     } catch (e) {
-      if (tasks.length === 0) {
+      if (sameAccount() && tasks.length === 0) {
         error = formatError(e) || m.tasks_view_err_sync()
       } else {
         console.warn('background tasks sync failed', e)
       }
     }
+  }
+
+  /** The tasks as a sync found them, and the open one with them. */
+  function showSynced(found: Task[]) {
+    const open = found.find((t) => taskKey(t) === selectedKey)
+    if (open) draft?.refresh(draftOf(open), open.etag)
+    // Deleted elsewhere, but there is text that isn't saved.
+    const kept = !open && draft?.dirty ? tasks.filter((t) => taskKey(t) === selectedKey) : []
+    if (!open && kept.length === 0) closeTask()
+    tasks = [...found, ...kept]
   }
 
   // ── Selection-driven filtering ───────────────────────────────
@@ -408,32 +366,76 @@
     return true
   }
 
-  // ── Editor open/save ────────────────────────────────────────
-  function openTask(t: Task) {
-    selectedUid = t.uid
-    draftListId = t.task_list_id
-    draftSummary = t.summary
-    draftDescription = t.description ?? ''
-    const split = utcIsoToLocalSplit(t.due)
-    skipNextDueSave = true
-    draftDueDate = split.date
-    draftDueTime = split.time
-    draftPriority = t.priority
-    draftEtag = t.etag
-    saveStatus = ''
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer)
-      saveTimer = null
+  let opening = 0
+  async function openTask(t: Task) {
+    if (taskKey(t) === selectedKey) return
+    const mine = ++opening
+    if ((await mayLeave(draft)) && mine === opening) showTask(t)
+  }
+
+  function showTask(t: Task) {
+    const ncId = accountId
+    const { uid, task_list_id: listId } = t
+    const mine = new OpenDraft(draftOf(t), t.etag, {
+      save: async (changes, etag) => {
+        const { date, time, ...rest } = changes
+        const due = date === undefined && time === undefined ? {} : dueOf(mine.values)
+        const updated = await api.tasks.updateNextcloudTask({
+          ncId,
+          listId,
+          uid,
+          etag,
+          ...rest,
+          ...due,
+        })
+        putTask(updated)
+        return updated.etag
+      },
+      onconflict: async () => {
+        const all: Task[] = await api.tasks.syncNextcloudTasks({ ncId, listId })
+        const newer = all.find((x) => taskKey(x) === taskKey(t))
+        if (!newer) throw new Error('the task was deleted')
+        if (confirm(m.draft_conflict_confirm())) return newer.etag
+        putTask(newer)
+        if (draft === mine) showTask(newer)
+        return null
+      },
+    })
+    selectedKey = taskKey(t)
+    draft = mine
+  }
+
+  function draftOf(t: Task): TaskDraft {
+    return {
+      summary: t.summary,
+      description: t.description ?? '',
+      priority: t.priority,
+      ...utcIsoToLocalSplit(t.due),
     }
   }
 
-  function clearSelection() {
-    selectedUid = null
-    saveStatus = ''
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
+  /** The reminder for the server.  The zone goes with it, so the task
+   *  keeps its local time in other clients. */
+  function dueOf({ date, time }: { date: string; time: string }) {
+    const dueUnix = localSplitToUnixSecs(date || (time ? todayLocalDate() : ''), time)
+    return { dueUnix, dueTz: localIanaZone(), clearDue: dueUnix === null }
+  }
+
+  /** The open task is gone, or makes room for another account. */
+  function closeTask() {
+    draft?.discard()
+    draft = null
+    selectedKey = null
+  }
+
+  /** Show a task as the server has it now. */
+  function putTask(updated: Task) {
+    source.wrote()
+    tasks = tasks.map((t) => (taskKey(t) === taskKey(updated) ? updated : t))
+  }
+
+  async function clearSelection() {
+    if (await mayLeave(draft)) closeTask()
   }
 
   /** Convert a UTC RFC-3339 instant to the split DateField /
@@ -470,16 +472,6 @@
 
   let firstNewListId = $derived(sidebarLists[0]?.id ?? '')
 
-  /** Inline auto-save with 800 ms debounce — same shape as the
-   *  Notes editor.  The `saveStatus` flickers Saving → Saved →
-   *  empty so the user sees a confirmation without a toast. */
-  function scheduleSave() {
-    if (selectedUid == null || !accountId) return
-    saveStatus = 'saving'
-    if (saveTimer !== null) clearTimeout(saveTimer)
-    saveTimer = setTimeout(saveNow, 800)
-  }
-
   /** Resolved IANA timezone for the running browser session,
    *  e.g. `"Europe/Berlin"`.  Sent alongside reminder timestamps
    *  on create / update so the backend writes
@@ -504,102 +496,34 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   }
 
-  // Auto-save when DateField / TimeField mutate the bound values.
-  // The shared pickers are bind-only (no onchange callback), so we
-  // hook reactivity here.  Reading both pieces at the top of the
-  // effect — before any guard — so Svelte tracks them as deps
-  // unconditionally (per CLAUDE-style guidance, conditional reads
-  // inside an effect can silently lose reactivity).
-  //
-  // `openTask` flips `skipNextDueSave` true right before it
-  // overwrites the drafts so "loaded a different task" doesn't
-  // spawn a no-op PUT.
-  //
-  // When the user picks a time without a date, auto-fill the date
-  // to today so the reminder writes back as "today at <time>"
-  // rather than silently dropping (a time-only value has no
-  // instant to save).  The date mutation re-triggers this effect
-  // — we set `skipNextDueSave` first so the re-fire is a no-op,
-  // and call `scheduleSave` directly so the save still happens
-  // for the combined value the user just produced.
+  // A time without a date means today.
   $effect(() => {
-    const date = draftDueDate
-    const time = draftDueTime
-    if (skipNextDueSave) {
-      skipNextDueSave = false
-      return
-    }
-    if (!date && time) {
-      skipNextDueSave = true
-      draftDueDate = todayLocalDate()
-      scheduleSave()
-      return
-    }
-    scheduleSave()
+    if (draft && draft.values.time && !draft.values.date) draft.values.date = todayLocalDate()
   })
 
-  async function saveNow() {
-    if (selectedUid == null || !accountId) return
-    const uid = selectedUid
-    const listId = draftListId
-    const dueUnix = localSplitToUnixSecs(draftDueDate, draftDueTime)
-    try {
-      const updated = await api.tasks.updateNextcloudTask({
-        ncId: accountId,
-        listId,
-        uid,
-        etag: draftEtag,
-        summary: draftSummary,
-        description: draftDescription,
-        priority: draftPriority,
-        dueUnix,
-        // Send the user's IANA zone alongside the epoch so the
-        // backend emits `DUE;TZID=<zone>:<localtime>` instead of
-        // the raw `DUE:<utc>Z` form.  Some readers (notably the
-        // iOS Reminders / Apple Calendar pair) render the UTC
-        // form as a literal GMT instant rather than converting
-        // to the device's local zone; TZID-anchoring lets every
-        // compliant client display the reminder as "<time> in
-        // your zone".  Falls back to UTC-Z when the resolved
-        // zone is unknown to the backend (chrono-tz miss).
-        dueTz: localIanaZone(),
-        clearDue: dueUnix === null,
-      })
-      tasks = tasks.map((t) => (t.uid === updated.uid ? updated : t))
-      if (uid === selectedUid) draftEtag = updated.etag
-      saveStatus = 'saved'
-      setTimeout(() => {
-        if (saveStatus === 'saved') saveStatus = ''
-      }, 1500)
-    } catch (e) {
-      console.warn('save task failed', e)
-      saveStatus = 'error'
-    }
-  }
-
   async function toggleCompletion(t: Task) {
-    if (!accountId) return
-    const becomeCompleted = !isCompleted(t)
-    try {
+    const completing = !isCompleted(t)
+    const ncId = accountId
+    const write = async (etag: string) => {
       const updated = await api.tasks.updateNextcloudTask({
-        ncId: accountId,
+        ncId,
         listId: t.task_list_id,
         uid: t.uid,
-        etag: t.etag,
-        status: becomeCompleted ? 'COMPLETED' : 'NEEDS-ACTION',
+        etag,
+        status: completing ? 'COMPLETED' : 'NEEDS-ACTION',
       })
-      tasks = tasks.map((x) => (x.uid === updated.uid ? updated : x))
-      if (selectedUid === updated.uid) {
-        if (becomeCompleted) {
-          // Close the editor when the user marks the open task
-          // complete — typical task-app flow ("done, move on").
-          // The un-complete direction keeps the editor open so
-          // the user can immediately keep editing if they undid
-          // a mistaken completion.
-          clearSelection()
-        } else {
-          draftEtag = updated.etag
-        }
+      putTask(updated)
+      return updated.etag
+    }
+    try {
+      const open = selectedKey === taskKey(t) ? draft : null
+      if (!open) {
+        await write(t.etag)
+      } else if (!(await open.change(write))) {
+        error = m.draft_not_saved()
+      } else if (completing && draft === open) {
+        // Done: the task leaves most lists, so its editor closes too.
+        await clearSelection()
       }
     } catch (e) {
       error = formatError(e) || m.tasks_view_err_update()
@@ -630,37 +554,22 @@
   }
 
   async function deleteSelected() {
-    if (!accountId || selectedUid == null) return
-    const t = tasks.find((x) => x.uid === selectedUid)
+    const t = tasks.find((x) => taskKey(x) === selectedKey)
     if (!t) return
-    if (!confirm(m.tasks_view_delete_confirm({ title: t.summary || m.tasks_view_untitled() }))) return
-    try {
-      await api.tasks.deleteNextcloudTask({
-        ncId: accountId,
-        listId: t.task_list_id,
-        uid: t.uid,
-      })
-      tasks = tasks.filter((x) => x.uid !== t.uid)
-      selectedUid = null
-      saveStatus = ''
-    } catch (e) {
-      error = formatError(e) || m.tasks_view_err_delete()
-    }
+    const title = t.summary || m.tasks_view_untitled()
+    if (confirm(m.tasks_view_delete_confirm({ title }))) await deleteTask(t)
   }
 
-  async function quickDelete(t: Task) {
-    if (!accountId) return
+  async function deleteTask(t: Task) {
     try {
       await api.tasks.deleteNextcloudTask({
         ncId: accountId,
         listId: t.task_list_id,
         uid: t.uid,
       })
-      tasks = tasks.filter((x) => x.uid !== t.uid)
-      if (selectedUid === t.uid) {
-        selectedUid = null
-        saveStatus = ''
-      }
+      source.wrote()
+      tasks = tasks.filter((x) => taskKey(x) !== taskKey(t))
+      if (selectedKey === taskKey(t)) closeTask()
     } catch (e) {
       error = formatError(e) || m.tasks_view_err_delete()
     }
@@ -756,8 +665,9 @@
         dueTz: localIanaZone(),
         priority: newPriority,
       })
+      source.wrote()
       tasks = [created, ...tasks]
-      openTask(created)
+      void openTask(created)
       selection = { kind: 'list', listId: newTaskListId }
       creating = false
       newSummary = ''
@@ -772,42 +682,9 @@
     }
   }
 
-  // ── Source-mail link parsing ────────────────────────────────
-  /** A `mail://account/folder/uid` URL the Tasks editor renders
-   *  as a "Source mail" chip.  Returns `null` for any other URL,
-   *  including http(s) — those are still shown but as a plain
-   *  click-through link. */
-  function parseSourceMail(
-    url: string | null | undefined,
-  ): { accountId: string; folder: string; uid: number } | null {
-    if (!url || !url.startsWith('mail://')) return null
-    const rest = url.slice('mail://'.length)
-    // Split on the *first* `/` to get the account id, then the
-    // *last* `/` of what remains to peel off the trailing uid.
-    // Folder names can contain `/` (`INBOX/Work`) so this is the
-    // shape the NotesView mail-ref handler expects.
-    const firstSlash = rest.indexOf('/')
-    if (firstSlash < 0) return null
-    const acct = rest.slice(0, firstSlash)
-    const remainder = rest.slice(firstSlash + 1)
-    const lastSlash = remainder.lastIndexOf('/')
-    if (lastSlash < 0) return null
-    const folderEncoded = remainder.slice(0, lastSlash)
-    const uidStr = remainder.slice(lastSlash + 1)
-    const uid = Number.parseInt(uidStr, 10)
-    if (!Number.isFinite(uid) || uid <= 0) return null
-    let folder: string
-    try {
-      folder = decodeURIComponent(folderEncoded)
-    } catch {
-      folder = folderEncoded
-    }
-    return { accountId: acct, folder, uid }
-  }
-
   function openSourceMail(t: Task) {
-    const ref = parseSourceMail(t.url)
-    if (ref && onopenmail) onopenmail(ref.accountId, ref.folder, ref.uid)
+    const mail = parseMailLink(t.url)
+    if (mail) onopenmail?.(mail)
   }
 
   // ── Display helpers ─────────────────────────────────────────
@@ -1006,9 +883,8 @@
           <Select
             size="xs"
             class="w-full"
-            value={accountId}
+            bind:value={() => accountId, (v) => void selectAccount(v)}
             options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
-            onchange={(v) => void selectAccount(v)}
           />
         </div>
       {/if}
@@ -1031,15 +907,15 @@
             {/if}
           </div>
         {:else}
-          {#each filteredTasks as t (t.uid)}
+          {#each filteredTasks as t (taskKey(t))}
             {@const completed = isCompleted(t)}
-            {@const sourceMail = parseSourceMail(t.url)}
+            {@const sourceMail = parseMailLink(t.url)}
             <div
               class="relative group border-b border-surface-100 dark:border-surface-800"
               role="listitem"
             >
               <div class="flex items-start gap-2 px-3 py-2.5
-                  {selectedUid === t.uid ? 'bg-primary-500/10' : 'hover:bg-primary-500/10'}">
+                  {selectedKey === taskKey(t) ? 'bg-primary-500/10' : 'hover:bg-primary-500/10'}">
                 <!-- Checkbox lives outside the row's main button
                      so a click on it doesn't also open the editor.
                      This is the standard pattern for task UIs:
@@ -1135,7 +1011,7 @@
                   aria-label={m.tasks_view_delete()}
                   onclick={(e) => {
                     e.stopPropagation()
-                    void quickDelete(t)
+                    void deleteTask(t)
                   }}
                 >
                   <Icon name="trash" size={14} />
@@ -1149,26 +1025,25 @@
 
     <!-- Editor pane -->
     <div class="flex-1 min-w-0 flex flex-col">
-      {#if selectedUid == null}
+      {#if !draft}
         <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
           {m.tasks_view_editor_empty()}
         </div>
       {:else}
-        {@const open = tasks.find((t) => t.uid === selectedUid)}
+        {@const open = tasks.find((t) => taskKey(t) === selectedKey)}
         {#if open}
-          {@const sourceMail = parseSourceMail(open.url)}
+          {@const sourceMail = parseMailLink(open.url)}
           <div class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
             <input
               class="input flex-1 text-base font-semibold px-3 py-2 rounded-lg"
               placeholder={m.tasks_view_title_placeholder()}
-              bind:value={draftSummary}
-              oninput={scheduleSave}
+              bind:value={draft.values.summary}
             />
-            {#if saveStatus === 'saving'}
+            {#if draft.status === 'saving'}
               <span class="text-xs text-surface-400">{m.tasks_view_saving()}</span>
-            {:else if saveStatus === 'saved'}
+            {:else if draft.status === 'saved'}
               <span class="text-xs text-success-500">{m.tasks_view_saved()}</span>
-            {:else if saveStatus === 'error'}
+            {:else if draft.status === 'error'}
               <span class="text-xs text-error-500">{m.tasks_view_save_failed()}</span>
             {/if}
             <button
@@ -1241,28 +1116,20 @@
                   <DateField
                     id="tasks-editor-reminder-date"
                     ariaLabel={m.tasks_view_reminder_date()}
-                    bind:value={draftDueDate}
+                    bind:value={draft.values.date}
                   />
                 </div>
                 <div class="w-28">
                   <TimeField
                     id="tasks-editor-reminder-time"
                     ariaLabel={m.tasks_view_reminder_time()}
-                    bind:value={draftDueTime}
+                    bind:value={draft.values.time}
                   />
                 </div>
-                {#if draftDueDate || draftDueTime}
+                {#if draft.values.date || draft.values.time}
                   <button
                     class="ml-1 text-xs text-surface-500 hover:text-surface-900 dark:hover:text-surface-100 underline"
-                    onclick={() => {
-                      // Suppress the next reactive save: the two
-                      // assignments below would otherwise fire the
-                      // due-watcher $effect twice (once per write).
-                      skipNextDueSave = true
-                      draftDueDate = ''
-                      draftDueTime = ''
-                      scheduleSave()
-                    }}
+                    onclick={() => Object.assign(draft!.values, { date: '', time: '' })}
                   >{m.tasks_view_clear_reminder()}</button>
                 {/if}
               </div>
@@ -1274,9 +1141,8 @@
                 id="tasks-editor-priority"
                 size="sm"
                 class="w-36"
-                bind:value={draftPriority}
+                bind:value={draft.values.priority}
                 options={priorityOptions}
-                onchange={() => scheduleSave()}
               />
             </div>
 
@@ -1287,8 +1153,7 @@
                 class="textarea w-full text-sm px-2 py-1 rounded-lg"
                 rows="6"
                 placeholder={m.tasks_view_description_placeholder()}
-                bind:value={draftDescription}
-                oninput={scheduleSave}
+                bind:value={draft.values.description}
               ></textarea>
             </div>
 

@@ -17,7 +17,8 @@
   import * as api from './api'
   import { formatError } from './errors'
   import { canHoldMail } from './folderTree'
-  import Icon, { type IconName } from './Icon.svelte'
+  import { folderGlyph, folderRoles, roleRank } from './folderRole'
+  import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
 
   interface Folder {
@@ -76,43 +77,8 @@
     })()
   })
 
-  // Same folder-icon resolution chain Sidebar uses.  Lifted here so
-  // the picker stays self-contained — pulling it into a shared util
-  // is a follow-up if a third caller appears.
-  /** Discriminated union mirroring `Sidebar.folderIcon` so the
-   *  picker and the sidebar render folder rows with identical
-   *  iconography (#179).  Standard folders → `Icon`; user-picked
-   *  override / keyword rule → emoji string. */
-  type FolderGlyph =
-    | { kind: 'icon'; name: IconName }
-    | { kind: 'emoji'; value: string }
-
-  function folderIcon(f: Folder): FolderGlyph {
-    const account = accounts.find((a) => a.id === accountId)
-    const override = account?.folder_icon_overrides?.[f.name]
-    if (override) return { kind: 'emoji', value: override }
-
-    const name = f.name.toLowerCase()
-    const attrs = f.attributes.map((a) => a.toLowerCase())
-    const has = (k: string) => attrs.some((a) => a.includes(k))
-    if (name === 'inbox' || has('inbox')) return { kind: 'icon', name: 'global-inbox' }
-    if (has('sent')) return { kind: 'icon', name: 'sent' }
-    if (has('draft')) return { kind: 'icon', name: 'drafts' }
-    if (has('trash') || has('deleted') || name === 'trash' || name === 'papierkorb')
-      return { kind: 'icon', name: 'trash' }
-    if (has('junk') || has('spam') || name === 'spam' || name === 'junk')
-      return { kind: 'icon', name: 'spam' }
-    if (has('flagged') || has('starred')) return { kind: 'icon', name: 'star' }
-    if (has('archive')) return { kind: 'icon', name: 'archive' }
-    if (name === 'notes' || name.endsWith('/notes')) return { kind: 'icon', name: 'notes' }
-
-    const rules = account?.folder_icons ?? []
-    for (const rule of rules) {
-      const kw = rule.keyword.trim().toLowerCase()
-      if (kw && name.includes(kw)) return { kind: 'emoji', value: rule.icon }
-    }
-    return { kind: 'icon', name: 'files' }
-  }
+  const roles = $derived(folderRoles(folders))
+  const account = $derived(accounts.find((a) => a.id === accountId))
 
   function displayName(f: Folder): string {
     if (f.name.toUpperCase() === 'INBOX') return 'Inbox'
@@ -130,31 +96,15 @@
     return Math.max(0, f.name.split(delim).length - 1)
   }
 
-  // Same ordering Sidebar uses: standard folders first in canonical
-  // order (Inbox → Drafts → Sent → Flagged → Archive → Junk →
-  // Trash), then user folders alphabetically.
-  function standardRank(f: Folder): number {
-    const name = f.name.toLowerCase()
-    const attrs = f.attributes.map((a) => a.toLowerCase())
-    const has = (k: string) => attrs.some((a) => a.includes(k))
-    if (name === 'inbox' || has('inbox')) return 0
-    if (has('draft')) return 1
-    if (has('sent')) return 2
-    if (has('flagged') || has('starred')) return 3
-    if (has('archive')) return 4
-    if (has('junk') || has('spam') || name === 'spam' || name === 'junk') return 5
-    if (has('trash') || has('deleted') || name === 'trash' || name === 'papierkorb') return 6
-    return -1
-  }
-
+  // Folders with a role first, like in the sidebar, then the user's own.
   let sortedFolders = $derived.by(() => {
-    const standard = folders
-      .filter((f) => standardRank(f) >= 0)
-      .sort((a, b) => standardRank(a) - standardRank(b))
-    const user = folders
-      .filter((f) => standardRank(f) < 0)
-      .sort((a, b) => a.name.localeCompare(b.name))
-    return [...standard, ...user]
+    const rank = (f: Folder) => {
+      const role = roles.get(f.name)
+      return role ? roleRank(role) : Infinity
+    }
+    return [...folders].sort((a, b) =>
+      rank(a) === rank(b) ? a.name.localeCompare(b.name) : rank(a) - rank(b),
+    )
   })
 
   let filterText = $state('')
@@ -214,7 +164,7 @@
         {#each visibleFolders as f (f.name)}
           {@const isCurrent = f.name === currentFolder}
           {@const usable = canHoldMail(f)}
-          {@const glyph = folderIcon(f)}
+          {@const glyph = folderGlyph(f.name, roles.get(f.name), account)}
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
               {isCurrent

@@ -25,7 +25,7 @@
    * ("Save to Notes") or from someone it is shared with.
    */
 
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { EditorState, Compartment } from '@codemirror/state'
   import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view'
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -41,6 +41,7 @@
   import { m } from '../paraglide/messages'
   import { sanitizeNoteHtml } from './mailHtml'
   import { hasScheme, linkAt } from './links'
+  import { mailLink, parseMailLink, type MessageRef } from './messageRef'
   import { hideRemoteContent } from './remoteContent'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import * as api from './api'
@@ -78,7 +79,7 @@
      *  rendered preview pane.  When absent, link clicks fall
      *  through to the browser's default (which silently no-ops on
      *  the unregistered scheme). */
-    onopenmail?: (accountId: string, folder: string, uid: number) => void
+    onopenmail?: (mail: MessageRef) => void
     /** Tells notes apart: "show images" is only meant for one. */
     noteId?: number | null
     /** The "always load remote images" setting. */
@@ -428,8 +429,7 @@
       markdown = `[${safeLabel}](mailto:${item.email})`
     } else {
       const safeSubject = escapeMarkdownLink(item.subject || '(no subject)')
-      const folderPart = encodeURIComponent(item.folder)
-      markdown = `[${safeSubject}](mail://${item.accountId}/${folderPart}/${item.uid})`
+      markdown = `[${safeSubject}](${mailLink(item)})`
     }
     insertMention(view, mentionCtx, markdown)
     mentionCtx = null
@@ -483,37 +483,8 @@
     const href = linkAt(e)?.href ?? ''
     if (hasScheme(href, 'mail://')) {
       e.preventDefault()
-      const parsed = parseMailHref(href)
-      if (parsed) onopenmail?.(parsed.accountId, parsed.folder, parsed.uid)
-    }
-  }
-
-  /** Parse a `mail://<account_id>/<folder>/<uid>` URL into its
-   *  pieces.  Returns `null` on any malformed input — folder
-   *  segment is `decodeURIComponent`'d so folders with slashes /
-   *  spaces (rare but possible) round-trip cleanly. */
-  function parseMailHref(
-    href: string,
-  ): { accountId: string; folder: string; uid: number } | null {
-    if (!href.startsWith('mail://')) return null
-    const rest = href.slice('mail://'.length)
-    // `accountId / folder / uid` — split into at most three parts
-    // so a folder name containing `/` survives the round-trip.
-    const firstSlash = rest.indexOf('/')
-    if (firstSlash < 0) return null
-    const accountId = rest.slice(0, firstSlash)
-    const lastSlash = rest.lastIndexOf('/')
-    if (lastSlash <= firstSlash) return null
-    const folderRaw = rest.slice(firstSlash + 1, lastSlash)
-    const uidStr = rest.slice(lastSlash + 1)
-    const uid = Number(uidStr)
-    if (!accountId || !folderRaw || !Number.isFinite(uid) || uid <= 0) {
-      return null
-    }
-    return {
-      accountId,
-      folder: decodeURIComponent(folderRaw),
-      uid,
+      const mail = parseMailLink(href)
+      if (mail) onopenmail?.(mail)
     }
   }
 
@@ -530,17 +501,26 @@
     view = undefined
   })
 
-  // External `value` changes (loading a different note) — push
-  // them into the editor only when they don't match what the
-  // editor already has, otherwise we'd echo every keystroke.
+  // Another note gets a fresh editor state, so undo can't bring back the
+  // text of the last one.  Other outside changes go into the text.  The
+  // editor only knows `\n`, so other line ends are no change.
+  let shownNote = untrack(() => noteId)
   $effect(() => {
-    if (!view) return
-    const current = view.state.doc.toString()
-    if (current !== value) {
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: value },
-      })
-    }
+    const id = noteId
+    const text = value.replace(/\r\n?/g, '\n')
+    const editor = view
+    if (!editor) return
+    untrack(() => {
+      const current = editor.state.doc.toString()
+      if (id !== shownNote) {
+        shownNote = id
+        mentionCtx = null
+        resolvePickerItems(null)
+        editor.setState(buildState(text))
+      } else if (current !== text) {
+        editor.dispatch({ changes: { from: 0, to: current.length, insert: text } })
+      }
+    })
   })
 
   // Markdown → HTML for the preview pane.  Re-runs reactively on

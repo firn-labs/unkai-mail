@@ -90,7 +90,10 @@
   } from './lib/uiScale'
   import { locales } from './paraglide/runtime'
   import { m } from './paraglide/messages'
+  import { changeAppSettings } from './lib/appSettings'
   import { formatError } from './lib/errors'
+  import { folderRolesStore } from './lib/folderRolesStore.svelte'
+  import { isSameMessage, messageKey, refOf, type MessageRef } from './lib/messageRef'
   import { setWindowProfile } from './lib/profileLocalStorage'
   import { shareSettingsSnapshot } from './lib/settingsBundle'
 
@@ -264,21 +267,9 @@
   // continue to have a sensible "current account" — the unified view
   // is an overlay on top, not a replacement for the active account.
   let unifiedMode = $state(false)
-  // The account a clicked message belongs to. In single-account mode
-  // this just shadows `activeAccountId`; in unified mode it's set from
-  // the row's `account_id` so MailView opens the right message even
-  // though the folder picker isn't pointing at that account.
-  let selectedMessageAccountId = $state<string | null>(null)
-  /** The folder a clicked message belongs to, when the parent's
-   *  `selectedFolder` doesn't match the row's actual folder. Set by
-   *  the global "All Sent" / "All Drafts" sentinel views (#322): the
-   *  parent's folder is a sentinel like `__UnifiedSent__`, but the
-   *  message lives in this row's actual per-account Sent folder
-   *  ("Sent", "Sent Items", "Gesendete Elemente", `[Gmail]/Sent
-   *  Mail`, …). Read sites use `messageFolder` (derived where
-   *  `selectedFolder` itself is declared) which falls back to
-   *  `selectedFolder` when this is null. */
-  let selectedMessageFolder = $state<string | null>(null)
+  /** The open mail.  In the unified views its account and folder are the
+   *  row's own, not the ones the sidebar shows. */
+  let selectedMessage = $state<MessageRef | null>(null)
   // Compose modals (#292).  Each user-triggered Compose pushes a
   // new entry; the entry with `id === activeComposeId` is the one
   // currently rendered as a full-screen modal, everyone else sits
@@ -344,13 +335,8 @@
   // Default to INBOX — the Sidebar replaces this as soon as the user
   // picks a folder, or could switch it automatically if INBOX is absent.
   let selectedFolder = $state<string>('INBOX')
-  /** The folder MailView should fetch from for the currently-open
-   *  message. Mirrors `selectedMessageAccountId`'s relationship to
-   *  `activeAccountId`: the per-row override wins when set, otherwise
-   *  the sidebar's current selection. Used for the MailView prop and
-   *  for the thread-membership cache key (#322). */
-  const messageFolder = $derived<string>(selectedMessageFolder ?? selectedFolder)
-  let selectedUid = $state<number | null>(null)
+  /** Where the open mail is. */
+  const messageFolder = $derived(selectedMessage?.folder ?? selectedFolder)
   // Bumped to force child lists to re-fetch (manual refresh, mark-as-read).
   let refreshToken = $state(0)
   /** Bumped when a bulk folder operation (clear spam / mark all as
@@ -366,21 +352,18 @@
    *  is the head row** (the one carrying the count badge).  `null`
    *  for non-head rows, single-row messages, or no selection.
    *  Threaded through to MailView so its archive button can sweep
-   *  the whole conversation in one batched IMAP move.  Same-folder
-   *  guarantee holds today because cross-folder threading isn't in
-   *  scope yet — if/when it lands, this derivation may need to
-   *  filter by folder before returning. */
+   *  the whole conversation in one batched IMAP move.  That move
+   *  works in one folder of one account, so members elsewhere (the
+   *  unified views can have them) stay where they are. */
   let currentThreadMemberUids = $derived.by((): number[] | null => {
-    if (selectedUid == null) return null
-    const accId = selectedMessageAccountId ?? mailAccountId
-    const fld = messageFolder
-    const key = `${accId}::${fld}::${selectedUid}`
-    const members = mailListThreadMembers.get(key)
-    if (!members || members.length <= 1) return null
+    const open = selectedMessage
+    if (!open) return null
+    const members = (mailListThreadMembers.get(messageKey(open)) ?? []).map(refOf)
     // Only expand for the head row — opening a sibling and
     // archiving it shouldn't pull the rest of the thread along.
-    if (members[0].uid !== selectedUid) return null
-    return members.map((m) => m.uid)
+    if (!isSameMessage(members[0], open)) return null
+    const here = members.filter((m) => m.accountId === open.accountId && m.folder === open.folder)
+    return here.length > 1 ? here.map((m) => m.uid) : null
   })
 
   /** Synthetic local-only Outbox folder name (#276).  Mirror of
@@ -510,11 +493,10 @@
    *  Captures the wheel event before the webview's native zoom
    *  kicks in.  Each tick adjusts by `UI_SCALE_STEP` (5 %) up
    *  or down within `[MIN_UI_SCALE, MAX_UI_SCALE]`.  The change
-   *  is persisted via `update_app_settings` and flips
-   *  `ui_scale_auto` off so the auto-derivation doesn't undo
-   *  the user's choice on the next launch.  Persistence is
-   *  fire-and-forget — a save failure leaves the in-memory
-   *  scale applied and the user can retry by scrolling again. */
+   *  is saved once the wheel rests, and flips `ui_scale_auto` off so
+   *  the auto-derivation doesn't undo the user's choice on the next
+   *  launch. */
+  let scaleSaveTimer: ReturnType<typeof setTimeout> | undefined
   $effect(() => {
     function onWheel(e: WheelEvent) {
       if (!e.ctrlKey) return
@@ -528,15 +510,14 @@
       // Optimistic local apply so the user sees the change
       // instantly; the persist roundtrip catches up.
       applyUiScale(next)
-      const updated: AppPrefs = {
-        ...appPrefs,
-        ui_scale: next,
-        ui_scale_auto: false,
-      }
-      appPrefs = updated
-      void api.settings.updateAppSettings({ newSettings: updated }).catch((err) =>
-        console.warn('update_app_settings (ui_scale) failed', err),
-      )
+      const scale = { ui_scale: next, ui_scale_auto: false }
+      appPrefs = { ...appPrefs, ...scale }
+      clearTimeout(scaleSaveTimer)
+      scaleSaveTimer = setTimeout(() => {
+        void changeAppSettings((s) => Object.assign(s, scale)).catch((err) =>
+          console.warn('saving the UI scale failed', err),
+        )
+      }, 400)
     }
     // `passive: false` so `preventDefault` is allowed — without
     // it the browser would also apply its own zoom on top of
@@ -549,22 +530,18 @@
     appContextMenu = null
   }
 
-  /** Right-click → Refresh: kicks off a server poll on the
-   *  Rust side (so new mail lands in the SQLite cache) and then
-   *  reboots the Vite-hosted Svelte UI (so every component
-   *  re-mounts and the freshly-cached envelopes paint). The
-   *  `check_mail_now` invoke is fire-and-forget on purpose — its
-   *  Promise dies with the page reload, but the *backend* command
-   *  it triggered keeps running on Tauri's async runtime,
-   *  unaffected by the frontend lifecycle. The reloaded UI's
-   *  event listeners pick up the resulting `new-mail` /
-   *  `unread-count-updated` emissions when the poll finishes. */
-  function reloadFrontendFromContextMenu() {
+  /** Right-click → Refresh: poll the server and build the shown view
+   *  anew.  Not a page reload: that would throw away every open and
+   *  minimised Compose. */
+  let viewEpoch = $state(0)
+  function refreshFromContextMenu() {
     closeAppContextMenu()
     void api.mail.checkMailNow().catch((e) => {
       console.warn('check_mail_now during refresh failed', e)
     })
-    window.location.reload()
+    void contactsStore.load()
+    refreshToken++
+    viewEpoch++
   }
 
   // ── Search state ────────────────────────────────────────────
@@ -591,11 +568,10 @@
   // live in a different folder than the one currently selected
   // (e.g. "All folders" scope). Syncing the folder makes the
   // subsequent MailView fetch + sidebar highlight coherent.
-  function onSelectSearchHit(uid: number, folder: string) {
-    if (folder !== selectedFolder) {
-      selectedFolder = folder
-    }
-    selectedUid = uid
+  function onSelectSearchHit(mail: MessageRef) {
+    // The unified views have no folder of their own to follow.
+    if (!unifiedMode) selectedFolder = mail.folder
+    selectedMessage = mail
   }
 
   // ── Check for existing accounts on startup ──────────────────
@@ -1168,7 +1144,7 @@
       unlistenNotificationClicked = await api.onAppEvent(
         'notification-clicked',
         (e) =>
-          openMailInMainView(e.payload.accountId, e.payload.folder, e.payload.uid),
+          openMailInMainView(e.payload),
       )
       // #255: backend fires this whenever the answered / read /
       // starred flag on a cached envelope changes (Compose's
@@ -1199,7 +1175,7 @@
         // draining is irrelevant to the current view.
         if (outboxCount === 0 && onOutbox) {
           selectedFolder = 'INBOX'
-          selectedUid = null
+          selectedMessage = null
           selectedOutboxRow = null
         }
         // OutboxList itself re-runs `list_outbox` on this same
@@ -1484,60 +1460,61 @@
    *  routes to the setup wizard regardless — with zero accounts
    *  there is nothing left for Settings to manage. */
   async function checkAccounts(opts: { keepView?: boolean } = {}) {
+    let list: api.Account[]
     try {
-      const list = await accountsStore.load()
-      if (list.length > 0) {
-        // Warm the shared contact cache (#305) so MailList rows
-        // can render sender avatars on first paint instead of
-        // waiting for the user to visit ContactsView.  Fires once
-        // accounts are confirmed so we don't bother on the
-        // first-launch setup path.  Failures stay silent — store
-        // falls back to empty + initials.
-        void contactsStore.load()
-        // Keep the current selection if it still exists (e.g. after
-        // adding another account); otherwise fall back to the
-        // visually-first account.  `list` is in insertion order; the
-        // IconRail and sidebar render by `sort_order`, so we sort
-        // here to match — otherwise the auto-picked account isn't
-        // the one the user sees at the top of the rail (#161).
-        if (!activeAccountId || !list.some((a) => a.id === activeAccountId)) {
-          const sorted = [...list].sort((a, b) => {
-            const ao = a.sort_order ?? 0
-            const bo = b.sort_order ?? 0
-            if (ao !== bo) return ao - bo
-            return a.id.localeCompare(b.id)
-          })
-          activeAccountId = sorted[0].id
-          // The account the selection was scoped to is gone (deleted
-          // from Settings, #421) — folder names, UIDs, and search
-          // queries are all per-account, so reset them the same way
-          // an explicit account switch does. On first launch this
-          // just rewrites the defaults.
-          selectedFolder = 'INBOX'
-          selectedUid = null
-          selectedMessageAccountId = null
-          selectedMessageFolder = null
-          searchQuery = ''
-          searchScope = {}
-          searchFilters = {}
-        }
-        void mailImportsStore.load()
-        await archivesStore.load()
-        // A removed archive can't stay on screen.
-        if (activeArchiveId && !archivesStore.list.some((a) => a.id === activeArchiveId)) {
-          activeArchiveId = null
-          selectedFolder = 'INBOX'
-          resetMessageSelection()
-        }
-        if (!opts.keepView) currentView = 'inbox'
-      } else {
-        activeAccountId = null
-        currentView = 'setup'
+      list = await accountsStore.load()
+    } catch (e) {
+      console.warn('get_accounts failed:', e)
+      // Accounts that were there a moment ago still are.
+      if (accounts.length > 0) return
+      alert(m.accounts_load_failed({ reason: formatError(e) }))
+      activeAccountId = null
+      currentView = 'setup'
+      return
+    }
+    if (list.length > 0) {
+      // Warm the shared contact cache (#305) so MailList rows
+      // can render sender avatars on first paint instead of
+      // waiting for the user to visit ContactsView.  Fires once
+      // accounts are confirmed so we don't bother on the
+      // first-launch setup path.  Failures stay silent — store
+      // falls back to empty + initials.
+      void contactsStore.load()
+      // Keep the current selection if it still exists (e.g. after
+      // adding another account); otherwise fall back to the
+      // visually-first account.  `list` is in insertion order; the
+      // IconRail and sidebar render by `sort_order`, so we sort
+      // here to match — otherwise the auto-picked account isn't
+      // the one the user sees at the top of the rail (#161).
+      if (!activeAccountId || !list.some((a) => a.id === activeAccountId)) {
+        const sorted = [...list].sort((a, b) => {
+          const ao = a.sort_order ?? 0
+          const bo = b.sort_order ?? 0
+          if (ao !== bo) return ao - bo
+          return a.id.localeCompare(b.id)
+        })
+        activeAccountId = sorted[0].id
+        // The account the selection was scoped to is gone (deleted
+        // from Settings, #421) — folder names, UIDs, and search
+        // queries are all per-account, so reset them the same way
+        // an explicit account switch does. On first launch this
+        // just rewrites the defaults.
+        selectedFolder = 'INBOX'
+        selectedMessage = null
+        searchQuery = ''
+        searchScope = {}
+        searchFilters = {}
       }
-    } catch {
-      // If we can't load accounts (e.g. first launch, file doesn't exist),
-      // show the setup wizard
-      accountsStore.list = []
+      void mailImportsStore.load()
+      await archivesStore.load()
+      // A removed archive can't stay on screen.
+      if (activeArchiveId && !archivesStore.list.some((a) => a.id === activeArchiveId)) {
+        activeArchiveId = null
+        selectedFolder = 'INBOX'
+        resetMessageSelection()
+      }
+      if (!opts.keepView) currentView = 'inbox'
+    } else {
       activeAccountId = null
       currentView = 'setup'
     }
@@ -1554,7 +1531,7 @@
 
   /**
    * Switch the app to a different mail account. Called by the Sidebar
-   * account picker. IMAP UIDs are per-account so keeping `selectedUid`
+   * account picker. IMAP UIDs are per-account so keeping the open mail
    * would point at a message that doesn't exist in the new account;
    * resetting folder → INBOX keeps the landing experience predictable.
    * Also clears search state because the query was scoped to the old
@@ -1602,9 +1579,7 @@
       unifiedMode = true
       activeArchiveId = null
       selectedFolder = 'INBOX'
-      selectedUid = null
-      selectedMessageAccountId = null
-      selectedMessageFolder = null
+      selectedMessage = null
       searchQuery = ''
       searchScope = {}
       searchFilters = {}
@@ -1622,9 +1597,7 @@
 
   /** UIDs and searches belong to one account, so a switch drops them. */
   function resetMessageSelection() {
-    selectedUid = null
-    selectedMessageAccountId = null
-    selectedMessageFolder = null
+    selectedMessage = null
     searchQuery = ''
     searchScope = {}
     searchFilters = {}
@@ -1698,8 +1671,18 @@
     return isArchive(mailAccount) ? (activeAccountId ?? '') : mailAccount
   }
 
+  /** The user's own address in a mail, in lower case.  In the unified
+   *  views the mail's account is not the active one. */
+  function ownAddress(mail: { account_id: string }): string {
+    const id = sendingAccountId(mail.account_id)
+    return (accounts.find((a) => a.id === id)?.email ?? '').toLowerCase()
+  }
+
+  /** The wizard for another account.  Like the import wizard on top of
+   *  the shell, so open and minimised drafts survive. */
+  let addAccountOpen = $state(false)
   function goToSetup() {
-    currentView = 'setup'
+    addAccountOpen = true
   }
 
   // ── Switch-in-place (#535) ──────────────────────────────────
@@ -1747,6 +1730,7 @@
     if (profileSwitching || id === profileStore.currentId) return
     const to = profileStore.byId.get(id)
     if (!to) return
+    if (composes.length > 0 && !confirm(m.profiles_switch_discards_drafts())) return
     profileSwitching = true
     // Raise the transition screen (#536) before the remap so the
     // old profile's UI never paints mid-teardown.  The dismissal
@@ -1772,16 +1756,16 @@
       currentView = 'loading'
       composes = []
       activeComposeId = null
+      addAccountOpen = false
       unifiedMode = false
       activeAccountId = null
       activeArchiveId = null
+      accountsStore.list = []
       archivesStore.list = []
       mailImportsStore.reset()
       mailImportsDialogOpen = false
       selectedFolder = 'INBOX'
-      selectedUid = null
-      selectedMessageAccountId = null
-      selectedMessageFolder = null
+      selectedMessage = null
       searchQuery = ''
       searchScope = {}
       searchFilters = {}
@@ -1848,12 +1832,18 @@
    *      MailList re-fetches even when the user was already
    *      viewing the same account / folder (the UID we want may
    *      not be in the currently-rendered window). */
-  function openMailRef(accId: string, folder: string, uid: number): void {
-    if (!appPrefs?.notes_mail_open_in_view) {
-      void openMailInStandaloneWindow(accId, folder, uid)
+  function openMailRef(mail: MessageRef): void {
+    // The link can come from a shared note or task, or be older than
+    // the account.
+    if (!accounts.some((a) => a.id === mail.accountId) && !isArchive(mail.accountId)) {
+      alert(m.mail_link_unknown_account())
       return
     }
-    openMailInMainView(accId, folder, uid)
+    if (!appPrefs?.notes_mail_open_in_view) {
+      void openMailInStandaloneWindow(mail.accountId, mail.folder, mail.uid)
+      return
+    }
+    openMailInMainView(mail)
   }
 
   /** Flip the main window over to the inbox at a specific message.
@@ -1861,24 +1851,18 @@
    *  notification-click deep-link (#415) — the latter always opens
    *  in-view (Rust already focused this window; spawning a second
    *  window from a toast click would be disorienting). */
-  function openMailInMainView(accId: string, folder: string, uid: number): void {
+  function openMailInMainView(mail: MessageRef): void {
     currentView = 'inbox'
     unifiedMode = false
-    if (isArchive(accId)) {
-      activeArchiveId = accId
+    if (isArchive(mail.accountId)) {
+      activeArchiveId = mail.accountId
     } else {
       activeArchiveId = null
-      activeAccountId = accId
+      activeAccountId = mail.accountId
     }
-    selectedFolder = folder
-    selectedUid = uid
-    selectedMessageAccountId = accId
-    // Deep-links flip out of unified mode, so the row's folder
-    // matches `selectedFolder` — no override needed.
-    selectedMessageFolder = null
-    searchQuery = ''
-    searchScope = {}
-    searchFilters = {}
+    selectedFolder = mail.folder
+    resetMessageSelection()
+    selectedMessage = mail
     refreshToken++
   }
 
@@ -1909,6 +1893,7 @@
   })
 
   async function onSetupComplete() {
+    addAccountOpen = false
     // Whether this wizard run was the true first launch (no account
     // existed before it) — captured before `checkAccounts()` mutates
     // the list.  Adding a *second* account also routes through the
@@ -1966,17 +1951,8 @@
     showTour = true
   }
 
-  function selectMessage(uid: number, accountId?: string, folder?: string) {
-    selectedUid = uid
-    // Unified mode: each row carries its owning account id so MailView
-    // can fetch from the right account. Outside unified mode, the
-    // active account is implicit.
-    selectedMessageAccountId = accountId ?? null
-    // Unified-special views (#322): the row's actual folder differs
-    // from the sentinel `selectedFolder`, so MailList hands it back
-    // here. `null` when not set falls back to `selectedFolder` at the
-    // read site (`messageFolder` derived below).
-    selectedMessageFolder = folder ?? null
+  function selectMessage(mail: MessageRef) {
+    selectedMessage = mail
   }
 
   // Changing the folder resets the open message — the UID that was
@@ -1984,11 +1960,7 @@
   // stale at best.
   function selectFolder(name: string) {
     selectedFolder = name
-    selectedUid = null
-    // The per-row folder override only makes sense while the user
-    // stays on the sentinel view that set it — switching folders
-    // invalidates it.
-    selectedMessageFolder = null
+    selectedMessage = null
     // Clear the Outbox preview when switching away — the
     // right-pane routing is folder-conditional, but the
     // selectedOutboxRow value would otherwise linger and
@@ -2008,11 +1980,13 @@
   // the bound list directly instead; the cache row was already
   // updated by the backend, and the per-account unread badge is
   // driven by its own `unread-count-by-account-updated` event.
-  function onMessageRead(uid: number) {
-    const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
-    if (idx >= 0 && !mailListEnvelopes[idx].is_read) {
-      mailListEnvelopes[idx].is_read = true
-    }
+  function onMessageRead(mail: MessageRef, read: boolean) {
+    const row = listRow(mail)
+    if (row) row.is_read = read
+  }
+
+  function listRow(mail: MessageRef | null) {
+    return mailListEnvelopes.find((e) => isSameMessage(refOf(e), mail)) ?? null
   }
 
   // Live mirror of the open message's list row (#414 follow-up).
@@ -2023,41 +1997,37 @@
   // until the user re-opened the message.  The objects are the same
   // ones MailList mutates optimistically, so `$derived` re-fires on
   // every toggle.
-  const selectedListState = $derived(
-    selectedUid == null
-      ? null
-      : (mailListEnvelopes.find((e) => e.uid === selectedUid) ?? null),
-  )
+  const selectedListState = $derived(listRow(selectedMessage))
 
   // MailView's flag / pin / priority toggles (#414).  Same shape as
   // `onMessageRead`: mutate the bound envelope in place — no
   // refreshToken bump, so nothing races the user's next click.
   // MailList re-derives its row order from the mutation, which is
   // how a pin flip from the reading pane re-sorts the list.
-  function onMessageFlagChanged(uid: number, flagged: boolean) {
-    const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
-    if (idx >= 0) mailListEnvelopes[idx].is_starred = flagged
+  function onMessageFlagChanged(mail: MessageRef, flagged: boolean) {
+    const row = listRow(mail)
+    if (row) row.is_starred = flagged
   }
-  function onMessagePinChanged(uid: number, pinned: boolean) {
-    const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
-    if (idx >= 0) mailListEnvelopes[idx].is_pinned = pinned
+  function onMessagePinChanged(mail: MessageRef, pinned: boolean) {
+    const row = listRow(mail)
+    if (row) row.is_pinned = pinned
   }
-  function onMessagePriorityChanged(uid: number, priority: string | null) {
-    const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
-    if (idx >= 0) mailListEnvelopes[idx].priority_override = priority
+  function onMessagePriorityChanged(mail: MessageRef, priority: string | null) {
+    const row = listRow(mail)
+    if (row) row.priority_override = priority
   }
   /** #644: opening a signed mail verifies it; mirror the verdict onto
    *  the list row so its "Signed" badge turns green (or red) without
    *  waiting for the next list refresh. */
   function onMessageCryptoStatus(
-    uid: number,
+    mail: MessageRef,
     protection: string | null,
     signatureStatus: string | null,
   ) {
-    const idx = mailListEnvelopes.findIndex((e) => e.uid === uid)
-    if (idx < 0) return
-    mailListEnvelopes[idx].protection = protection
-    mailListEnvelopes[idx].signature_status = signatureStatus
+    const row = listRow(mail)
+    if (!row) return
+    row.protection = protection
+    row.signature_status = signatureStatus
   }
 
   /** The currently shown message has been archived or deleted on the
@@ -2069,64 +2039,28 @@
    *  empty, when we can't find the removed UID in the current
    *  rendered list, or when the user has explicitly opted out via
    *  `appPrefs.auto_advance_after_remove`. */
-  function onMessageRemoved(removedUid: number) {
+  function onMessageRemoved(removed: MessageRef) {
+    const idx = mailListEnvelopes.findIndex((e) => isSameMessage(refOf(e), removed))
+
     // Auto-advance only fires when the removed message is the one
     // currently open in the reading pane.  For drag-and-drop moves
     // (#89) the user typically drags a non-selected row to a folder
     // — yanking the pane to that row's neighbour would be
     // disorienting, so we leave the current selection alone.
-    const wasSelected = selectedUid === removedUid
-
-    if (wasSelected) {
-      let nextUid: number | null = null
-      let nextAccountId: string | null = null
-      let nextFolder: string | null = null
-
-      if (appPrefs?.auto_advance_after_remove ?? true) {
-        const idx = mailListEnvelopes.findIndex((e) => e.uid === removedUid)
-        if (idx >= 0) {
-          // Visually the list is sorted newest-first, so the row
-          // "below" the current one is `idx + 1` (older message).
-          // When the removed row was at the bottom, we step up to
-          // `idx - 1` instead, matching what every mainstream
-          // client does after deleting the oldest visible mail.
-          const next = mailListEnvelopes[idx + 1] ?? mailListEnvelopes[idx - 1]
-          if (next) {
-            nextUid = next.uid
-            nextAccountId = next.account_id || null
-            // On a unified-special sentinel view (#322) the next row
-            // may live in a different per-account folder than the
-            // removed one — carry it forward so MailView opens the
-            // right mailbox.
-            nextFolder =
-              unifiedMode && unifiedSpecialKind(selectedFolder) !== null
-                ? next.folder || null
-                : null
-          }
-        }
-      }
-
-      selectedUid = nextUid
-      selectedMessageAccountId = nextAccountId
-      selectedMessageFolder = nextFolder
+    if (isSameMessage(selectedMessage, removed)) {
+      // The list is sorted newest-first, so the row "below" is the
+      // next older mail; at the bottom we step up instead.
+      const next =
+        idx >= 0 && (appPrefs?.auto_advance_after_remove ?? true)
+          ? (mailListEnvelopes[idx + 1] ?? mailListEnvelopes[idx - 1])
+          : undefined
+      selectedMessage = next ? refOf(next) : null
     }
 
-    // Drop the matching envelope from the bound list (#174
-    // follow-up).  MailList's own optimistic delete/move already
-    // removed the row from its internal `envelopes`, in which
-    // case this is a no-op.  The path that *needs* this is
-    // Sidebar's drag-and-drop drop handler — it fires
-    // `onmessagemoved` per UID but doesn't touch MailList's
-    // state directly, so without this splice the moved row stays
-    // visible until a folder switch, and clicking it lands on a
-    // UID the cache has already dropped → "no message with UID".
-    const idx = mailListEnvelopes.findIndex((e) => e.uid === removedUid)
-    if (idx >= 0) {
-      mailListEnvelopes = [
-        ...mailListEnvelopes.slice(0, idx),
-        ...mailListEnvelopes.slice(idx + 1),
-      ]
-    }
+    // Drop the row from the bound list (#174 follow-up).  Nobody else
+    // does this for Sidebar's drag-and-drop, and a row that stays
+    // points to a mail the cache no longer has.
+    if (idx >= 0) mailListEnvelopes = mailListEnvelopes.toSpliced(idx, 1)
 
     // Deliberately *not* bumping `refreshToken` here.  After the
     // optimistic flow Phase 1 already dropped the row from
@@ -2142,33 +2076,9 @@
    *  either the replaceSource path of save_draft, or the post-send
    *  draft cleanup (#292 follow-up).  Optimistically splice the
    *  row out of MailList's bound state so the user doesn't briefly
-   *  see the about-to-be-deleted row alongside its successor.  The
-   *  splice is only meaningful when the user is currently viewing
-   *  the same folder + account the draft lives in — otherwise the
-   *  bound list isn't showing that folder anyway, so the call is
-   *  a no-op (and could even mis-evict an unrelated row that
-   *  happens to share the UID in another folder, since UIDs are
-   *  per-folder). */
-  function onDraftExpunged(src: {
-    accountId: string
-    folder: string
-    uid: number
-  }) {
-    // On the global "All Drafts" sentinel view (#322) the user's
-    // `selectedFolder` is the sentinel, not the per-account folder
-    // the expunged draft actually lived in — accept the splice
-    // anyway, since the bound list is genuinely showing that
-    // account's draft row.
-    const onUnifiedDrafts = unifiedMode && unifiedSpecialKind(selectedFolder) === 'drafts'
-    if (!onUnifiedDrafts && selectedFolder !== src.folder) return
-    if (
-      !unifiedMode
-      && selectedMessageAccountId !== src.accountId
-      && mailAccountId !== src.accountId
-    ) {
-      return
-    }
-    onMessageRemoved(src.uid)
+   *  see the about-to-be-deleted row alongside its successor. */
+  function onDraftExpunged(src: MessageRef) {
+    onMessageRemoved(src)
   }
 
   // Open a Compose modal.  Called with no arg for a blank new
@@ -2345,7 +2255,7 @@
         requestDeliveryReceipt: outgoing.request_delivery_receipt,
       },
       skipSignatureInsert: true,
-    })
+    }, { accountId: row.accountId })
   }
 
   function closeCompose(id: string) {
@@ -2434,11 +2344,9 @@
     // clicked Edit; switching away would be confusing).
     activeArchiveId = null
     selectedFolder = OUTBOX_FOLDER
-    selectedUid = null
+    selectedMessage = null
     try {
-      const rows = await api.compose.listOutbox({
-        accountId: activeAccountId ?? '',
-      })
+      const rows = await api.compose.listAllOutbox()
       selectedOutboxRow = rows.find((r) => r.id === newRowId) ?? null
     } catch (e) {
       console.warn('list_outbox after edit-send failed', e)
@@ -2640,7 +2548,7 @@
     // Bare-address compare: To/Cc pieces may carry display names,
     // so a raw compare would fail to drop the user's own address
     // and reply-all would CC them on their own reply.
-    const self = activeAccountEmail.toLowerCase()
+    const self = ownAddress(mail)
     return joinAddressList(
       [...mail.to, ...mail.cc].filter((a) => {
         const addr = bareAddress(a)
@@ -2870,11 +2778,16 @@
     }
   }
 
+  /** Whatever comes out of a mail leaves from the account that has it. */
+  function openAnswer(mail: { account_id: string }, initial: ComposeInitial): string {
+    return openCompose(initial, { accountId: sendingAccountId(mail.account_id) })
+  }
+
   function onReply(mail: ReplyableMail) {
     void (async () => {
       const ready = await ensureDecryptedForReply(mail, 'reply')
       if (!ready) return
-      openCompose(buildReplyInitial(ready.mail))
+      openAnswer(ready.mail, buildReplyInitial(ready.mail))
     })()
   }
 
@@ -2882,33 +2795,27 @@
     void (async () => {
       const ready = await ensureDecryptedForReply(mail, 'reply-all')
       if (!ready) return
-      openCompose(buildReplyAllInitial(ready.mail))
+      openAnswer(ready.mail, buildReplyAllInitial(ready.mail))
     })()
   }
 
-  /** Does the given folder name look like the account's Drafts folder?
-   *  Mirrors the Rust-side `FolderRole::Drafts` name-hint list (the
-   *  authoritative `\Drafts` special-use attribute lives on the server
-   *  and we don't propagate it to the frontend yet, so this is the
-   *  pragmatic "good enough" heuristic). */
-  const DRAFTS_NAME_HINTS = ['drafts', 'draft', 'entwürfe', 'entwurf', 'brouillons', 'brouillon']
-  function isDraftsFolderName(name: string): boolean {
-    const lower = name.toLowerCase()
-    return DRAFTS_NAME_HINTS.some((h) => lower.includes(h))
-  }
-  const isDraftsFolder = $derived(isDraftsFolderName(selectedFolder))
-
-  /** Same heuristic for the Sent folder — used to suppress the
-   *  RSVP card on outbound invites the user themselves sent
-   *  (you don't reply to your own meeting requests).  Same
-   *  caveat as the Drafts hint: name-based until the backend
-   *  surfaces `\Sent` special-use through the API. */
-  const SENT_NAME_HINTS = ['sent', 'sent items', 'gesendet', 'envoyés', 'envoyes', 'inviati', 'enviados']
-  function isSentFolderName(name: string): boolean {
-    const lower = name.toLowerCase()
-    return SENT_NAME_HINTS.some((h) => lower.includes(h))
-  }
-  const isSentFolder = $derived(isSentFolderName(selectedFolder))
+  // Folder names say little about what a folder is for, so the shell
+  // asks for the roles of the accounts on screen.
+  $effect(() => {
+    void refreshToken
+    if (mailAccountId) void folderRolesStore.load(mailAccountId)
+  })
+  $effect(() => {
+    const id = selectedMessage?.accountId
+    if (id && id !== mailAccountId) void folderRolesStore.load(id)
+  })
+  const messageFolderRole = $derived(
+    folderRolesStore.roleOf(selectedMessage?.accountId ?? mailAccountId, messageFolder),
+  )
+  const isDraftsFolder = $derived(messageFolderRole === 'drafts')
+  /** Nobody answers their own invitations, so MailView hides the RSVP
+   *  card there. */
+  const isSentFolder = $derived(messageFolderRole === 'sent')
 
   /** Open a draft from the Drafts folder back in Compose for editing.
    *  Mirrors the reply/forward entry points but additionally:
@@ -2940,7 +2847,7 @@
     // The attachments get new content IDs, so links to them in the old
     // body no longer work and have to be inserted again.
     const attachments = await downloadForwardAttachments(mail, passphrase)
-    openCompose({
+    openAnswer(mail, {
       to: joinAddressList(mail.to),
       cc: joinAddressList(mail.cc),
       bcc: joinAddressList(mail.bcc ?? []),
@@ -3100,7 +3007,7 @@
     // "Version: 1" header instead of the file.
     const ready = await ensureDecryptedForReply(mail, 'forward')
     if (!ready) return
-    const composeId = openCompose(buildForwardInitial(ready.mail))
+    const composeId = openAnswer(ready.mail, buildForwardInitial(ready.mail))
     if (ready.mail.attachments.length === 0) return
     const include = await promptIncludeForwardAttachments(
       ready.mail.attachments.length,
@@ -3272,6 +3179,47 @@
     return lines.join('\n')
   }
 
+  /** The Nextcloud things made from a mail go to.  Says so when there
+   *  is none. */
+  async function firstNextcloudId(): Promise<string | null> {
+    try {
+      const account = (await api.nextcloud.getNextcloudAccounts()).find(isNextcloudSource)
+      if (!account) alert('Connect a Nextcloud account first (Settings → Nextcloud).')
+      return account?.id ?? null
+    } catch (e) {
+      alert(`Failed to load Nextcloud accounts: ${formatError(e)}`)
+      return null
+    }
+  }
+
+  /** The calendars a new event can go to, and the one to start with. */
+  async function meetingCalendars(): Promise<{
+    calendars: CalendarSummary[]
+    calendarId: string
+  } | null> {
+    const ncId = await firstNextcloudId()
+    if (!ncId) return null
+    let calendars: CalendarSummary[]
+    try {
+      calendars = (await api.calendar.getCachedCalendars({ ncId })).filter(
+        (c) => !c.hidden && !c.read_only,
+      )
+    } catch (e) {
+      alert(`Failed to load calendars: ${formatError(e)}`)
+      return null
+    }
+    if (calendars.length === 0) {
+      alert('No writable calendars found on your Nextcloud account.')
+      return null
+    }
+    const preferred = await api.settings
+      .getAppSettings()
+      .then((s) => s.default_calendar_id)
+      .catch(() => null)
+    const start = calendars.find((c) => c.id === preferred) ?? calendars[0]
+    return { calendars, calendarId: start.id }
+  }
+
   /** Shared prep for the "Respond with meeting" flow — fetches the
    *  Nextcloud account list, the cached calendars, the default
    *  calendar pref, and splits the thread's participants into
@@ -3286,47 +3234,15 @@
     draft: NonNullable<typeof meetingDraft>['draft']
   } | null> {
     try {
-      let ncId = ''
-      try {
-        const list = (
-          await api.nextcloud.getNextcloudAccounts()
-        ).filter(isNextcloudSource)
-        if (list.length === 0) {
-          alert('Connect a Nextcloud account first (Settings → Nextcloud).')
-          return null
-        }
-        ncId = list[0].id
-      } catch (e) {
-        alert(`Failed to load Nextcloud accounts: ${e}`)
-        return null
-      }
-
-      let calendars: CalendarSummary[] = []
-      try {
-        calendars = await api.calendar.getCachedCalendars({ ncId })
-      } catch (e) {
-        alert(`Failed to load calendars: ${e}`)
-        return null
-      }
-      const visible = calendars.filter((c) => !c.hidden)
-      if (visible.length === 0) {
-        alert('No writable calendars found on your Nextcloud account.')
-        return null
-      }
-      let initialCalendarId = visible[0].id
-      try {
-        const s = await api.settings.getAppSettings()
-        if (s.default_calendar_id && visible.some((c) => c.id === s.default_calendar_id)) {
-          initialCalendarId = s.default_calendar_id!
-        }
-      } catch {}
+      const targets = await meetingCalendars()
+      if (!targets) return null
 
       // Split the thread's participants — From + To go required,
       // Cc goes optional.  Skip the active account (the user is the
       // organizer; the editor adds them as CHAIR).  De-dupe across
       // buckets so an address that appears in both To and Cc only
       // shows up once in the higher-priority bucket.
-      const self = activeAccountEmail.toLowerCase()
+      const self = ownAddress(mail)
       const seen = new Set<string>()
       const required: string[] = []
       for (const piece of [mail.from, ...mail.to]) {
@@ -3352,9 +3268,9 @@
 
       const history = buildMeetingHistoryDescription(mail)
       return {
-        calendars: visible,
+        calendars: targets.calendars,
         draft: {
-          calendarId: initialCalendarId,
+          calendarId: targets.calendarId,
           start,
           end,
           summary: meetingSubject(mail.subject),
@@ -3430,7 +3346,7 @@
     // and bow out.  No reply Compose makes sense without an
     // email to reply to.
     if (!ctx.replyTo) return
-    openCompose(buildMeetingReplyInitial(ctx.replyTo, saved))
+    openAnswer(ctx.replyTo, buildMeetingReplyInitial(ctx.replyTo, saved))
   }
 
   // ── OS file-association handoff (#254) ─────────────────────────
@@ -3568,7 +3484,7 @@
   }
 
   /** Open Compose pre-filled from an RFC 6068 `mailto:` URL,
-   *  switching the active account to the user's #1 account in
+   *  sending from the user's #1 account in
    *  the sidebar / account-settings order (#294).  We deliberately
    *  do *not* honour `activeAccountId` here: a mailto launched
    *  from another app is a fresh, top-of-funnel send and the
@@ -3595,14 +3511,12 @@
       if (ao !== bo) return ao - bo
       return a.id.localeCompare(b.id)
     })
-    const primaryId = sorted[0].id
-    if (activeAccountId !== primaryId) activeAccountId = primaryId
     // Pull the view back to the inbox so the Compose modal opens
     // over a familiar surface rather than the Settings / Notes /
     // Calendar pane the user was sitting on when the mailto
     // arrived from another app.
     if (currentView !== 'inbox') currentView = 'inbox'
-    openCompose(parseMailtoUrl(url))
+    openCompose(parseMailtoUrl(url), { accountId: sorted[0].id })
   }
 
   /** Subset of the Rust `CalendarEvent` shape we read off of
@@ -3639,53 +3553,15 @@
     }
     const ev = events[0]
 
-    // Calendars come from the user's first connected Nextcloud
-    // account (same source the "Respond with meeting" flow
-    // uses).  Without an NC account there's nowhere to save
-    // the event, so we surface that and bail.
-    let ncId = ''
-    try {
-      const list = (
-          await api.nextcloud.getNextcloudAccounts()
-        ).filter(isNextcloudSource)
-      if (list.length === 0) {
-        alert(
-          'Connect a Nextcloud account first (Settings → Nextcloud) so this event has a calendar to land in.',
-        )
-        return
-      }
-      ncId = list[0].id
-    } catch (e) {
-      alert(`Failed to load Nextcloud accounts: ${e}`)
-      return
-    }
-
-    let calendars: CalendarSummary[] = []
-    try {
-      calendars = await api.calendar.getCachedCalendars({ ncId })
-    } catch (e) {
-      alert(`Failed to load calendars: ${e}`)
-      return
-    }
-    const visible = calendars.filter((c) => !c.hidden)
-    if (visible.length === 0) {
-      alert('No writable calendars found on your Nextcloud account.')
-      return
-    }
-    let initialCalendarId = visible[0].id
-    try {
-      const s = await api.settings.getAppSettings()
-      if (s.default_calendar_id && visible.some((c) => c.id === s.default_calendar_id)) {
-        initialCalendarId = s.default_calendar_id!
-      }
-    } catch {}
+    const targets = await meetingCalendars()
+    if (!targets) return
 
     const buckets = bucketAttendeesByRole(ev.attendees ?? [], activeAccountEmail)
 
     meetingDraft = {
-      calendars: visible,
+      calendars: targets.calendars,
       draft: {
-        calendarId: initialCalendarId,
+        calendarId: targets.calendarId,
         start: new Date(ev.start),
         end: new Date(ev.end),
         summary: ev.summary || '',
@@ -3731,20 +3607,8 @@
       from: string
     },
   ) {
-    let ncId = ''
-    try {
-      const list = (
-          await api.nextcloud.getNextcloudAccounts()
-        ).filter(isNextcloudSource)
-      if (list.length === 0) {
-        alert('Connect a Nextcloud account first (Settings → Nextcloud).')
-        return
-      }
-      ncId = list[0].id
-    } catch (e) {
-      alert(`Failed to load Nextcloud accounts: ${e}`)
-      return
-    }
+    const ncId = await firstNextcloudId()
+    if (!ncId) return
 
     // Pull task lists from the cache; if empty, fall back to a
     // server discovery round-trip.  An NC server with the Tasks
@@ -3792,20 +3656,10 @@
   }
 
   async function onSaveMailAsNote(mail: OpenMail & { body_html?: string | null }) {
-    let ncId = ''
-    try {
-      const list = (
-          await api.nextcloud.getNextcloudAccounts()
-        ).filter(isNextcloudSource)
-      if (list.length === 0) {
-        alert('Connect a Nextcloud account first (Settings → Nextcloud).')
-        return
-      }
-      ncId = list[0].id
-    } catch (e) {
-      alert(`Failed to load Nextcloud accounts: ${e}`)
-      return
-    }
+    // The note holds the decrypted text, readable for the server.
+    if (wasEncrypted(mail) && !confirm(m.note_from_encrypted_mail_confirm())) return
+    const ncId = await firstNextcloudId()
+    if (!ncId) return
 
     const headerLines = [
       `**From:** ${mail.from}`,
@@ -3877,16 +3731,8 @@
        the IconRail (which is keyed by accounts) isn't mounted. -->
   <FullscreenState label={m.shell_loading()} logoStyle={appPrefs?.logo_style ?? 'storm'} />
 {:else if currentView === 'setup'}
-  <!-- The wizard is closeable when the user already has at least
-       one account configured (i.e. they reached setup via "Add
-       account" from Settings or the IconRail).  On true first
-       launch (no accounts) the close affordance is hidden so the
-       user has to finish the wizard before they get into the app. -->
-  <AccountSetup
-    oncomplete={onSetupComplete}
-    canCancel={accounts.length > 0}
-    oncancel={goToInbox}
-  />
+  <!-- First launch: there is no way around the wizard. -->
+  <AccountSetup oncomplete={onSetupComplete} />
 {:else}
   <!-- Post-setup shell: IconRail is mounted *once* outside the
        currentView branches, so switching between Mail, Contacts,
@@ -3898,7 +3744,7 @@
        Compose is also mounted here — it's an overlay modal, so it
        stacks on top of whichever view the user came from without
        the view needing to know about it. -->
-  <div class="h-full flex" inert={mailImportOpen}>
+  <div class="h-full flex" inert={mailImportOpen || addAccountOpen}>
     <!-- Keyed on the switch epoch (#535): a switch-in-place
          remounts the rail so its per-profile subscriptions
          (unread-by-account, Talk poll) re-seed against the new
@@ -3926,6 +3772,7 @@
       />
     {/key}
 
+    {#key viewEpoch}
     {#if !activeAccountId || !mailAccountId}
       <div class="flex-1 flex items-center justify-center bg-surface-50 dark:bg-surface-900">
         <p class="text-surface-500">No account selected.</p>
@@ -4010,7 +3857,7 @@
           // A cleared folder destroyed its messages, so an open one
           // from it no longer exists — close the reading pane the
           // same way a folder switch does.
-          if (kind === 'cleared') selectedUid = null
+          if (kind === 'cleared') selectedMessage = null
           mailListResetToken++
         }}
       />
@@ -4046,7 +3893,7 @@
               query={searchQuery}
               scope={searchScope}
               filters={searchFilters}
-              selectedUid={selectedUid}
+              selected={selectedMessage}
               onselect={onSelectSearchHit}
             />
           {:else if onOutbox}
@@ -4071,10 +3918,11 @@
               accountId={mailAccountId}
               folder={selectedFolder}
               unified={unifiedMode}
-              selectedUid={selectedUid}
+              selected={selectedMessage}
               refreshToken={refreshToken}
               resetToken={mailListResetToken}
               conversationView={appPrefs?.conversation_view_enabled ?? true}
+              folderRole={folderRolesStore.roleOf(mailAccountId, selectedFolder)}
               onselect={selectMessage}
               bind:envelopes={mailListEnvelopes}
               bind:refreshing={mailListRefreshing}
@@ -4101,9 +3949,9 @@
         </div>
       {:else}
         <MailView
-          accountId={selectedMessageAccountId ?? mailAccountId}
+          accountId={selectedMessage?.accountId ?? mailAccountId}
           folder={messageFolder}
-          uid={selectedUid}
+          uid={selectedMessage?.uid ?? null}
           forceWhiteBackground={appPrefs?.mail_html_white_background ?? true}
           autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
           linkCheckEnabled={appPrefs?.link_check_enabled ?? true}
@@ -4144,6 +3992,7 @@
         />
       {/if}
     {/if}
+    {/key}
 
     <!-- Compose overlays (#292).  Every open Compose stays mounted —
          the one with `id === activeComposeId` is visible, the rest
@@ -4196,6 +4045,15 @@
       <MailImport
         ondone={(target) => void onMailImported(target)}
         oncancel={() => (mailImportOpen = false)}
+      />
+    </div>
+  {/if}
+  {#if addAccountOpen}
+    <div class="fixed inset-0 z-50 bg-surface-50 dark:bg-surface-900">
+      <AccountSetup
+        oncomplete={onSetupComplete}
+        canCancel
+        oncancel={() => (addAccountOpen = false)}
       />
     </div>
   {/if}
@@ -4391,7 +4249,7 @@
       type="button"
       role="menuitem"
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
-      onclick={reloadFrontendFromContextMenu}
+      onclick={refreshFromContextMenu}
     >
       <Icon name="sync" size={16} />
       <span>Refresh</span>

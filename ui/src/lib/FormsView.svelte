@@ -33,9 +33,9 @@
   import * as api from './api'
   import type { NextcloudFormRow } from './api/types'
   import type { ComposeInitial } from './Compose.svelte'
-  import { isNextcloudSource } from './ncSources'
   import { openExternalPopout } from './standalonePopoutWindow'
-  import { onDestroy, onMount } from 'svelte'
+  import { useNextcloudSource } from './nextcloudSource.svelte'
+  import { formatRelative } from './relativeTime'
   import { formatError } from './errors'
   import Badge from './Badge.svelte'
   import Icon from './Icon.svelte'
@@ -43,21 +43,20 @@
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
-  interface NextcloudAccount {
-    id: string
-    server_url: string
-    username: string
-    display_name?: string | null
-  }
-
   interface Props {
     /** Open Compose with a form-invite card in the body. */
     oncompose: (initial: ComposeInitial) => void
   }
   const { oncompose }: Props = $props()
 
-  let accounts = $state<NextcloudAccount[]>([])
-  let accountId = $state('')
+  const source = useNextcloudSource({
+    everyMs: 60_000,
+    clear: () => (forms = []),
+    refresh: (background) => refresh({ silent: background }),
+    onerror: (e) => (error = formatError(e) || m.forms_view_load_accounts_error()),
+  })
+  const accounts = $derived(source.accounts)
+  const accountId = $derived(source.accountId)
   let forms = $state<NextcloudFormRow[]>([])
   let loading = $state(false)
   let error = $state('')
@@ -72,50 +71,10 @@
     )
   })
 
-  const REFRESH_INTERVAL_MS = 60_000
-  let pollTimer: number | null = null
-
-  onMount(async () => {
-    await loadAccounts()
-  })
-
-  onDestroy(() => {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-  })
-
-  async function loadAccounts() {
-    try {
-      // Forms is a Nextcloud app — skip generic-DAV / local sources (#413).
-      const list = (
-        await api.nextcloud.getNextcloudAccounts()
-      ).filter(isNextcloudSource)
-      accounts = list
-      if (list.length === 1 && !accountId) {
-        accountId = list[0].id
-        await refresh()
-        startPolling()
-      }
-    } catch (e) {
-      error = formatError(e) || m.forms_view_load_accounts_error()
-    }
-  }
-
-  async function selectAccount(id: string) {
-    accountId = id
-    forms = []
-    await refresh()
-    startPolling()
-  }
-
-  function startPolling() {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    pollTimer = window.setInterval(() => {
-      void refresh({ silent: true })
-    }, REFRESH_INTERVAL_MS)
-  }
-
   async function refresh(opts: { silent?: boolean } = {}) {
     if (!accountId) return
+    const sameAccount = source.watch()
+    const isCurrent = source.watchList()
     if (!opts.silent) {
       loading = true
       error = ''
@@ -125,23 +84,12 @@
       // Most recently edited first — the form the user is working
       // on right now is the one they want on top.
       list.sort((a, b) => b.last_updated - a.last_updated)
-      forms = list
+      if (isCurrent()) forms = list
     } catch (e) {
-      if (!opts.silent) error = formatError(e) || m.forms_view_load_error()
+      if (!opts.silent && sameAccount()) error = formatError(e) || m.forms_view_load_error()
     } finally {
-      if (!opts.silent) loading = false
+      if (!opts.silent && sameAccount()) loading = false
     }
-  }
-
-  function formatRelative(unix: number): string {
-    if (!unix) return ''
-    const now = Date.now() / 1000
-    const delta = now - unix
-    if (delta < 60) return m.forms_view_row_just_now()
-    if (delta < 3600) return `${Math.floor(delta / 60)}m ago`
-    if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`
-    if (delta < 7 * 86400) return `${Math.floor(delta / 86400)}d ago`
-    return new Date(unix * 1000).toLocaleDateString()
   }
 
   function displayTitle(f: NextcloudFormRow): string {
@@ -165,7 +113,8 @@
       ncId: row.nc_id,
       formId: row.id,
     })
-    forms = forms.map((f) => (f.id === row.id ? { ...f, public_url: url } : f))
+    source.wrote()
+    forms = forms.map((f) => (f.id === row.id && f.nc_id === row.nc_id ? { ...f, public_url: url } : f))
     return url
   }
 
@@ -232,7 +181,8 @@
     deletingId = row.id
     try {
       await api.nextcloud.deleteNextcloudForm({ ncId: row.nc_id, formId: row.id })
-      forms = forms.filter((f) => f.id !== row.id)
+      source.wrote()
+      forms = forms.filter((f) => f.id !== row.id || f.nc_id !== row.nc_id)
     } catch (e) {
       error = formatError(e) || m.forms_view_delete_error()
     } finally {
@@ -269,6 +219,7 @@
         ncId: accountId,
         title: createTitle.trim(),
       })
+      source.wrote()
       forms = [row, ...forms]
       showCreate = false
       openEditor(row)
@@ -344,7 +295,7 @@
             value: a.id,
             label: `${a.display_name ?? a.username} (${a.server_url})`,
           }))}
-          onchange={(v) => void selectAccount(v)}
+          onchange={(v) => void source.select(v)}
         />
       </div>
     {/if}

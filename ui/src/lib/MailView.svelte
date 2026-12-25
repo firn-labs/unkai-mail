@@ -54,6 +54,7 @@
     type Rgb,
   } from './emailContrast'
   import { onDestroy } from 'svelte'
+  import type { MessageRef } from './messageRef'
 
   interface EmailAttachment {
     filename: string
@@ -147,15 +148,15 @@
     accountId: string
     folder?: string
     uid: number | null
-    onread?: (uid: number) => void
+    onread?: (mail: MessageRef, read: boolean) => void
     /** Fire after the flag / pin / priority toggles (#414) commit so
         the parent can mutate the matching MailList envelope in place
         — same plumbing as `onread`.  MailList re-derives its row
         order from the mutation, so a pin flip re-sorts the list
         without a refetch. */
-    onflagchanged?: (uid: number, flagged: boolean) => void
-    onpinchanged?: (uid: number, pinned: boolean) => void
-    onprioritychanged?: (uid: number, priority: string | null) => void
+    onflagchanged?: (mail: MessageRef, flagged: boolean) => void
+    onpinchanged?: (mail: MessageRef, pinned: boolean) => void
+    onprioritychanged?: (mail: MessageRef, priority: string | null) => void
     /** Fire once the open message's encryption / signature state is
         known from the network fetch or an auto-decrypt (#644), so the
         parent can update the matching MailList row's badge in place.
@@ -163,7 +164,7 @@
         this the row would keep its unverified "Signed" badge until
         the next list refresh. */
     oncryptostatus?: (
-      uid: number,
+      mail: MessageRef,
       protection: string | null,
       signatureStatus: string | null,
     ) => void
@@ -217,11 +218,11 @@
         from the "Edit" button inside the drafts toolbar. */
     oneditdraft?: (mail: AnsweredMail) => void
     /** Fires after the message has been successfully archived or
-        deleted on the server.  The removed UID is passed back so the
+        deleted on the server.  The removed mail is passed back so the
         parent can compute the "next" message to open (auto-advance
         behaviour) instead of forcing the user back to the empty
         reading-pane state. */
-    onmessageremoved?: (removedUid: number) => void
+    onmessageremoved?: (removed: MessageRef) => void
     /** App-wide default for "render HTML email on a white canvas".
         When true the body wrapper gets a forced white background and
         dark text so emails designed for a light page stay readable in
@@ -693,6 +694,7 @@
   })
 
   async function load(id: string, f: string, u: number) {
+    const opened: MessageRef = { accountId: id, folder: f, uid: u }
     openCount += 1
     const stillOpen = whileOpen()
     loading = true
@@ -794,7 +796,7 @@
       if (!sessionPassphrase || !emailBodyLooksEncrypted(fresh)) {
         email = fresh
         if (fresh.protection) {
-          oncryptostatus?.(u, fresh.protection, fresh.signature_status ?? null)
+          oncryptostatus?.(opened, fresh.protection, fresh.signature_status ?? null)
         }
       }
     } catch (e: any) {
@@ -812,7 +814,7 @@
       if (e === 'MessageGone') {
         email = null
         error = m.mail_view_message_gone()
-        onmessageremoved?.(u)
+        onmessageremoved?.(opened)
       } else if (email == null) {
         error = formatError(e) || 'Failed to load message'
       } else {
@@ -844,7 +846,7 @@
           email = auto
           // Decrypting can reveal an inner signature ("signed-and-
           // encrypted" + its verdict) the envelope couldn't know.
-          oncryptostatus?.(u, auto.protection ?? null, auto.signature_status ?? null)
+          oncryptostatus?.(opened, auto.protection ?? null, auto.signature_status ?? null)
           // No `sessionPassphrase` write here on purpose — the
           // backend resolved the passphrase via the keychain and
           // never handed it back to us.  Attachment fetches for
@@ -872,7 +874,7 @@
       try {
         await api.mail.markAsRead({ accountId: id, folder: f, uid: u })
         if (stillOpen() && email) email.is_read = true
-        onread?.(u)
+        onread?.(opened, true)
       } catch (e: any) {
         console.warn('mark_as_read failed:', e)
       }
@@ -963,7 +965,7 @@
     email.is_read = next
     try {
       await api.mail.setMessageRead({ ...mail, read: next })
-      onread?.(mail.uid)
+      onread?.(mail, next)
     } catch (e: any) {
       console.warn('set_message_read failed:', e)
       if (stillOpen() && email) email.is_read = !next
@@ -993,13 +995,13 @@
     // renders from the list row, and the flag IPC includes an IMAP
     // round-trip, so waiting for it would visibly lag the button.
     email.is_starred = next
-    onflagchanged?.(uid, next)
+    onflagchanged?.(mail, next)
     try {
       await api.mail.setMessageFlagged({ ...mail, flagged: next })
     } catch (e: any) {
       console.warn('set_message_flagged failed:', e)
       if (stillOpen() && email) email.is_starred = !next
-      onflagchanged?.(mail.uid, !next)
+      onflagchanged?.(mail, !next)
     }
   }
 
@@ -1009,13 +1011,13 @@
     const stillOpen = whileOpen()
     const next = !shownPinned
     email.is_pinned = next
-    onpinchanged?.(uid, next)
+    onpinchanged?.(mail, next)
     try {
       await api.mail.setMessagePinned({ ...mail, pinned: next })
     } catch (e: any) {
       console.warn('set_message_pinned failed:', e)
       if (stillOpen() && email) email.is_pinned = !next
-      onpinchanged?.(mail.uid, !next)
+      onpinchanged?.(mail, !next)
     }
   }
 
@@ -1052,14 +1054,14 @@
     const stillOpen = whileOpen()
     const prev = (listState ?? email)?.priority_override ?? null
     email.priority_override = priority
-    onprioritychanged?.(uid, priority)
+    onprioritychanged?.(mail, priority)
     priorityMenuOpen = false
     try {
       await api.mail.setMessagePriority({ ...mail, priority })
     } catch (e: any) {
       console.warn('set_message_priority failed:', e)
       if (stillOpen() && email) email.priority_override = prev
-      onprioritychanged?.(mail.uid, prev)
+      onprioritychanged?.(mail, prev)
     }
   }
 
@@ -1544,15 +1546,11 @@
   async function moveToFolder(destFolder: string) {
     if (!email || uid == null) return
     if (destFolder === email.folder) return // move-to-self is a noop
-    const removedUid = uid
-    const acc = email.account_id
-    const fld = email.folder
-    onmessageremoved?.(removedUid)
+    const removed = { accountId: email.account_id, folder: email.folder, uid }
+    onmessageremoved?.(removed)
     try {
       await api.mail.moveMessage({
-        accountId: acc,
-        folder: fld,
-        uid: removedUid,
+        ...removed,
         destFolder,
       })
     } catch (e) {
@@ -1562,9 +1560,7 @@
 
   async function archiveMessage() {
     if (!email || uid == null) return
-    const removedUid = uid
-    const acc = email.account_id
-    const fld = email.folder
+    const removed = { accountId: email.account_id, folder: email.folder, uid }
     // Whole-thread archive (#289 follow-up): when the parent's
     // selection-aware derivation has handed us a member-UID list,
     // the open message is the head of a multi-member thread and a
@@ -1579,11 +1575,11 @@
         ? threadMemberUids
         : null
     if (members) {
-      for (const u of members) onmessageremoved?.(u)
+      for (const u of members) onmessageremoved?.({ ...removed, uid: u })
       try {
         await api.mail.archiveMessages({
-          accountId: acc,
-          folder: fld,
+          accountId: removed.accountId,
+          folder: removed.folder,
           uids: members,
         })
       } catch (e) {
@@ -1591,13 +1587,9 @@
       }
       return
     }
-    onmessageremoved?.(removedUid)
+    onmessageremoved?.(removed)
     try {
-      await api.mail.archiveMessage({
-        accountId: acc,
-        folder: fld,
-        uid: removedUid,
-      })
+      await api.mail.archiveMessage(removed)
     } catch (e) {
       actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to archive' })
     }
@@ -1609,16 +1601,10 @@
     // the rest of the toolbar. A Trash-folder intermediate (and
     // undo) can come later; for now Delete is outright expunge.
     if (archived && !confirm(m.archives_delete_one())) return
-    const removedUid = uid
-    const acc = email.account_id
-    const fld = email.folder
-    onmessageremoved?.(removedUid)
+    const removed = { accountId: email.account_id, folder: email.folder, uid }
+    onmessageremoved?.(removed)
     try {
-      await api.mail.deleteMessage({
-        accountId: acc,
-        folder: fld,
-        uid: removedUid,
-      })
+      await api.mail.deleteMessage(removed)
     } catch (e) {
       actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to delete' })
     }
