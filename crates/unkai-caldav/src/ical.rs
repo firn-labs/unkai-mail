@@ -1023,7 +1023,7 @@ fn rewrite_attendee_params(head: &str, partstat: &str, force_send_reply: bool) -
 /// 23:59:59 end on a day boundary. Anything off by even a second falls
 /// through to timed rendering — better to over-quote times than to
 /// turn a 23-hour meeting into an "all-day" event by mistake.
-pub(crate) fn is_all_day_window(start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+pub fn is_all_day_window(start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
     let s = start.time();
     let e = end.time();
     s.hour() == 0

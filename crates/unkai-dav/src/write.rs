@@ -113,21 +113,22 @@ pub async fn update(
 }
 
 /// Delete the resource at `href`. One that is already gone is fine.
-/// `EtagMismatch` if it changed since we got `etag`.
+/// `EtagMismatch` if it changed since we got `etag`.  Without one it goes
+/// in any case.
 pub async fn delete(
     kind: ResourceKind,
     href: &str,
     username: &str,
     app_password: &str,
-    etag: &str,
+    etag: Option<&str>,
     reply: Reply,
     trusted_certs: &[TrustedCert],
 ) -> Result<(), UnkaiError> {
     let http = build(trusted_certs)?;
     let resp = match reply {
-        Reply::Default => delete_resource(&http, href, username, app_password, Some(etag)).await?,
+        Reply::Default => delete_resource(&http, href, username, app_password, etag).await?,
         Reply::Suppress => {
-            delete_resource_no_itip(&http, href, username, app_password, Some(etag)).await?
+            delete_resource_no_itip(&http, href, username, app_password, etag).await?
         }
     };
     if resp.status() == StatusCode::NOT_FOUND {

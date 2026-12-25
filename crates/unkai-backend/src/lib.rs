@@ -19,8 +19,10 @@
 //!   connection back for the next command instead of closing it, because
 //!   TCP + TLS + LOGIN costs far more than most commands themselves.
 //!
-//! [`nextcloud`] stands beside that: it loads groupware accounts, which
-//! have no `MailBackend`.
+//! Beside that stands what the app and the MCP server share for
+//! groupware accounts, which have no `MailBackend`: [`nextcloud`] loads
+//! them, [`calendar`] and [`dav_write`] read and change their objects, and
+//! [`server_answers`] remembers what a server refused.
 //!
 //! ```ignore
 //! BackendKind::of(&account).require(Operation::Delete)?;
@@ -30,12 +32,15 @@
 //! ```
 
 mod archive;
+pub mod calendar;
 mod connect;
+pub mod dav_write;
 mod imap;
 mod jmap;
 mod kind;
 pub mod nextcloud;
 mod pool;
+pub mod server_answers;
 
 use std::collections::HashSet;
 

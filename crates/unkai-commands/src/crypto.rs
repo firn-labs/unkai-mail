@@ -138,10 +138,7 @@ pub async fn decrypt_message(
     // encryption labels exactly when a PGP/MIME envelope was
     // detected and processed.  An archive has the raw bytes anyway.
     if !BackendKind::of(&account).is_local()
-        && matches!(
-            decrypted.protection.as_deref(),
-            Some("encrypted" | "signed-and-encrypted")
-        )
+        && unkai_core::models::is_encrypted(decrypted.protection.as_deref())
         && let Err(e) = cache.put_encrypted_raw_eml(&account_id, &folder, uid, &raw)
     {
         tracing::warn!("cache.put_encrypted_raw_eml after decrypt failed: {e}");

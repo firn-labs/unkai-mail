@@ -7325,14 +7325,18 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
+ "unkai-caldav",
+ "unkai-carddav",
  "unkai-core",
  "unkai-imap",
  "unkai-jmap",
  "unkai-nextcloud",
  "unkai-store",
+ "uuid",
 ]
 
 [[package]]
@@ -7509,6 +7513,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.4",
  "keyring",
+ "mail-parser",
  "reqwest 0.12.28",
  "rmcp",
  "serde",

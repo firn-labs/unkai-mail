@@ -47,7 +47,6 @@ pub mod background;
 pub mod crypto_bridge;
 pub mod geocode;
 pub mod notify;
-mod server_answers;
 pub mod state;
 pub mod support;
 

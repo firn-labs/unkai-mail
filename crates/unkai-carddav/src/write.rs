@@ -76,7 +76,7 @@ pub async fn delete_contact(
         href,
         user,
         password,
-        etag,
+        Some(etag),
         Reply::Default,
         trusted_certs,
     )

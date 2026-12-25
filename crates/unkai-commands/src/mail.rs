@@ -819,13 +819,8 @@ pub async fn respond_mdn_request(
         .clone()
         .ok_or_else(|| UnkaiError::Protocol("Message did not request a read receipt".into()))?;
 
-    let from = if account.display_name.is_empty() {
-        account.email.clone()
-    } else {
-        format!("{} <{}>", account.display_name, account.email)
-    };
     let reply = unkai_smtp::MdnReply {
-        from,
+        from: account.from_header(),
         to,
         original_message_id: email.message_id.clone(),
         original_subject: email.subject.clone(),
@@ -1045,10 +1040,8 @@ pub async fn background_decrypt_new(
                 // `protection` label so we don't store bytes for
                 // anything the parser didn't actually treat as a
                 // PGP/MIME envelope.
-                if matches!(
-                    email.protection.as_deref(),
-                    Some("encrypted" | "signed-and-encrypted")
-                ) && let Err(e) = cache.put_encrypted_raw_eml(account_id, folder, uid, &raw)
+                if unkai_core::models::is_encrypted(email.protection.as_deref())
+                    && let Err(e) = cache.put_encrypted_raw_eml(account_id, folder, uid, &raw)
                 {
                     tracing::debug!(
                         "background-decrypt: put_encrypted_raw_eml UID {uid} \
