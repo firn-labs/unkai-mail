@@ -834,17 +834,14 @@ pub async fn nc_restore_settings_bundle(
     nc_id: String,
     cache: &Cache,
     settings: &SharedSettings,
+    mcp: &McpServer,
     profile: &ProfileInfo,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
     let session = nextcloud_session(cache, &nc_id).await?;
     let bytes = unkai_nextcloud::download_file(&session, UNKAI_SETTINGS_FILE).await?;
     let json = String::from_utf8(bytes)
         .map_err(|e| UnkaiError::Storage(format!("settings bundle on NC is not UTF-8: {e}")))?;
-    let bundle = settings_bundle::parse(&json)?;
-    let new_app_settings = bundle.app_settings.clone();
-    let local_storage = settings_bundle::apply(cache, &profile.app_settings_file(), bundle)?;
-    *settings.write().await = new_app_settings;
-    Ok(local_storage)
+    apply_settings_bundle(json, cache, settings, mcp, profile).await
 }
 
 /// Switch the running app's icon (tray, window titlebar, taskbar)

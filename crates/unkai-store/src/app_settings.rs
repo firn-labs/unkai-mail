@@ -14,9 +14,10 @@
 
 use std::path::Path;
 
-use tracing::{debug, info};
 use unkai_core::UnkaiError;
 use unkai_core::models::AppSettings;
+
+use crate::json_file;
 
 /// Load the saved preferences, or `AppSettings::default()` on first run.
 ///
@@ -26,40 +27,13 @@ use unkai_core::models::AppSettings;
 /// themselves; we don't write implicitly here so tests don't
 /// accidentally touch a real config dir.
 pub fn load_settings(path: &Path) -> Result<AppSettings, UnkaiError> {
-    if !path.exists() {
-        debug!(
-            "No app_settings file found at {}, using defaults",
-            path.display()
-        );
-        return Ok(AppSettings::default());
-    }
-
-    let data = std::fs::read_to_string(path)
-        .map_err(|e| UnkaiError::Storage(format!("failed to read app_settings: {e}")))?;
-
-    let settings: AppSettings = serde_json::from_str(&data)
-        .map_err(|e| UnkaiError::Storage(format!("failed to parse app_settings: {e}")))?;
-
-    info!("Loaded app settings from {}", path.display());
-    Ok(settings)
+    Ok(json_file::load(path)?.unwrap_or_default())
 }
 
 /// Write the current preferences to disk, creating the parent dir
 /// if needed.
 pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<(), UnkaiError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| UnkaiError::Storage(format!("failed to create config dir: {e}")))?;
-    }
-
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| UnkaiError::Storage(format!("failed to serialize app_settings: {e}")))?;
-
-    std::fs::write(path, json)
-        .map_err(|e| UnkaiError::Storage(format!("failed to write app_settings: {e}")))?;
-
-    debug!("Saved app settings to {}", path.display());
-    Ok(())
+    json_file::save(path, settings)
 }
 
 #[cfg(test)]

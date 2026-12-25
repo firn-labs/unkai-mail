@@ -42,6 +42,7 @@ use tracing::{info, warn};
 use unkai_core::UnkaiError;
 
 use crate::cache::key;
+use crate::json_file;
 use crate::paths::ProfilePaths;
 
 /// Schema version of `profiles.json`.  Bumped on incompatible
@@ -202,10 +203,7 @@ impl ProfilesFile {
 
 /// Load the registry from `path`.
 pub fn load_profiles(path: &Path) -> Result<ProfilesFile, UnkaiError> {
-    let data = std::fs::read_to_string(path)
-        .map_err(|e| UnkaiError::Storage(format!("read profiles.json: {e}")))?;
-    serde_json::from_str(&data)
-        .map_err(|e| UnkaiError::Storage(format!("parse profiles.json: {e}")))
+    json_file::load(path)?.ok_or_else(|| UnkaiError::Storage("profiles.json is missing".into()))
 }
 
 /// Serialises every read-modify-write of `profiles.json` (#535).
@@ -239,13 +237,7 @@ pub fn update_registry<R>(
 /// Persist the registry to `path`, creating the parent dir if
 /// needed.
 pub fn save_profiles(path: &Path, file: &ProfilesFile) -> Result<(), UnkaiError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| UnkaiError::Storage(format!("create config dir: {e}")))?;
-    }
-    let json = serde_json::to_string_pretty(file)
-        .map_err(|e| UnkaiError::Storage(format!("serialise profiles.json: {e}")))?;
-    std::fs::write(path, json).map_err(|e| UnkaiError::Storage(format!("write profiles.json: {e}")))
+    json_file::save(path, file)
 }
 
 /// Load-or-create the registry and converge the install to the

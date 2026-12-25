@@ -9,6 +9,7 @@ pub mod archives;
 pub mod cache;
 pub mod credentials;
 pub mod fido;
+mod json_file;
 pub mod link_check;
 pub mod nextcloud_store;
 pub mod paths;

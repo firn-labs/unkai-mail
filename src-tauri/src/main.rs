@@ -2813,8 +2813,14 @@ async fn nc_restore_settings_bundle(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<std::collections::HashMap<String, String>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::settings::nc_restore_settings_bundle(nc_id, &h.ctx.cache, &h.ctx.settings, &h.ctx.profile)
-        .await
+    cmds::settings::nc_restore_settings_bundle(
+        nc_id,
+        &h.ctx.cache,
+        &h.ctx.settings,
+        &h.mcp,
+        &h.ctx.profile,
+    )
+    .await
 }
 
 #[tauri::command]

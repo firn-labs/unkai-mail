@@ -23,8 +23,9 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tracing::debug;
 use unkai_core::UnkaiError;
+
+use crate::json_file;
 
 /// Local-only sync state.  Not part of the portable settings
 /// bundle — see the module docstring for why.
@@ -42,30 +43,12 @@ pub struct SettingsSyncState {
 /// Load the saved sync state, or `Default::default()` if the file
 /// doesn't exist yet.  Missing file is the normal first-run path.
 pub fn load_state(path: &Path) -> Result<SettingsSyncState, UnkaiError> {
-    if !path.exists() {
-        return Ok(SettingsSyncState::default());
-    }
-    let data = std::fs::read_to_string(path)
-        .map_err(|e| UnkaiError::Storage(format!("read settings_sync.json: {e}")))?;
-    serde_json::from_str(&data)
-        .map_err(|e| UnkaiError::Storage(format!("parse settings_sync.json: {e}")))
+    Ok(json_file::load(path)?.unwrap_or_default())
 }
 
 /// Persist the sync state to disk, creating the parent dir if
 /// needed.  Called after every change to `target_nc_id` or
 /// `pending`.
 pub fn save_state(path: &Path, state: &SettingsSyncState) -> Result<(), UnkaiError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| UnkaiError::Storage(format!("create config dir: {e}")))?;
-    }
-    let json = serde_json::to_string_pretty(state)
-        .map_err(|e| UnkaiError::Storage(format!("serialise settings_sync.json: {e}")))?;
-    std::fs::write(path, json)
-        .map_err(|e| UnkaiError::Storage(format!("write settings_sync.json: {e}")))?;
-    debug!(
-        "Saved settings_sync state: target={:?} pending={}",
-        state.target_nc_id, state.pending
-    );
-    Ok(())
+    json_file::save(path, state)
 }
