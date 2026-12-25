@@ -19,15 +19,16 @@
 //! # Override + EXDATE semantics
 //!
 //! - An override's `recurrence_id` names the *original* occurrence it
-//!   replaces. When expansion produces an instance whose time matches
-//!   an override's RID, we emit the override's data in place of the
-//!   synthetic instance. The server already put the override inside
-//!   the master's `EXDATE`, which keeps the expander from
-//!   double-counting, but we also belt-and-brace the match here in
-//!   case a server skips the EXDATE.
-//! - An override whose *new* start falls outside the window is
-//!   silently dropped — the user asked for "this date range" and the
-//!   override has effectively been moved out.
+//!   replaces, so the rule doesn't produce that one.  It is irrelevant
+//!   whether the server also put it into the master's `EXDATE`.
+//! - The override itself counts with its own times: one that was moved
+//!   into the window is shown, one that was moved out isn't.
+//!
+//! # Limits
+//!
+//! Rules come from other people's invitations too, and `FREQ=SECONDLY`
+//! never ends.  We stop at the end of the window, after [`MAX_STEPS`]
+//! occurrences of the series or [`MAX_SHOWN`] in the window.
 //!
 //! # Failure mode
 //!
@@ -37,13 +38,22 @@
 //! event so the panel remains useful. The bad series is visible; the
 //! others aren't affected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
-use rrule::{RRuleSet, Tz};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use rrule::RRuleSet;
 use tracing::warn;
 
 use unkai_core::models::CalendarEvent;
+
+use crate::time_zone;
+
+/// Occurrences to go through before the window.  Enough for ten years
+/// of an hourly event.
+const MAX_STEPS: usize = 100_000;
+
+/// Occurrences to show.  Enough for a year of an hourly event.
+const MAX_SHOWN: usize = 10_000;
 
 /// Expand one recurring master into concrete occurrences inside
 /// `[range_start, range_end)`.
@@ -67,84 +77,72 @@ pub fn expand_event(
     range_start: DateTime<Utc>,
     range_end: DateTime<Utc>,
 ) -> Vec<CalendarEvent> {
-    // Fast path: non-recurring event. Only emit when it overlaps the
-    // window (same half-open semantics as the SQL range filter).
+    let is_visible = |event: &CalendarEvent| event.end >= range_start && event.start < range_end;
     if master.rrule.is_none() && master.rdate.is_empty() {
-        if master.end >= range_start && master.start < range_end {
-            return vec![master.clone()];
-        }
-        return vec![];
+        return Some(master)
+            .filter(|event| is_visible(event))
+            .cloned()
+            .into_iter()
+            .collect();
     }
 
-    // Index overrides by the *original* recurrence time they replace.
-    // We use epoch seconds as the key because that's the granularity
-    // the store round-trips through SQLite — comparing `DateTime<Utc>`
-    // values directly would be sensitive to nanosecond drift we don't
-    // actually preserve.
-    let overrides_by_rid: HashMap<i64, &CalendarEvent> = overrides
-        .iter()
-        .filter_map(|o| o.recurrence_id.map(|rid| (rid.timestamp(), *o)))
-        .collect();
-
-    // Hand the raw RRULE string to the `rrule` parser inside a minimal
-    // iCalendar wrapper. Building an `RRuleSet` programmatically is
-    // possible but the string route trivially handles the flag soup
-    // in `FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR` etc. without us having to
-    // re-tokenise it.
-    let zone = tzid.and_then(|id| id.parse().ok());
-    let text = build_ical_text(master, zone);
-    let set: RRuleSet = match text.parse() {
-        Ok(s) => s,
+    let zone = tzid.and_then(time_zone::find);
+    let set: RRuleSet = match build_ical_text(master, zone).parse() {
+        Ok(set) => set,
         Err(err) => {
             warn!(
                 event_id = %master.id,
                 error = %err,
                 "RRULE parse failed; falling back to master only"
             );
-            if master.end >= range_start && master.start < range_end {
-                return vec![master.clone()];
-            }
-            return vec![];
+            let events = [master].into_iter().chain(overrides.iter().copied());
+            return events.filter(|event| is_visible(event)).cloned().collect();
         }
     };
 
-    let tz_start = range_start.with_timezone(&Tz::UTC);
-    let tz_end = range_end.with_timezone(&Tz::UTC);
-    // `after` / `before` with `inclusive = true` means "include the
-    // boundary exactly" — we then tighten to half-open below by
-    // filtering `occ >= range_end` out.
-    let occurrences = set.after(tz_start).before(tz_end).all_unchecked();
+    // By second, because that's what the database keeps.
+    let replaced: HashSet<i64> = overrides
+        .iter()
+        .filter_map(|event| Some(event.recurrence_id?.timestamp()))
+        .collect();
+    let duration = (master.end - master.start).max(Duration::zero());
+    let mut out: Vec<CalendarEvent> = overrides
+        .iter()
+        .filter(|event| is_visible(event))
+        .map(|event| (*event).clone())
+        .collect();
 
-    let duration = master.end - master.start;
-    let mut out = Vec::with_capacity(occurrences.len());
-    for occ in occurrences {
-        let occ_utc = occ.with_timezone(&Utc);
-        if occ_utc >= range_end {
+    // A rule that never matches would otherwise be searched forever.
+    let set = set.limit();
+    for (step, start) in set.into_iter().enumerate() {
+        let start = start.with_timezone(&Utc);
+        if start >= range_end {
+            break;
+        }
+        if step >= MAX_STEPS || out.len() >= MAX_SHOWN {
+            warn!(event_id = %master.id, "a series has too many occurrences to show them all");
+            break;
+        }
+        let Some(end) = start.checked_add_signed(duration) else {
+            break;
+        };
+        if end < range_start || replaced.contains(&start.timestamp()) {
             continue;
         }
-        if let Some(ov) = overrides_by_rid.get(&occ_utc.timestamp()).copied() {
-            // Only surface the override if its *new* time still falls
-            // in the window. A user who moved a meeting from Thursday
-            // to the next Monday would push it out of a "this week"
-            // query — and that's the correct answer.
-            if ov.end >= range_start && ov.start < range_end {
-                out.push(ov.clone());
-            }
-            continue;
-        }
-        // Synthesise an occurrence from the master, shifted to the
-        // computed time. The recurrence fields are cleared so the UI
-        // never sees an occurrence pretending to be a series itself.
-        let mut inst = master.clone();
-        inst.id = format!("{}::occ::{}", master.id, occ_utc.timestamp());
-        inst.start = occ_utc;
-        inst.end = occ_utc + duration;
-        inst.rrule = None;
-        inst.rdate = Vec::new();
-        inst.exdate = Vec::new();
-        inst.recurrence_id = Some(occ_utc);
-        out.push(inst);
+        // The recurrence fields are cleared so the UI never sees an
+        // occurrence pretending to be a series itself.
+        out.push(CalendarEvent {
+            id: format!("{}::occ::{}", master.id, start.timestamp()),
+            start,
+            end,
+            rrule: None,
+            rdate: Vec::new(),
+            exdate: Vec::new(),
+            recurrence_id: Some(start),
+            ..master.clone()
+        });
     }
+    out.sort_by_key(|event| event.start);
     out
 }
 
@@ -200,7 +198,7 @@ fn build_ical_text(master: &CalendarEvent, zone: Option<chrono_tz::Tz>) -> Strin
     let mut s = time("DTSTART", &[master.start]);
     if let Some(rule) = &master.rrule {
         s.push_str("RRULE:");
-        s.push_str(&normalise_rrule(rule));
+        s.push_str(&normalise_rrule(rule, zone));
         s.push('\n');
     }
     if !master.rdate.is_empty() {
@@ -226,22 +224,29 @@ fn fmt_ical_utc(dt: DateTime<Utc>) -> String {
 ///   `FREQ=YEARLY;UNTIL=20261231T235959`. We render `DTSTART` in UTC
 ///   (it's stored that way in the cache), and the strict RFC 5545
 ///   reading is that `UNTIL` must match `DTSTART`'s form. The crate
-///   refuses, which would blank out every contact's birthday. We
-///   append `Z` to any bare date-time `UNTIL` so it matches the UTC
-///   `DTSTART` we emit.
+///   refuses, which would blank out every contact's birthday. So we
+///   turn any bare date-time `UNTIL`, a local time of the series, into
+///   UTC.
 ///
 /// - **Date-only UNTIL against UTC DTSTART.** Same birthday calendar,
 ///   different shape — `FREQ=YEARLY;UNTIL=20261231`. The `rrule`
 ///   crate reads a bare 8-char date as floating-local, then refuses
 ///   it because our DTSTART is UTC ("Allowed timezones for UNTIL with
 ///   the given start date timezone are: ["UTC"]"). We expand the date
-///   to end-of-day UTC (`T235959Z`) — semantically the same window
-///   end, just in the timezone the parser will accept.
+///   to its last second in the zone of the series.
 ///
 /// - **Case mangling.** Some servers echo lowercase parameter names
 ///   (`until=…`). We normalise the parameter name while we're here so
 ///   the UNTIL fix-up catches both cases.
-fn normalise_rrule(rule: &str) -> String {
+fn normalise_rrule(rule: &str, zone: Option<chrono_tz::Tz>) -> String {
+    let end_of_day = NaiveTime::from_hms_opt(23, 59, 59).expect("a valid time");
+    let read = |value: &str| {
+        let day = NaiveDate::parse_from_str(value, "%Y%m%d");
+        NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
+            .or(day.map(|day| day.and_time(end_of_day)))
+            .ok()
+            .filter(|_| matches!(value.len(), 8 | 15))
+    };
     rule.split(';')
         .map(|part| {
             let (name, value) = match part.split_once('=') {
@@ -251,20 +256,9 @@ fn normalise_rrule(rule: &str) -> String {
             if !name.eq_ignore_ascii_case("UNTIL") {
                 return part.to_string();
             }
-            // 15-char `YYYYMMDDTHHMMSS` without a `Z` suffix — add it.
-            if value.len() == 15
-                && value.as_bytes().get(8) == Some(&b'T')
-                && !value.ends_with('Z')
-                && !value.ends_with('z')
-            {
-                return format!("UNTIL={value}Z");
-            }
-            // 8-char `YYYYMMDD` date-only — promote to end-of-day UTC
-            // so the UNTIL form matches our UTC DTSTART.  Bytes-only
-            // ASCII-digit check keeps the test cheap and avoids
-            // pulling in `chrono` parse paths just to validate.
-            if value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()) {
-                return format!("UNTIL={value}T235959Z");
+            if let Some(until) = read(value) {
+                let until = zone.map_or(until.and_utc(), |zone| time_zone::to_utc(until, zone));
+                return format!("UNTIL={}", fmt_ical_utc(until));
             }
             part.to_string()
         })
@@ -529,17 +523,17 @@ mod tests {
         // specified in UTC timezone, but `UNTIL` was specified in
         // timezone Local".
         assert_eq!(
-            normalise_rrule("FREQ=YEARLY;UNTIL=20261231T235959"),
+            normalise_rrule("FREQ=YEARLY;UNTIL=20261231T235959", None),
             "FREQ=YEARLY;UNTIL=20261231T235959Z"
         );
         // Already UTC → untouched.
         assert_eq!(
-            normalise_rrule("FREQ=YEARLY;UNTIL=20261231T235959Z"),
+            normalise_rrule("FREQ=YEARLY;UNTIL=20261231T235959Z", None),
             "FREQ=YEARLY;UNTIL=20261231T235959Z"
         );
         // Lowercase parameter name still matched.
         assert_eq!(
-            normalise_rrule("freq=YEARLY;until=20261231T235959"),
+            normalise_rrule("freq=YEARLY;until=20261231T235959", None),
             "freq=YEARLY;UNTIL=20261231T235959Z"
         );
         // Date-only UNTIL is promoted to end-of-day UTC so the UNTIL
@@ -547,12 +541,12 @@ mod tests {
         // contact-birthdays calendar emits this shape and would
         // otherwise be rejected by the rrule crate's TZ matching).
         assert_eq!(
-            normalise_rrule("FREQ=YEARLY;UNTIL=20261231"),
+            normalise_rrule("FREQ=YEARLY;UNTIL=20261231", None),
             "FREQ=YEARLY;UNTIL=20261231T235959Z"
         );
         // Unrelated parts preserved verbatim.
         assert_eq!(
-            normalise_rrule("FREQ=WEEKLY;COUNT=10;BYDAY=MO,WE,FR"),
+            normalise_rrule("FREQ=WEEKLY;COUNT=10;BYDAY=MO,WE,FR", None),
             "FREQ=WEEKLY;COUNT=10;BYDAY=MO,WE,FR"
         );
     }
@@ -661,5 +655,92 @@ mod tests {
         // An unknown zone must not lose the series.
         let unknown = HashMap::from([("cal::weekly".to_string(), "Mars".to_string())]);
         assert_eq!(starts(&unknown)[0], "03-18 08");
+    }
+
+    fn at(time: &str) -> DateTime<Utc> {
+        time.parse().unwrap()
+    }
+
+    fn starts(events: &[CalendarEvent]) -> Vec<String> {
+        let mut starts: Vec<_> = events
+            .iter()
+            .map(|e| e.start.format("%m-%d %H:%M").to_string())
+            .collect();
+        starts.sort();
+        starts
+    }
+
+    #[test]
+    fn a_rule_without_end_does_not_hang() {
+        let (from, to) = (at("2026-06-01T00:00:00Z"), at("2026-07-01T00:00:00Z"));
+        for (start, rule) in [
+            ("1990-01-01T00:00:00Z", "FREQ=SECONDLY"),
+            ("2026-06-01T00:00:00Z", "FREQ=SECONDLY"),
+            (
+                "2026-01-01T00:00:00Z",
+                "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
+            ),
+            ("2026-01-01T00:00:00Z", "FREQ=DAILY;INTERVAL=65535"),
+        ] {
+            let started = std::time::Instant::now();
+            let event = master("x", at(start), at(start), Some(rule));
+            assert!(expand_event(&event, &[], None, from, to).len() <= MAX_SHOWN);
+            assert!(started.elapsed().as_secs() < 20, "{start} {rule}");
+        }
+    }
+
+    #[test]
+    fn shows_an_occurrence_that_already_began() {
+        let trip = master(
+            "trip",
+            at("2026-06-05T12:00:00Z"),
+            at("2026-06-08T12:00:00Z"),
+            Some("FREQ=WEEKLY"),
+        );
+        let (from, to) = (at("2026-06-14T00:00:00Z"), at("2026-06-15T00:00:00Z"));
+        assert_eq!(
+            starts(&expand_event(&trip, &[], None, from, to)),
+            ["06-12 12:00"]
+        );
+    }
+
+    #[test]
+    fn a_moved_occurrence_shows_where_it_is_now() {
+        let mut weekly = master(
+            "w",
+            at("2026-06-01T10:00:00Z"),
+            at("2026-06-01T11:00:00Z"),
+            Some("FREQ=WEEKLY"),
+        );
+        // Moved from the 15th to the 3rd. Some servers list it as excluded.
+        weekly.exdate = vec![at("2026-06-15T10:00:00Z")];
+        let mut moved = master(
+            "w",
+            at("2026-06-03T10:00:00Z"),
+            at("2026-06-03T11:00:00Z"),
+            None,
+        );
+        moved.recurrence_id = Some(at("2026-06-15T10:00:00Z"));
+        let show = |from, to| starts(&expand_event(&weekly, &[&moved], None, at(from), at(to)));
+        assert_eq!(
+            show("2026-06-01T00:00:00Z", "2026-06-08T00:00:00Z"),
+            ["06-01 10:00", "06-03 10:00"]
+        );
+        assert!(show("2026-06-15T00:00:00Z", "2026-06-16T00:00:00Z").is_empty());
+    }
+
+    #[test]
+    fn the_last_day_ends_in_the_zone_of_the_series() {
+        // 18:00 in Los Angeles is the next day in UTC.
+        let daily = master(
+            "d",
+            at("2026-06-02T01:00:00Z"),
+            at("2026-06-02T02:00:00Z"),
+            Some("FREQ=DAILY;UNTIL=20260603"),
+        );
+        for zone in ["America/Los_Angeles", "Pacific Standard Time"] {
+            let (from, to) = (at("2026-06-01T00:00:00Z"), at("2026-07-01T00:00:00Z"));
+            assert_eq!(expand_event(&daily, &[], Some(zone), from, to).len(), 3);
+        }
     }
 }

@@ -15,11 +15,14 @@
 //! - PROPFIND on the calendar home asks for
 //!   `<C:supported-calendar-component-set/>` and keeps only
 //!   collections that include `VTODO`.
-//! - `parse_vtodo_ics` walks `IcalCalendar::todos` instead of
-//!   `.events` and maps to the `Task` model.
+//! - `parse_vtodo_ics` reads the VTODO components and maps them to the
+//!   `Task` model.
 //! - `build_vtodo_ics` emits a VTODO body — RFC 5545 §3.6.2 — with
 //!   the fields the editor surfaces (summary, description, due,
 //!   priority, status, completed, url, categories).
+//!
+//! Changes to an existing task go through [`crate::edit_task`], which
+//! keeps what `Task` has no field for.
 //!
 //! Out of scope for v1 (left as follow-ups):
 //!
@@ -29,14 +32,15 @@
 //!   handles them generically; future work will wire VTODO VALARMs
 //!   into the same scheduler).
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
-use ical::parser::ical::IcalParser;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
+use unkai_core::content_line::{self, Property, escape, split_value, unescape};
 use unkai_core::models::{Task, TaskList, TrustedCert};
 
+use crate::ical::{calendars, format_utc_dt, parse_datetime_property};
+use crate::time_zone;
 use unkai_dav::DavService;
 use unkai_dav::collection::{Collection, list_collections};
 use unkai_dav::sync::{Resource, SyncDelta, sync_collection};
@@ -161,21 +165,12 @@ pub fn parse_vtodo_ics(
     href: &str,
     etag: &str,
 ) -> Result<Vec<Task>, UnkaiError> {
-    let reader = std::io::BufReader::new(raw.as_bytes());
-    let parser = IcalParser::new(reader);
     let mut out = Vec::new();
-
-    for cal_result in parser {
-        let cal = cal_result.map_err(|e| UnkaiError::Protocol(format!("iCalendar parse: {e}")))?;
-        for todo in &cal.todos {
+    for cal in calendars(raw)? {
+        for todo in cal.all("VTODO") {
             match task_from_properties(&todo.properties, task_list_id, href, etag, raw) {
-                Ok(Some(t)) => out.push(t),
-                Ok(None) => {
-                    tracing::warn!("Skipped VTODO: missing UID");
-                }
-                Err(e) => {
-                    tracing::warn!("Skipped VTODO: {e}");
-                }
+                Some(task) => out.push(task),
+                None => tracing::warn!("Skipped VTODO: missing UID"),
             }
         }
     }
@@ -184,12 +179,12 @@ pub fn parse_vtodo_ics(
 }
 
 fn task_from_properties(
-    props: &[ical::property::Property],
+    props: &[Property],
     task_list_id: &str,
     href: &str,
     etag: &str,
     ics_raw: &str,
-) -> Result<Option<Task>, String> {
+) -> Option<Task> {
     let mut uid: Option<String> = None;
     let mut summary: Option<String> = None;
     let mut description: Option<String> = None;
@@ -203,36 +198,36 @@ fn task_from_properties(
     let mut categories: Vec<String> = Vec::new();
 
     for prop in props {
-        let name = prop.name.to_ascii_uppercase();
-        let Some(value) = prop.value.as_deref() else {
-            continue;
+        let value = prop.value.as_str();
+        let time = || {
+            let time = parse_datetime_property(prop, value).ok()?;
+            Some(time.to_utc_start())
         };
-        match name.as_str() {
+        match prop.name.as_str() {
             "UID" => uid = Some(value.to_string()),
-            "SUMMARY" => summary = Some(unescape_text(value)),
-            "DESCRIPTION" => description = Some(unescape_text(value)),
+            "SUMMARY" => summary = Some(unescape(value)),
+            "DESCRIPTION" => description = Some(unescape(value)),
             "STATUS" => status = Some(value.to_ascii_uppercase()),
             "PRIORITY" => {
                 priority = value.parse::<u8>().unwrap_or(0);
             }
-            "DUE" => due = parse_datetime_property(prop, value).ok(),
-            "COMPLETED" => completed = parse_datetime_property(prop, value).ok(),
-            "CREATED" => created = parse_datetime_property(prop, value).ok(),
-            "LAST-MODIFIED" => last_modified = parse_datetime_property(prop, value).ok(),
+            "DUE" => due = time(),
+            "COMPLETED" => completed = time(),
+            "CREATED" => created = time(),
+            "LAST-MODIFIED" => last_modified = time(),
             "URL" => url = Some(value.to_string()),
             "CATEGORIES" => {
-                for cat in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    categories.push(unescape_text(cat));
-                }
+                let tags = split_value(value, &[',']).into_iter();
+                categories.extend(tags.map(str::trim).filter(|t| !t.is_empty()).map(unescape));
             }
             _ => {}
         }
     }
 
-    let Some(uid) = uid else { return Ok(None) };
+    let uid = uid?;
     let status = status.unwrap_or_else(|| "NEEDS-ACTION".to_string());
 
-    Ok(Some(Task {
+    Some(Task {
         uid,
         task_list_id: task_list_id.to_string(),
         href: href.to_string(),
@@ -248,89 +243,7 @@ fn task_from_properties(
         url,
         categories,
         ics_raw: ics_raw.to_string(),
-    }))
-}
-
-/// Parse a DUE / COMPLETED / CREATED / LAST-MODIFIED property value.
-/// Supports the same three forms VEVENT DTSTART uses: UTC (`…Z`), TZID-
-/// qualified local time, and floating (no TZID, no Z — treated as UTC).
-/// All-day dues (`VALUE=DATE`) land as midnight UTC of that day.
-fn parse_datetime_property(
-    prop: &ical::property::Property,
-    value: &str,
-) -> Result<DateTime<Utc>, String> {
-    let is_date_only = property_param(prop, "VALUE")
-        .map(|v| v.eq_ignore_ascii_case("DATE"))
-        .unwrap_or(false)
-        || value.len() == 8;
-
-    if is_date_only {
-        let d = NaiveDate::parse_from_str(value, "%Y%m%d")
-            .map_err(|e| format!("DATE value {value:?}: {e}"))?;
-        return Ok(Utc.from_utc_datetime(
-            &d.and_hms_opt(0, 0, 0)
-                .ok_or("0:00:00 should always be valid")?,
-        ));
-    }
-
-    if let Some(stripped) = value.strip_suffix('Z') {
-        let dt = NaiveDateTime::parse_from_str(stripped, "%Y%m%dT%H%M%S")
-            .map_err(|e| format!("UTC DATE-TIME {value:?}: {e}"))?;
-        return Ok(Utc.from_utc_datetime(&dt));
-    }
-
-    let naive = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
-        .map_err(|e| format!("DATE-TIME {value:?}: {e}"))?;
-
-    if let Some(tz_name) = property_param(prop, "TZID") {
-        if let Ok(tz) = tz_name.parse::<Tz>() {
-            match tz.from_local_datetime(&naive) {
-                chrono::LocalResult::Single(dt) => return Ok(dt.with_timezone(&Utc)),
-                chrono::LocalResult::Ambiguous(e, _) => return Ok(e.with_timezone(&Utc)),
-                chrono::LocalResult::None => {
-                    tracing::warn!(
-                        "VTODO DATE-TIME {value:?} falls in DST gap for {tz_name} — treating as UTC"
-                    );
-                }
-            }
-        } else {
-            tracing::warn!("VTODO unknown TZID {tz_name:?} — treating {value:?} as UTC");
-        }
-    }
-
-    Ok(Utc.from_utc_datetime(&naive))
-}
-
-fn property_param<'a>(prop: &'a ical::property::Property, name: &str) -> Option<&'a str> {
-    prop.params
-        .as_ref()?
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .and_then(|(_, vs)| vs.first())
-        .map(|s| s.as_str())
-}
-
-fn unescape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') | Some('N') => out.push('\n'),
-                Some(',') => out.push(','),
-                Some(';') => out.push(';'),
-                Some('\\') => out.push('\\'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    })
 }
 
 // ── Builder ────────────────────────────────────────────────────────
@@ -403,12 +316,12 @@ pub fn build_vtodo_ics_with(task: &Task, options: &VtodoOptions<'_>) -> String {
         format_utc_dt(&task.last_modified.unwrap_or_else(Utc::now))
     ));
     if !task.summary.is_empty() {
-        lines.push(format!("SUMMARY:{}", escape_text(&task.summary)));
+        lines.push(format!("SUMMARY:{}", escape(&task.summary)));
     }
     if let Some(desc) = &task.description
         && !desc.is_empty()
     {
-        lines.push(format!("DESCRIPTION:{}", escape_text(desc)));
+        lines.push(format!("DESCRIPTION:{}", escape(desc)));
     }
     if !task.status.is_empty() {
         lines.push(format!("STATUS:{}", task.status));
@@ -430,11 +343,7 @@ pub fn build_vtodo_ics_with(task: &Task, options: &VtodoOptions<'_>) -> String {
             lines.push(format!("DUE;VALUE=DATE:{}", due.format("%Y%m%d")));
         }
     } else if let Some(due) = task.due {
-        let resolved_tz: Option<Tz> = options
-            .due_tz_iana
-            .filter(|s| !s.is_empty())
-            .and_then(|name| name.parse::<Tz>().ok());
-        if let Some(tz) = resolved_tz {
+        if let Some(tz) = options.due_tz_iana.and_then(time_zone::find) {
             let local = due.with_timezone(&tz);
             // `TZID=<iana name>` parameter + local wall-clock
             // time (no `Z` suffix).  Compliant clients look up
@@ -462,7 +371,7 @@ pub fn build_vtodo_ics_with(task: &Task, options: &VtodoOptions<'_>) -> String {
         let joined = task
             .categories
             .iter()
-            .map(|c| escape_text(c))
+            .map(|c| escape(c))
             .collect::<Vec<_>>()
             .join(",");
         lines.push(format!("CATEGORIES:{joined}"));
@@ -470,27 +379,7 @@ pub fn build_vtodo_ics_with(task: &Task, options: &VtodoOptions<'_>) -> String {
     lines.push("END:VTODO".into());
     lines.push("END:VCALENDAR".into());
 
-    let folded: Vec<String> = lines.iter().map(|l| crate::ical::fold_line(l)).collect();
-    folded.join("\r\n") + "\r\n"
-}
-
-fn format_utc_dt(dt: &DateTime<Utc>) -> String {
-    dt.format("%Y%m%dT%H%M%SZ").to_string()
-}
-
-fn escape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ',' => out.push_str("\\,"),
-            ';' => out.push_str("\\;"),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            _ => out.push(c),
-        }
-    }
-    out
+    content_line::join(lines)
 }
 
 // ── Write helpers ──────────────────────────────────────────────────
@@ -546,6 +435,7 @@ pub async fn delete_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
     use unkai_dav::collection::parse_collections;
 
     const SIMPLE_VTODO: &str = "BEGIN:VCALENDAR\r\n\

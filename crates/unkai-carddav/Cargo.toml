@@ -12,5 +12,5 @@ reqwest.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-ical.workspace = true
+chrono.workspace = true
 base64.workspace = true

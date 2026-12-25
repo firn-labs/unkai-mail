@@ -1,9 +1,8 @@
 //! vCard → flat struct mapping.
 //!
-//! We use the `ical` crate's vCard parser to handle the painful parts
-//! (line folding, encoded values, escape sequences) and walk the
-//! resulting properties to extract the handful of fields we care
-//! about.
+//! `unkai_core::content_line` reads the lines; here we give the
+//! properties their meaning.  Changes to an existing card go through
+//! [`crate::edit_vcard`], because this struct knows only a part of it.
 //!
 //! # Field selection
 //!
@@ -15,17 +14,18 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ical::parser::vcard::VcardParser;
-use ical::property::Property;
 
 use unkai_core::UnkaiError;
-use unkai_core::merge;
+use unkai_core::content_line::{self, Property, escape, split_value, unescape};
+use unkai_core::{image, merge};
+
+use crate::entry::{Entry, unique};
 
 /// The fields we lift out of a vCard. `uid` is required by RFC 6350,
 /// so a missing UID makes the vCard unusable for sync (we have no
 /// stable identifier) and we surface that as an error rather than
 /// fabricating one — the caller will skip and warn.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParsedVcard {
     pub uid: String,
     pub display_name: String,
@@ -197,14 +197,9 @@ pub struct VcardEmail {
 /// UID is an error here — the sync paths need a stable identifier and
 /// must not fabricate one (see the `ParsedVcard::uid` doc).
 pub fn parse_vcard(raw: &str) -> Result<ParsedVcard, UnkaiError> {
-    let reader = std::io::BufReader::new(raw.as_bytes());
-    let mut parser = VcardParser::new(reader);
-
-    let card = parser
+    let card = cards(raw)
         .next()
-        .ok_or_else(|| UnkaiError::Protocol("empty vCard".to_string()))?
-        .map_err(|e| UnkaiError::Protocol(format!("vCard parse: {e}")))?;
-
+        .ok_or_else(|| UnkaiError::Protocol("no complete vCard".to_string()))?;
     let parsed = card_to_parsed(&card);
     if parsed.uid.is_empty() {
         return Err(UnkaiError::Protocol("vCard missing UID".to_string()));
@@ -219,772 +214,285 @@ pub fn parse_vcard(raw: &str) -> Result<ParsedVcard, UnkaiError> {
 /// Two deliberate differences from [`parse_vcard`], both because this
 /// feeds the *import* flow rather than sync:
 ///
-/// - **Malformed cards are skipped, not fatal** — one broken record in
-///   a 500-contact export shouldn't kill the other 499. Skips are
-///   logged via `tracing::warn!`; the call only errors when *nothing*
-///   in the file parses. Same policy as `unkai_caldav::parse_ics`.
+/// - **Broken parts are left out, not fatal** — one broken record in a
+///   500-contact export shouldn't kill the other 499. The call only
+///   errors when there is no complete card in the file.
 /// - **A missing UID is tolerated** — the card comes back with an
 ///   empty `uid` and the import caller mints a fresh one before
 ///   writing. Exports from address-book tools that predate vCard 4
 ///   routinely omit UID, and unlike sync there is no existing server
 ///   resource the identifier has to line up with.
 pub fn parse_vcards(raw: &str) -> Result<Vec<ParsedVcard>, UnkaiError> {
-    let reader = std::io::BufReader::new(raw.as_bytes());
-    let parser = VcardParser::new(reader);
-    let mut out = Vec::new();
-    let mut skipped = 0usize;
-    for card in parser {
-        match card {
-            Ok(c) => out.push(card_to_parsed(&c)),
-            Err(e) => {
-                skipped += 1;
-                tracing::warn!("skipping malformed vCard in import file: {e}");
+    let parsed: Vec<_> = cards(raw).map(|card| card_to_parsed(&card)).collect();
+    if parsed.is_empty() {
+        return Err(UnkaiError::Protocol("no vCards found in file".to_string()));
+    }
+    Ok(parsed)
+}
+
+/// The properties of each complete card.
+///
+/// Cards don't contain each other, so a `BEGIN` also ends a card whose
+/// `END` is missing. Otherwise it would swallow the rest of the file.
+fn cards(raw: &str) -> impl Iterator<Item = Vec<Property>> {
+    let mut lines = content_line::lines(raw);
+    let mut open: Option<Vec<Property>> = None;
+    std::iter::from_fn(move || {
+        loop {
+            let Some(property) = Property::parse(&lines.next()?) else {
+                continue;
+            };
+            let is_card = property.value.trim().eq_ignore_ascii_case("VCARD");
+            match property.name.as_str() {
+                "BEGIN" if is_card => {
+                    if open.replace(Vec::new()).is_some() {
+                        tracing::warn!("left out a vCard without an end");
+                    }
+                }
+                "END" if is_card => {
+                    if let Some(card) = open.take() {
+                        return Some(card);
+                    }
+                }
+                _ => {
+                    if let Some(card) = &mut open {
+                        card.push(property);
+                    }
+                }
             }
         }
-    }
-    if out.is_empty() {
-        return Err(UnkaiError::Protocol(if skipped > 0 {
-            format!("no parseable vCards in file ({skipped} malformed record(s) skipped)")
-        } else {
-            "no vCards found in file".to_string()
-        }));
-    }
-    Ok(out)
+    })
 }
 
 /// Walk one parsed card's properties into our flat struct. `uid`
 /// stays an empty string when the card has none — the two public
 /// entry points above decide whether that's an error (sync) or
 /// fixable (import).
-fn card_to_parsed(card: &ical::parser::vcard::component::VcardContact) -> ParsedVcard {
-    let mut uid: Option<String> = None;
-    let mut formatted_name = String::new();
-    let mut structured_display_name = String::new();
-    let mut structured_name = VcardStructuredName::default();
-    let mut emails: Vec<VcardEmail> = Vec::new();
-    let mut phones: Vec<VcardPhone> = Vec::new();
-    let mut organization: Option<String> = None;
-    let mut title: Option<String> = None;
-    let mut addresses: Vec<VcardAddress> = Vec::new();
-    let mut birthday: Option<String> = None;
-    let mut urls: Vec<String> = Vec::new();
-    let mut note: Option<String> = None;
-    let mut photo_mime: Option<String> = None;
-    let mut photo_data: Option<Vec<u8>> = None;
-    let mut kind: String = String::new();
-    let mut members: Vec<String> = Vec::new();
-    let mut categories: Vec<String> = Vec::new();
-    // #143 — additional vCard fields surfaced in the form.
-    let mut nickname: Option<String> = None;
-    let mut anniversary: Option<String> = None;
-    let mut gender: Option<String> = None;
-    let mut impp: Vec<VcardImpp> = Vec::new();
-    let mut role: Option<String> = None;
-    let mut languages: Vec<String> = Vec::new();
-    let mut geo: Option<String> = None;
-    let mut timezone: Option<String> = None;
-    let mut keys: Vec<String> = Vec::new();
-
-    for prop in &card.properties {
-        let upper = prop.name.to_ascii_uppercase();
-        // Strip the optional group qualifier per RFC 6350 §3.3:
-        // properties may be written as `<group>.<PROPERTY>` (Apple-
-        // style `item1.ADR`, `item2.EMAIL`, etc.) to link related
-        // properties — typically an ADR or TEL with a sibling
-        // X-ABLABEL that gives it a custom label.  The qualifier
-        // is just a free-form group name; it doesn't change how
-        // the property value is interpreted, so dispatch on the
-        // unqualified name.  Without this stripping every Apple-
-        // exported (or just relabelled-in-NC-Contacts) ADR / TEL /
-        // EMAIL would silently fall through the match and disappear.
-        let name = upper
-            .rsplit_once('.')
-            .map(|(_, n)| n)
-            .unwrap_or(upper.as_str());
-        let Some(value) = &prop.value else { continue };
-        match name {
-            "UID" => uid = Some(text(value)),
-            "FN" => formatted_name = text(value),
+///
+/// Of a property that should be there once, the last one with a value
+/// counts.
+fn card_to_parsed(properties: &[Property]) -> ParsedVcard {
+    let mut card = ParsedVcard::default();
+    for prop in properties {
+        let value = prop.value.as_str();
+        let set = |field: &mut Option<String>| {
+            let new = text(value);
+            if !new.is_empty() {
+                *field = Some(new);
+            }
+        };
+        match prop.name.as_str() {
+            // An empty UID can't identify anything.
+            "UID" => card.uid = text(value),
+            "FN" => {
+                let name = text(value);
+                if !name.is_empty() {
+                    card.display_name = name;
+                }
+            }
             "N" => {
-                // N is Family;Given;Additional;Prefix;Suffix per
-                // RFC 6350 §6.2.2.  We capture each piece for
-                // the contact form (#143) and also keep a flat
-                // "given family" string as the FN-fallback.
+                // Family;Given;Additional;Prefix;Suffix, RFC 6350 §6.2.2.
                 let mut parts = split_text(value, &[';']).into_iter();
-                let family = parts.next().unwrap_or_default();
-                let given = parts.next().unwrap_or_default();
-                let additional = parts.next().unwrap_or_default();
-                let prefix = parts.next().unwrap_or_default();
-                let suffix = parts.next().unwrap_or_default();
-                structured_display_name = format!("{given} {family}").trim().to_string();
-                structured_name = VcardStructuredName {
-                    family,
-                    given,
-                    additional,
-                    prefix,
-                    suffix,
+                let mut next = || parts.next().unwrap_or_default();
+                let name = VcardStructuredName {
+                    family: next(),
+                    given: next(),
+                    additional: next(),
+                    prefix: next(),
+                    suffix: next(),
                 };
-            }
-            "EMAIL" => {
-                let v = text(value);
-                if v.is_empty() {
-                    continue;
-                }
-                let kind = email_kind(prop);
-                // Dedup by value (kind-agnostic) so a card that
-                // lists the same address with and without a TYPE
-                // doesn't duplicate.
-                if !emails.iter().any(|e| e.value == v) {
-                    emails.push(VcardEmail { kind, value: v });
+                if !name.is_empty() {
+                    card.structured_name = name;
                 }
             }
-            "TEL" => {
-                let v = text(value);
-                if v.is_empty() {
-                    continue;
-                }
-                let kind = phone_kind(prop);
-                // Dedup by value (kind-agnostic) — vCards from older
-                // syncs sometimes carry the same number twice with
-                // and without a TYPE; we keep the first occurrence.
-                if !phones.iter().any(|p| p.value == v) {
-                    phones.push(VcardPhone { kind, value: v });
-                }
-            }
+            "EMAIL" => card.emails.extend(Entry::read(prop)),
+            "TEL" => card.phones.extend(Entry::read(prop)),
+            "ADR" => card.addresses.extend(Entry::read(prop)),
+            "IMPP" => card.impp.extend(Entry::read(prop)),
+            "URL" => card.urls.extend(Entry::read(prop)),
+            "LANG" => card.languages.extend(Entry::read(prop)),
+            "KEY" => card.keys.extend(Entry::read(prop)),
+            "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => card.members.extend(Entry::read(prop)),
             "ORG" => {
                 // ORG is Company;Department;... — first segment is the
                 // organisation proper.
                 let first = split_text(value, &[';']).swap_remove(0);
                 if !first.is_empty() {
-                    organization = Some(first);
+                    card.organization = Some(first);
                 }
             }
-            "TITLE" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    title = Some(v);
-                }
-            }
-            "ADR" => {
-                // ADR is PO-box;Extended;Street;Locality;Region;Postal;Country.
-                // PO-box and Extended are commonly empty; keep them absent
-                // from our flat model.
-                let mut parts = split_text(value, &[';']).into_iter();
-                let street = parts.nth(2).unwrap_or_default();
-                let locality = parts.next().unwrap_or_default();
-                let region = parts.next().unwrap_or_default();
-                let postal_code = parts.next().unwrap_or_default();
-                let country = parts.next().unwrap_or_default();
-                if street.is_empty()
-                    && locality.is_empty()
-                    && region.is_empty()
-                    && postal_code.is_empty()
-                    && country.is_empty()
-                {
-                    continue;
-                }
-                let kind = address_kind(prop);
-                addresses.push(VcardAddress {
-                    kind,
-                    street,
-                    locality,
-                    region,
-                    postal_code,
-                    country,
-                });
-            }
-            "BDAY" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    birthday = Some(v);
-                }
-            }
-            "URL" => {
-                let v = text(value);
-                if !v.is_empty() && !urls.contains(&v) {
-                    urls.push(v);
-                }
-            }
-            "NOTE" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    note = Some(v);
-                }
+            // The spelling with X- is the one from before vCard 4.0.
+            "KIND" | "X-ADDRESSBOOKSERVER-KIND" => card.kind = value.trim().to_ascii_lowercase(),
+            // Separated by commas per RFC 6350, by semicolons in some
+            // old cards.
+            "CATEGORIES" => card.categories.extend(
+                split_text(value, &[',', ';'])
+                    .into_iter()
+                    .filter(|c| !c.is_empty()),
+            ),
+            "NICKNAME" => {
+                // RFC 6350 §6.2.3 allows a list, but everyone shows
+                // a single nickname.
+                let first = split_text(value, &[','])
+                    .into_iter()
+                    .find(|s| !s.is_empty());
+                card.nickname = first.or(card.nickname.take());
             }
             "PHOTO" => {
-                if let Some((mime, bytes)) = decode_photo(prop, value) {
-                    photo_mime = Some(mime);
-                    photo_data = Some(bytes);
+                if let Some((media_type, bytes)) = decode_photo(value) {
+                    card.photo_mime = Some(media_type.to_string());
+                    card.photo_data = Some(bytes);
                 }
             }
-            "KIND" | "X-ADDRESSBOOKSERVER-KIND" => {
-                // X-ADDRESSBOOKSERVER-KIND is Apple's
-                // pre-vCard-4.0 spelling that NC Contacts also
-                // round-trips for backwards compat — accept either.
-                kind = value.trim().to_ascii_lowercase();
-            }
-            "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => {
-                let v = text(value);
-                if !v.is_empty() && !members.contains(&v) {
-                    members.push(v);
-                }
-            }
-            "CATEGORIES" => {
-                // Comma-separated per RFC 6350; some old clients
-                // emit semicolons.  Accept both, dedupe within
-                // the same property, preserve cross-property
-                // accumulation in case a card has CATEGORIES
-                // listed twice.
-                for t in split_text(value, &[',', ';']) {
-                    if !t.is_empty() && !categories.contains(&t) {
-                        categories.push(t);
-                    }
-                }
-            }
-            // ── #143: vCard 4 fields ─────────────────────────────
-            "NICKNAME" => {
-                // RFC 6350 §6.2.3 allows a comma-separated list,
-                // but every client we've seen treats the field
-                // as a single nickname.  Take the first non-empty
-                // entry and ignore the rest.
-                nickname = split_text(value, &[','])
-                    .into_iter()
-                    .find(|s| !s.is_empty())
-                    .or(nickname);
-            }
+            "TITLE" => set(&mut card.title),
+            "ROLE" => set(&mut card.role),
+            "BDAY" => set(&mut card.birthday),
             // Nextcloud's name for it in the vCard 3.0 form it syncs.
-            "ANNIVERSARY" | "X-ANNIVERSARY" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    anniversary = Some(v);
-                }
-            }
-            "GENDER" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    gender = Some(v);
-                }
-            }
-            "IMPP" => {
-                let v = text(value);
-                if v.is_empty() {
-                    continue;
-                }
-                let kind = impp_kind(prop, &v);
-                if !impp.iter().any(|i| i.value == v) {
-                    impp.push(VcardImpp { kind, value: v });
-                }
-            }
-            "ROLE" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    role = Some(v);
-                }
-            }
-            "LANG" => {
-                let v = text(value);
-                if !v.is_empty() && !languages.contains(&v) {
-                    languages.push(v);
-                }
-            }
-            "GEO" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    geo = Some(v);
-                }
-            }
-            "TZ" => {
-                let v = text(value);
-                if !v.is_empty() {
-                    timezone = Some(v);
-                }
-            }
-            "KEY" => {
-                let v = text(value);
-                if !v.is_empty() && !keys.contains(&v) {
-                    keys.push(v);
-                }
-            }
+            "ANNIVERSARY" | "X-ANNIVERSARY" => set(&mut card.anniversary),
+            "NOTE" => set(&mut card.note),
+            "GENDER" => set(&mut card.gender),
+            "GEO" => set(&mut card.geo),
+            "TZ" => set(&mut card.timezone),
             _ => {}
         }
     }
+    // Some cards list the same value with and without a TYPE, or in both
+    // spellings of a property.
+    unique(&mut card.emails);
+    unique(&mut card.phones);
+    unique(&mut card.addresses);
+    unique(&mut card.impp);
+    unique(&mut card.urls);
+    unique(&mut card.languages);
+    unique(&mut card.keys);
+    unique(&mut card.members);
+    unique(&mut card.categories);
 
-    // Prefer FN (formatted name) — it's what RFC 6350 says clients
-    // should display. Fall back to N → first email → "(unnamed)".
-    let display_name = if !formatted_name.is_empty() {
-        formatted_name
-    } else if !structured_display_name.is_empty() {
-        structured_display_name
-    } else if let Some(first) = emails.first() {
-        first.value.clone()
-    } else {
-        "(unnamed)".to_string()
+    // FN is what RFC 6350 says clients should display.
+    if card.display_name.is_empty() {
+        let name = &card.structured_name;
+        let full = format!("{} {}", name.given, name.family).trim().to_string();
+        card.display_name = Some(full)
+            .filter(|name| !name.is_empty())
+            .or_else(|| card.emails.first().map(|email| email.value.clone()))
+            .unwrap_or_else(|| "(unnamed)".to_string());
+    }
+    card
+}
+
+/// A property value without its escaping.
+pub(crate) fn text(value: &str) -> String {
+    unescape(value.trim())
+}
+
+/// Split a structured value or a list.  Returns at least one part.
+pub(crate) fn split_text(value: &str, separators: &[char]) -> Vec<String> {
+    split_value(value, separators)
+        .into_iter()
+        .map(text)
+        .collect()
+}
+
+/// Read a PHOTO property.  vCard 4 has a data URI, `data:image/jpeg;base64,…`,
+/// and vCard 3 only the base64 text.
+///
+/// The bytes tell what they are, not the card.  Links and formats we
+/// don't know are left out.
+fn decode_photo(value: &str) -> Option<(&'static str, Vec<u8>)> {
+    let base64 = match value.trim().strip_prefix("data:") {
+        Some(uri) => uri.split_once(',')?.1,
+        None => value,
     };
+    let clean: String = base64.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = BASE64.decode(clean).ok()?;
+    Some((image::media_type(&bytes)?, bytes))
+}
 
-    // Treat a `UID:` property with an empty value the same as no UID
-    // at all — an empty identifier can't key anything.
-    let uid = uid.unwrap_or_default().trim().to_string();
+/// The value of a photo as a data URI.
+pub(crate) fn photo_uri(bytes: &[u8]) -> String {
+    let media_type = image::media_type(bytes).unwrap_or("application/octet-stream");
+    format!("data:{media_type};base64,{}", BASE64.encode(bytes))
+}
 
-    ParsedVcard {
-        uid,
-        display_name,
-        emails,
-        phones,
-        organization,
-        title,
-        addresses,
-        birthday,
-        urls,
-        note,
-        photo_mime,
-        photo_data,
-        kind,
-        members,
-        categories,
-        structured_name,
-        nickname,
-        anniversary,
-        gender,
-        impp,
-        role,
-        languages,
-        geo,
-        timezone,
-        keys,
+/// The value of `N`, which RFC 6350 requires. Without its parts the whole
+/// name goes to the family name, which everyone can read.
+pub(crate) fn name_value(card: &ParsedVcard) -> String {
+    let name = &card.structured_name;
+    if name.is_empty() {
+        return format!("{};;;;", escape(&card.display_name));
     }
+    [
+        &name.family,
+        &name.given,
+        &name.additional,
+        &name.prefix,
+        &name.suffix,
+    ]
+    .map(|part| escape(part))
+    .join(";")
 }
 
-/// A property value without its escaping.  The `ical` parser hands out
-/// the raw form.
-fn text(value: &str) -> String {
-    unescape_text(value.trim())
-}
-
-/// Split a structured value or a list.  Escaped separators belong to the
-/// text.  Returns at least one part.
-fn split_text(value: &str, separators: &[char]) -> Vec<String> {
-    let mut parts = Vec::new();
-    let (mut start, mut escaped) = (0, false);
-    for (at, c) in value.char_indices() {
-        if !escaped && separators.contains(&c) {
-            parts.push(text(&value[start..at]));
-            start = at + c.len_utf8();
-        }
-        escaped = c == '\\' && !escaped;
-    }
-    parts.push(text(&value[start..]));
-    parts
-}
-
-/// Undo the escaping of RFC 6350 §3.4:
-///
-///   `\\` → `\`,  `\n` or `\N` → newline,  `\,` → `,`,  `\;` → `;`
-///
-/// Anything else after a backslash stays as it is, so that no data is
-/// lost on malformed input.
-pub fn unescape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n' | 'N') => out.push('\n'),
-            Some(c @ ('\\' | ',' | ';')) => out.push(c),
-            Some(other) => out.extend(['\\', other]),
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
-/// Pull a kind hint for an `IMPP` property — TYPE param wins,
-/// otherwise we infer from the URI scheme so a card written by a
-/// minimal client (no TYPE) still groups correctly in the form.
-fn impp_kind(prop: &Property, value: &str) -> String {
-    // Explicit TYPE takes priority.
-    if let Some(params) = &prop.params {
-        for (key, vals) in params {
-            if !key.eq_ignore_ascii_case("TYPE") {
-                continue;
-            }
-            for v in vals {
-                for piece in v.split(',') {
-                    let lower = piece.trim().to_ascii_lowercase();
-                    if matches!(
-                        lower.as_str(),
-                        "matrix" | "xmpp" | "telegram" | "signal" | "skype" | "whatsapp"
-                    ) {
-                        return lower;
-                    }
-                }
-            }
-        }
-    }
-    // Fall back to URI-scheme inference.
-    let lower = value.to_ascii_lowercase();
-    if lower.starts_with("matrix:") {
-        "matrix".into()
-    } else if lower.starts_with("xmpp:") {
-        "xmpp".into()
-    } else if lower.starts_with("tg://") || lower.contains("t.me/") {
-        "telegram".into()
-    } else if lower.contains("signal.me") {
-        "signal".into()
-    } else if lower.starts_with("skype:") {
-        "skype".into()
-    } else if lower.contains("wa.me/") || lower.contains("whatsapp.com") {
-        "whatsapp".into()
-    } else {
-        "other".into()
-    }
-}
-
-/// Pull a "home" / "work" / "other" hint from a vCard property's
-/// `TYPE` parameter. vCard 4 lets the type be a comma-separated list
-/// (e.g. `TYPE="home,pref"`) — we take the first recognised value.
-fn address_kind(prop: &Property) -> String {
-    pick_type(prop, &["home", "work"])
-}
-
-/// Same as `address_kind` but with the vCard `TEL` value set
-/// — `cell` (mobile), `fax`, plus the home/work pair. Anything
-/// else (pager, video, text, etc.) falls back to `"other"`.
-fn phone_kind(prop: &Property) -> String {
-    pick_type(prop, &["home", "work", "cell", "fax"])
-}
-
-/// Same as `address_kind` for `EMAIL`. Only `home` / `work` are
-/// meaningful; `INTERNET` (a vCard 3 marker for "this is an
-/// internet email address" rather than X.400 — useless today)
-/// and any other value collapse into `"other"`.
-fn email_kind(prop: &Property) -> String {
-    pick_type(prop, &["home", "work"])
-}
-
-/// Walk a property's `TYPE=` parameter (which may be a single value
-/// or a comma-separated list) and return the first piece that
-/// matches one of `accepted`. Returns `"other"` if nothing matches.
-fn pick_type(prop: &Property, accepted: &[&str]) -> String {
-    if let Some(params) = &prop.params {
-        for (key, vals) in params {
-            if !key.eq_ignore_ascii_case("TYPE") {
-                continue;
-            }
-            for v in vals {
-                for piece in v.split(',') {
-                    let lower = piece.trim().to_ascii_lowercase();
-                    if accepted.iter().any(|a| *a == lower) {
-                        return lower;
-                    }
-                }
-            }
-        }
-    }
-    "other".to_string()
-}
-
-/// Decode a PHOTO property into `(mime, bytes)`.
-///
-/// Two shapes show up in the wild:
-///
-/// - **vCard 3 inline:** `PHOTO;ENCODING=b;TYPE=JPEG:<base64>` — the
-///   value is base64 text, the type comes from a TYPE param.
-/// - **vCard 4 data URI:** `PHOTO:data:image/jpeg;base64,<base64>` —
-///   the value embeds both mime and bytes.
-///
-/// External URLs (`PHOTO:https://…`) are skipped — we don't fetch
-/// them in this pass.
-fn decode_photo(prop: &Property, value: &str) -> Option<(String, Vec<u8>)> {
-    // vCard 4 data URI form.
-    if let Some(rest) = value.strip_prefix("data:") {
-        let (meta, b64) = rest.split_once(',')?;
-        let mime = meta
-            .split(';')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("application/octet-stream")
-            .to_string();
-        let bytes = BASE64.decode(b64).ok()?;
-        return Some((mime, bytes));
-    }
-    // vCard 3 inline form — value is bare base64, type/encoding in params.
-    let mut is_base64 = false;
-    let mut mime = "image/jpeg".to_string(); // safe default for NC
-    if let Some(params) = &prop.params {
-        for (key, vals) in params {
-            let upper = key.to_ascii_uppercase();
-            if upper == "ENCODING" {
-                if vals
-                    .iter()
-                    .any(|v| matches!(v.to_ascii_lowercase().as_str(), "b" | "base64"))
-                {
-                    is_base64 = true;
-                }
-            } else if upper == "TYPE"
-                && let Some(t) = vals.first()
-            {
-                let t = t.to_ascii_lowercase();
-                if !t.is_empty() {
-                    mime = if t.starts_with("image/") {
-                        t
-                    } else {
-                        format!("image/{t}")
-                    };
-                }
-            }
-        }
-    }
-    if !is_base64 {
-        return None;
-    }
-    let cleaned: String = value.chars().filter(|c| !c.is_whitespace()).collect();
-    let bytes = BASE64.decode(cleaned).ok()?;
-    Some((mime, bytes))
-}
-
-/// Render a `ParsedVcard` back into the wire format.
+/// Render a new card.  An existing one is changed with
+/// [`crate::edit_vcard`], or everything we don't know would be lost.
 ///
 /// We emit **vCard 4.0** because it's the format Nextcloud itself
 /// generates today and it has the cleanest PHOTO encoding (a
 /// `data:` URI rather than the awkward vCard-3 base64-with-params
-/// form). All values are escaped per RFC 6350 §3.4 — newlines,
-/// commas, semicolons and backslashes get the standard `\n`, `\,`,
-/// `\;`, `\\` treatment so a name like `Smith; Jr.` round-trips
-/// cleanly.
-///
-/// Long lines (>75 octets) are folded by inserting a CRLF + space
-/// continuation, also per RFC 6350; this matters for embedded
-/// photos which can run to thousands of characters.
+/// form).
 pub fn build_vcard(card: &ParsedVcard) -> String {
-    let mut out = String::new();
-    out.push_str("BEGIN:VCARD\r\n");
-    out.push_str("VERSION:4.0\r\n");
-    push_line(&mut out, &format!("UID:{}", escape_value(&card.uid)));
-    push_line(
-        &mut out,
-        &format!("FN:{}", escape_value(&card.display_name)),
-    );
-    // N is required by RFC 6350.  When the card carries
-    // structured-name pieces (set via the redesigned form in
-    // #143), emit them in the proper Family;Given;Additional;
-    // Prefix;Suffix order; otherwise fall back to stuffing FN
-    // into the family slot — that round-trips through every
-    // client we've tested.
-    if card.structured_name.is_empty() {
-        push_line(
-            &mut out,
-            &format!("N:{};;;;", escape_value(&card.display_name)),
-        );
-    } else {
-        push_line(
-            &mut out,
-            &format!(
-                "N:{};{};{};{};{}",
-                escape_value(&card.structured_name.family),
-                escape_value(&card.structured_name.given),
-                escape_value(&card.structured_name.additional),
-                escape_value(&card.structured_name.prefix),
-                escape_value(&card.structured_name.suffix),
-            ),
-        );
+    fn entries<T: Entry>(lines: &mut Vec<String>, name: &str, list: &[T]) {
+        lines.extend(list.iter().map(|entry| entry.line(name).to_string()));
     }
-    if let Some(n) = &card.nickname
-        && !n.trim().is_empty()
-    {
-        push_line(&mut out, &format!("NICKNAME:{}", escape_value(n)));
-    }
-    for email in &card.emails {
-        // Same `;TYPE=…` round-trip as TEL — empty kind drops the
-        // param (servers don't all accept `TYPE=` with no value).
-        let typ = if email.kind.is_empty() {
-            String::new()
-        } else {
-            format!(";TYPE={}", email.kind)
-        };
-        push_line(
-            &mut out,
-            &format!("EMAIL{typ}:{}", escape_value(&email.value)),
-        );
-    }
-    for phone in &card.phones {
-        // Mirror the address `TYPE` round-trip: emit `TEL;TYPE=cell:…`
-        // so kind survives the round-trip. Empty kind drops the param
-        // (some servers reject `TYPE=` with no value).
-        let typ = if phone.kind.is_empty() {
-            String::new()
-        } else {
-            format!(";TYPE={}", phone.kind)
-        };
-        push_line(
-            &mut out,
-            &format!("TEL{typ}:{}", escape_value(&phone.value)),
-        );
-    }
-    if let Some(org) = &card.organization {
-        push_line(&mut out, &format!("ORG:{}", escape_value(org)));
-    }
-    if let Some(t) = &card.title {
-        push_line(&mut out, &format!("TITLE:{}", escape_value(t)));
-    }
-    for adr in &card.addresses {
-        // `home`/`work`/`other` ride through in the TYPE param so a
-        // round-trip keeps the user's grouping intact.
-        let typ = if adr.kind.is_empty() {
-            String::new()
-        } else {
-            format!(";TYPE={}", adr.kind)
-        };
-        // Empty PO-box and Extended slots, then street/locality/region/
-        // postal/country in RFC 6350 order.
-        let payload = format!(
-            ";;{};{};{};{};{}",
-            escape_value(&adr.street),
-            escape_value(&adr.locality),
-            escape_value(&adr.region),
-            escape_value(&adr.postal_code),
-            escape_value(&adr.country),
-        );
-        push_line(&mut out, &format!("ADR{typ}:{payload}"));
-    }
-    if let Some(b) = &card.birthday {
-        push_line(&mut out, &format!("BDAY:{}", escape_value(b)));
-    }
-    if let Some(a) = &card.anniversary
-        && !a.trim().is_empty()
-    {
-        push_line(&mut out, &format!("ANNIVERSARY:{}", escape_value(a)));
-    }
-    if let Some(g) = &card.gender
-        && !g.trim().is_empty()
-    {
-        push_line(&mut out, &format!("GENDER:{}", escape_value(g)));
-    }
-    if let Some(r) = &card.role
-        && !r.trim().is_empty()
-    {
-        push_line(&mut out, &format!("ROLE:{}", escape_value(r)));
-    }
-    for ent in &card.impp {
-        let typ = if ent.kind.is_empty() {
-            String::new()
-        } else {
-            format!(";TYPE={}", ent.kind)
-        };
-        push_line(&mut out, &format!("IMPP{typ}:{}", escape_value(&ent.value)));
-    }
-    for lang in &card.languages {
-        if !lang.trim().is_empty() {
-            push_line(&mut out, &format!("LANG:{}", escape_value(lang)));
+    fn field(lines: &mut Vec<String>, name: &str, value: &Option<String>) {
+        if let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) {
+            lines.push(format!("{name}:{}", escape(value)));
         }
     }
-    if let Some(g) = &card.geo
-        && !g.trim().is_empty()
-    {
-        push_line(&mut out, &format!("GEO:{}", escape_value(g)));
-    }
-    if let Some(tz) = &card.timezone
-        && !tz.trim().is_empty()
-    {
-        push_line(&mut out, &format!("TZ:{}", escape_value(tz)));
-    }
-    for k in &card.keys {
-        if !k.trim().is_empty() {
-            push_line(&mut out, &format!("KEY:{}", escape_value(k)));
-        }
-    }
-    for url in &card.urls {
-        push_line(&mut out, &format!("URL:{}", escape_value(url)));
-    }
-    if let Some(n) = &card.note {
-        push_line(&mut out, &format!("NOTE:{}", escape_value(n)));
-    }
-    // CATEGORIES — single comma-separated property per RFC 6350.
-    // Empty list omits the line entirely so we don't emit a stray
-    // `CATEGORIES:` that some servers reject.
+    let mut lines = vec!["BEGIN:VCARD".to_string(), "VERSION:4.0".to_string()];
+    let out = &mut lines;
+    out.push(format!("UID:{}", escape(&card.uid)));
+    out.push(format!("FN:{}", escape(&card.display_name)));
+    out.push(format!("N:{}", name_value(card)));
+    field(out, "NICKNAME", &card.nickname);
+    entries(out, "EMAIL", &card.emails);
+    entries(out, "TEL", &card.phones);
+    field(out, "ORG", &card.organization);
+    field(out, "TITLE", &card.title);
+    entries(out, "ADR", &card.addresses);
+    field(out, "BDAY", &card.birthday);
+    field(out, "ANNIVERSARY", &card.anniversary);
+    field(out, "GENDER", &card.gender);
+    field(out, "ROLE", &card.role);
+    entries(out, "IMPP", &card.impp);
+    entries(out, "LANG", &card.languages);
+    field(out, "GEO", &card.geo);
+    field(out, "TZ", &card.timezone);
+    entries(out, "KEY", &card.keys);
+    entries(out, "URL", &card.urls);
+    field(out, "NOTE", &card.note);
     if !card.categories.is_empty() {
-        let joined = card
-            .categories
-            .iter()
-            .map(|c| escape_value(c))
-            .collect::<Vec<_>>()
-            .join(",");
-        push_line(&mut out, &format!("CATEGORIES:{joined}"));
+        out.push(format!("CATEGORIES:{}", categories_value(card)));
     }
-    if let (Some(mime), Some(bytes)) = (&card.photo_mime, &card.photo_data) {
-        // vCard 4 PHOTO as data URI — single property, no params,
-        // line-folded so it stays under 75 octets per physical line.
-        let b64 = BASE64.encode(bytes);
-        push_line(&mut out, &format!("PHOTO:data:{mime};base64,{b64}"));
+    if let Some(bytes) = &card.photo_data {
+        out.push(format!("PHOTO:{}", photo_uri(bytes)));
     }
-    // KIND + MEMBER for group cards (#133 / #113).  We emit both
-    // the RFC 6350 spelling and Apple's `X-ADDRESSBOOKSERVER-…`
-    // legacy prefixed form so older clients (Apple Contacts up
-    // through 14.x, NC's mobile companion) still recognise the
-    // group on round-trip.  Non-group cards skip both lines.
+    // Groups in both spellings, because some programs only know the one
+    // from before vCard 4.0 (#133 / #113).
     if !card.kind.is_empty() {
-        push_line(&mut out, &format!("KIND:{}", escape_value(&card.kind)));
+        out.push(format!("KIND:{}", escape(&card.kind)));
         if card.kind.eq_ignore_ascii_case("group") {
-            push_line(
-                &mut out,
-                &format!("X-ADDRESSBOOKSERVER-KIND:{}", escape_value(&card.kind)),
-            );
-            for m in &card.members {
-                push_line(&mut out, &format!("MEMBER:{}", escape_value(m)));
-                push_line(
-                    &mut out,
-                    &format!("X-ADDRESSBOOKSERVER-MEMBER:{}", escape_value(m)),
-                );
-            }
+            out.push(format!("X-ADDRESSBOOKSERVER-KIND:{}", escape(&card.kind)));
+            entries(out, "MEMBER", &card.members);
+            entries(out, "X-ADDRESSBOOKSERVER-MEMBER", &card.members);
         }
     }
-    out.push_str("END:VCARD\r\n");
-    out
+    out.push("END:VCARD".to_string());
+    content_line::join(lines)
 }
 
-/// Escape a vCard value per RFC 6350 §3.4. Order matters — backslash
-/// first so it doesn't double-escape the others.
-fn escape_value(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\n', "\\n")
-        .replace('\r', "")
-        .replace(',', "\\,")
-        .replace(';', "\\;")
-}
-
-/// Append a content line, folding it if it exceeds the 75-octet
-/// limit. Folding is "CRLF + single space" — the receiver strips
-/// that pair to reconstruct the logical line.
-fn push_line(out: &mut String, line: &str) {
-    const MAX: usize = 75;
-    let bytes = line.as_bytes();
-    if bytes.len() <= MAX {
-        out.push_str(line);
-        out.push_str("\r\n");
-        return;
-    }
-    // Fold on byte boundaries that fall on UTF-8 char boundaries —
-    // base64/data-URI content is ASCII so this is trivially safe in
-    // practice; the find_char_boundary loop handles any future
-    // non-ASCII text we hand it (e.g. non-Latin display names).
-    let mut start = 0;
-    let mut first = true;
-    while start < bytes.len() {
-        let take = if first { MAX } else { MAX - 1 };
-        let mut end = (start + take).min(bytes.len());
-        while end < bytes.len() && !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        if !first {
-            out.push(' ');
-        }
-        out.push_str(&line[start..end]);
-        out.push_str("\r\n");
-        start = end;
-        first = false;
-    }
+pub(crate) fn categories_value(card: &ParsedVcard) -> String {
+    let escaped: Vec<_> = card.categories.iter().map(|c| escape(c)).collect();
+    escaped.join(",")
 }
 
 #[cfg(test)]
@@ -1260,12 +768,10 @@ mod tests {
         assert_eq!(p.addresses[1].kind, "home");
     }
 
-    /// Regression: Apple-style group-qualified property names
-    /// (`item1.ADR`, `item2.TEL`, …) were silently dropped because
-    /// the dispatch matched the literal property name and couldn't
-    /// see past the `<group>.` prefix.  Strip it before the match.
+    /// Regression: properties with a group (`item1.ADR`, `item2.TEL`, …)
+    /// were silently dropped.
     #[test]
-    fn parses_apple_group_qualified_properties() {
+    fn parses_group_qualified_properties() {
         let raw = "BEGIN:VCARD\r\n\
                    VERSION:3.0\r\n\
                    UID:grp-1\r\n\
@@ -1335,5 +841,53 @@ mod tests {
         let p = parse_vcard(raw).unwrap();
         assert_eq!(p.photo_mime.as_deref(), Some("image/gif"));
         assert!(!p.photo_data.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_broken_card_does_not_take_others_with_it() {
+        let good = |uid: &str| format!("BEGIN:VCARD\r\nUID:{uid}\r\nFN:{uid}\r\nEND:VCARD\r\n");
+        let raw = format!(
+            "{}BEGIN:VCARD\r\nFN:No end\r\n{}begin:vcard\nno property\nuid:3\nend:vcard\n",
+            good("1"),
+            good("2")
+        );
+        let uids: Vec<_> = parse_vcards(&raw)
+            .unwrap()
+            .into_iter()
+            .map(|card| card.uid)
+            .collect();
+        assert_eq!(uids, ["1", "2", "3"]);
+        // A cut off download must not replace the contact.
+        assert!(parse_vcard("BEGIN:VCARD\r\nUID:1\r\nFN:Ada\r\n").is_err());
+    }
+
+    #[test]
+    fn a_photo_is_what_its_bytes_are() {
+        let photo = |line: &str| {
+            let raw = format!("BEGIN:VCARD\r\nUID:u\r\n{line}\r\nEND:VCARD\r\n");
+            parse_vcard(&raw).unwrap().photo_mime
+        };
+        let svg = BASE64.encode("<svg xmlns='http://www.w3.org/2000/svg'/>");
+        assert_eq!(
+            photo(&format!("PHOTO:data:image/svg+xml;base64,{svg}")),
+            None
+        );
+        assert_eq!(photo(&format!("PHOTO;ENCODING=b;TYPE=JPEG:{svg}")), None);
+        assert_eq!(photo("PHOTO:https://example.com/a.png"), None);
+        let gif = "PHOTO:data:text/html;base64,R0lGODlhAQABAAAAACw=";
+        assert_eq!(photo(gif).as_deref(), Some("image/gif"));
+    }
+
+    #[test]
+    fn a_huge_card_is_read_quickly() {
+        let mut raw = String::from("BEGIN:VCARD\r\nUID:u\r\n");
+        for n in 0..100_000 {
+            raw.push_str(&format!("EMAIL:{n}@example.com\r\n"));
+        }
+        raw.push_str(&format!("CATEGORIES:{}\r\n", "a,\\,".repeat(100_000)));
+        raw.push_str("END:VCARD\r\n");
+        let start = std::time::Instant::now();
+        assert_eq!(parse_vcard(&raw).unwrap().emails.len(), 100_000);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 }

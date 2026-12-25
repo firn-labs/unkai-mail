@@ -383,10 +383,20 @@ fn set_app_user_model_id() {
 //
 // The path component of the URL is the contact's app-side id,
 // percent-encoded by `convertFileSrc` on the JS side.
+//
+// Contacts come from servers and other people, so the bytes decide what a
+// photo is, never the type stored with it. SVG and HTML could run script.
 fn contact_photo_protocol(
     ctx: UriSchemeContext<'_, tauri::Wry>,
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<std::borrow::Cow<'static, [u8]>> {
+    use tauri::http::{HeaderValue, Response, StatusCode, header};
+
+    let empty = |status: StatusCode| {
+        let mut response = Response::new(std::borrow::Cow::Owned(Vec::new()));
+        *response.status_mut() = status;
+        response
+    };
     let id = percent_decode(request.uri().path().trim_start_matches('/'));
     // Resolve the requesting webview's profile (#533): avatars come
     // out of that profile's cache, same as every command.
@@ -395,35 +405,35 @@ fn contact_photo_protocol(
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("contact-photo request from unresolvable webview: {e}");
-            return tauri::http::Response::builder()
-                .status(500)
-                .body(std::borrow::Cow::Owned(Vec::new()))
-                .expect("build 500");
+            return empty(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
-    let cache = &handle.ctx.cache;
-    match cache.get_contact_photo(&id) {
-        Ok(Some((mime, bytes))) => tauri::http::Response::builder()
-            .status(200)
-            .header("Content-Type", mime)
-            // The bytes are immutable per (id, etag) — but we don't
-            // know the etag here. A short cache window is enough to
-            // dedupe the burst of requests that comes from scrolling.
-            .header("Cache-Control", "private, max-age=300")
-            .body(std::borrow::Cow::Owned(bytes))
-            .expect("build photo response"),
-        Ok(None) => tauri::http::Response::builder()
-            .status(404)
-            .body(std::borrow::Cow::Owned(Vec::new()))
-            .expect("build 404"),
+    let bytes = match handle.ctx.cache.get_contact_photo(&id) {
+        Ok(Some((_, bytes))) => bytes,
+        Ok(None) => return empty(StatusCode::NOT_FOUND),
         Err(e) => {
             tracing::warn!("contact-photo lookup for '{id}' failed: {e}");
-            tauri::http::Response::builder()
-                .status(500)
-                .body(std::borrow::Cow::Owned(Vec::new()))
-                .expect("build 500")
+            return empty(StatusCode::INTERNAL_SERVER_ERROR);
         }
-    }
+    };
+    let Some(media_type) = unkai_core::image::media_type(&bytes) else {
+        return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    };
+    let mut response = Response::new(std::borrow::Cow::Owned(bytes));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // The bytes are immutable per (id, etag) — but we don't know the etag
+    // here. A short cache window is enough to dedupe the burst of requests
+    // that comes from scrolling.
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
+    response
 }
 
 /// Minimal RFC 3986 percent-decoder. Avoids pulling in a dep just

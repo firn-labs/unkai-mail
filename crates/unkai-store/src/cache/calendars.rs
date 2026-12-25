@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{OptionalExtension, params};
 
+use unkai_core::content_line::{self, Property};
 use unkai_core::models::{CalendarEvent, EventAttendee, EventReminder};
 
 use crate::cache::{Cache, CacheError, ServerQuestion};
@@ -1087,15 +1088,10 @@ const EVENT_COLUMNS: &str = "id, calendar_id, summary, description, start_utc, e
 
 /// The `TZID` of the first event in an iCalendar text.
 fn start_time_zone(ics: &str) -> Option<String> {
-    let (_, event) = ics.split_once("BEGIN:VEVENT")?;
-    let start = event
-        .lines()
-        .find_map(|line| line.strip_prefix("DTSTART"))?;
-    let params = start.split(':').next()?;
-    params
-        .split(';')
-        .find_map(|param| param.strip_prefix("TZID="))
-        .map(|zone| zone.trim_matches('"').to_string())
+    let start = content_line::lines(ics)
+        .skip_while(|line| !line.trim_end().eq_ignore_ascii_case("BEGIN:VEVENT"))
+        .find(|line| content_line::name_of(line).eq_ignore_ascii_case("DTSTART"))?;
+    Property::parse(&start)?.param("TZID").map(str::to_string)
 }
 
 /// `?1, ?2, ?N` placeholder list for binding a slice of calendar ids

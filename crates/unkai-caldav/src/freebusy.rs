@@ -30,13 +30,15 @@
 //! whole point of free-busy is that the queryer only sees
 //! "blocked", not "blocked because of $event".
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use reqwest::StatusCode;
 
 use unkai_core::UnkaiError;
+use unkai_core::content_line;
 use unkai_core::models::TrustedCert;
 use unkai_core::url::percent_encode;
 
+use crate::ical::parse_duration;
 use unkai_dav::client::{build, normalize_server_url, report};
 
 /// A busy / free period on someone's calendar, derived from a
@@ -136,32 +138,18 @@ pub fn nc_principal_home(server_url: &str, user_id: &str) -> String {
 /// failing the whole response — a single malformed FREEBUSY
 /// shouldn't blank out the planner.
 pub fn parse_vfreebusy(body: &str) -> Vec<BusyPeriod> {
-    let unfolded = unfold_lines(body);
+    let calendars = content_line::parse(body);
     let mut out = Vec::new();
-    let mut in_freebusy = false;
-    for line in unfolded.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.eq_ignore_ascii_case("BEGIN:VFREEBUSY") {
-            in_freebusy = true;
-            continue;
-        }
-        if line.eq_ignore_ascii_case("END:VFREEBUSY") {
-            in_freebusy = false;
-            continue;
-        }
-        if !in_freebusy {
-            continue;
-        }
-        if !line.to_ascii_uppercase().starts_with("FREEBUSY") {
-            continue;
-        }
-        // Split into property header + value: `FREEBUSY[;params]:value`.
-        let Some((header, value)) = line.split_once(':') else {
-            continue;
-        };
-        let kind = parse_fbtype(header);
+    for property in calendars
+        .iter()
+        .flat_map(|calendar| calendar.components.iter().chain([calendar]))
+        .filter(|component| component.name == "VFREEBUSY")
+        .flat_map(|component| &component.properties)
+        .filter(|property| property.name == "FREEBUSY")
+    {
+        let kind = parse_fbtype(property.param("FBTYPE").unwrap_or_default());
         // Each value may carry comma-separated periods.
-        for period in value.split(',') {
+        for period in property.value.split(',') {
             if let Some(p) = parse_period(period.trim(), kind) {
                 out.push(p);
             } else {
@@ -172,28 +160,21 @@ pub fn parse_vfreebusy(body: &str) -> Vec<BusyPeriod> {
     out
 }
 
-fn parse_fbtype(header: &str) -> BusyKind {
-    // Header may look like `FREEBUSY` or `FREEBUSY;FBTYPE=BUSY-TENTATIVE`.
-    for part in header.split(';').skip(1) {
-        let upper = part.to_ascii_uppercase();
-        if let Some(rest) = upper.strip_prefix("FBTYPE=") {
-            return match rest {
-                "FREE" => BusyKind::Free,
-                "BUSY-TENTATIVE" => BusyKind::Tentative,
-                "BUSY-UNAVAILABLE" => BusyKind::Unavailable,
-                // "BUSY" or anything we don't recognise → busy.
-                _ => BusyKind::Busy,
-            };
-        }
+fn parse_fbtype(value: &str) -> BusyKind {
+    match value.to_ascii_uppercase().as_str() {
+        "FREE" => BusyKind::Free,
+        "BUSY-TENTATIVE" => BusyKind::Tentative,
+        "BUSY-UNAVAILABLE" => BusyKind::Unavailable,
+        // "BUSY" or anything we don't recognise → busy.
+        _ => BusyKind::Busy,
     }
-    BusyKind::Busy
 }
 
 fn parse_period(s: &str, kind: BusyKind) -> Option<BusyPeriod> {
     let (lhs, rhs) = s.split_once('/')?;
     let start = parse_utc_basic(lhs)?;
     let end = if rhs.starts_with('P') || rhs.starts_with('+') || rhs.starts_with('-') {
-        let dur = parse_iso_duration(rhs)?;
+        let dur = parse_duration(rhs)?;
         start.checked_add_signed(dur)?
     } else {
         parse_utc_basic(rhs)?
@@ -215,71 +196,9 @@ fn parse_utc_basic(s: &str) -> Option<DateTime<Utc>> {
     Some(Utc.from_utc_datetime(&ndt))
 }
 
-/// Tiny ISO-8601 duration parser covering the shapes we see in
-/// free-busy responses: `PT15M`, `PT2H`, `PT1H30M`, `P1D`.
-/// Negative durations are not valid for FREEBUSY periods so we
-/// reject them.
-fn parse_iso_duration(s: &str) -> Option<Duration> {
-    let s = s.trim();
-    if !s.starts_with('P') {
-        return None;
-    }
-    let chars = s[1..].chars().peekable();
-    let mut total = 0i64;
-    let mut in_time = false;
-    let mut buf = String::new();
-    for c in chars {
-        if c == 'T' {
-            in_time = true;
-            continue;
-        }
-        if c.is_ascii_digit() {
-            buf.push(c);
-            continue;
-        }
-        let n: i64 = buf.parse().ok()?;
-        buf.clear();
-        let unit = match (in_time, c) {
-            (false, 'D') => 86_400,
-            (true, 'H') => 3600,
-            (true, 'M') => 60,
-            (true, 'S') => 1,
-            // 'W' (weeks) is also valid but we never see it for
-            // free-busy; ignore so we don't return an outright
-            // error.
-            _ => return None,
-        };
-        // The server can send any number.
-        total = total.checked_add(n.checked_mul(unit)?)?;
-    }
-    if total <= 0 {
-        return None;
-    }
-    Duration::try_seconds(total)
-}
-
 /// `2026-05-09T17:00:00Z` → `20260509T170000Z`.
 fn fmt_utc_basic(dt: DateTime<Utc>) -> String {
     dt.format("%Y%m%dT%H%M%SZ").to_string()
-}
-
-/// RFC 5545 §3.1 — a continuation line starts with a single
-/// space or tab. Drop the prefix and concatenate to the previous.
-fn unfold_lines(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    for (i, line) in body.split('\n').enumerate() {
-        let trimmed = line.trim_end_matches('\r');
-        if i > 0 && (trimmed.starts_with(' ') || trimmed.starts_with('\t')) {
-            // Drop the single leading space/tab; concatenate.
-            out.push_str(&trimmed[1..]);
-        } else {
-            if i > 0 {
-                out.push('\n');
-            }
-            out.push_str(trimmed);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -355,22 +274,6 @@ mod tests {
         let periods = parse_vfreebusy(body);
         assert_eq!(periods.len(), 1);
         assert_eq!(periods[0].start, ts(2026, 5, 9, 10, 0));
-    }
-
-    #[test]
-    fn duration_parser_handles_common_shapes() {
-        assert_eq!(
-            parse_iso_duration("PT15M"),
-            Some(Duration::seconds(15 * 60))
-        );
-        assert_eq!(parse_iso_duration("PT2H"), Some(Duration::seconds(7200)));
-        assert_eq!(parse_iso_duration("PT1H30M"), Some(Duration::seconds(5400)));
-        assert_eq!(parse_iso_duration("P1D"), Some(Duration::seconds(86_400)));
-        assert!(parse_iso_duration("P0D").is_none());
-        // More than fits into a number or a date.
-        for huge in ["P9223372036854775807D", "PT9223372036854775807S"] {
-            assert!(parse_iso_duration(huge).is_none());
-        }
     }
 
     #[test]

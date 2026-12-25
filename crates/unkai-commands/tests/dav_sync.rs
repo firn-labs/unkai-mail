@@ -367,11 +367,14 @@ async fn a_login_page_leaves_the_cache_alone() {
 async fn two_changes_to_a_contact_are_merged() {
     let server = Server::start().await;
     let path = format!("{BOOK}c1.vcf");
-    let first = card("c1", "NOTE:old\r\nCATEGORIES:Friends\r\n");
+    let first = card("c1", "NOTE:old\r\nCATEGORIES:Friends\r\nX-PET:Rex\r\n");
     server.set(|s| s.put(&path, &first));
     server.sync_book().await.unwrap();
 
-    let other = card("c1", "NOTE:theirs\r\nCATEGORIES:Friends,Work\r\n");
+    let other = card(
+        "c1",
+        "NOTE:theirs\r\nCATEGORIES:Friends,Work\r\nX-PET:Bella\r\n",
+    );
     server.set(|s| s.put(&path, &other));
     let saved = contacts::edit_contact_of(
         &server.account,
@@ -392,6 +395,8 @@ async fn two_changes_to_a_contact_are_merged() {
     assert_eq!(card.display_name, "Anna");
     assert_eq!(card.note.as_deref(), Some("theirs"));
     assert_eq!(card.categories, ["Friends", "Work", "Family"]);
+    // Unkai doesn't know this property.
+    assert!(server.body(&path).contains("X-PET:Bella\r\n"));
 }
 
 #[tokio::test]
@@ -427,7 +432,10 @@ async fn two_changes_to_a_task_are_merged() {
     server.sync_tasks().await.unwrap();
     let base = server.task();
     let path = format!("{CALENDARS}todo/t1.ics");
-    let other = todo("t1", "SUMMARY:Milk and eggs\r\nPRIORITY:1\r\n");
+    let other = todo(
+        "t1",
+        "SUMMARY:Milk and eggs\r\nPRIORITY:1\r\nRELATED-TO:t2\r\nX-SORT:7\r\n",
+    );
     server.set(|s| s.put(&path, &other));
 
     let etag = base.etag.clone();
@@ -442,6 +450,18 @@ async fn two_changes_to_a_task_are_merged() {
     );
     let body = server.body(&path);
     assert!(body.contains("Milk and eggs") && body.contains("COMPLETED"));
+    // Unkai doesn't know these.
+    assert!(body.contains("RELATED-TO:t2\r\nX-SORT:7\r\n"));
+
+    // The same without a conflict.
+    let base = server.task();
+    let etag = base.etag.clone();
+    server
+        .save(base, &etag, |task| task.summary = "Eggs".into())
+        .await
+        .unwrap();
+    let body = server.body(&path);
+    assert!(body.contains("SUMMARY:Eggs\r\n") && body.contains("X-SORT:7\r\n"));
 
     // The deletion of a changed task.
     server.set(|s| s.put(&path, &other));

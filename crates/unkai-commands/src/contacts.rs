@@ -11,6 +11,7 @@ use unkai_carddav::ParsedVcard;
 use unkai_carddav::RawContact;
 use unkai_carddav::build_vcard;
 use unkai_carddav::delete_contact as carddav_delete_contact;
+use unkai_carddav::edit_vcard;
 use unkai_carddav::list_addressbooks;
 use unkai_carddav::sync_addressbook;
 use unkai_carddav::update_contact as carddav_update_contact;
@@ -305,7 +306,7 @@ pub enum VcardKeyMaterial {
 pub fn classify_vcard_key_value(value: &str) -> Option<VcardKeyMaterial> {
     use base64::Engine;
 
-    let unescaped = unkai_carddav::unescape_text(value);
+    let unescaped = unkai_core::content_line::unescape(value);
     let trimmed = unescaped.trim();
 
     // Inline armored ASCII — pass through unchanged, routed by the
@@ -824,7 +825,7 @@ async fn put_contact(
     card: &ParsedVcard,
     cache: &Cache,
 ) -> Result<Contact, UnkaiError> {
-    let vcard = build_vcard(card);
+    let vcard = edit_vcard(&handle.vcard_raw, card);
     let etag = if account.is_local() {
         // There is no server. A fresh etag keeps the row like the others.
         uuid::Uuid::new_v4().to_string()
@@ -2016,7 +2017,7 @@ pub fn load_contact_handle(
 #[cfg(test)]
 pub mod vcard_key_decode_tests {
     use super::{Cache, ContactRow, VcardKeyMaterial, classify_vcard_key_value, get_contacts};
-    use unkai_carddav::unescape_text;
+    use unkai_core::content_line::unescape as unescape_text;
 
     #[test]
     fn unescape_round_trips_armored_newlines() {

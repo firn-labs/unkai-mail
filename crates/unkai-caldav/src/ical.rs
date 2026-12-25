@@ -1,9 +1,8 @@
 //! iCalendar (`text/calendar`) → flat `CalendarEvent` mapping.
 //!
-//! Uses the `ical` crate's `IcalParser` to handle the painful parts
-//! (line folding at col 75, escape sequences, `BEGIN:VCALENDAR`
-//! nesting) and then walks the resulting VEVENT properties to extract
-//! the handful of fields we surface in the UI.
+//! `unkai_core::content_line` reads the lines and components. This module
+//! walks the VEVENT properties to extract the handful of fields we
+//! surface in the UI.
 //!
 //! # Scope of this module (important)
 //!
@@ -15,8 +14,8 @@
 //!   occurrences without re-syncing.
 //! - **Timezone handling.** Three cases, all resolved to UTC:
 //!   - `…Z` suffix → exact UTC
-//!   - `TZID=<iana-zone>` param → resolved via `chrono-tz`; DST gaps
-//!     fall back to UTC, DST overlaps pick the earliest instant
+//!   - `TZID` param → resolved by [`crate::time_zone`], which knows IANA
+//!     and Windows names
 //!   - no `Z`, no `TZID` (floating time) → treated as UTC
 //!
 //!   Unknown or mistyped TZIDs fall back to UTC with a warning.
@@ -28,12 +27,25 @@ use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
 };
 use chrono_tz::Tz;
-use ical::parser::ical::IcalParser;
-use ical::parser::ical::component::{IcalAlarm, IcalEvent};
-use ical::property::Property;
 
 use unkai_core::UnkaiError;
+use unkai_core::content_line::{
+    self, Component, Property, escape, param_value, split_head, split_params, unescape,
+};
 use unkai_core::models::{CalendarEvent, EventAttendee, EventReminder};
+
+use crate::time_zone;
+
+/// Read the calendars in a text.  An error if there is text but no
+/// calendar in it.
+pub(crate) fn calendars(raw: &str) -> Result<Vec<Component>, UnkaiError> {
+    let mut found = content_line::parse(raw);
+    found.retain(|component| component.name == "VCALENDAR");
+    if found.is_empty() && !raw.trim().is_empty() {
+        return Err(UnkaiError::Protocol("this is no iCalendar data".into()));
+    }
+    Ok(found)
+}
 
 /// Parse one iCalendar body (the content of a `calendar-data` element
 /// or a `.ics` file) into zero or more `CalendarEvent`s.
@@ -48,13 +60,9 @@ use unkai_core::models::{CalendarEvent, EventAttendee, EventReminder};
 /// calendar objects are just VTODO / VJOURNAL) — the caller decides
 /// whether an empty slice is interesting.
 pub fn parse_ics(raw: &str) -> Result<Vec<CalendarEvent>, UnkaiError> {
-    let reader = std::io::BufReader::new(raw.as_bytes());
-    let parser = IcalParser::new(reader);
     let mut events: Vec<CalendarEvent> = Vec::new();
-
-    for cal_result in parser {
-        let cal = cal_result.map_err(|e| UnkaiError::Protocol(format!("iCalendar parse: {e}")))?;
-        for ev in &cal.events {
+    for cal in calendars(raw)? {
+        for ev in cal.all("VEVENT") {
             match event_from_ical(ev) {
                 Ok(Some(e)) => events.push(e),
                 Ok(None) => {
@@ -74,11 +82,11 @@ pub fn parse_ics(raw: &str) -> Result<Vec<CalendarEvent>, UnkaiError> {
 
 /// Adapter that walks a parsed VEVENT (properties + nested VALARMs)
 /// into a flat `CalendarEvent`.
-fn event_from_ical(ev: &IcalEvent) -> Result<Option<CalendarEvent>, String> {
+fn event_from_ical(ev: &Component) -> Result<Option<CalendarEvent>, String> {
     let Some(mut event) = event_from_properties(&ev.properties)? else {
         return Ok(None);
     };
-    event.reminders = ev.alarms.iter().filter_map(reminder_from_alarm).collect();
+    event.reminders = ev.all("VALARM").filter_map(reminder_from_alarm).collect();
     Ok(Some(event))
 }
 
@@ -104,15 +112,12 @@ fn event_from_properties(props: &[Property]) -> Result<Option<CalendarEvent>, St
     let mut longitude: Option<f64> = None;
 
     for prop in props {
-        let name = prop.name.to_ascii_uppercase();
-        let Some(value) = prop.value.as_deref() else {
-            continue;
-        };
-        match name.as_str() {
+        let value = prop.value.as_str();
+        match prop.name.as_str() {
             "UID" => uid = Some(value.to_string()),
-            "SUMMARY" => summary = Some(unescape_text(value)),
-            "DESCRIPTION" => description = Some(unescape_text(value)),
-            "LOCATION" => location = Some(unescape_text(value)),
+            "SUMMARY" => summary = Some(unescape(value)),
+            "DESCRIPTION" => description = Some(unescape(value)),
+            "LOCATION" => location = Some(unescape(value)),
             "DTSTART" => dtstart = Some(parse_datetime_property(prop, value)?),
             "DTEND" => dtend = Some(parse_datetime_property(prop, value)?),
             "DURATION" => duration = parse_duration(value),
@@ -214,9 +219,9 @@ fn attendee_from_property(prop: &Property, value: &str) -> Option<EventAttendee>
     }
     Some(EventAttendee {
         email,
-        common_name: property_param(prop, "CN").map(|s| s.to_string()),
-        status: property_param(prop, "PARTSTAT").map(|s| s.to_ascii_uppercase()),
-        role: property_param(prop, "ROLE").map(|s| s.to_ascii_uppercase()),
+        common_name: prop.param("CN").map(|s| s.to_string()),
+        status: prop.param("PARTSTAT").map(|s| s.to_ascii_uppercase()),
+        role: prop.param("ROLE").map(|s| s.to_ascii_uppercase()),
         force_send_reply: false,
     })
 }
@@ -226,14 +231,12 @@ fn attendee_from_property(prop: &Property, value: &str) -> Option<EventAttendee>
 /// `TRIGGER;VALUE=DATE-TIME:…` and `RELATED=END` are uncommon enough
 /// that we skip them rather than misinterpret them. Skipped alarms log
 /// a warning and round-trip via `ics_raw` instead of vanishing on PUT.
-fn reminder_from_alarm(alarm: &IcalAlarm) -> Option<EventReminder> {
-    let trigger = alarm
-        .properties
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("TRIGGER"))?;
-    let value = trigger.value.as_deref()?;
+fn reminder_from_alarm(alarm: &Component) -> Option<EventReminder> {
+    let trigger = alarm.property("TRIGGER")?;
+    let value = trigger.value.as_str();
 
-    let is_date_time = property_param(trigger, "VALUE")
+    let is_date_time = trigger
+        .param("VALUE")
         .map(|v| v.eq_ignore_ascii_case("DATE-TIME"))
         .unwrap_or(false);
     if is_date_time {
@@ -241,7 +244,8 @@ fn reminder_from_alarm(alarm: &IcalAlarm) -> Option<EventReminder> {
         return None;
     }
 
-    let related_end = property_param(trigger, "RELATED")
+    let related_end = trigger
+        .param("RELATED")
         .map(|v| v.eq_ignore_ascii_case("END"))
         .unwrap_or(false);
     if related_end {
@@ -252,14 +256,11 @@ fn reminder_from_alarm(alarm: &IcalAlarm) -> Option<EventReminder> {
     let dur = parse_duration(value)?;
     // A negative duration means "before start", which is what we model
     // as a positive `trigger_minutes_before`. Flip the sign accordingly.
-    let minutes_before = -(dur.num_seconds() / 60) as i32;
+    let minutes_before = i32::try_from(-(dur.num_seconds() / 60)).ok()?;
 
     let action = alarm
-        .properties
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("ACTION"))
-        .and_then(|p| p.value.as_deref())
-        .map(|v| v.to_ascii_uppercase());
+        .property("ACTION")
+        .map(|p| p.value.to_ascii_uppercase());
 
     Some(EventReminder {
         trigger_minutes_before: minutes_before,
@@ -282,20 +283,23 @@ fn resolve_window(
 ) -> (DateTime<Utc>, DateTime<Utc>) {
     let start = start_val.to_utc_start();
 
-    let end = match (dtend, duration, &start_val) {
-        (Some(e), _, _) => e.to_utc_end(),
-        (None, Some(d), _) => start + d,
-        (None, None, DateTimeValue::Date(_)) => start + Duration::seconds(86_399),
-        (None, None, _) => start,
+    let shortest = match start_val {
+        DateTimeValue::Date(_) => start + Duration::seconds(86_399),
+        DateTimeValue::DateTime(_) => start,
     };
-
-    (start, end)
+    let end = match (dtend, duration) {
+        (Some(e), _) => e.to_utc_end(),
+        (None, Some(d)) => start.checked_add_signed(d).unwrap_or(start),
+        (None, None) => shortest,
+    };
+    // Some programs write a DTEND that is the DTSTART or before it.
+    (start, if end < start { shortest } else { end })
 }
 
 /// A DTSTART / DTEND value can be either a date-time or a pure date.
 /// We keep the distinction so all-day events get sensible end times.
 #[derive(Debug, Clone)]
-enum DateTimeValue {
+pub(crate) enum DateTimeValue {
     DateTime(DateTime<Utc>),
     Date(NaiveDate),
 }
@@ -303,7 +307,7 @@ enum DateTimeValue {
 impl DateTimeValue {
     /// Convert to the UTC start of this value: midnight for dates,
     /// the exact instant for date-times.
-    fn to_utc_start(&self) -> DateTime<Utc> {
+    pub(crate) fn to_utc_start(&self) -> DateTime<Utc> {
         match self {
             DateTimeValue::DateTime(dt) => *dt,
             DateTimeValue::Date(d) => {
@@ -323,12 +327,6 @@ impl DateTimeValue {
         match self {
             DateTimeValue::DateTime(dt) => *dt,
             DateTimeValue::Date(d) => {
-                // Defensive: a malformed VEVENT with DTEND == DTSTART
-                // (RFC says DTEND MUST be strictly after DTSTART, but
-                // real-world producers occasionally send equal values)
-                // would produce an end *before* start here. Callers in
-                // `resolve_window` don't re-validate, so guard with
-                // `pred_opt()` and fall back to same-day end.
                 let last = d.pred_opt().unwrap_or(*d);
                 Utc.from_utc_datetime(
                     &last
@@ -343,21 +341,35 @@ impl DateTimeValue {
 /// Parse a DTSTART / DTEND property value. Consults property
 /// parameters to distinguish dates from date-times and to look up
 /// the IANA timezone when TZID is set.
-fn parse_datetime_property(prop: &Property, value: &str) -> Result<DateTimeValue, String> {
-    let is_date_only = property_param(prop, "VALUE")
+pub(crate) fn parse_datetime_property(
+    prop: &Property,
+    value: &str,
+) -> Result<DateTimeValue, String> {
+    let is_date_only = prop
+        .param("VALUE")
         .map(|v| v.eq_ignore_ascii_case("DATE"))
         .unwrap_or(false)
         || value.len() == 8; // YYYYMMDD, no 'T'
 
     if is_date_only {
-        let d = NaiveDate::parse_from_str(value, "%Y%m%d")
-            .map_err(|e| format!("DATE value {value:?}: {e}"))?;
-        return Ok(DateTimeValue::Date(d));
+        return parse_date(value).map(DateTimeValue::Date);
     }
 
-    let tzid = property_param(prop, "TZID");
-    let dt = parse_single_datetime(value, tzid)?;
+    let dt = parse_single_datetime(value, prop.param("TZID"))?;
     Ok(DateTimeValue::DateTime(dt))
+}
+
+/// Dates outside of this range are damaged, and adding a few hours to an
+/// extreme one would panic.
+fn is_sane(date: NaiveDate) -> bool {
+    (1..=9998).contains(&date.year())
+}
+
+fn parse_date(value: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(value, "%Y%m%d")
+        .ok()
+        .filter(|date| is_sane(*date))
+        .ok_or_else(|| format!("DATE value {value:?}"))
 }
 
 /// Parse one iCalendar DATE-TIME string to UTC. Understands the three
@@ -366,48 +378,30 @@ fn parse_datetime_property(prop: &Property, value: &str) -> Result<DateTimeValue
 /// 1. `20260420T153000Z` — exact UTC, TZID ignored if present (RFC
 ///    forbids combining but some exporters mess up; prefer the `Z`).
 /// 2. `20260420T153000` **with** `TZID=America/New_York` — interpret
-///    as local time in that zone, convert to UTC via `chrono-tz`.
-///    Unknown TZIDs fall back to UTC with a warning.
+///    as local time in that zone. Unknown zones fall back to UTC with
+///    a warning.
 /// 3. `20260420T153000` **without** TZID — floating / no specific
 ///    zone. Treated as UTC; no way to do better without user context.
 fn parse_single_datetime(value: &str, tzid: Option<&str>) -> Result<DateTime<Utc>, String> {
-    if let Some(stripped) = value.strip_suffix('Z') {
-        let dt = NaiveDateTime::parse_from_str(stripped, "%Y%m%dT%H%M%S")
-            .map_err(|e| format!("UTC DATE-TIME {value:?}: {e}"))?;
-        return Ok(Utc.from_utc_datetime(&dt));
-    }
-
-    let naive = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
-        .map_err(|e| format!("DATE-TIME {value:?}: {e}"))?;
-
-    if let Some(tz_name) = tzid {
-        match tz_name.parse::<Tz>() {
-            Ok(tz) => {
-                // from_local_datetime returns LocalResult which can be
-                // ambiguous (DST fall-back overlap) or None (spring-forward
-                // gap). For overlaps we take the earlier instant — matches
-                // what every major calendar app does. For gaps we fall
-                // back to UTC so the event at least lands somewhere
-                // sensible, and log so we can spot it.
-                match tz.from_local_datetime(&naive) {
-                    chrono::LocalResult::Single(dt) => return Ok(dt.with_timezone(&Utc)),
-                    chrono::LocalResult::Ambiguous(earliest, _latest) => {
-                        return Ok(earliest.with_timezone(&Utc));
-                    }
-                    chrono::LocalResult::None => {
-                        tracing::warn!(
-                            "DATE-TIME {value:?} falls in a DST gap for {tz_name} — treating as UTC"
-                        );
-                    }
-                }
-            }
-            Err(_) => {
-                tracing::warn!("Unknown TZID {tz_name:?} — treating DATE-TIME {value:?} as UTC");
-            }
+    let (local, is_utc) = match value.strip_suffix(['Z', 'z']) {
+        Some(local) => (local, true),
+        None => (value, false),
+    };
+    let local = NaiveDateTime::parse_from_str(local, "%Y%m%dT%H%M%S")
+        .ok()
+        .filter(|time| is_sane(time.date()))
+        .ok_or_else(|| format!("DATE-TIME value {value:?}"))?;
+    let zone = tzid.filter(|_| !is_utc).and_then(|id| {
+        let zone = time_zone::find(id);
+        if zone.is_none() {
+            tracing::warn!("Unknown TZID {id:?} — treating DATE-TIME {value:?} as UTC");
         }
-    }
-
-    Ok(Utc.from_utc_datetime(&naive))
+        zone
+    });
+    Ok(match zone {
+        Some(zone) => time_zone::to_utc(local, zone),
+        None => Utc.from_utc_datetime(&local),
+    })
 }
 
 /// Parse a comma-separated DATE-TIME list (`RDATE`, `EXDATE`). Each
@@ -419,18 +413,20 @@ fn parse_single_datetime(value: &str, tzid: Option<&str>) -> Result<DateTime<Utc
 /// midnight UTC for each date. Full all-day-in-local-zone handling is
 /// a separate follow-up — today's expander treats these as the UTC
 /// instants the parser produces.
-fn parse_datetime_list(prop: &Property, value: &str) -> Result<Vec<DateTime<Utc>>, String> {
-    let tzid = property_param(prop, "TZID");
-    let is_date_only = property_param(prop, "VALUE")
+pub(crate) fn parse_datetime_list(
+    prop: &Property,
+    value: &str,
+) -> Result<Vec<DateTime<Utc>>, String> {
+    let tzid = prop.param("TZID");
+    let is_date_only = prop
+        .param("VALUE")
         .map(|v| v.eq_ignore_ascii_case("DATE"))
         .unwrap_or(false);
 
     let mut out = Vec::new();
     for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let parsed = if is_date_only {
-            NaiveDate::parse_from_str(item, "%Y%m%d")
-                .map(|d| Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0).expect("midnight is valid")))
-                .map_err(|e| format!("DATE list item {item:?}: {e}"))
+            parse_date(item).map(|d| DateTimeValue::Date(d).to_utc_start())
         } else {
             parse_single_datetime(item, tzid)
         };
@@ -442,98 +438,39 @@ fn parse_datetime_list(prop: &Property, value: &str) -> Result<Vec<DateTime<Utc>
     Ok(out)
 }
 
-/// Look up a property parameter by name (case-insensitive). The
-/// `ical` crate stores parameters as `Vec<(String, Vec<String>)>`.
-fn property_param<'a>(prop: &'a Property, name: &str) -> Option<&'a str> {
-    prop.params
-        .as_ref()?
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .and_then(|(_, vs)| vs.first())
-        .map(|s| s.as_str())
-}
-
 /// Parse an RFC 5545 DURATION value — e.g. `PT1H30M`, `P1D`, `-PT15M`.
-/// Returns `None` for unrecognisable input (caller falls back to a
-/// zero-length event).
-fn parse_duration(value: &str) -> Option<Duration> {
-    let (sign, rest) = match value.strip_prefix('-') {
-        Some(r) => (-1i64, r),
-        None => (1i64, value.strip_prefix('+').unwrap_or(value)),
+/// Returns `None` for unrecognisable input and for numbers no calendar
+/// needs.
+pub(crate) fn parse_duration(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    let (is_negative, rest) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value.strip_prefix('+').unwrap_or(value)),
     };
-    let rest = rest.strip_prefix('P')?;
-
-    // Split at 'T' — everything before is the date part (weeks/days),
-    // everything after is the time part (hours/minutes/seconds).
-    let (date_part, time_part) = match rest.split_once('T') {
-        Some((d, t)) => (d, Some(t)),
-        None => (rest, None),
-    };
-
-    let mut total_secs: i64 = 0;
-
-    // Date part: W or D
-    if !date_part.is_empty() {
-        let (n, unit) = split_number_unit(date_part)?;
-        match unit {
-            'W' => total_secs += n * 7 * 86_400,
-            'D' => total_secs += n * 86_400,
+    let mut rest = rest.strip_prefix(['P', 'p'])?;
+    let mut seconds = 0_i64;
+    let mut in_time = false;
+    while !rest.is_empty() {
+        if let Some(time) = rest.strip_prefix(['T', 't']).filter(|_| !in_time) {
+            in_time = true;
+            rest = time;
+            continue;
+        }
+        let unit_at = rest.find(|c: char| !c.is_ascii_digit())?;
+        let number: i64 = rest[..unit_at].parse().ok()?;
+        let unit = match (in_time, rest.as_bytes()[unit_at].to_ascii_uppercase()) {
+            (false, b'W') => 7 * 86_400,
+            (false, b'D') => 86_400,
+            (true, b'H') => 3_600,
+            (true, b'M') => 60,
+            (true, b'S') => 1,
             _ => return None,
-        }
+        };
+        seconds = seconds.checked_add(number.checked_mul(unit)?)?;
+        // All units are one byte.
+        rest = &rest[unit_at + 1..];
     }
-
-    // Time part: H, M, S in that order — iterate through remaining segments.
-    if let Some(mut t) = time_part {
-        while !t.is_empty() {
-            let (n, unit) = split_number_unit(t)?;
-            let len = n.to_string().len() + 1;
-            t = &t[len..];
-            match unit {
-                'H' => total_secs += n * 3_600,
-                'M' => total_secs += n * 60,
-                'S' => total_secs += n,
-                _ => return None,
-            }
-        }
-    }
-
-    Some(Duration::seconds(sign * total_secs))
-}
-
-/// Split leading digits from a trailing unit letter. `"90M"` → `(90, 'M')`.
-fn split_number_unit(s: &str) -> Option<(i64, char)> {
-    let digit_end = s.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digit_end == 0 {
-        return None;
-    }
-    let num: i64 = s[..digit_end].parse().ok()?;
-    let unit = s[digit_end..].chars().next()?;
-    Some((num, unit.to_ascii_uppercase()))
-}
-
-/// Reverse iCalendar TEXT escaping: `\n` → newline, `\,` / `\;` / `\\`
-/// → the literal character. Per RFC 5545 §3.3.11.
-fn unescape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') | Some('N') => out.push('\n'),
-                Some(',') => out.push(','),
-                Some(';') => out.push(';'),
-                Some('\\') => out.push('\\'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    Duration::try_seconds(if is_negative { -seconds } else { seconds })
 }
 
 // ───────────────────────────────────────────────────────────────────
@@ -778,8 +715,7 @@ fn push_vtimezone(lines: &mut Vec<String>, zone: Tz, year: i32) {
 
 fn finish(mut lines: Vec<String>) -> String {
     lines.push("END:VCALENDAR".into());
-    let folded: Vec<String> = lines.iter().map(|l| fold_line(l)).collect();
-    folded.join("\r\n") + "\r\n"
+    content_line::join(lines)
 }
 
 fn push_vevent(
@@ -817,13 +753,13 @@ fn push_vevent(
     }
 
     if !event.summary.is_empty() {
-        lines.push(format!("SUMMARY:{}", escape_text(&event.summary)));
+        lines.push(format!("SUMMARY:{}", escape(&event.summary)));
     }
     if let Some(desc) = &event.description {
-        lines.push(format!("DESCRIPTION:{}", escape_text(desc)));
+        lines.push(format!("DESCRIPTION:{}", escape(desc)));
     }
     if let Some(loc) = &event.location {
-        lines.push(format!("LOCATION:{}", escape_text(loc)));
+        lines.push(format!("LOCATION:{}", escape(loc)));
     }
     // RFC 5545 §3.8.1.6 — `GEO:lat;lon`.  Six decimal places give
     // ~11 cm precision, well past what any geocoder produces, and
@@ -892,21 +828,6 @@ fn push_vevent(
     lines.push("END:VEVENT".into());
 }
 
-/// A parameter value.  Names come from contacts and other people's
-/// events, so they may contain what separates parameters.
-pub(crate) fn param_value(value: &str) -> String {
-    let clean: String = value
-        .chars()
-        .filter(|c| *c != '"')
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if clean.contains([',', ';', ':']) {
-        format!("\"{clean}\"")
-    } else {
-        clean
-    }
-}
-
 pub(crate) fn organizer_line(email: &str, name: Option<&str>) -> String {
     let name = name.map_or(String::new(), |cn| format!(";CN={}", param_value(cn)));
     format!("ORGANIZER{name}:mailto:{email}")
@@ -956,7 +877,7 @@ pub(crate) fn reminder_lines(reminder: &EventReminder, summary: &str) -> Vec<Str
             "TRIGGER:{}",
             duration_to_trigger(reminder.trigger_minutes_before)
         ),
-        format!("DESCRIPTION:{}", escape_text(summary)),
+        format!("DESCRIPTION:{}", escape(summary)),
         "END:VALARM".into(),
     ]
 }
@@ -985,17 +906,8 @@ pub fn surgical_set_partstat(
     partstat: &str,
     force_send_reply: bool,
 ) -> String {
-    // Unfold first — RFC 5545 wraps long lines with `CRLF` plus
-    // one whitespace character.  We need logical lines to find
-    // the user's ATTENDEE row reliably.
-    let unfolded = unfold(ics);
     let user_lc = user_email.trim().to_ascii_lowercase();
 
-    // Carry CRLF semantics through: the input may have either
-    // `\r\n` (RFC) or `\n` line endings; we normalise to LF
-    // here for processing, then `fold_line` re-emits with
-    // `\r\n` continuations and we join with `\r\n`.
-    //
     // Strip top-level `METHOD:` and `PRODID:` lines along the
     // way:
     // - `METHOD:` is illegal on CalDAV PUT bodies (Sabre returns
@@ -1007,16 +919,11 @@ pub fn surgical_set_partstat(
     //   identifies as Unkai rather than the originating
     //   client.  Cosmetic but matches what every CalDAV
     //   client does.
-    let mut matched = false;
     let mut emitted_prodid = false;
-    let edited: Vec<String> = unfolded
-        .lines()
+    let edited: Vec<String> = content_line::lines(ics)
+        .filter(|line| !line.is_empty())
         .filter_map(|line| {
-            if line.starts_with(' ') || line.starts_with('\t') {
-                // Stray continuation post-unfold (shouldn't
-                // happen, but be safe).
-                return Some(line.to_string());
-            }
+            let line = line.as_ref();
             if line.starts_with("METHOD:") || line.starts_with("METHOD;") {
                 // Storage-illegal — drop entirely.
                 return None;
@@ -1034,57 +941,24 @@ pub fn surgical_set_partstat(
             if !line.starts_with("ATTENDEE") {
                 return Some(line.to_string());
             }
-            let (head, tail) = match split_property_head(line) {
+            let (head, tail) = match split_head(line) {
                 Some(pair) => pair,
                 None => return Some(line.to_string()),
             };
             let addr = tail
                 .strip_prefix("mailto:")
                 .or_else(|| tail.strip_prefix("MAILTO:"))
-                .unwrap_or(&tail)
+                .unwrap_or(tail)
                 .trim()
                 .to_ascii_lowercase();
             if addr != user_lc {
                 return Some(line.to_string());
             }
-            matched = true;
-            let new_head = rewrite_attendee_params(&head, partstat, force_send_reply);
+            let new_head = rewrite_attendee_params(head, partstat, force_send_reply);
             Some(format!("{new_head}:{tail}"))
         })
         .collect();
-    let _ = matched;
-
-    let folded: Vec<String> = edited.iter().map(|l| fold_line(l)).collect();
-    folded.join("\r\n") + "\r\n"
-}
-
-/// RFC 5545 line unfolding: collapse `CRLF + WSP` continuations
-/// into a single logical line.  Tolerates LF-only inputs (some
-/// servers strip CRs in transit) and the rare `\t` continuation.
-pub(crate) fn unfold(s: &str) -> String {
-    s.replace("\r\n ", "")
-        .replace("\r\n\t", "")
-        .replace("\n ", "")
-        .replace("\n\t", "")
-}
-
-/// Split a property line into `(name+params, value)` on the
-/// first colon that's NOT inside a quoted-string parameter
-/// value.  Returns `None` if no separating colon is found
-/// (malformed line).
-pub(crate) fn split_property_head(line: &str) -> Option<(String, String)> {
-    let bytes = line.as_bytes();
-    let mut in_quote = false;
-    for (i, b) in bytes.iter().enumerate() {
-        match *b {
-            b'"' => in_quote = !in_quote,
-            b':' if !in_quote => {
-                return Some((line[..i].to_string(), line[i + 1..].to_string()));
-            }
-            _ => {}
-        }
-    }
-    None
+    content_line::join(edited)
 }
 
 /// Rewrite the parameters on an ATTENDEE property line:
@@ -1103,7 +977,7 @@ fn rewrite_attendee_params(head: &str, partstat: &str, force_send_reply: bool) -
     for (idx, p) in parts.iter().enumerate() {
         if idx == 0 {
             // The property name itself (`ATTENDEE`).
-            out.push(p.clone());
+            out.push(p.to_string());
             continue;
         }
         let upper = p.to_ascii_uppercase();
@@ -1117,7 +991,7 @@ fn rewrite_attendee_params(head: &str, partstat: &str, force_send_reply: bool) -
             }
             // Drop the existing one when not forcing.
         } else {
-            out.push(p.clone());
+            out.push(p.to_string());
         }
     }
     if !wrote_partstat {
@@ -1127,26 +1001,6 @@ fn rewrite_attendee_params(head: &str, partstat: &str, force_send_reply: bool) -
         out.push("SCHEDULE-FORCE-SEND=REPLY".to_string());
     }
     out.join(";")
-}
-
-/// Split a property head on `;` outside of quoted strings.
-pub(crate) fn split_params(head: &str) -> Vec<String> {
-    let bytes = head.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut in_quote = false;
-    for (i, b) in bytes.iter().enumerate() {
-        match *b {
-            b'"' => in_quote = !in_quote,
-            b';' if !in_quote => {
-                out.push(head[start..i].to_string());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(head[start..].to_string());
-    out
 }
 
 /// Detect the all-day shape `to_utc_end` produces: midnight start and
@@ -1255,60 +1109,9 @@ fn duration_to_trigger(minutes_before: i32) -> String {
     }
 }
 
-/// Apply the iCalendar TEXT escaping inverse of `unescape_text`:
-/// newline → `\n`, `,` → `\,`, `;` → `\;`, `\` → `\\`.
-pub(crate) fn escape_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ',' => out.push_str("\\,"),
-            ';' => out.push_str("\\;"),
-            '\n' => out.push_str("\\n"),
-            '\r' => {} // CR is part of the source line ending, not content.
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// Fold a content line at 75 octets per RFC 5545 §3.1. Continuation
-/// lines start with one space. Operates on byte boundaries inside an
-/// ASCII string — our writer never produces multi-byte UTF-8 inside a
-/// single property value because the only user-supplied text is escaped
-/// before this point and `escape_text` doesn't introduce non-ASCII.
-pub(crate) fn fold_line(line: &str) -> String {
-    const MAX: usize = 75;
-    let mut out = String::with_capacity(line.len() + line.len() / 24);
-    let mut len = 0;
-    for c in line.chars() {
-        // Values come from other people, and must not start a new line.
-        let c = if matches!(c, '\r' | '\n') { ' ' } else { c };
-        // Never inside a character: half of one isn't valid text.
-        if len + c.len_utf8() > MAX {
-            out.push_str("\r\n ");
-            len = 1;
-        }
-        out.push(c);
-        len += c.len_utf8();
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn folding_keeps_every_character() {
-        for start in 0..8 {
-            let line = format!("SUMMARY:{}{}", "a".repeat(start), "ä€😀".repeat(40));
-            let folded = fold_line(&line);
-            assert!(folded.split("\r\n").all(|part| part.len() <= 75));
-            assert_eq!(folded.replace("\r\n ", ""), line);
-        }
-        assert_eq!(fold_line(&"a".repeat(75)).len(), 75);
-    }
 
     const SIMPLE_UTC: &str = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -1715,5 +1518,87 @@ END:VCALENDAR\r\n";
         let ics = build_ics(&event, None, None);
         assert!(ics.contains("EXDATE;VALUE=DATE:"), "{ics}");
         assert_eq!(parse_ics(&ics).unwrap()[0].exdate, event.exdate);
+    }
+
+    fn event(lines: &str) -> CalendarEvent {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\n{lines}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        parse_ics(&ics).unwrap().remove(0)
+    }
+
+    #[test]
+    fn reads_durations() {
+        for (text, seconds) in [
+            ("PT15M", 900),
+            ("PT1H30M", 5400),
+            ("P1DT2H", 93_600),
+            ("P2W", 1_209_600),
+            ("-PT05M", -300),
+            ("PT00H30M", 1800),
+            ("P0D", 0),
+        ] {
+            assert_eq!(
+                parse_duration(text),
+                Duration::try_seconds(seconds),
+                "{text}"
+            );
+        }
+        for bad in [
+            "",
+            "15M",
+            "PT",
+            "PT5",
+            "P5ä",
+            "PT5M3",
+            "P1H",
+            "PTT1H",
+            "P9223372036854775807D",
+            "PT9223372036854775807S",
+        ] {
+            let read = parse_duration(bad);
+            assert!(read.is_none() || bad == "PT", "{bad}: {read:?}");
+        }
+    }
+
+    #[test]
+    fn damaged_times_do_not_crash() {
+        let start = event("DTSTART:20260105T100000Z\r\nDURATION:P99999999999D").start;
+        for lines in [
+            "DTSTART:20260105T100000Z\r\nDTEND:20260105T090000Z",
+            "DTSTART:20260105T100000Z\r\nDTEND:20260105T100000Z",
+            "DTSTART:20260105T100000Z\r\nDURATION:-PT5M",
+        ] {
+            let event = event(lines);
+            assert_eq!((event.start, event.end), (start, start), "{lines}");
+        }
+        for start in ["99991231T235959", "00000101T000000", "+2621420101T000000"] {
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART;TZID=Asia/Tokyo:{start}\r\n\
+                 DURATION:P9999W\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            assert!(parse_ics(&ics).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_day_that_ends_on_itself_is_one_day() {
+        let day = event("DTSTART;VALUE=DATE:20260105\r\nDTEND;VALUE=DATE:20260105");
+        assert!(is_all_day_window(day.start, day.end));
+        assert_eq!(day.end.date_naive(), day.start.date_naive());
+    }
+
+    #[test]
+    fn knows_the_zone_names_of_windows() {
+        let event = event("DTSTART;TZID=\"W. Europe Standard Time\":20260105T100000");
+        assert_eq!(event.start.to_rfc3339(), "2026-01-05T09:00:00+00:00");
+    }
+
+    #[test]
+    fn one_bad_line_does_not_cost_the_calendar() {
+        let event = event("DTSTART:20260105T100000Z\r\nwhat is this\r\nSUMMARY:Team \r\n lunch");
+        assert_eq!(event.summary, "Team lunch");
+        assert!(parse_ics("<html>").is_err());
+        assert!(parse_ics("").unwrap().is_empty());
     }
 }
