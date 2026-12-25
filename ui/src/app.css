@@ -245,6 +245,13 @@ input::-ms-reveal {
   background: color-mix(in oklab, var(--color-error-500) 20%, var(--color-surface-800));
 }
 
+/* ── Content from strangers ──────────────────────────────────────────── */
+/* On everything that shows a mail or a note.  Their inline styles stay, and
+   `position: fixed` could otherwise cover the app with a fake dialog. */
+.foreign-html {
+  contain: layout paint;
+}
+
 /* ── Email body renderer ─────────────────────────────────────────────── */
 /* Scoped resets for HTML email content injected via {@html}. We can't
    scope <style> tags from the email (they're stripped by DOMPurify), but

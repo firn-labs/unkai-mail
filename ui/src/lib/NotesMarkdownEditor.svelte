@@ -38,7 +38,11 @@
   } from '@codemirror/language'
   import { markdown } from '@codemirror/lang-markdown'
   import { marked } from 'marked'
+  import { m } from '../paraglide/messages'
   import { sanitizeNoteHtml } from './mailHtml'
+  import { hasScheme, linkAt } from './links'
+  import { hideRemoteContent } from './remoteContent'
+  import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import * as api from './api'
   import {
     createMentionExtension,
@@ -50,7 +54,6 @@
     type MailItem,
     type PickerItem,
   } from './NotesMentionPicker.svelte'
-  import { parseMailtoUrl, type MailtoParsed } from './mailtoUrl'
 
   interface Props {
     /** Markdown source — `bind:value` from the parent.  Updates
@@ -76,11 +79,10 @@
      *  through to the browser's default (which silently no-ops on
      *  the unregistered scheme). */
     onopenmail?: (accountId: string, folder: string, uid: number) => void
-    /** `mailto:` link click handler (#294).  Called when the user
-     *  clicks an external-mail link in the rendered preview pane,
-     *  with the parsed RFC 6068 fields ready for Compose prefill.
-     *  When absent the click falls through to the OS handler. */
-    onmailto?: (init: MailtoParsed) => void
+    /** Tells notes apart: "show images" is only meant for one. */
+    noteId?: number | null
+    /** The "always load remote images" setting. */
+    autoLoadRemoteImages?: boolean
   }
   let {
     value = $bindable(''),
@@ -89,7 +91,8 @@
     placeholder = 'Start writing — markdown is preserved on the server.',
     accountId = null,
     onopenmail,
-    onmailto,
+    noteId = null,
+    autoLoadRemoteImages = false,
   }: Props = $props()
 
   let host: HTMLDivElement | undefined = $state()
@@ -474,32 +477,14 @@
     }
   }
 
-  /** Notes-preview link click delegate.  Intercepts:
-   *   - `mail://acc/folder/uid` (#260) — internal Unkai mail
-   *     references, routed through `onopenmail` so the parent can
-   *     swap account / folder / selection state.
-   *   - `mailto:` (#294) — external mail addresses, parsed per RFC
-   *     6068 and routed through `onmailto` so Compose opens
-   *     pre-filled instead of handing the URL to the OS (which,
-   *     once Unkai is the registered mailto handler, would loop
-   *     back into a fresh app launch).
-   *  Every other link — http(s) to NC files, etc. — falls through
-   *  to the browser's default handling. */
+  /** `mail://acc/folder/uid` (#260) opens a mail in Unkai.  The link
+   *  guard of the window opens every other link. */
   function onPreviewClick(e: MouseEvent): void {
-    const target = (e.target as HTMLElement | null)?.closest('a')
-    if (!target) return
-    const href = target.getAttribute('href') ?? ''
-    if (href.startsWith('mail://')) {
+    const href = linkAt(e)?.href ?? ''
+    if (hasScheme(href, 'mail://')) {
       e.preventDefault()
       const parsed = parseMailHref(href)
-      if (!parsed) return
-      onopenmail?.(parsed.accountId, parsed.folder, parsed.uid)
-      return
-    }
-    if (href.toLowerCase().startsWith('mailto:')) {
-      e.preventDefault()
-      onmailto?.(parseMailtoUrl(href))
-      return
+      if (parsed) onopenmail?.(parsed.accountId, parsed.folder, parsed.uid)
     }
   }
 
@@ -561,7 +546,7 @@
   // Markdown → HTML for the preview pane.  Re-runs reactively on
   // value change.  `marked` returns Promise in some configs;
   // `marked.parse()` synchronously is what we want here.
-  const previewHtml = $derived.by(() => {
+  const cleanPreview = $derived.by(() => {
     if (!showPreview) return ''
     try {
       const html = marked.parse(value || '', {
@@ -573,6 +558,17 @@
       return '<p><em>Could not render preview.</em></p>'
     }
   })
+
+  /** The note whose images the user wants to see. */
+  let imagesShownFor = $state<number | null>(null)
+
+  // A note can hold a saved mail, and its images tell the sender that it
+  // was opened.
+  const preview = $derived(
+    autoLoadRemoteImages || (noteId !== null && imagesShownFor === noteId)
+      ? { html: cleanPreview, hadBlocked: false }
+      : hideRemoteContent(cleanPreview),
+  )
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -590,10 +586,18 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="markdown-editor-preview prose prose-sm dark:prose-invert"
+      class="markdown-editor-preview"
       onclick={onPreviewClick}
     >
-      {@html previewHtml}
+      {#if preview.hadBlocked}
+        <div class="mb-3">
+          <RemoteImagesBanner
+            message={m.note_images_blocked()}
+            onshow={() => (imagesShownFor = noteId)}
+          />
+        </div>
+      {/if}
+      <div class="foreign-html prose prose-sm dark:prose-invert max-w-none">{@html preview.html}</div>
     </div>
   {/if}
 </div>

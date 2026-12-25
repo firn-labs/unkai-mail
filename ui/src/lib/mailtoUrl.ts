@@ -21,7 +21,7 @@ export interface MailtoParsed {
   cc?: string
   bcc?: string
   subject?: string
-  body?: string
+  bodyText?: string
 }
 
 export function parseMailtoUrl(raw: string): MailtoParsed {
@@ -58,7 +58,7 @@ export function parseMailtoUrl(raw: string): MailtoParsed {
         out.subject = val
         break
       case 'body':
-        out.body = val
+        out.bodyText = val
         break
     }
   }

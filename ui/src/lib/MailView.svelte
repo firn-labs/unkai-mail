@@ -10,14 +10,17 @@
    */
 
   import * as api from './api'
-  import type { LinkVerdict } from './api'
   import { escapeHtml, sanitizeMailHtml } from './mailHtml'
   import { blockRemoteContent, mayLoadUnasked } from './remoteContent'
   import { linkify } from './linkify'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import { formatError } from './errors'
   import { isArchive } from './archives'
-  import { summarizeLinkVerdicts } from './linkSafety'
+  import { prepareLinks } from './links'
+  import type { LinkSafetySummary } from './linkSafety'
+  import LinkSafetyBox from './LinkSafetyBox.svelte'
+  import MailBody from './MailBody.svelte'
+  import { foldQuotedBlocks } from './quotedBlocks'
   import { m } from '../paraglide/messages'
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -45,7 +48,6 @@
     collectCidImageRefs,
     inlineImageBlob,
   } from './inlineImages'
-  import { parseMailtoUrl } from './mailtoUrl'
   import {
     ensureReadableEmailText,
     parseCssColor,
@@ -126,6 +128,9 @@
      *  `'declined'`, absent = not yet decided.  Local-only overlay
      *  from the cache — keeps the banner from asking twice. */
     mdn_handled?: string | null
+    /** The message carries an invitation, maybe not as an attachment.
+     *  Never set on a cached copy. */
+    has_calendar?: boolean
   }
 
   /** Receipt-tracking state for a sent mail (#416), from the
@@ -241,10 +246,6 @@
         button (no point inside the window it would open) and
         otherwise behaves identically. */
     inStandaloneWindow?: boolean
-    /** Open compose pre-filled with a recipient (and optional
-        cc/bcc/subject/body) — used when the user clicks a
-        `mailto:` link inside a rendered email. */
-    onmailto?: (init: { to?: string; cc?: string; bcc?: string; subject?: string; body?: string }) => void
     /** Bindable refresh hint — see the equivalent prop on
      *  `MailList`.  The network re-fetch after the cache paint
      *  flips this true; `App.svelte` aggregates it with
@@ -286,14 +287,28 @@
     forceWhiteBackground = true,
     autoLoadRemoteImages = false,
     linkCheckEnabled = true,
-    onmailto,
     refreshing = $bindable(false),
     threadMemberUids = null,
   }: Props = $props()
 
   let email = $state<Email | null>(null)
   let loading = $state(false)
+  /** Why there is no mail to show. */
   let error = $state('')
+  /** What went wrong with a mail that is still there, shown above it. */
+  let actionError = $state('')
+
+  /** Counts the mails opened here.  Whatever waits for something must
+   *  check with `whileOpen` afterwards whether its mail is still open, or
+   *  it changes another one. */
+  let openCount = 0
+  function whileOpen(): () => boolean {
+    const mine = openCount
+    return () => mine === openCount
+  }
+  onDestroy(() => {
+    openCount += 1
+  })
 
   /** #57 — PGP decrypt prompt state.  Lives in MailView (not in
    *  the chip subcomponent) so the IPC result swaps the local
@@ -323,6 +338,8 @@
     }
     decrypting = true
     decryptError = ''
+    const stillOpen = whileOpen()
+    const passphrase = decryptPassphrase
     try {
       // Pull `(account, folder, uid)` off the existing email
       // record — the message stays selected while we re-fetch,
@@ -333,14 +350,15 @@
         accountId: email.account_id,
         folder: email.folder,
         uid: uidNum,
-        pgpPassphrase: decryptPassphrase,
+        pgpPassphrase: passphrase,
       })
+      if (!stillOpen()) return
       email = decrypted
       // #341 — stash the passphrase so attachment fetches for this
       // same message session can use `download_decrypted_attachment`
       // without re-prompting.  Done BEFORE wiping the input so the
       // session value carries through.
-      sessionPassphrase = decryptPassphrase
+      sessionPassphrase = passphrase
       // Clear the passphrase the moment the IPC resolves so it
       // never lingers on the heap or in a DOM input that the
       // user could leave open.
@@ -352,9 +370,9 @@
       // passphrase".  Log-side errors still carry the prefix via
       // the IPC channel, so debugging info isn't lost.
       const raw = formatError(e) || 'Decrypt failed'
-      decryptError = raw.replace(/^Crypto:\s*/i, '')
+      if (stillOpen()) decryptError = raw.replace(/^Crypto:\s*/i, '')
     } finally {
-      decrypting = false
+      if (stillOpen()) decrypting = false
     }
   }
 
@@ -520,6 +538,7 @@
    *  that won't load is a cosmetic problem, and an error banner over
    *  a readable message would be worse than the missing logo. */
   async function loadInlineImages(em: Email, u: number) {
+    const stillOpen = whileOpen()
     const encrypted = emailNeedsDecryptedAttachmentFetch(em)
     // Encrypted and no way to decrypt yet — the user hasn't entered
     // the passphrase for this message and the account isn't on
@@ -541,7 +560,7 @@
       })
       // The user moved on while we were fetching — drop the result
       // rather than painting one message's images onto another.
-      if (email?.id !== em.id) return
+      if (!stillOpen()) return
       const created: string[] = []
       const urls = buildInlineImageUrls(parts, (part) => {
         const url = URL.createObjectURL(inlineImageBlob(part))
@@ -554,7 +573,7 @@
     } catch (e) {
       console.warn('fetch_inline_images failed', e)
     } finally {
-      if (email?.id === em.id) inlineImagesLoading = false
+      if (stillOpen()) inlineImagesLoading = false
     }
   }
 
@@ -589,102 +608,73 @@
   // Inbound mail carrying a `text/calendar` attachment surfaces an
   // RSVP card above the body with Accept / Decline / Tentative
   // buttons.  We detect the attachment by content-type, fetch its
-  // bytes through the existing `download_email_attachment` path,
+  // bytes through `fetchAttachmentBytes`,
   // hand them to `parse_event_invite` for a slim summary, and
   // mount `CalendarInviteCard` with the result.
   let invite = $state<InviteSummary | null>(null)
-  let inviteLoadError = $state('')
 
-  /** Pick the first iCalendar-shaped attachment off the open
-   *  mail.  Senders differ — different mail clients and calendar
-   *  servers pick differently between `text/calendar`,
-   *  `application/ics` and a generic Content-Type with an
-   *  `.ics` filename — so we match all of them. */
-  function pickInviteAttachment(em: Email | null): EmailAttachment | null {
-    if (!em) return null
+  /** Senders disagree about the type of a calendar file, so its name
+   *  counts as well. */
+  function pickInviteAttachment(em: Email): EmailAttachment | null {
     return (
       em.attachments.find((a) => {
-        const ct = a.content_type.toLowerCase()
-        const fn = a.filename.toLowerCase()
+        const type = a.content_type.toLowerCase()
         return (
-          ct.startsWith('text/calendar') ||
-          ct.startsWith('application/ics') ||
-          ct.startsWith('application/ical') ||
-          fn.endsWith('.ics') ||
-          fn.endsWith('.ical') ||
-          fn.endsWith('.icalendar')
+          ['text/calendar', 'application/ics', 'application/ical'].some((t) => type.startsWith(t)) ||
+          /\.(?:ics|ical|icalendar)$/i.test(a.filename)
         )
       }) ?? null
     )
   }
 
+  /** The body the invitation was looked for in.  Reading it takes another
+   *  download, so it happens once, and not again for every flag. */
+  let inviteChecked = ''
+
   $effect(() => {
-    if (!email || uid == null) {
-      invite = null
-      inviteLoadError = ''
-      return
-    }
-    const att = pickInviteAttachment(email)
-    const cur = email
-    const curUid = uid
-    void (async () => {
-      try {
-        const bytes = att
-          ? await api.mail.downloadEmailAttachment({
-              accountId: cur.account_id,
-              folder: cur.folder,
-              uid: curUid,
-              partId: att.part_id,
-            })
-          : await api.calendar.downloadCalendarFromMessage({
-              accountId: cur.account_id,
-              folder: cur.folder,
-              uid: curUid,
-            })
-        if (!bytes) {
-          if (email === cur) {
-            invite = null
-            inviteLoadError = ''
-          }
-          return
-        }
-        // Race-guard: bail if the user navigated to a different
-        // mail before our fetch completed.
-        if (email !== cur) return
-        const summary = await api.calendar.parseEventInvite({ bytes })
-        if (email !== cur) return
-        // Surface the card for `METHOD:REQUEST` (organiser-sent
-        // invites — Accept / Tentative / Decline UI) and
-        // `METHOD:CANCEL` (organiser-sent cancellations —
-        // "Remove from my calendar" UI).  Other methods
-        // (`REPLY`, `PUBLISH`, etc.) aren't actionable inbound
-        // and would just be noise; we filter them out so the
-        // mail body renders unobstructed.
-        const m = summary.method?.toUpperCase()
-        if (m && m !== 'REQUEST' && m !== 'CANCEL') {
-          invite = null
-          inviteLoadError = ''
-          return
-        }
-        // Record CANCEL observations so the original REQUEST
-        // mail's card can flip to the cancelled banner on its
-        // next open and the user doesn't unwittingly answer a
-        // meeting that's been cancelled.  Best-effort — a
-        // persistence failure doesn't block the card mounting.
-        if (m === 'CANCEL') {
-          void api.calendar.recordCancelledInvite({ uid: summary.uid }).catch(
-            (e) => console.warn('record_cancelled_invite failed', e),
-          )
-        }
-        invite = summary
-        inviteLoadError = ''
-      } catch (e) {
-        console.warn('parse_event_invite failed:', e)
-        inviteLoadError = formatError(e) || 'Could not parse the calendar invite.'
-        invite = null
-      }
-    })()
+    const em = email
+    if (!em || uid == null) return
+    const att = pickInviteAttachment(em)
+    // A calendar next to the text is no attachment.  Only the server's
+    // copy tells whether there is one.
+    if (!att && !em.has_calendar) return
+    // Decrypting can reveal the attachments of a mail.
+    const key = `${em.protection ?? ''}:${att?.part_id ?? 'body'}`
+    if (key === inviteChecked) return
+    const encrypted = emailNeedsDecryptedAttachmentFetch(em)
+    if (encrypted && (!att || (!sessionPassphrase && !autoUnlockForAccount))) return
+    inviteChecked = key
+    void loadInvite(em, uid, att)
   })
+
+  async function loadInvite(em: Email, mailUid: number, att: EmailAttachment | null) {
+    const stillOpen = whileOpen()
+    try {
+      const bytes = att
+        ? await fetchAttachmentBytes(att)
+        : await api.calendar.downloadCalendarFromMessage({
+            accountId: em.account_id,
+            folder: em.folder,
+            uid: mailUid,
+          })
+      if (!bytes || !stillOpen()) return
+      const summary = await api.calendar.parseEventInvite({ bytes })
+      if (!stillOpen()) return
+      // Nobody can act on an answer (`REPLY`) or a published calendar.
+      const method = summary.method?.toUpperCase()
+      if (method && method !== 'REQUEST' && method !== 'CANCEL') return
+      // Remember a cancelled meeting, so that the original invitation
+      // can't be accepted any more.
+      if (method === 'CANCEL') {
+        void api.calendar
+          .recordCancelledInvite({ uid: summary.uid })
+          .catch((e) => console.warn('record_cancelled_invite failed', e))
+      }
+      invite = summary
+    } catch (e) {
+      console.warn('parse_event_invite failed:', e)
+    }
+  }
 
   // Note: the RSVP card no longer needs an `accountEmail`
   // prop — `respond_to_invite` resolves the responding
@@ -694,16 +684,25 @@
 
   $effect(() => {
     if (uid == null) {
+      openCount += 1
       email = null
+      actionError = ''
       return
     }
     void load(accountId, folder, uid)
   })
 
   async function load(id: string, f: string, u: number) {
+    openCount += 1
+    const stillOpen = whileOpen()
     loading = true
     refreshing = false
     error = ''
+    actionError = ''
+    invite = null
+    inviteChecked = ''
+    busyParts = new Set()
+    savingAttachment = null
     email = null
     showImagesForMessage = false
     trustedSender = false
@@ -738,9 +737,7 @@
     // depends on it doesn't have to wait on an extra round-trip.
     void api.crypto.unlocksAutomatically({ accountId: id })
       .then((on) => {
-        if (id === accountId && f === folder && u === uid) {
-          autoUnlockForAccount = on
-        }
+        if (stillOpen()) autoUnlockForAccount = on
       })
       .catch(() => {
         // Best-effort — a keychain hiccup just means the toggle
@@ -756,13 +753,12 @@
         folder: f,
         uid: u,
       })
-      if (id === accountId && f === folder && u === uid && cached) {
+      if (cached) {
         // Resolve trust state BEFORE assigning `email`, otherwise the
         // first render of the message runs with trustedSender=false,
         // briefly flashes the "Remote images blocked" banner, and only
         // then settles into the trusted state — looks like a bug for
         // senders the user has already approved.
-        trustedSender = isSenderTrusted(cached.from)
         // Seed the in-memory thumbnail cache (#157) *before*
         // assigning `email` — otherwise the chip strip mounts
         // first, AttachmentThumb's own effect kicks off
@@ -770,12 +766,15 @@
         // to skip the work.  Fast: a single IPC + cheap
         // deserialise per attachment.
         await seedAttachmentPreviews(id, f, u)
+        if (!stillOpen()) return
+        trustedSender = isSenderTrusted(cached.from)
         email = cached
         loading = false
       }
     } catch (e: any) {
       console.warn('get_cached_message failed:', e)
     }
+    if (!stillOpen()) return
 
     // Network refresh: pulls fresh flags / body in case the message
     // changed on the server (marked read elsewhere, updated draft, etc.).
@@ -786,11 +785,13 @@
         folder: f,
         uid: u,
       })
-      if (id === accountId && f === folder && u === uid) {
-        trustedSender = isSenderTrusted(fresh.from)
-        // Seed previews here too in case the cache miss path
-        // (no prior `cached`) skipped the seeding above.
-        await seedAttachmentPreviews(id, f, u)
+      // Seed previews here too in case the cache miss path
+      // (no prior `cached`) skipped the seeding above.
+      await seedAttachmentPreviews(id, f, u)
+      if (!stillOpen()) return
+      trustedSender = isSenderTrusted(fresh.from)
+      // The user can be faster and have decrypted the cached copy.
+      if (!sessionPassphrase || !emailBodyLooksEncrypted(fresh)) {
         email = fresh
         if (fresh.protection) {
           oncryptostatus?.(u, fresh.protection, fresh.signature_status ?? null)
@@ -807,20 +808,21 @@
       // user doesn't see "(deleted) reply to this thread" affordances
       // on a dead message.  Pane briefly shows the friendly note
       // until the parent picks the next UID.
+      if (!stillOpen()) return
       if (e === 'MessageGone') {
         email = null
         error = m.mail_view_message_gone()
-        if (id === accountId && f === folder && u === uid) {
-          onmessageremoved?.(u)
-        }
+        onmessageremoved?.(u)
       } else if (email == null) {
         error = formatError(e) || 'Failed to load message'
       } else {
         console.warn('fetch_message failed (showing cached):', e)
       }
     } finally {
-      loading = false
-      refreshing = false
+      if (stillOpen()) {
+        loading = false
+        refreshing = false
+      }
     }
 
     // #341 — auto-decrypt on open.  Calls `try_auto_decrypt_message`
@@ -830,20 +832,15 @@
     // Skip when the cached body already holds plaintext from an
     // earlier successful Decrypt — re-running the IPC would
     // re-fetch the raw bytes from IMAP for no gain.
-    if (
-      email &&
-      id === accountId &&
-      f === folder &&
-      u === uid &&
-      emailBodyLooksEncrypted(email)
-    ) {
+    if (emailBodyLooksEncrypted(email)) {
       try {
         const auto = await api.crypto.tryAutoDecryptMessage({
           accountId: id,
           folder: f,
           uid: u,
         })
-        if (auto && id === accountId && f === folder && u === uid) {
+        if (!stillOpen()) return
+        if (auto && emailBodyLooksEncrypted(email)) {
           email = auto
           // Decrypting can reveal an inner signature ("signed-and-
           // encrypted" + its verdict) the envelope couldn't know.
@@ -870,10 +867,11 @@
     // Mark as read — fire-and-forget. The MailList picked up an optimistic
     // cache update from the backend, and onread() lets the parent refresh
     // the envelope list so the unread styling clears immediately.
-    if (email && !email.is_read && id === accountId && f === folder && u === uid) {
+    if (!stillOpen()) return
+    if (email && !email.is_read) {
       try {
         await api.mail.markAsRead({ accountId: id, folder: f, uid: u })
-        if (email) email.is_read = true
+        if (stillOpen() && email) email.is_read = true
         onread?.(u)
       } catch (e: any) {
         console.warn('mark_as_read failed:', e)
@@ -883,14 +881,14 @@
     // #416 — read receipts, both directions, after the message is
     // confirmed displayed (this is the "displayed" moment RFC 8098's
     // disposition reports).
-    if (email && id === accountId && f === folder && u === uid) {
+    if (email && stillOpen()) {
       // Incoming request: resolve the user's never/ask/always policy.
       // `never` leaves mdnMode as-is (banner condition never true);
       // `ask` arms the banner; `always` fires the receipt silently.
       if (email.mdn_requested_to && !email.mdn_handled && !archived) {
         try {
           const settings = await api.settings.getAppSettings()
-          if (id === accountId && f === folder && u === uid) {
+          if (stillOpen()) {
             mdnMode = settings?.mdn_response_mode ?? 'ask'
             if (mdnMode === 'always') void respondMdn(false, true)
           }
@@ -898,19 +896,19 @@
           // Settings unavailable — fall back to asking; sending
           // silently without a confirmed policy is the one wrong move.
           console.warn('get_app_settings failed (receipt banner):', e)
-          mdnMode = 'ask'
+          if (stillOpen()) mdnMode = 'ask'
         }
       }
       // Outgoing status: does this mail have a tracked receipt
       // request?  Only ever non-null for mail we sent with the
       // Compose toggle on, so the chip stays absent everywhere else.
-      if (email.message_id && !archived) {
+      if (stillOpen() && email.message_id && !archived) {
         try {
           const status = await api.mail.getReceiptStatus({
             accountId: id,
             messageId: email.message_id,
           })
-          if (id === accountId && f === folder && u === uid) receiptStatus = status
+          if (stillOpen()) receiptStatus = status
         } catch (e: any) {
           console.warn('get_receipt_status failed:', e)
         }
@@ -939,16 +937,17 @@
     if (!email || uid == null || mdnBusy) return
     mdnBusy = true
     mdnError = ''
+    const stillOpen = whileOpen()
     try {
       await api.mail.respondMdnRequest({ accountId, folder, uid, decline, automatic })
       // Mirror the backend's mdn_handled stamp so the banner drops
       // without a refetch.
-      if (email) email.mdn_handled = decline ? 'declined' : 'sent'
+      if (stillOpen() && email) email.mdn_handled = decline ? 'declined' : 'sent'
     } catch (e: any) {
       console.warn('respond_mdn_request failed:', e)
-      mdnError = formatError(e) || 'Failed to send the read receipt'
+      if (stillOpen()) mdnError = formatError(e) || 'Failed to send the read receipt'
     } finally {
-      mdnBusy = false
+      if (stillOpen()) mdnBusy = false
     }
   }
 
@@ -958,19 +957,16 @@
       fires so the mail list and sidebar badge update. */
   async function toggleRead() {
     if (!email || uid == null) return
+    const mail = { accountId, folder, uid }
+    const stillOpen = whileOpen()
     const next = !email.is_read
     email.is_read = next
     try {
-      await api.mail.setMessageRead({
-        accountId,
-        folder,
-        uid,
-        read: next,
-      })
-      onread?.(uid)
+      await api.mail.setMessageRead({ ...mail, read: next })
+      onread?.(mail.uid)
     } catch (e: any) {
       console.warn('set_message_read failed:', e)
-      if (email) email.is_read = !next
+      if (stillOpen() && email) email.is_read = !next
     }
   }
 
@@ -990,6 +986,8 @@
 
   async function toggleFlagged() {
     if (!email || uid == null) return
+    const mail = { accountId, folder, uid }
+    const stillOpen = whileOpen()
     const next = !shownFlagged
     // Notify the parent BEFORE the backend call — the toolbar
     // renders from the list row, and the flag IPC includes an IMAP
@@ -997,25 +995,27 @@
     email.is_starred = next
     onflagchanged?.(uid, next)
     try {
-      await api.mail.setMessageFlagged({ accountId, folder, uid, flagged: next })
+      await api.mail.setMessageFlagged({ ...mail, flagged: next })
     } catch (e: any) {
       console.warn('set_message_flagged failed:', e)
-      if (email) email.is_starred = !next
-      onflagchanged?.(uid, !next)
+      if (stillOpen() && email) email.is_starred = !next
+      onflagchanged?.(mail.uid, !next)
     }
   }
 
   async function togglePinned() {
     if (!email || uid == null) return
+    const mail = { accountId, folder, uid }
+    const stillOpen = whileOpen()
     const next = !shownPinned
     email.is_pinned = next
     onpinchanged?.(uid, next)
     try {
-      await api.mail.setMessagePinned({ accountId, folder, uid, pinned: next })
+      await api.mail.setMessagePinned({ ...mail, pinned: next })
     } catch (e: any) {
       console.warn('set_message_pinned failed:', e)
-      if (email) email.is_pinned = !next
-      onpinchanged?.(uid, !next)
+      if (stillOpen() && email) email.is_pinned = !next
+      onpinchanged?.(mail.uid, !next)
     }
   }
 
@@ -1048,16 +1048,18 @@
 
   async function setPriority(priority: 'high' | 'normal' | 'low') {
     if (!email || uid == null) return
+    const mail = { accountId, folder, uid }
+    const stillOpen = whileOpen()
     const prev = (listState ?? email)?.priority_override ?? null
     email.priority_override = priority
     onprioritychanged?.(uid, priority)
     priorityMenuOpen = false
     try {
-      await api.mail.setMessagePriority({ accountId, folder, uid, priority })
+      await api.mail.setMessagePriority({ ...mail, priority })
     } catch (e: any) {
       console.warn('set_message_priority failed:', e)
-      if (email) email.priority_override = prev
-      onprioritychanged?.(uid, prev)
+      if (stillOpen() && email) email.priority_override = prev
+      onprioritychanged?.(mail.uid, prev)
     }
   }
 
@@ -1164,9 +1166,7 @@
   // inline styles anyway (most webmail strips <style> too, so senders know).
   //
   // After DOMPurify, a second pass with DOMParser:
-  //   • annotates <a href> with a tooltip showing the raw URL (phishing
-  //     guard — the Tauri webview hides the URL bar)
-  //   • marks cid: anchors with data-unkai-cid for the click handler
+  //   • shows the real address of every link (see links.ts)
   //   • unless showImages is true, hides everything that would be loaded
   //     from the internet (see remoteContent.ts)
 
@@ -1198,480 +1198,14 @@
     }
   }
 
-  // ── Collapse quoted / forwarded blocks (#330) ────────────────────────
-  //
-  // Display-only transformation: every standard "this is a quoted /
-  // forwarded chunk" marker the wild collection of mail clients
-  // emits is folded into a native <details>/<summary> disclosure
-  // card so the reader sees the user's fresh content first and can
-  // expand the previous conversation on demand.  The raw
-  // `email.body_html` is never touched — Reply / Forward continue
-  // to read the unmodified body and emit the same wire format every
-  // other mail client expects.
-  //
-  // Markers handled, most-specific first.  Each pass skips elements
-  // already inside a `.quoted-collapse` to avoid double-wrapping
-  // nested matches (e.g. a `<blockquote type="cite">` inside our
-  // own `data-unkai-block="quoted-history"`).
-  //
-  //   1. `div[data-unkai-block="forwarded-mail"]` — our own forward
-  //      wrapper.  Parses the embedded From / Date / Subject / To
-  //      lines into a styled mini-header card; the body lands
-  //      below.
-  //   2. `div[data-unkai-block="quoted-history"]` — our own reply
-  //      wrapper.  Collapsed without re-styling — the inner
-  //      blockquote already has the muted-grey treatment.
-  //   3. `blockquote[type="cite"]` — the cite-blockquote
-  //      convention used by Apple Mail, Thunderbird, and the
-  //      RFC-3676 reply quoting style.
-  //   4. `div.gmail_quote`, `div.gmail_quote_container` — the
-  //      class names the dominant webmail emits on its reply
-  //      blocks.
-  //   5. `div.moz-cite-prefix` + the immediately-following
-  //      `<blockquote>` — Thunderbird splits the citation line
-  //      from the quoted body across two siblings; we wrap them
-  //      together.
-  //   6. The plain-text delimiter `---------- Forwarded message
-  //      ----------` followed by the rest of the body.  This is
-  //      the de-facto convention used when the sender's client
-  //      doesn't wrap forwards in a class-bearing div (and it's
-  //      what our own outgoing forwards emit, on top of the
-  //      data-unkai-block wrapper, so a receiving client without
-  //      the wrapper still recognises the chunk).
-  //
-  // The styled mini-header for case (1) is intentionally scoped to
-  // markers we own.  Universal multi-format parsing across every
-  // client's idiosyncratic header shape (Apple Mail's single
-  // line, Gmail's "On X at Y, Z wrote:", Thunderbird's table) is
-  // its own feature; for v1 the non-Unkai cases just collapse
-  // without restyling.
-
-  /** Does this element carry any visible content?  We treat empty
-   *  `<blockquote>` / `<div>` shells (common as line-spacers in mail
-   *  forwarded between clients) as "no content" so we don't render
-   *  empty disclosure cards over them.  Whitespace-only text doesn't
-   *  count; an `<img>` / `<video>` etc. does. */
-  function hasVisibleContent(el: Element): boolean {
-    if ((el.textContent ?? '').trim().length > 0) return true
-    return el.querySelector('img, video, audio, picture, canvas, svg') !== null
-  }
-
-  // Disclosure summary labels by chunk kind.  Replies show
-  // "conversation history"; forwards show "forwarded messages".
-  // For the ambiguous `<blockquote type="cite">` / `gmail_quote`
-  // markers (both clients use the same wrapper for replies AND
-  // forwards) we sniff the chunk text against forward-preamble
-  // markers below to pick the right label.
-  const REPLY_SUMMARY = 'Show conversation history'
-  const FORWARD_SUMMARY = 'Show forwarded messages'
-
-  // Multilingual forward-preamble markers used both to label
-  // ambiguous chunks as forwards and to recognise forward
-  // metadata in the body's outside-text for the auto-open
-  // heuristic.  Kept broad on purpose because different mail
-  // clients localise the preamble line and split the field
-  // labels differently.
-  const FORWARD_PREAMBLE_RE =
-    /(?:begin\s+forwarded\s+message|forwarded\s+message|anfang\s+der\s+weitergeleiteten\s+nachricht|weitergeleitete\s+nachricht|mensaje\s+reenviado|message\s+transféré|messaggio\s+inoltrato)/i
-  const FROM_LABEL_RE = /\b(?:from|von|de|fra|od):/i
-  const DATE_LABEL_RE =
-    /\b(?:date|datum|sent|fecha|envoyé|data|inviato|gesendet):/i
-  const SUBJECT_LABEL_RE =
-    /\b(?:subject|betreff|asunto|objet|oggetto):/i
-
-  /** Looks at the chunk's plain text and decides whether it's a
-   *  forward (preamble marker, or a From: + Date:/Subject: header
-   *  cluster) or a reply (default).  Used to pick the disclosure
-   *  summary label for the ambiguous wrapper markers — Apple Mail
-   *  / Thunderbird `<blockquote type="cite">` and Gmail's
-   *  `gmail_quote` both wrap replies AND forwards. */
-  function classifyChunk(text: string): 'forward' | 'reply' {
-    if (FORWARD_PREAMBLE_RE.test(text)) return 'forward'
-    if (
-      FROM_LABEL_RE.test(text) &&
-      (DATE_LABEL_RE.test(text) || SUBJECT_LABEL_RE.test(text))
-    ) {
-      return 'forward'
-    }
-    return 'reply'
-  }
-
-  function summaryFor(text: string): string {
-    return classifyChunk(text) === 'forward' ? FORWARD_SUMMARY : REPLY_SUMMARY
-  }
-
-  /** Build a native disclosure card around the given inner HTML.
-   *  The `<details>` element is closed by default, click on
-   *  `<summary>` toggles.  We mark the wrapper with a class so the
-   *  outer click handler (which delegates anchor / attachment-ref
-   *  clicks) can recognise descendants and skip the summary
-   *  toggle path entirely — and so the nested-collapse pass
-   *  skips elements already inside a wrapped block. */
-  function buildCollapseCard(
-    doc: Document,
-    summaryText: string,
-    headerHtml: string,
-    bodyHtml: string,
-  ): HTMLDetailsElement {
-    const details = doc.createElement('details')
-    details.className = 'quoted-collapse'
-    const summary = doc.createElement('summary')
-    summary.className = 'quoted-collapse__summary'
-    summary.textContent = summaryText
-    details.appendChild(summary)
-    const content = doc.createElement('div')
-    content.className = 'quoted-collapse__content'
-    if (headerHtml) {
-      const header = doc.createElement('div')
-      header.className = 'quoted-collapse__header'
-      header.innerHTML = headerHtml
-      content.appendChild(header)
-    }
-    const body = doc.createElement('div')
-    body.className = 'quoted-collapse__body'
-    body.innerHTML = bodyHtml
-    content.appendChild(body)
-    details.appendChild(content)
-    return details
-  }
-
-  /** For our own `data-unkai-block="forwarded-mail"` wrappers,
-   *  pull the embedded From / Date / Subject / To rows out of the
-   *  source HTML and rebuild them as a styled key-value list.
-   *  Everything *after* those rows is treated as the forwarded
-   *  body.  The shape we emit (see `forwardedMailHtml` in
-   *  `inviteHtml.ts`) is:
-   *
-   *      <p>---------- Forwarded message ----------</p>
-   *      <div><b>From:</b> …</div>
-   *      <div><b>Date:</b> …</div>
-   *      <div><b>Subject:</b> …</div>
-   *      <div><b>To:</b> …</div>
-   *      [body]
-   *
-   *  After DOMPurify the structure round-trips intact, so this
-   *  parser is a direct DOM walk.  Defensive fallback: if no
-   *  header rows are found (e.g. an older format we predate),
-   *  return the whole interior as body with no styled header. */
-  function parseOurForwardedHeaders(
-    el: Element,
-  ): { headerHtml: string; bodyHtml: string } {
-    interface Field {
-      label: string
-      value: string
-    }
-    const fields: Field[] = []
-    const LABEL_RE = /^(From|Date|Subject|To|Cc):\s*/i
-    let bodyStartIdx = -1
-    const kids = Array.from(el.children)
-    for (let i = 0; i < kids.length; i++) {
-      const child = kids[i]
-      const text = (child.textContent ?? '').trim()
-      // Skip the literal "---------- Forwarded message ----------" line.
-      if (/^-{5,}\s*forwarded message\s*-{5,}$/i.test(text)) continue
-      const m = text.match(LABEL_RE)
-      if (m && child.querySelector('b')) {
-        fields.push({
-          label: m[1],
-          value: text.slice(m[0].length),
-        })
-        continue
-      }
-      // First child that isn't a header row marks the body start.
-      bodyStartIdx = i
-      break
-    }
-    if (fields.length === 0) {
-      return { headerHtml: '', bodyHtml: el.innerHTML }
-    }
-    const headerHtml = fields
-      .map(
-        (f) =>
-          `<div class="quoted-collapse__field"><span class="quoted-collapse__label">${escapeHtml(f.label)}</span><span class="quoted-collapse__value">${escapeHtml(f.value)}</span></div>`,
-      )
-      .join('')
-    let bodyHtml = ''
-    if (bodyStartIdx !== -1) {
-      const wrapper = el.ownerDocument.createElement('div')
-      for (let i = bodyStartIdx; i < kids.length; i++) {
-        wrapper.appendChild(kids[i].cloneNode(true))
-      }
-      bodyHtml = wrapper.innerHTML
-    }
-    return { headerHtml, bodyHtml }
-  }
-
-  /** Find the text node containing the `---------- Forwarded
-   *  message ----------` delimiter (if any) and return both the
-   *  delimiter node and its containing block element (the element
-   *  that's a direct child of `<body>`).  Returns `null` when no
-   *  delimiter is present, or when it's already inside a
-   *  `.quoted-collapse` wrapper from an earlier pass. */
-  function findForwardedDelimiter(
-    doc: Document,
-  ): { containerBlock: Element } | null {
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
-    let node: Node | null
-    while ((node = walker.nextNode())) {
-      const text = node.textContent ?? ''
-      if (!/-{5}\s*forwarded message\s*-{5}/i.test(text)) continue
-      const el = node.parentElement
-      if (!el) continue
-      if (el.closest('.quoted-collapse')) return null
-      // Walk up to the direct child of <body> so we wrap from the
-      // delimiter's block, not just its inline <strong> or <span>.
-      let block: Element = el
-      while (block.parentElement && block.parentElement !== doc.body) {
-        block = block.parentElement
-      }
-      return { containerBlock: block }
-    }
-    return null
-  }
-
-  /** Greedy run-collector: take a starting element and walk its
-   *  next siblings, absorbing any further matches plus filler
-   *  (whitespace text nodes, empty elements like `<br>` or empty
-   *  `<p>`).  Stops at the first sibling that is meaningful but
-   *  isn't a match — that's the boundary between this quoted run
-   *  and whatever follows it.  Returns the collected nodes; the
-   *  starting element is always first.
-   *
-   *  Used to coalesce mail clients that split a single logical
-   *  forwarded chunk across multiple sibling elements (e.g. Apple
-   *  Mail emits one `<blockquote type="cite">` for the embedded
-   *  headers and a second for the body — without this we'd render
-   *  them as two adjacent disclosure cards). */
-  function collectMatchRun(
-    start: Element,
-    isMatch: (el: Element) => boolean,
-  ): Node[] {
-    const run: Node[] = [start]
-    let cursor: Node | null = start.nextSibling
-    while (cursor) {
-      if (cursor.nodeType === Node.TEXT_NODE) {
-        if ((cursor.textContent ?? '').trim().length === 0) {
-          run.push(cursor)
-          cursor = cursor.nextSibling
-          continue
-        }
-        break // non-whitespace text breaks the run
-      }
-      if (cursor.nodeType !== Node.ELEMENT_NODE) {
-        cursor = cursor.nextSibling
-        continue
-      }
-      const el = cursor as Element
-      if (isMatch(el) || !hasVisibleContent(el)) {
-        run.push(el)
-        cursor = cursor.nextSibling
-        continue
-      }
-      break // meaningful non-match content ends the run
-    }
-    return run
-  }
-
-  /** Wrap a run of nodes (returned by `collectMatchRun`) in a
-   *  single collapse card, replacing the first node and detaching
-   *  the rest. */
-  function wrapRun(
-    doc: Document,
-    run: Node[],
-    summaryText: string,
-    headerHtml: string,
-  ): void {
-    const wrapper = doc.createElement('div')
-    for (const node of run) wrapper.appendChild(node.cloneNode(true))
-    const card = buildCollapseCard(doc, summaryText, headerHtml, wrapper.innerHTML)
-    const [first, ...rest] = run as [Element, ...Node[]]
-    first.replaceWith(card)
-    for (const node of rest) {
-      if (node.parentNode) node.parentNode.removeChild(node)
-    }
-  }
-
-  function collapseQuotedBlocks(doc: Document) {
-    // Pass 1 — our own forwarded-mail wrapper (with mini-header).
-    doc
-      .querySelectorAll('div[data-unkai-block="forwarded-mail"]')
-      .forEach((el) => {
-        if (el.closest('.quoted-collapse')) return
-        if (!hasVisibleContent(el)) return
-        const { headerHtml, bodyHtml } = parseOurForwardedHeaders(el)
-        el.replaceWith(
-          buildCollapseCard(doc, FORWARD_SUMMARY, headerHtml, bodyHtml),
-        )
-      })
-
-    // Pass 2 — our own quoted-history (reply) wrapper.
-    doc
-      .querySelectorAll('div[data-unkai-block="quoted-history"]')
-      .forEach((el) => {
-        if (el.closest('.quoted-collapse')) return
-        if (!hasVisibleContent(el)) return
-        el.replaceWith(
-          buildCollapseCard(doc, REPLY_SUMMARY, '', el.innerHTML),
-        )
-      })
-
-    // Pass 3 — standard cite-blockquote.  Coalesces adjacent
-    // siblings into one card so the embedded-header blockquote and
-    // the body blockquote a forward gets split into render as a
-    // single card rather than two.  Summary label is chosen by
-    // sniffing the merged chunk for forward-preamble markers —
-    // the same `<blockquote type="cite">` wrapper carries both
-    // reply quotes and forwarded chunks across mail clients.
-    const isCiteBq = (el: Element) =>
-      el.tagName.toLowerCase() === 'blockquote' &&
-      el.getAttribute('type')?.toLowerCase() === 'cite'
-    for (const bq of Array.from(doc.querySelectorAll('blockquote[type="cite"]'))) {
-      if (!bq.isConnected) continue // already absorbed into an earlier run
-      if (bq.closest('.quoted-collapse')) continue
-      if (!hasVisibleContent(bq)) continue
-      const run = collectMatchRun(bq, isCiteBq)
-      const runText = run
-        .map((n) => n.textContent ?? '')
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      wrapRun(doc, run, summaryFor(runText), '')
-    }
-
-    // Pass 4 — webmail "gmail_quote" / "gmail_quote_container" divs.
-    const isGmailQuote = (el: Element) =>
-      el.tagName.toLowerCase() === 'div' &&
-      (el.classList.contains('gmail_quote') ||
-        el.classList.contains('gmail_quote_container'))
-    for (const el of Array.from(
-      doc.querySelectorAll('div.gmail_quote, div.gmail_quote_container'),
-    )) {
-      if (!el.isConnected) continue
-      if (el.closest('.quoted-collapse')) continue
-      if (!hasVisibleContent(el)) continue
-      const run = collectMatchRun(el, isGmailQuote)
-      const runText = run
-        .map((n) => n.textContent ?? '')
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      wrapRun(doc, run, summaryFor(runText), '')
-    }
-
-    // Pass 5 — moz-cite-prefix + following blockquote (paired).
-    doc.querySelectorAll('div.moz-cite-prefix').forEach((prefix) => {
-      if (prefix.closest('.quoted-collapse')) return
-      const next = prefix.nextElementSibling
-      if (!next || next.tagName.toLowerCase() !== 'blockquote') return
-      if (!hasVisibleContent(prefix) && !hasVisibleContent(next)) return
-      const wrapper = doc.createElement('div')
-      wrapper.appendChild(prefix.cloneNode(true))
-      wrapper.appendChild(next.cloneNode(true))
-      const runText = ((prefix.textContent ?? '') + ' ' + (next.textContent ?? ''))
-        .replace(/\s+/g, ' ')
-        .trim()
-      const card = buildCollapseCard(
-        doc,
-        summaryFor(runText),
-        '',
-        wrapper.innerHTML,
-      )
-      next.remove()
-      prefix.replaceWith(card)
-    })
-
-    // Pass 6 — plain-text "---------- Forwarded message ----------"
-    // delimiter.  Wraps the delimiter block plus every sibling
-    // that follows it, so a forward without a wrapping div still
-    // collapses.  Runs last so the structured-wrapper passes
-    // above (which produce a `.quoted-collapse` ancestor) get
-    // first dibs on the delimiter and we don't double-wrap.  By
-    // construction this is always a forward.
-    const hit = findForwardedDelimiter(doc)
-    if (hit) {
-      const wrapper = doc.createElement('div')
-      let cursor: Element | null = hit.containerBlock
-      const toMove: Element[] = []
-      while (cursor) {
-        toMove.push(cursor)
-        cursor = cursor.nextElementSibling
-      }
-      for (const el of toMove) wrapper.appendChild(el)
-      if (hasVisibleContent(wrapper)) {
-        const card = buildCollapseCard(
-          doc,
-          FORWARD_SUMMARY,
-          '',
-          wrapper.innerHTML,
-        )
-        doc.body.appendChild(card)
-      }
-    }
-
-    // Pure-forward / pure-quote case: when the body's *outside*
-    // content (everything not in a collapse card) is either tiny,
-    // looks like forward preamble metadata, or is overwhelmed by
-    // the collapsed content size-wise, the user's primary interest
-    // IS the collapsed chunk (a mail forwarded to them, a thread
-    // where they have no fresh reply on top, etc).  Open every
-    // collapse by default; the toggle is still there if they want
-    // to fold it away.
-    //
-    // Three OR'd conditions, in increasing leniency:
-    //
-    //   1. outside text < 60 chars — clearly a pure forward with
-    //      nothing else around it.
-    //   2. outside text looks like forward preamble — detected via
-    //      multilingual marker strings ("Begin forwarded message",
-    //      "Anfang der weitergeleiteten Nachricht", From: + Date:
-    //      / Subject: cluster) — and is bounded in length so a
-    //      reply that happens to quote those words in passing
-    //      doesn't false-positive.
-    //   3. collapsed content is ≥ 85% of total body text — the
-    //      catch-all for very large forwarded chunks (newsletters,
-    //      long signatures) where the outside metadata bumps past
-    //      the preamble check but is still negligible relative to
-    //      the actual content.
-    const allCollapses = Array.from(
-      doc.querySelectorAll('details.quoted-collapse'),
-    ) as HTMLDetailsElement[]
-    if (allCollapses.length > 0) {
-      const clone = doc.body.cloneNode(true) as HTMLElement
-      clone
-        .querySelectorAll('details.quoted-collapse')
-        .forEach((d) => d.remove())
-      const outsideText = (clone.textContent ?? '').replace(/\s+/g, ' ').trim()
-      const insideText = allCollapses.reduce(
-        (sum, d) =>
-          sum + (d.textContent ?? '').replace(/\s+/g, ' ').trim().length,
-        0,
-      )
-      const totalText = outsideText.length + insideText
-
-      // Reuses the same `classifyChunk` heuristic that picks the
-      // summary label, so any text outside the collapses that
-      // looks like forward preamble doesn't block auto-open.
-      const looksLikePreamble = classifyChunk(outsideText) === 'forward'
-
-      const shouldOpen =
-        outsideText.length < 60 ||
-        (outsideText.length < 500 && looksLikePreamble) ||
-        (totalText > 100 && insideText / totalText >= 0.85)
-
-      if (shouldOpen) {
-        for (const d of allCollapses) d.setAttribute('open', '')
-      }
-    }
-  }
-
   function processEmailHtml(
     cleanHtml: string,
     showImages: boolean,
     inlineUrls: Record<string, string>,
     inlineLoading: boolean,
     adjustContrast: boolean,
-  ): { html: string; hadBlocked: boolean } {
-    if (!cleanHtml) return { html: '', hadBlocked: false }
+  ): { html: string; hadBlocked: boolean; urls: string[] } {
+    if (!cleanHtml) return { html: '', hadBlocked: false, urls: [] }
     try {
       const doc = new DOMParser().parseFromString(cleanHtml, 'text/html')
 
@@ -1687,25 +1221,11 @@
       // what the open-in-browser path handles.
       autolinkPlainTextUrls(doc)
 
-      // Annotate links with tooltip + handle cid: anchors
-      doc.querySelectorAll('a[href]').forEach((a) => {
-        const href = a.getAttribute('href') ?? ''
-        if (!href) return
-        const existing = a.getAttribute('title')
-        a.setAttribute('title', existing ? `${existing} — ${href}` : href)
-        if (href.toLowerCase().startsWith('cid:')) {
-          const cid = href.slice(4).trim().replace(/^<|>$/g, '')
-          a.setAttribute('data-unkai-cid', cid)
-          // Neutralise default `cid:` navigation; our click handler takes over.
-          a.setAttribute('href', '#')
-        } else {
-          // External links open in the system browser via open_url command.
-          a.setAttribute('target', '_blank')
-          a.setAttribute('rel', 'noopener noreferrer')
-        }
-      })
-
       const hadBlocked = !showImages && blockRemoteContent(doc)
+
+      // After the images, whose placeholder has a tooltip as well: in a
+      // link the address is what the user needs to see.
+      const urls = prepareLinks(doc)
 
       // Resolve `cid:` sources against the message's own image parts
       // (#471).  Runs after the remote-image pass — which skips
@@ -1715,12 +1235,7 @@
       // resolved too.
       applyInlineImages(doc, inlineUrls, inlineLoading)
 
-      // Fold quoted / forwarded chunks into collapsible cards (#330).
-      // Runs after the link / image passes so anything inside a
-      // collapsed block has already been annotated and image-blocked;
-      // the URLhaus second-pass that walks `<a href>` later will see
-      // the links inside the (still-in-DOM, just-hidden) block too.
-      collapseQuotedBlocks(doc)
+      foldQuotedBlocks(doc)
 
       // Re-tint inline colours that would vanish into the app-theme
       // canvas (#472) — "use mail theme" mode only; the white-canvas
@@ -1733,10 +1248,10 @@
         })
       }
 
-      return { html: doc.body.innerHTML, hadBlocked }
+      return { html: doc.body.innerHTML, hadBlocked, urls }
     } catch (e) {
       console.warn('processEmailHtml failed:', e)
-      return { html: '', hadBlocked: false }
+      return { html: '', hadBlocked: false, urls: [] }
     }
   }
 
@@ -1774,290 +1289,19 @@
     )
   })
 
-  // ── URLhaus link safety (#165) ───────────────────────────────────────
-  //
-  // Two-pass render.  Pass 1 (`processedHtml` above) is synchronous and
-  // gives us the sanitised HTML immediately.  Pass 2 walks that HTML for
-  // <a href> nodes, batches them into one `check_urls` IPC, and produces
-  // an annotated HTML string with a red pill inserted next to each
-  // unsafe link; when every link checks out the body stays untouched
-  // and a single all-clear box renders under the action bar instead
-  // (#482) — or a "not checked" box when the local list is missing or
-  // too old to vouch for links.
-  // Until pass 2 completes the user sees the sanitised body *without*
-  // pills — never with a flash of the wrong colour.
-  //
-  // Verdicts are cached per message-id so re-opening the same message
-  // doesn't re-run the lookup; the cache is cleared whenever `email`
-  // changes to a different id.
+  /** What the URLhaus check (#165) says about all links, from `MailBody`. */
+  let linkSafetySummary = $state<LinkSafetySummary | null>(null)
 
-  let linkVerdicts = $state<Record<string, LinkVerdict>>({})
-  let lastCheckedEmailId = $state<string | null>(null)
-
-  /** Walk the processed HTML, harvest every distinct http(s) URL,
-   *  and ask the backend for a verdict per URL.  Skips when the
-   *  master toggle is off (the IPC short-circuits but we save a
-   *  round-trip anyway). */
-  $effect(() => {
-    if (!email || !processedHtml.html) {
-      linkVerdicts = {}
-      lastCheckedEmailId = null
-      return
-    }
-    if (!linkCheckEnabled) {
-      linkVerdicts = {}
-      return
-    }
-    if (lastCheckedEmailId === email.id) return
-    const urls = extractCheckableUrls(processedHtml.html)
-    if (urls.length === 0) {
-      linkVerdicts = {}
-      lastCheckedEmailId = email.id
-      return
-    }
-    const expectedId = email.id
-    // Drop the previous message's verdicts first, or its all-clear
-    // would show on this one until the answer arrives.
-    linkVerdicts = {}
-    void api.mail.checkUrls({ urls })
-      .then((rows) => {
-        // Drop the response if the user moved on to a different
-        // message before it landed — annotating a stale email
-        // would paint pills on the wrong body.
-        if (email?.id !== expectedId) return
-        const map: Record<string, LinkVerdict> = {}
-        for (const r of rows) map[r.url] = r
-        linkVerdicts = map
-        lastCheckedEmailId = expectedId
-      })
-      .catch((e) => {
-        console.warn('check_urls failed', e)
-        if (email?.id !== expectedId) return
-        linkVerdicts = Object.fromEntries(
-          urls.map((url) => [
-            url,
-            { url, verdict: 'unknown', threat: null, tags: null, exact: false },
-          ]),
-        )
-      })
-  })
-
-  function extractCheckableUrls(html: string): string[] {
-    const seen = new Set<string>()
-    const out: string[] = []
-    const doc = new DOMParser().parseFromString(html, 'text/html')
-    doc.querySelectorAll('a[href]').forEach((a) => {
-      const href = (a.getAttribute('href') ?? '').trim()
-      const lower = href.toLowerCase()
-      if (!lower.startsWith('http://') && !lower.startsWith('https://')) return
-      if (seen.has(href)) return
-      seen.add(href)
-      out.push(href)
-    })
-    return out
-  }
-
-  /** Inject a red pill span before each <a href> whose verdict is
-   *  `'unsafe'` and tag the anchor for the click interceptor.
-   *  Safe links get no per-link pill (#482) — the all-clear is a
-   *  single chip in the header instead, so a newsletter with 20
-   *  links doesn't drown the body in green badges. */
-  function annotateLinkPills(
-    html: string,
-    verdicts: Record<string, LinkVerdict>,
-  ): string {
-    try {
-      const doc = new DOMParser().parseFromString(html, 'text/html')
-      doc.querySelectorAll('a[href]').forEach((a) => {
-        const href = (a.getAttribute('href') ?? '').trim()
-        const v = verdicts[href]
-        if (!v || v.verdict !== 'unsafe') return
-        // Style is intentionally inline so it survives a future
-        // Tailwind purge of class names that don't appear in any
-        // .svelte file directly.  Pills sit immediately before
-        // the link, separated by a thin no-break space so they
-        // visually attach to the URL they describe.
-        const pill = doc.createElement('span')
-        pill.setAttribute('data-unkai-link-pill', v.verdict)
-        pill.style.cssText =
-          'display:inline-block;font-size:0.7rem;font-weight:600;' +
-          'padding:0.1rem 0.4rem;margin-right:0.25rem;border-radius:9999px;' +
-          'background:#dc2626;color:#fff;vertical-align:middle;'
-        pill.textContent = m.mail_view_link_pill_unsafe()
-        if (v.threat) {
-          pill.title = v.exact
-            ? m.mail_view_link_unsafe_tooltip_exact({ threat: v.threat })
-            : m.mail_view_link_unsafe_tooltip_domain({ threat: v.threat })
-        }
-        // Mark the anchor so the click handler knows to
-        // intercept and show the confirm modal.
-        a.setAttribute('data-unkai-unsafe-link', '1')
-        if (v.threat) a.setAttribute('data-unkai-threat', v.threat)
-        if (v.exact) a.setAttribute('data-unkai-link-exact', '1')
-        a.parentNode?.insertBefore(pill, a)
-      })
-      return doc.body.innerHTML
-    } catch (e) {
-      console.warn('annotateLinkPills failed', e)
-      return html
-    }
-  }
-
-  /** #482 — summary behind the all-clear / "not checked" box. */
-  let linkSafetySummary = $derived(
-    linkCheckEnabled ? summarizeLinkVerdicts(Object.values(linkVerdicts)) : null,
-  )
-
-  // Re-serialising the DOM is only worth it when there's a red pill
-  // to insert — an all-safe message renders the processed HTML as-is.
-  let annotatedHtml = $derived(
-    !linkCheckEnabled || (linkSafetySummary?.unsafe ?? 0) === 0
-      ? processedHtml.html
-      : annotateLinkPills(processedHtml.html, linkVerdicts),
-  )
-
-  /** State for the "Unsafe link clicked" confirm modal.  When
-   *  non-null, MailView paints the modal over the reading pane
-   *  with two actions: Delete mail (move to Trash) and Open link
-   *  anyway.  Esc / outside-click cancel. */
-  let unsafeLinkPrompt = $state<
-    { url: string; threat: string | null; exact: boolean } | null
-  >(null)
-
-  async function onUnsafeLinkOpenAnyway() {
-    if (!unsafeLinkPrompt) return
-    const url = unsafeLinkPrompt.url
-    unsafeLinkPrompt = null
-    try {
-      await api.system.openUrl({ url })
-    } catch (e) {
-      console.warn('open_url failed', e)
-    }
-  }
-  async function onUnsafeLinkDeleteMail() {
-    unsafeLinkPrompt = null
-    if (!email) return
-    // Soft delete via the existing toolbar path — moves the
-    // message to Trash so a misclick is recoverable.
-    try {
-      await deleteMessage()
-    } catch (e) {
-      console.warn('delete after unsafe-link prompt failed', e)
-    }
-  }
-
-  // ── Click handling for the inline HTML body div ───────────────────────
-  //
-  // cid: links open the matching attachment (same as before).
-  // External http/https links are routed through the `open_url` Tauri
-  // command so they open in the user's default system browser instead of
-  // navigating inside the app's webview.
-
-  function onBodyClick(e: MouseEvent) {
-    const target = e.target as HTMLElement | null
-    if (!target) return
-
-    // Tiptap-rendered attachment refs from Unkai (#93).
-    // Two on-the-wire shapes float around:
-    //   - new: <span data-attachment-ref data-cid=... data-filename=...>
-    //   - legacy: <a href="cid:..." data-attachment-ref>
-    // Plus an intermediate where DOMPurify's cid: handler has
-    // already moved the cid into `data-unkai-cid`.  We resolve
-    // through every channel so a click works regardless of the
-    // sending client's age or what survived the round-trip.
-    const refEl = target.closest('[data-attachment-ref]') as HTMLElement | null
-    if (refEl) {
-      e.preventDefault()
-      e.stopPropagation()
-      if (!email) return
-      // CID resolution: explicit data-cid → data-unkai-cid
-      // (set by processEmailHtml on legacy anchors) → href.
-      let cidAttr = (refEl.getAttribute('data-cid') ?? '').trim()
-      if (!cidAttr) cidAttr = (refEl.getAttribute('data-unkai-cid') ?? '').trim()
-      if (!cidAttr) {
-        const href = (refEl.getAttribute('href') ?? '').trim()
-        if (href.toLowerCase().startsWith('cid:')) {
-          cidAttr = href.slice(4).replace(/^<|>$/g, '')
-        }
-      }
-      const cidLower = cidAttr.toLowerCase()
-      // Filename resolution: explicit data-filename →
-      // data-label → the visible text after the leading badge
-      // letters, as a last resort.
-      let fnAttr = (
-        refEl.getAttribute('data-filename') ?? refEl.getAttribute('data-label') ?? ''
-      ).trim()
-      if (!fnAttr) {
-        fnAttr = (refEl.textContent ?? '')
-          .trim()
-          .replace(/^[A-Z]{2,4}\s+/, '')
-      }
-      const fnLower = fnAttr.toLowerCase()
-      const att = email.attachments.find((a) => {
-        if (cidLower && a.content_id && a.content_id.toLowerCase() === cidLower) return true
-        if (fnLower && a.filename.toLowerCase() === fnLower) return true
-        return false
-      })
-      if (att) void attachmentClicked(att)
-      else
-        console.warn(
-          `MailView: attachment-ref click had no match (cid=${cidLower}, filename=${fnLower})`,
-        )
-      return
-    }
-
-    const anchor = target.closest('a') as HTMLAnchorElement | null
-    if (!anchor) return
-
-    const cid = anchor.getAttribute('data-unkai-cid')
-    if (cid) {
-      e.preventDefault()
-      e.stopPropagation()
-      if (!email) return
-      const att = email.attachments.find(
-        (a) => a.content_id != null && a.content_id.toLowerCase() === cid.toLowerCase(),
-      )
-      if (!att) {
-        console.warn(`MailView: cid:${cid} clicked but no matching attachment`)
-        return
-      }
-      void attachmentClicked(att)
-      return
-    }
-
-    const href = anchor.getAttribute('href') ?? ''
-    if (!href || href === '#' || href.startsWith('javascript:')) return
-    // mailto: → open Compose pre-filled rather than handing the
-    // URL to the OS (which would launch the default mail handler,
-    // unhelpful when Unkai *is* the user's mail client).  RFC 6068
-    // allows `mailto:to?subject=...&cc=...&bcc=...&body=...`, with
-    // multiple addresses comma-separated and percent-encoded.
-    if (href.toLowerCase().startsWith('mailto:')) {
-      e.preventDefault()
-      e.stopPropagation()
-      const init = parseMailtoUrl(href)
-      onmailto?.(init)
-      return
-    }
-    // #165 — URLhaus-flagged links go through a confirm modal
-    // instead of opening straight to the system browser.  The
-    // anchor is tagged with `data-unkai-unsafe-link` by
-    // `annotateLinkPills` only when the verdict came back
-    // 'unsafe' (and the master toggle is on), so a missing
-    // attribute is the safe / unknown / off path that keeps the
-    // original open-in-browser behaviour.
-    if (anchor.hasAttribute('data-unkai-unsafe-link')) {
-      e.preventDefault()
-      e.stopPropagation()
-      unsafeLinkPrompt = {
-        url: href,
-        threat: anchor.getAttribute('data-unkai-threat'),
-        exact: anchor.hasAttribute('data-unkai-link-exact'),
-      }
-      return
-    }
-    e.preventDefault()
-    void api.system.openUrl({ url: href })
+  /** A click on an attachment that the text mentions (#93). */
+  function openMentionedAttachment(ref: { cid: string; filename: string }) {
+    const cid = ref.cid.toLowerCase()
+    const filename = ref.filename.toLowerCase()
+    const attachments = email?.attachments ?? []
+    const att =
+      attachments.find((a) => cid && a.content_id?.toLowerCase() === cid) ??
+      attachments.find((a) => filename && a.filename.toLowerCase() === filename)
+    if (att) void attachmentClicked(att)
+    else console.warn('MailView: a mentioned attachment is not in the mail')
   }
 
   /** Single dispatch point for any user-driven attachment open
@@ -2070,6 +1314,8 @@
    *  Download — Save-to-disk stays available in the dropdown. */
   async function attachmentClicked(att: EmailAttachment) {
     if (!email || uid == null) return
+    const stillOpen = whileOpen()
+    actionError = ''
     setBusy(att.part_id, true)
     try {
       // #341 — route through `fetchAttachmentBytes` so encrypted
@@ -2078,7 +1324,7 @@
       // "Version: 1" header part.
       await openAttachment(att, () => fetchAttachmentBytes(att))
     } catch (e) {
-      error = formatAttachmentFetchError(e, 'Failed to open attachment')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to open attachment')
     } finally {
       setBusy(att.part_id, false)
     }
@@ -2154,10 +1400,12 @@
     // first" hint instead of a doomed IPC round-trip.
     const encrypted = emailNeedsDecryptedAttachmentFetch(email)
     if (encrypted && !sessionPassphrase && !autoUnlockForAccount) {
-      error = m.mail_view_attachment_decrypt_required()
+      actionError = m.mail_view_attachment_decrypt_required()
       return
     }
 
+    const stillOpen = whileOpen()
+    actionError = ''
     setBusy(att.part_id, true)
     try {
       await api.system.saveAttachmentAs({
@@ -2169,7 +1417,7 @@
         pgpPassphrase: encrypted ? sessionPassphrase : null,
       })
     } catch (e) {
-      error = formatAttachmentFetchError(e, 'Failed to download attachment')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to download attachment')
     } finally {
       setBusy(att.part_id, false)
     }
@@ -2192,6 +1440,8 @@
    *  inside that app to get the system printer-chooser dialog. */
   async function printAttachment(att: EmailAttachment) {
     if (!email || uid == null) return
+    const stillOpen = whileOpen()
+    actionError = ''
     setBusy(att.part_id, true)
     try {
       const bytes = await fetchAttachmentBytes(att)
@@ -2200,7 +1450,7 @@
         bytes,
       })
     } catch (e) {
-      error = formatAttachmentFetchError(e, 'Failed to print attachment')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to print attachment')
     } finally {
       setBusy(att.part_id, false)
     }
@@ -2244,6 +1494,8 @@
     const att = savingAttachment
     savingAttachment = null
     if (!email || !att) return
+    const stillOpen = whileOpen()
+    actionError = ''
     setBusy(att.part_id, true)
     try {
       // Use the `uid` prop directly — `email.id` is a composite string
@@ -2262,7 +1514,7 @@
         contentType: att.content_type || null,
       })
     } catch (e) {
-      error = formatAttachmentFetchError(e, 'Failed to save to Nextcloud')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to save to Nextcloud')
     } finally {
       setBusy(att.part_id, false)
     }
@@ -2304,7 +1556,7 @@
         destFolder,
       })
     } catch (e) {
-      error = formatError(e) || 'Failed to move'
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to move' })
     }
   }
 
@@ -2335,7 +1587,7 @@
           uids: members,
         })
       } catch (e) {
-        error = formatError(e) || 'Failed to archive'
+        actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to archive' })
       }
       return
     }
@@ -2347,7 +1599,7 @@
         uid: removedUid,
       })
     } catch (e) {
-      error = formatError(e) || 'Failed to archive'
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to archive' })
     }
   }
 
@@ -2368,12 +1620,27 @@
         uid: removedUid,
       })
     } catch (e) {
-      error = formatError(e) || 'Failed to delete'
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to delete' })
     }
   }
 </script>
 
 <main class="flex-1 flex flex-col overflow-hidden">
+  {#if actionError}
+    <div
+      class="flex items-start gap-3 px-6 py-2 border-b border-error-500/40 bg-error-500/10 text-sm text-error-700 dark:text-error-300"
+      role="alert"
+    >
+      <span class="flex-1 min-w-0 wrap-break-word">{actionError}</span>
+      <button
+        type="button"
+        class="shrink-0"
+        onclick={() => (actionError = '')}
+        title={m.mail_view_error_dismiss()}
+        aria-label={m.mail_view_error_dismiss()}
+      ><Icon name="close" size={16} /></button>
+    </div>
+  {/if}
   {#if uid == null}
     <div class="flex-1 flex items-center justify-center text-surface-500">
       Select a message to read.
@@ -2738,53 +2005,7 @@
       ><Icon name="trash" size={16} /></button>
     </div>
 
-    <!-- #482 — link-safety all-clear.  One success box right under
-         the action bar when every checked link came back safe,
-         instead of a green pill on each of the N links in the body.
-         Same card shape as the cannot-decrypt / invite banners so
-         it reads as message-level status, not body content.  Unsafe
-         links keep their inline red pill (annotateLinkPills), so
-         this box and the red pills are mutually exclusive.  When
-         the list can't vouch for links, a neutral "not checked" box
-         takes its place, also next to red pills: matches in an old
-         list still count, the other links stay unchecked. -->
-    {#if linkSafetySummary && linkSafetySummary.unknown > 0}
-      <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
-        <div
-          class="rounded-lg border border-surface-300 bg-surface-100 dark:border-surface-600 dark:bg-surface-800 p-3 text-sm flex items-center gap-3"
-          data-test="link-safety-unavailable"
-        >
-          <Icon name="warning" size={20} />
-          <div class="flex flex-col min-w-0">
-            <span class="font-medium">{m.mail_view_links_unchecked()}</span>
-            <span class="text-xs opacity-80">{m.mail_view_links_unchecked_detail()}</span>
-          </div>
-        </div>
-      </div>
-    {:else if linkSafetySummary && linkSafetySummary.unsafe === 0}
-      <!-- #529 — `py-3` + `border-b` (not `pt-3` alone): the strip
-           sits directly above the body's scroll container, so
-           without its own bottom gap and terminating border the
-           scrolled mail slides flush against the badge and reads
-           as overlap.  Same closing shape as the attachments row
-           and the read-receipt / remote-images banners. -->
-      <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
-        <div
-          class="rounded-lg border border-success-300 bg-success-50 dark:border-success-700 dark:bg-success-900/30 p-3 text-sm flex items-center gap-3 text-success-800 dark:text-success-200"
-          data-test="link-safety-all-clear"
-        >
-          <Icon name="success" size={20} />
-          <div class="flex flex-col min-w-0">
-            <span class="font-medium">{m.mail_view_links_all_safe()}</span>
-            <span class="text-xs opacity-80">
-              {linkSafetySummary.total === 1
-                ? m.mail_view_links_all_safe_detail_one()
-                : m.mail_view_links_all_safe_detail({ count: linkSafetySummary.total })}
-            </span>
-          </div>
-        </div>
-      </div>
-    {/if}
+    <LinkSafetyBox summary={linkSafetySummary} />
 
     <!-- Calendar invite (#58 / iMIP).  Mounted above the
          attachment list so the user reaches for Accept / Decline
@@ -3031,18 +2252,17 @@
         {#if processedHtml.hadBlocked}
           <RemoteImagesBanner from={email.from} onshow={() => (showImagesForMessage = true)} />
         {/if}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <div
+        <MailBody
+          html={processedHtml.html}
+          urls={processedHtml.urls}
+          checkLinks={linkCheckEnabled}
+          bind:summary={linkSafetySummary}
           class="email-html-body text-sm leading-relaxed overflow-x-auto {effectiveWhiteBackground
             ? 'email-html-body--white'
             : 'email-html-body--native p-6'}"
-          role="region"
-          aria-label="Email body"
-          onclick={onBodyClick}
-        >
-          {@html annotatedHtml}
-        </div>
+          onattachment={openMentionedAttachment}
+          ondeletemail={() => void deleteMessage()}
+        />
       {:else if email.body_text}
         <!-- This branch is now reachable only when the
              plain-text body fed through processEmailHtml above
@@ -3079,63 +2299,5 @@
       onpicked={(name) => void moveToFolder(name)}
       onclose={() => (moveMenuOpen = false)}
     />
-  {/if}
-
-  <!-- #165 — confirm modal shown when the user clicks an
-       URLhaus-flagged link.  Two primary actions, plus an
-       implicit Cancel via Escape / outside-click.  Soft delete
-       (move to Trash) so a misclick is recoverable. -->
-  {#if unsafeLinkPrompt}
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-      onmousedown={(e) => {
-        if (e.target === e.currentTarget) unsafeLinkPrompt = null
-      }}
-      onkeydown={(e) => {
-        if (e.key === 'Escape') unsafeLinkPrompt = null
-      }}
-    >
-      <div class="glass-float rounded-2xl w-md max-w-full mx-4 p-6 space-y-4">
-        <div class="flex items-start gap-3">
-          <span class="inline-flex text-warning-500 shrink-0" aria-hidden="true"><Icon name="warning" size={24} /></span>
-          <div class="flex-1 min-w-0">
-            <h3 class="text-base font-semibold">This link is on URLhaus</h3>
-            <p class="text-sm text-surface-600 dark:text-surface-300 mt-1">
-              {#if unsafeLinkPrompt.exact}
-                The exact URL has been flagged as malicious.
-              {:else}
-                Other URLs on this domain have been flagged as malicious — this specific URL isn't on the list, but the domain has hosted malware before.
-              {/if}
-              {#if unsafeLinkPrompt.threat}
-                <br>Threat: <code>{unsafeLinkPrompt.threat}</code>
-              {/if}
-            </p>
-            <p class="text-xs text-surface-500 mt-2 break-all">
-              <strong>URL:</strong> {unsafeLinkPrompt.url}
-            </p>
-          </div>
-        </div>
-        <div class="flex flex-wrap gap-2 justify-end">
-          <button
-            type="button"
-            class="btn preset-outlined-surface-500"
-            onclick={() => (unsafeLinkPrompt = null)}
-          >Cancel</button>
-          <button
-            type="button"
-            class="btn preset-outlined-error-500"
-            onclick={() => void onUnsafeLinkDeleteMail()}
-          >Delete mail</button>
-          <button
-            type="button"
-            class="btn preset-filled-error-500"
-            onclick={() => void onUnsafeLinkOpenAnyway()}
-          >Open link anyway</button>
-        </div>
-      </div>
-    </div>
   {/if}
 </main>

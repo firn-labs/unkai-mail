@@ -350,12 +350,6 @@
       console.warn('edit-draft-from-mail emit failed', e)
     })
   }
-  function onMailto(init: { to?: string; cc?: string; bcc?: string; subject?: string; body?: string }) {
-    void api.emitAppEventToParent('mailto-from-mail', { init }).catch((e) => {
-      console.warn('mailto-from-mail emit failed', e)
-    })
-  }
-
   function closeWindow() {
     void getCurrentWindow().close()
   }
@@ -375,7 +369,6 @@
     onrespondwithmeeting={onRespondWithMeeting}
     oneditdraft={onEditDraft}
     onmessageremoved={closeWindow}
-    onmailto={onMailto}
   />
 </div>
 

@@ -14,14 +14,14 @@ describe('parseMailtoUrl', () => {
     ).toEqual({
       to: 'alice@example.org',
       subject: 'Hi',
-      body: 'Hello there',
+      bodyText: 'Hello there',
     })
   })
 
   test('+ in body decodes as space (form-encoded fallback)', () => {
     expect(parseMailtoUrl('mailto:alice@example.org?body=line+one')).toEqual({
       to: 'alice@example.org',
-      body: 'line one',
+      bodyText: 'line one',
     })
   })
 
@@ -68,7 +68,7 @@ describe('parseMailtoUrl', () => {
     ).toEqual({
       to: 'a@example.org',
       subject: 'Hello',
-      body: 'World',
+      bodyText: 'World',
     })
   })
 
@@ -76,7 +76,7 @@ describe('parseMailtoUrl', () => {
     // `%ZZ` is not a valid escape; decodeURIComponent throws.
     expect(parseMailtoUrl('mailto:a@example.org?body=bad%ZZ')).toEqual({
       to: 'a@example.org',
-      body: 'bad%ZZ',
+      bodyText: 'bad%ZZ',
     })
   })
 

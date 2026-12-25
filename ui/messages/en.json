@@ -1207,5 +1207,19 @@
   "remote_images_show": "Show images",
   "remote_images_always_show": "Always show from {sender}",
   "remote_images_placeholder_alt": "(blocked image)",
-  "remote_images_placeholder_title": "Not loaded. Click \"Show images\" to load it."
+  "remote_images_placeholder_title": "Not loaded. Click \"Show images\" to load it.",
+  "quoted_show_history": "Show conversation history",
+  "quoted_show_forwarded": "Show forwarded messages",
+  "compose_popout_failed": "The mail couldn't be moved to its own window. Its attachments may be too large.",
+  "mail_body_label": "Email body",
+  "link_unsafe_title": "This link is on URLhaus",
+  "link_unsafe_exact": "This exact address has been reported as malicious.",
+  "link_unsafe_domain": "Other addresses on this domain have been reported as malicious. This one isn't on the list, but the domain has spread malware before.",
+  "link_unsafe_threat": "Threat: {threat}",
+  "link_unsafe_cancel": "Cancel",
+  "link_unsafe_delete_mail": "Delete mail",
+  "link_unsafe_open": "Open link anyway",
+  "mail_view_remove_failed": "The message you just moved or deleted is still there. ({error})",
+  "mail_view_error_dismiss": "Dismiss",
+  "note_images_blocked": "The images in this note were not loaded, because loading them tells their server that you opened it."
 }

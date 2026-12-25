@@ -52,6 +52,78 @@ export function bareAddress(raw: string): string {
   return splitAddress(raw)?.email ?? raw.trim()
 }
 
+/**
+ * Write `Name <address>` so that `splitAddressList` and other mail
+ * programs read exactly this one address from it.
+ *
+ * Without quotes a comma in the name starts the next recipient.  Someone
+ * who calls themselves `eve@example.com, Alex` would get every answer.
+ */
+export function formatAddress(name: string | null | undefined, email: string): string {
+  const address = email.trim()
+  // eslint-disable-next-line no-control-regex
+  const label = (name ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+  if (!label || label === address) return /[\s,;"<>]/.test(address) ? `<${address}>` : address
+  const plain = /^[\p{L}\p{M}\p{N} !#$%&'*+\-/=?^_`{|}~]+$/u.test(label)
+  return `${plain ? label : `"${label.replace(/["\\]/g, '\\$&')}"`} <${address}>`
+}
+
+/** Addresses from mail headers as the text of a recipient field. */
+export function joinAddressList(addresses: string[]): string {
+  return addresses
+    .map((raw) => {
+      const parts = splitAddress(raw)
+      return formatAddress(parts?.name, parts?.email ?? raw)
+    })
+    .filter(Boolean)
+    .join(', ')
+}
+
+/** Where the addresses in a recipient field end.  Commas and semicolons
+ *  in quotes or brackets belong to an address. */
+function findSeparators(text: string): number[] {
+  const found: number[] = []
+  // A quote or bracket that is never closed, e.g. while typing, is just a
+  // character.  Otherwise it would swallow the rest of the field.
+  const lastQuote = text.lastIndexOf('"')
+  const lastBracket = text.lastIndexOf('>')
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]
+    if (char === ',' || char === ';') {
+      found.push(i)
+    } else if (char === '<' && i < lastBracket) {
+      i = text.indexOf('>', i)
+    } else if (char === '"' && i < lastQuote) {
+      let end = i + 1
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+      // Only escaped quotes were left.  They end nothing, so neither does
+      // the next one, and this can't happen again and again.
+      if (end >= text.length) end = lastQuote
+      i = end
+    }
+  }
+  return found
+}
+
+/** Split a recipient field at commas and semicolons. */
+export function splitAddressList(text: string): string[] {
+  const pieces: string[] = []
+  let start = 0
+  for (const end of [...findSeparators(text), text.length]) {
+    const piece = text.slice(start, end).trim()
+    if (piece) pieces.push(piece)
+    start = end + 1
+  }
+  return pieces
+}
+
+/** What the user is typing in a recipient field, and all before it. */
+export function lastAddress(text: string): { prefix: string; token: string } {
+  const start = (findSeparators(text).at(-1) ?? -1) + 1
+  const token = text.slice(start).trimStart()
+  return { prefix: text.slice(0, text.length - token.length), token }
+}
+
 export function parseFromHeader(raw: string | null | undefined): ParsedFrom {
   const s = (raw ?? '').trim()
   const parts = splitAddress(s)

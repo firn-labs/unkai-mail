@@ -459,6 +459,7 @@
     addNodeView() {
       return ({ node }) => {
         const dom = document.createElement('div')
+        dom.className = 'foreign-html'
         dom.setAttribute('contenteditable', 'false')
         dom.style.userSelect = 'none'
         const stop = renderRemote((show) => {

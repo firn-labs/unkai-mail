@@ -44,7 +44,8 @@
   import LocationField from './LocationField.svelte'
   import MapPreview from './MapPreview.svelte'
   import { findTalkUrl, linkify } from './linkify'
-  import { splitAddress } from './fromHeader'
+  import { linkAt } from './links'
+  import { splitAddress, splitAddressList } from './fromHeader'
   import { m } from '../paraglide/messages'
 
   // ── Types (kept local; these mirror the Rust models) ──────────
@@ -906,7 +907,7 @@
       ),
     )
     const adds: EventAttendee[] = []
-    for (const piece of text.split(/[,;]/)) {
+    for (const piece of splitAddressList(text)) {
       const att = parseAddressToAttendee(piece, role)
       if (!att) continue
       const key = att.email.toLowerCase()
@@ -1904,7 +1905,6 @@
               href={seg.href}
               target="_blank"
               rel="noopener noreferrer"
-              onclick={(e) => e.stopPropagation()}
             >{seg.text}</a>
           {:else}{seg.text}{/if}
         {/each}
@@ -1924,8 +1924,11 @@
             tabindex="0"
             aria-label={m.event_editor_description_edit_label()}
             title={m.event_editor_description_edit_label()}
-            onclick={() => (editingDescription = true)}
+            onclick={(e) => {
+              if (!linkAt(e)) editingDescription = true
+            }}
             onkeydown={(e) => {
+              if (e.target !== e.currentTarget) return
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault()
                 editingDescription = true
