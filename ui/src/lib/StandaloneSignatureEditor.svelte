@@ -19,6 +19,7 @@
    */
 
   import * as api from './api'
+  import { changeAccount } from './accountsStore.svelte'
   import type { Account } from './api'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import RichTextEditor from './RichTextEditor.svelte'
@@ -52,9 +53,7 @@
   async function persist(next: string) {
     if (!account) return
     try {
-      await api.accounts.updateAccount({
-        account: { ...account, signature: next.trim() || null },
-      })
+      await changeAccount(account.id, { signature: next.trim() || null })
       // Reflect the saved value back onto our local copy so the
       // next `update_account` call doesn't ship a stale signature
       // when the user keeps typing.

@@ -191,9 +191,11 @@
     await loadFolder('/')
   }
 
+  let lastLoad = 0
   async function loadFolder(path: string) {
     if (!accountId) return
     error = ''
+    const mine = ++lastLoad
     const cacheKey = folderCacheKey(path)
     const cached = FOLDER_CACHE.get(cacheKey)
     if (cached) {
@@ -221,13 +223,12 @@
       })
       sortEntries(list)
       FOLDER_CACHE.set(cacheKey, list)
-      // Race-guard: the user may have navigated again before
-      // this refresh returned.
-      if (currentPath === path) entries = list
+      // The user may be in another folder or account by now.
+      if (mine === lastLoad) entries = list
     } catch (e) {
-      error = formatError(e) || 'Failed to list folder'
+      if (mine === lastLoad) error = formatError(e) || 'Failed to list folder'
     } finally {
-      loading = false
+      if (mine === lastLoad) loading = false
     }
   }
 

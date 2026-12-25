@@ -21,9 +21,11 @@
   import * as api from './api'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { formatError } from './errors'
+  import { groupByFolder, type MessageRef } from './messageRef'
   import EmojiPicker from './EmojiPicker.svelte'
-  import Icon, { type IconName } from './Icon.svelte'
+  import Icon from './Icon.svelte'
   import { resizableSidebar } from './resizableSidebar'
+  import { folderGlyph, folderRoles, roleRank, type FolderGlyph } from './folderRole'
   import { buildFolderRows, canHoldMail, isInFolder } from './folderTree'
   import { m } from '../paraglide/messages'
   import {
@@ -86,7 +88,7 @@
      *  uses it to drop the source-folder envelope from `MailList`
      *  and trigger the auto-advance flow (#99) — the moved UID
      *  flows in here so it can pick the next neighbour. */
-    onmessagemoved?: (removedUid: number) => void
+    onmessagemoved?: (moved: MessageRef) => void
     /** Fires when the optimistic drag-drop move finally errored
      *  on the IMAP side (#174 follow-up).  The cache rows have
      *  been un-tombstoned by the backend, so the parent should
@@ -218,7 +220,7 @@
     if (!raw) return
     // Payload is always an array; multi-select drags carry several
     // entries, single-row drags carry one.
-    let payload: { accountId: string; folder: string; uid: number }[]
+    let payload: MessageRef[]
     try {
       const parsed = JSON.parse(raw)
       payload = Array.isArray(parsed) ? parsed : [parsed]
@@ -232,25 +234,7 @@
     // rapid connection recycling — `move_messages` does the whole
     // group in one COPY + STORE + EXPUNGE round-trip on a single
     // session, which both fixes the race and is much faster.
-    const groups = new Map<
-      string,
-      { accountId: string; folder: string; uids: number[] }
-    >()
-    for (const item of payload) {
-      if (target.name === item.folder) continue // move-to-self
-      // NUL separator — the one byte that can't legally appear in
-      // an account id or IMAP folder name, so composite keys can't
-      // collide (`"a" + "b/c"` vs `"a/b" + "c"`).
-      const key = `${item.accountId}\0${item.folder}`
-      const existing = groups.get(key)
-      if (existing) existing.uids.push(item.uid)
-      else
-        groups.set(key, {
-          accountId: item.accountId,
-          folder: item.folder,
-          uids: [item.uid],
-        })
-    }
+    const moving = payload.filter((mail) => mail.folder !== target.name)
 
     // Optimistic: drop the moved rows from the parent's bound
     // envelope list immediately so the user sees them disappear
@@ -262,16 +246,12 @@
     // tombstones any failed UIDs; we ask the parent to refresh
     // via `onmovesfailed` so MailList re-loads from cache and
     // the failed rows reappear.
-    const total = payload.length
-    for (const item of payload) {
-      if (target.name !== item.folder) {
-        onmessagemoved?.(item.uid)
-      }
-    }
+    const total = moving.length
+    for (const mail of moving) onmessagemoved?.(mail)
     void (async () => {
       const succeeded: number[] = []
       const failures: unknown[] = []
-      for (const g of groups.values()) {
+      for (const g of groupByFolder(moving)) {
         try {
           const moved = await api.mail.moveMessages({
             accountId: g.accountId,
@@ -742,98 +722,19 @@
     }
   }
 
-  /** True when an IMAP folder is the trash or junk bin. Used both
-      for icon selection and for hiding the unread-count badge —
-      surfacing "unread" counts there is noise. Recognises the IMAP
-      special-use attributes and common name fallbacks (many German
-      hosters return `Trash` / `Spam` / `Papierkorb` without flags). */
+  const roles = $derived(folderRoles(folders))
+  const account = $derived(accounts.find((a) => a.id === accountId))
+
+  /** Counting unread mail there is noise. */
   function isTrashOrJunk(f: Folder): boolean {
-    const name = f.name.toLowerCase()
-    const attrs = f.attributes.map((a) => a.toLowerCase())
-    const has = (k: string) => attrs.some((a) => a.includes(k))
-    return (
-      has('trash') ||
-      has('deleted') ||
-      has('junk') ||
-      has('spam') ||
-      name === 'trash' ||
-      name === 'spam' ||
-      name === 'junk' ||
-      name === 'papierkorb'
-    )
+    const role = roles.get(f.name)
+    return role === 'trash' || role === 'junk'
   }
 
-  /** True when a folder is the account's Junk / Spam mailbox —
-      gates the "Clear Spam Folder" context-menu action (#483).
-      Same attribute + name fallbacks as the junk branch of
-      `standardRank`. */
-  function isJunk(f: Folder): boolean {
-    const name = f.name.toLowerCase()
-    const attrs = f.attributes.map((a) => a.toLowerCase())
-    const has = (k: string) => attrs.some((a) => a.includes(k))
-    return has('junk') || has('spam') || name === 'spam' || name === 'junk'
-  }
-
-  /** Pick an icon for a folder. Resolution chain, highest priority
-      first:
-        1. Per-folder override set via the emoji picker — absolute
-           winner so the user's explicit "I picked 📮 for my Inbox"
-           beats the special-use default.
-        2. IMAP special-use attributes (and a few name fallbacks)
-           so INBOX/Sent/Drafts/etc. get canonical icons without
-           the user having to pick anything.
-        3. Keyword rules from Account.folder_icons (the older
-           "folder name contains X → use Y" mechanism).
-        4. Generic 📁 fallback.
-     */
-  /** Resolution result: either a stroke `Icon` we own (standard
-   *  folder defaults) or a free-form glyph string the user
-   *  picked (per-folder override or keyword rule) — those stay as
-   *  emoji because that's the type their picker emits.  Callers
-   *  branch on `kind` and render the matching surface. */
-  type FolderGlyph =
-    | { kind: 'icon'; name: IconName }
-    | { kind: 'emoji'; value: string }
-
+  /** The local-only Outbox (#276) has no role: no server knows it.  It
+   *  shares the icon of the Sent folder. */
   function folderIcon(f: Folder): FolderGlyph {
-    const account = accounts.find((a) => a.id === accountId)
-    const override = account?.folder_icon_overrides?.[f.name]
-    if (override) return { kind: 'emoji', value: override }
-
-    const name = f.name.toLowerCase()
-    const attrs = f.attributes.map((a) => a.toLowerCase())
-
-    const has = (k: string) => attrs.some((a) => a.includes(k))
-    if (name === 'inbox' || has('inbox')) return { kind: 'icon', name: 'global-inbox' }
-    // #276 — synthetic local-only Outbox folder, rendered with
-    // the same paper-airplane the Sent folder uses.  Outbox is
-    // semantically "outgoing mail still in flight", which the
-    // sent-mail glyph reads cleanly enough; per the project's
-    // icon-reuse policy we don't add a dedicated SVG.
-    if (f.name === OUTBOX_FOLDER) return { kind: 'icon', name: 'sent' }
-    if (has('sent')) return { kind: 'icon', name: 'sent' }
-    if (has('draft')) return { kind: 'icon', name: 'drafts' }
-    if (has('trash') || has('deleted') || name === 'trash' || name === 'papierkorb')
-      return { kind: 'icon', name: 'trash' }
-    if (has('junk') || has('spam') || name === 'spam' || name === 'junk')
-      return { kind: 'icon', name: 'spam' }
-    if (has('flagged') || has('starred')) return { kind: 'icon', name: 'star' }
-    if (has('archive')) return { kind: 'icon', name: 'archive' }
-    // Some accounts ship a `Notes` folder (iCloud-backed accounts
-    // expose one for inline notes saved from the iOS Notes app).
-    // No standard IMAP attribute for it, so we match by name.
-    if (name === 'notes' || name.endsWith('/notes')) return { kind: 'icon', name: 'notes' }
-
-    // User-defined keyword rules win over the generic folder
-    // fallback below, but they're picker-sourced emoji so they
-    // stay rendered as strings.
-    const rules = account?.folder_icons ?? []
-    for (const rule of rules) {
-      const kw = rule.keyword.trim().toLowerCase()
-      if (kw && name.includes(kw)) return { kind: 'emoji', value: rule.icon }
-    }
-
-    return { kind: 'icon', name: 'files' }
+    return folderGlyph(f.name, f.name === OUTBOX_FOLDER ? 'sent' : roles.get(f.name), account)
   }
 
   /** True if an override is currently in effect for this folder —
@@ -853,45 +754,13 @@
     return parts[parts.length - 1] || f.name
   }
 
-  /** Rank each folder into the "standard" tier (Inbox / Drafts / Sent /
-      Flagged / Archive / Junk / Trash) or the "user" tier. Standard
-      folders get a numeric rank that drives the top-of-list order;
-      user folders get -1 and are sorted alphabetically instead. The
-      ordering mirrors what every major mail client shows — Inbox is
-      where mail arrives, then the user's own outgoing queues, then
-      the storage-ish folders at the bottom. */
+  /** Position in the upper part of the list, -1 for the user's own
+      folders, which come alphabetically below. */
   function standardRank(f: Folder): number {
-    const name = f.name.toLowerCase()
-    const attrs = f.attributes.map((a) => a.toLowerCase())
-    const has = (k: string) => attrs.some((a) => a.includes(k))
-
-    if (name === 'inbox' || has('inbox')) return 0
-    // Outbox sits between Inbox and Drafts — outgoing traffic
-    // ordering: where mail arrives → where it's queued to leave →
-    // where it's parked mid-write → where it's already sent
-    // (#276).  Recognised by the synthetic-folder name; never
-    // matches a real IMAP folder because the sidebar only uses
-    // this name for the local-only injection.
+    // Between the Inbox and the Drafts (#276).
     if (f.name === OUTBOX_FOLDER) return 0.5
-    if (has('draft')) return 1
-    if (has('sent')) return 2
-    if (has('flagged') || has('starred')) return 3
-    if (has('archive')) return 4
-    if (
-      has('junk') ||
-      has('spam') ||
-      name === 'spam' ||
-      name === 'junk'
-    )
-      return 5
-    if (
-      has('trash') ||
-      has('deleted') ||
-      name === 'trash' ||
-      name === 'papierkorb'
-    )
-      return 6
-    return -1
+    const role = roles.get(f.name)
+    return role ? roleRank(role) : -1
   }
 
   // Split the flat server-returned list into the two tiers so the
@@ -1380,7 +1249,7 @@
     <!-- #483: bulk-empty the spam folder. Only offered on the
          account's Junk mailbox — it's the one folder where "throw
          everything away unread" is the normal gesture. -->
-    {#if isJunk(contextMenu.folder)}
+    {#if roles.get(contextMenu.folder.name) === 'junk'}
       <button
         class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-error-500/10 transition-colors duration-150 ease-out text-error-600 dark:text-error-400 disabled:opacity-50 disabled:hover:bg-transparent"
         disabled={folderOpBusy}

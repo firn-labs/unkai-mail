@@ -32,6 +32,7 @@
    * round-trips through `CalendarEvent.attendees`.
    */
 
+  import { onMount } from 'svelte'
   import * as api from './api'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
@@ -187,7 +188,9 @@
     } | null
     /** edit-mode subject: the existing event being edited. */
     event?: CalendarEvent | null
-    onclose: () => void
+    /** `rest` is work that goes on without the editor.  A window of its
+     *  own has to wait for it, or it ends with the window. */
+    onclose: (rest?: Promise<unknown>) => void
     onsaved: (saved?: SavedEvent) => void
     /** When true, the editor renders as a full-window surface
      *  instead of a centered modal card over a dim backdrop —
@@ -340,37 +343,29 @@
         return
       }
       e.preventDefault()
-      void cancel()
+      cancel()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   })
 
-  /** Cancel = onclose + best-effort cleanup of any Talk room we
-      created during this session.  Only relevant in create-mode:
-      the event was never saved, so the room would otherwise
-      linger empty on the server.  Edit-mode keeps existing rooms
-      untouched (the user might have created the room days ago and
-      just opened the event to tweak the time). */
-  async function cancel() {
+  /** The user cancelled: a Talk room made in this editor belongs to
+      nothing then.  One that comes with the event stays. */
+  let cancelled = false
+  function cancel() {
+    cancelled = true
     const room = pendingTalkRoom
     pendingTalkRoom = null
-    if (mode === 'create' && room) {
-      const cal = calendars.find((c) => c.id === calendarId)
-      if (cal) {
-        try {
-          await api.talk.deleteTalkRoom({
-            ncId: cal.nextcloud_account_id,
-            roomToken: room.token,
-          })
-        } catch {
-          // Best-effort — leaving an empty room behind is annoying
-          // but not user-blocking, and the user can delete it from
-          // TalkView if they care.
-        }
-      }
+    onclose(room ? dropTalkRoom(room) : undefined)
+  }
+
+  /** Best effort: an empty room is annoying, no more. */
+  async function dropTalkRoom({ ncId, token }: { ncId: string; token: string }) {
+    try {
+      await api.talk.deleteTalkRoom({ ncId, roomToken: token })
+    } catch (e) {
+      console.warn('deleting the Talk room failed', e)
     }
-    onclose()
   }
 
   // Async-load the default-calendar setting and switch to it if the
@@ -379,7 +374,7 @@
   // default calendar (or Nextcloud's `primary` if they haven't set
   // one) gets used reliably instead of whichever calendar happened
   // to come back first from the cache.
-  $effect(() => {
+  onMount(() => {
     // create + stage modes both seed a fresh event — same
     // "default-calendar lookup + optional auto-Talk-room"
     // bootstrapping applies.  Edit mode opens an existing
@@ -387,10 +382,9 @@
     if (mode === 'edit') return
     void api.settings.getAppSettings()
       .then((s) => {
-        const def = s.default_calendar_id
-        if (def && calendars.some((c) => c.id === def)) {
-          calendarId = def
-        }
+        const def = calendars.find((c) => c.id === s.default_calendar_id)
+        const untouched = calendarId === deriveInitialCalendarId() && !draft?.calendarId
+        if (def && !def.read_only && untouched) calendarId = def.id
       })
       .catch(() => {})
       .finally(() => {
@@ -401,7 +395,7 @@
         // button so all the save-time wiring (participant
         // invites, public/private downgrade) reuses the same
         // path.
-        if (draft?.createTalkRoom && !pendingTalkRoom && !creatingTalkRoom) {
+        if (draft?.createTalkRoom && !cancelled && !pendingTalkRoom && !creatingTalkRoom) {
           void addTalkLink()
         }
       })
@@ -421,13 +415,13 @@
   // For all-day events the date-only state is what matters and
   // the save path folds them into 00:00:00Z / 23:59:59Z.
   // svelte-ignore state_referenced_locally
-  let startDate = $state(toLocalDateInput(initialStart()))
+  let startDate = $state(initialDate(initialStart()))
   // svelte-ignore state_referenced_locally
-  let startTime = $state(toLocalTimeInput(initialStart()))
+  let startTime = $state(initialTime(initialStart()))
   // svelte-ignore state_referenced_locally
-  let endDate = $state(toLocalDateInput(initialEnd()))
+  let endDate = $state(initialDate(initialEnd()))
   // svelte-ignore state_referenced_locally
-  let endTime = $state(toLocalTimeInput(initialEnd()))
+  let endTime = $state(initialTime(initialEnd()))
 
   // ── Attendees ─────────────────────────────────────────────
   // Three role-bucketed lists drive the chip-row UI; the input
@@ -665,43 +659,49 @@
     user_id: string
     display_name: string
   }
-  let internalLookup = $state<Map<string, InternalUser | null>>(new Map())
+  const internalLookups = new Map<string, Promise<InternalUser | null>>()
+  let internalKeys = $state.raw<ReadonlySet<string>>(new Set())
 
-  /** Resolve any unknown attendee emails against NC's
-   *  user-search.  Best-effort: failures cache as `null`
-   *  (treated as external) so the lookup doesn't retry every
-   *  effect cycle.  Fires whenever the bucket lists change. */
-  $effect(() => {
-    const all = [...requiredAttendees, ...optionalAttendees, ...chairAttendees]
-    const cal = calendars.find((c) => c.id === calendarId)
-    if (!cal) return
-    const ncId = cal.nextcloud_account_id
-    for (const att of all) {
-      const key = att.email.toLowerCase()
-      if (internalLookup.has(key)) continue
-      // Mark as in-flight (null sentinel — replaced when the
-      // OCS reply lands).  Without this guard, a re-render
-      // before the promise resolves would re-fire the lookup.
-      internalLookup.set(key, null)
-      void api.nextcloud.findNextcloudUserByEmail({
-        ncId,
-        email: att.email,
-      })
-        .then((m) => {
-          internalLookup.set(key, m ?? null)
-          // Trigger reactivity: replacing the Map ref forces
-          // chip rows to re-render with the new badge state.
-          internalLookup = new Map(internalLookup)
+  /** Every server has its own users. */
+  function internalKey(ncId: string, email: string): string {
+    return `${ncId}\n${email.toLowerCase()}`
+  }
+
+  function findInternal(ncId: string, email: string): Promise<InternalUser | null> {
+    const key = internalKey(ncId, email)
+    let lookup = internalLookups.get(key)
+    if (!lookup) {
+      lookup = api.nextcloud
+        .findNextcloudUserByEmail({ ncId, email })
+        .then((user: InternalUser | null) => {
+          if (user) internalKeys = new Set(internalKeys).add(key)
+          return user ?? null
         })
         .catch((e) => {
           console.warn('find_nextcloud_user_by_email failed', e)
-          internalLookup.set(key, null)
+          internalLookups.delete(key)
+          return null
         })
+      internalLookups.set(key, lookup)
+    }
+    return lookup
+  }
+
+  const calendarNcId = $derived(
+    calendars.find((c) => c.id === calendarId)?.nextcloud_account_id ?? null,
+  )
+
+  // Look every attendee up once, so the chips can tell colleagues from
+  // guests.
+  $effect(() => {
+    if (!calendarNcId) return
+    for (const att of [...requiredAttendees, ...optionalAttendees, ...chairAttendees]) {
+      void findInternal(calendarNcId, att.email)
     }
   })
 
   function isInternal(email: string): boolean {
-    return !!internalLookup.get(email.toLowerCase())
+    return calendarNcId !== null && internalKeys.has(internalKey(calendarNcId, email))
   }
 
   // ── Per-role inline suggestion dropdown ──────────────────
@@ -739,23 +739,24 @@
     })
     .catch((e) => console.warn('list_mailing_lists failed', e))
 
+  let suggestionSearch = 0
   function runSuggestionSearch(role: Role, query: string) {
     const q = query.trim()
+    if (searchDebounce !== null) window.clearTimeout(searchDebounce)
+    const mine = ++suggestionSearch
     if (q.length < 2) {
       dropdownSuggestions = []
       activeSuggestionRole = null
       return
     }
-    if (searchDebounce !== null) window.clearTimeout(searchDebounce)
     searchDebounce = window.setTimeout(async () => {
       try {
         const rows = await api.contacts.searchContacts({
           query: q,
           limit: SUGGESTION_LIMIT,
         })
-        // Stale-response guard: only commit if this role is
-        // still the focused one.
-        if (activeSuggestionRole !== role) return
+        // The user typed on or left the field.
+        if (mine !== suggestionSearch || activeSuggestionRole !== role) return
         const ql = q.toLowerCase()
         const listHits = allLists
           .filter((m) => m.name.toLowerCase().includes(ql))
@@ -1060,6 +1061,16 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   }
   /** `Date` → `HH:MM` in the user's local zone. */
+  /** The days of an all-day event are days in UTC, wherever the user
+   *  is.  It has no times, so switching to a timed event offers the
+   *  usual ones. */
+  function initialDate(d: Date): string {
+    return event && initialAllDay ? d.toISOString().slice(0, 10) : toLocalDateInput(d)
+  }
+  function initialTime(d: Date): string {
+    return initialAllDay ? '' : toLocalTimeInput(d)
+  }
+
   function toLocalTimeInput(d: Date): string {
     const pad = (n: number) => String(n).padStart(2, '0')
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`
@@ -1135,9 +1146,7 @@
   // block saving the event.
   /** Sync the editor's attendee list with the Talk room
    *  created from this editor session.  For each attendee we
-   *  resolve internal-vs-external (using the cached lookup
-   *  from `internalLookup`, falling back to a fresh OCS query
-   *  for any address whose lookup hasn't landed yet) and POST
+   *  resolve internal-vs-external (`findInternal`) and POST
    *  to Talk's `participants` endpoint with `users` or
    *  `emails` source accordingly:
    *    - `users` → in-NC notification, the participant joins
@@ -1152,9 +1161,7 @@
   async function syncTalkParticipants(attendees: EventAttendee[]) {
     const room = pendingTalkRoom
     if (!room) return
-    const cal = calendars.find((c) => c.id === calendarId)
-    if (!cal) return
-    const ncId = cal.nextcloud_account_id
+    const { ncId } = room
 
     // Drop the user's own ATTENDEE row before talking to Talk —
     // they're already the room's auto-owner (NC adds the
@@ -1167,34 +1174,11 @@
       (a) => !userIdentities.has(a.email.toLowerCase()),
     )
 
-    // Fill any gaps in `internalLookup` synchronously here so
-    // the room-type decision is based on the *full* answer set
-    // — without this guard, an attendee added seconds before
-    // Save would still register as undefined and we'd
-    // pessimistically leave the room public.
-    const lookups: Promise<void>[] = []
-    for (const att of attendees) {
-      const key = att.email.toLowerCase()
-      if (internalLookup.has(key)) continue
-      internalLookup.set(key, null)
-      lookups.push(
-        api.nextcloud.findNextcloudUserByEmail({
-          ncId,
-          email: att.email,
-        })
-          .then((m) => {
-            internalLookup.set(key, m ?? null)
-          })
-          .catch(() => {
-            internalLookup.set(key, null)
-          }),
-      )
-    }
-    await Promise.all(lookups)
+    const users = await Promise.all(attendees.map((a) => findInternal(ncId, a.email)))
 
     let allInternal = attendees.length > 0
-    for (const att of attendees) {
-      const match = internalLookup.get(att.email.toLowerCase())
+    for (const [i, att] of attendees.entries()) {
+      const match = users[i]
       const participant = match
         ? { kind: 'user' as const, value: match.user_id }
         : { kind: 'email' as const, value: att.email }
@@ -1239,6 +1223,8 @@
   // from public to private.  Cleared when the URL is no longer
   // present in LOCATION (the user manually wiped it).
   interface PendingTalkRoom {
+    /** The server it is on: the user may pick another calendar. */
+    ncId: string
     token: string
     web_url: string
     /** Last-known visibility we set on the server so the save
@@ -1256,6 +1242,7 @@
       error = 'Pick a calendar before creating a Talk room.'
       return
     }
+    const ncId = cal.nextcloud_account_id
     creatingTalkRoom = true
     try {
       // Room name = event title when present, falling back to a
@@ -1264,7 +1251,7 @@
       // uses for unnamed rooms.
       const roomName = summary.trim() || 'Meeting'
       const room = await api.talk.createTalkRoom({
-        ncId: cal.nextcloud_account_id,
+        ncId,
         roomName,
         // No participants up-front — they're resolved + added
         // on save once the user has finished typing the
@@ -1285,7 +1272,12 @@
         // attendee resolves internal.
         roomType: 3,
       })
-      pendingTalkRoom = { token: room.token, web_url: room.web_url, isPublic: true }
+      const made = { ncId, token: room.token, web_url: room.web_url, isPublic: true }
+      if (cancelled) {
+        void dropTalkRoom(made)
+        return
+      }
+      pendingTalkRoom = made
       if (!location.trim()) {
         location = room.web_url
       } else {
@@ -1338,6 +1330,13 @@
   // The form before any change.  The backend saves only what differs, so
   // an edit made on another device in the meantime isn't undone.
   const originalInput = $state.snapshot(buildInput())
+
+  /** The attendees without the user's new answer. */
+  function withOldPartstat(attendees: EventAttendee[]): EventAttendee[] {
+    const me = myAttendee?.email
+    const old = originalInput.attendees.find((a) => a.email === me)
+    return attendees.map((a) => (a.email === me ? { ...a, status: old?.status } : a))
+  }
 
   async function save() {
     error = ''
@@ -1394,7 +1393,6 @@
         // can register it in its own cancel-time cleanup slot
         // and delete the orphan room on Discard — the event
         // itself was never persisted, but the Talk room was.
-        const cal = calendars.find((c) => c.id === calendarId)
         onsaved({
           uid: '',
           summary: input.summary,
@@ -1407,7 +1405,7 @@
           calendarId,
           input,
           talkRoomToken: pendingTalkRoom?.token ?? null,
-          talkRoomNcId: cal?.nextcloud_account_id ?? null,
+          talkRoomNcId: pendingTalkRoom?.ncId ?? null,
         })
         // Clear the editor's own pending-room slot so its own
         // cancel-time cleanup doesn't fire — Compose owns the
@@ -1428,52 +1426,37 @@
           myAttendee !== null &&
           originalUserPartstat !== null &&
           newPartstat !== originalUserPartstat
+        // The answer goes its own way (it is a reply to the organizer).
+        // Everything else the user changed is saved as usual before it.
+        const rest = partstatChanged ? { ...input, attendees: withOldPartstat(input.attendees) } : input
+        if (!partstatChanged || JSON.stringify(rest) !== JSON.stringify(originalInput)) {
+          await api.calendar.updateCalendarEvent({
+            eventId: event.id,
+            input: rest,
+            original: originalInput,
+          })
+        }
         if (partstatChanged) {
           await api.calendar.rsvpExistingEvent({
             eventId: event.id,
             partstat: newPartstat,
             attendeeHint: myAttendee?.email ?? null,
           })
-          // Pin the new baseline so a subsequent save in the same
-          // session doesn't try to fire another surgical RSVP for
-          // a PARTSTAT that already landed.
           originalUserPartstat = newPartstat
-        } else {
-          await api.calendar.updateCalendarEvent({
-            eventId: event.id,
-            input,
-            original: originalInput,
-          })
         }
         onsaved()
       }
 
-      // Dismiss IMMEDIATELY now that the calendar event is
-      // persisted (#255 follow-up).  Awaiting Talk-participant
-      // sync inside the same try-block kept the editor — and the
-      // closure holding `onclose` — alive for the 1-3 s of
-      // sequential NC round-trips, and any late `onclose()` would
-      // race against the parent's next "open editor" gesture
-      // (e.g. a second "Respond with meeting" reply on the same
-      // thread).  The parent's `onsaved` already fired above, so
-      // the editor has done everything it owes the caller; the
-      // Talk-participant sync is post-success housekeeping that
-      // the user shouldn't have to wait on.
-      onclose()
-
-      // Fire-and-forget Talk participant sync.  Only fires when
-      // the user created a Talk room from this editor session
-      // and there's at least one attendee — pure "Talk-but-no-
-      // attendees" rooms behave like personal scratch rooms and
-      // don't need any of this.  Errors land in the console; the
-      // calendar event is already saved and the user has moved
-      // on.  Misses get caught the next time the user opens the
-      // event in the editor (the room sync re-runs from there).
-      if (pendingTalkRoom && input.attendees.length > 0) {
-        void syncTalkParticipants(input.attendees).catch((e) =>
-          console.warn('syncTalkParticipants failed (event already saved)', e),
-        )
-      }
+      // The event is saved, so the editor closes at once (#255).
+      // Inviting the attendees to a new Talk room takes a few seconds
+      // more, and a failure there is no reason to keep the user here.
+      const invites =
+        pendingTalkRoom && input.attendees.length > 0
+          ? syncTalkParticipants(input.attendees).catch((e) =>
+              console.warn('syncTalkParticipants failed (event already saved)', e),
+            )
+          : undefined
+      onclose(invites)
     } catch (e) {
       error = formatError(e) || 'Failed to save event'
     } finally {
@@ -1481,17 +1464,18 @@
     }
   }
 
-  /** Pull a `/call/<token>` token out of an arbitrary string.
-      Matches both pretty (`/call/abc`) and ugly (`/index.php/call/abc`)
-      URLs — Talk uses one or the other depending on the server's
-      `htaccess` setup.  Returns null when nothing looks like a Talk
-      URL, or when the token wouldn't be a valid identifier
-      (length-bounded so a stray `/call/` followed by junk doesn't
-      get treated as a real token). */
-  function extractTalkToken(s: string | null | undefined): string | null {
-    if (!s) return null
-    const m = s.match(/\/call\/([A-Za-z0-9]{4,32})\b/)
-    return m ? m[1] : null
+  /** The Talk room of this event, if it may go with it (#172).  The link
+   *  can point anywhere, and to a room that is used for more than this
+   *  event, so it has to be on the account's own server, not in somebody
+   *  else's invitation, and the user is asked. */
+  async function ownTalkRoom(): Promise<{ ncId: string; token: string } | null> {
+    const url = findTalkUrl([event?.location, event?.url, event?.description].join('\n'))
+    const invited = myAttendee !== null && (myAttendee.role ?? '').toUpperCase() !== 'CHAIR'
+    if (!url || !calendarNcId || invited) return null
+    const accounts = await api.nextcloud.getNextcloudAccounts().catch(() => [])
+    const server = accounts.find((a) => a.id === calendarNcId)?.server_url
+    if (!server || new URL(url).origin !== new URL(server).origin) return null
+    return { ncId: calendarNcId, token: url.slice(url.lastIndexOf('/') + 1) }
   }
 
   /** Live-derived from the `location` field — non-null whenever the
@@ -1507,33 +1491,11 @@
     deleting = true
     error = ''
     try {
+      let room = await ownTalkRoom()
+      if (room && !confirm(m.event_editor_delete_talk_room_confirm())) room = null
       await api.calendar.deleteCalendarEvent({ eventId: event.id })
 
-      // Best-effort tear down the associated Talk room (#172).
-      // Nextcloud doesn't auto-delete rooms attached to a deleted
-      // event, so without this the user accumulates dangling
-      // meeting rooms in their Talk list.  We look for a `/call/`
-      // token in LOCATION first (where Unkai + NC Calendar both
-      // write the join URL), falling back to URL / DESCRIPTION
-      // for events created elsewhere.  A 404 (room already gone)
-      // or 403 (not the owner) is normal — log + move on.
-      const token =
-        extractTalkToken(event.location) ??
-        extractTalkToken(event.url) ??
-        extractTalkToken(event.description)
-      if (token) {
-        const cal = calendars.find((c) => c.id === calendarId)
-        if (cal) {
-          try {
-            await api.talk.deleteTalkRoom({
-              ncId: cal.nextcloud_account_id,
-              roomToken: token,
-            })
-          } catch (e) {
-            console.warn('delete_talk_room (event remove cleanup) failed:', e)
-          }
-        }
-      }
+      if (room) await dropTalkRoom(room)
 
       onsaved()
       onclose()
@@ -1614,7 +1576,7 @@
     ) {
       return
     }
-    void cancel()
+    cancel()
   }}
 >
   <div
@@ -1628,7 +1590,7 @@
       </h2>
       <button
         class="text-surface-500 hover:text-surface-900 dark:hover:text-surface-100"
-        onclick={() => void cancel()}
+        onclick={() => cancel()}
         aria-label={m.event_editor_close()}
       ><Icon name="close" size={18} /></button>
     </header>
@@ -2275,7 +2237,7 @@
       <button
         class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
         disabled={saving || deleting}
-        onclick={() => void cancel()}
+        onclick={() => cancel()}
         title={cancelLabel}
         aria-label={cancelLabel}
       ><Icon name="close" size={14} /></button>

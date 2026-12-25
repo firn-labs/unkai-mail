@@ -656,7 +656,6 @@
   "shares_view_expires_title": "Läuft an diesem Datum ab",
   "shares_view_share_label_title": "Freigabe-Bezeichnung",
   "shares_view_perm_title": "Berechtigungen des öffentlichen Links",
-  "shares_view_row_just_now": "gerade eben",
   "shares_view_copy_link": "Link kopieren",
   "shares_view_copied": "Kopiert",
   "shares_view_copy_title": "Öffentlichen Link kopieren",
@@ -1052,7 +1051,6 @@
   "forms_view_link_set_title": "Dieses Formular hat einen öffentlichen Link",
   "forms_view_link_none_title": "Noch kein öffentlicher Link — „Link kopieren“ oder „Per Mail teilen“ erstellt einen",
   "forms_view_updated_title": "Zuletzt bearbeitet",
-  "forms_view_row_just_now": "gerade eben",
   "forms_view_open_editor_title": "Formular-Editor öffnen",
   "forms_view_copy_link": "Link kopieren",
   "forms_view_copied": "Kopiert",
@@ -1221,5 +1219,13 @@
   "link_unsafe_open": "Link trotzdem öffnen",
   "mail_view_remove_failed": "Die Nachricht, die du gerade verschoben oder gelöscht hast, ist noch da. ({error})",
   "mail_view_error_dismiss": "Schließen",
-  "note_images_blocked": "Die Bilder in dieser Notiz wurden nicht geladen, weil ihr Server sonst erfährt, dass du sie geöffnet hast."
+  "note_images_blocked": "Die Bilder in dieser Notiz wurden nicht geladen, weil ihr Server sonst erfährt, dass du sie geöffnet hast.",
+  "mail_link_unknown_account": "Dieser Link führt zu einer Mail eines Kontos, das hier nicht eingerichtet ist.",
+  "profiles_switch_discards_drafts": "Es sind noch Entwürfe offen. Beim Wechsel des Profils gehen sie verloren. Trotzdem wechseln?",
+  "accounts_load_failed": "Deine Konten konnten nicht geladen werden: {reason}",
+  "note_from_encrypted_mail_confirm": "Diese Mail ist verschlüsselt. Die Notiz würde den entschlüsselten Text enthalten, und der Nextcloud-Server könnte ihn lesen. Trotzdem speichern?",
+  "draft_not_saved": "Deine letzten Änderungen konnten nicht gespeichert werden.",
+  "draft_discard_confirm": "Deine letzten Änderungen konnten nicht gespeichert werden. Verwerfen?",
+  "draft_conflict_confirm": "Dieser Eintrag wurde inzwischen anderswo geändert. OK speichert deine Änderungen darüber, Abbrechen lädt die andere Version.",
+  "event_editor_delete_talk_room_confirm": "In diesem Termin ist ein Talk-Raum verlinkt. Soll der Raum auch gelöscht werden, mit dem ganzen Verlauf und für alle darin?"
 }

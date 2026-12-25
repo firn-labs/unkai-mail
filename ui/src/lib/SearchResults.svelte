@@ -15,6 +15,7 @@
   import * as api from './api'
   import type { SearchScope, SearchFilters } from './SearchBar.svelte'
   import { formatError } from './errors'
+  import { isSameMessage, messageKey, type MessageRef } from './messageRef'
   import { isArchive } from './archives'
   import Icon from './Icon.svelte'
 
@@ -38,8 +39,8 @@
     query: string
     scope: SearchScope
     filters: SearchFilters
-    selectedUid: number | null
-    onselect: (uid: number, folder: string) => void
+    selected: MessageRef | null
+    onselect: (mail: MessageRef) => void
   }
   let {
     accountId,
@@ -47,7 +48,7 @@
     query,
     scope,
     filters,
-    selectedUid,
+    selected,
     onselect,
   }: Props = $props()
 
@@ -69,157 +70,104 @@
   let loadingServerOlder = $state(false)
   let serverOlderExhausted = $state(false)
 
-  // Re-run whenever the query / scope / filters change. We also
-  // reset the "server search already done" flag so the button is
-  // offered again for the new query.  Pagination flags reset too
-  // so a fresh query starts with a clean lifecycle.
+  /** Counts the searches, so an answer to an earlier one is dropped. */
+  let searchNo = 0
+  /** The folder searched on the server and the oldest mail it returned.
+   *  Picking a hit can change `currentFolder` in the middle of it. */
+  let serverCursor: { folder: string; beforeUid: number } | null = null
+
+  // A new search starts from scratch, with the server button on offer.
   $effect(() => {
-    // Touch the reactive inputs so Svelte re-runs this effect.
-    query
-    scope
-    filters
+    void [query, scope, filters, accountId]
+    searchNo += 1
     serverSearched = false
+    serverSearching = false
     loadingServerOlder = false
     serverOlderExhausted = false
-    void runLocal()
+    serverCursor = null
+    void runLocal(searchNo)
   })
 
-  async function runLocal() {
+  async function runLocal(no: number) {
     loading = true
     error = ''
     try {
-      const result = await api.mail.searchEmails({
-        query,
-        scope,
-        filters,
-      })
-      hits = result
+      const result = await api.mail.searchEmails({ query, scope, filters })
+      if (no === searchNo) hits = result
     } catch (e: any) {
+      if (no !== searchNo) return
       error = formatError(e) || 'Search failed'
       hits = []
     } finally {
-      loading = false
+      if (no === searchNo) loading = false
     }
+  }
+
+  /** The next page of matches on the server.  Local hits stay: they
+   *  come with a snippet. */
+  async function searchServer() {
+    const no = searchNo
+    const args = {
+      accountId,
+      folder: serverCursor?.folder ?? scope.folder ?? currentFolder,
+      query,
+      limit: SERVER_PAGE_SIZE,
+    }
+    const page =
+      serverCursor === null
+        ? await api.mail.searchImapServer(args)
+        : await api.mail.searchImapServerOlder({ ...args, beforeUid: serverCursor.beforeUid })
+    if (no !== searchNo) return
+    if (page.length < SERVER_PAGE_SIZE) serverOlderExhausted = true
+    if (page.length > 0) {
+      serverCursor = { folder: args.folder, beforeUid: Math.min(...page.map((s) => s.uid)) }
+    }
+
+    const seen = new Set(hits.map(messageKey))
+    const found = page
+      .map((s) => ({
+        accountId: args.accountId,
+        folder: s.folder,
+        uid: s.uid,
+        from: s.from,
+        subject: s.subject,
+        date: s.date,
+        isRead: s.is_read,
+        isStarred: s.is_starred,
+        hasAttachments: false,
+        snippet: '',
+      }))
+      .filter((hit) => !seen.has(messageKey(hit)))
+    hits = [...hits, ...found].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+    )
   }
 
   async function runServer() {
-    if (!query.trim()) return
+    if (!query.trim() || serverSearching) return
+    const no = searchNo
     serverSearching = true
     try {
-      const folder = scope.folder ?? currentFolder
-      const serverHits = await api.mail.searchImapServer({
-        accountId,
-        folder,
-        query,
-        limit: 100,
-      })
-      // Merge into the result set, dedupe on (folder, uid), keeping
-      // the local hit if both sources returned it (local has the
-      // snippet while server results don't).
-      const seen = new Set(hits.map((h) => `${h.folder}:${h.uid}`))
-      const merged = [...hits]
-      for (const s of serverHits) {
-        const key = `${s.folder}:${s.uid}`
-        if (seen.has(key)) continue
-        merged.push({
-          accountId,
-          folder: s.folder,
-          uid: s.uid,
-          from: s.from,
-          subject: s.subject,
-          date: s.date,
-          isRead: s.is_read,
-          isStarred: s.is_starred,
-          hasAttachments: false,
-          snippet: '',
-        })
-      }
-      merged.sort(
-        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-      )
-      hits = merged
-      serverSearched = true
-      // First server round returned fewer than the page size →
-      // server has no more matches, stop the scroll-paginator.
-      serverOlderExhausted = serverHits.length < SERVER_PAGE_SIZE
+      await searchServer()
+      if (no === searchNo) serverSearched = true
     } catch (e: any) {
-      error = formatError(e) || 'Server search failed'
+      if (no === searchNo) error = formatError(e) || 'Server search failed'
     } finally {
-      serverSearching = false
+      if (no === searchNo) serverSearching = false
     }
   }
 
-  /** Smallest UID currently held among server-search hits — the
-   *  cursor for the next "load older server matches" round.
-   *  Local-only hits are excluded since they may live in folders
-   *  we haven't searched server-side. */
-  function smallestServerUid(): number | null {
-    let smallest: number | null = null
-    for (const h of hits) {
-      if (smallest === null || h.uid < smallest) smallest = h.uid
-    }
-    return smallest
-  }
-
-  /** Fetch the next page of server-side matches via
-   *  `search_imap_server_older`. Triggered automatically by the
-   *  scroll-near-bottom handler once the user has run a server
-   *  search and there are more matches to load. */
+  /** Called by the scroll handler once there was a server search. */
   async function loadServerOlder() {
-    if (loadingServerOlder || serverOlderExhausted) return
-    if (!serverSearched) return  // user hasn't kicked off server search yet
-    if (!query.trim()) return
-    const smallest = smallestServerUid()
-    if (smallest === null) {
-      serverOlderExhausted = true
-      return
-    }
-
+    if (!serverSearched || loadingServerOlder || serverOlderExhausted) return
+    const no = searchNo
     loadingServerOlder = true
     try {
-      const folder = scope.folder ?? currentFolder
-      const more = await api.mail.searchImapServerOlder({
-        accountId,
-        folder,
-        query,
-        beforeUid: smallest,
-        limit: SERVER_PAGE_SIZE,
-      })
-
-      if (more.length === 0) {
-        serverOlderExhausted = true
-        return
-      }
-
-      const seen = new Set(hits.map((h) => `${h.folder}:${h.uid}`))
-      const merged = [...hits]
-      for (const s of more) {
-        const key = `${s.folder}:${s.uid}`
-        if (seen.has(key)) continue
-        merged.push({
-          accountId,
-          folder: s.folder,
-          uid: s.uid,
-          from: s.from,
-          subject: s.subject,
-          date: s.date,
-          isRead: s.is_read,
-          isStarred: s.is_starred,
-          hasAttachments: false,
-          snippet: '',
-        })
-      }
-      merged.sort(
-        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-      )
-      hits = merged
-      // Server returned fewer than we asked for → no more older
-      // matches.
-      if (more.length < SERVER_PAGE_SIZE) serverOlderExhausted = true
+      await searchServer()
     } catch (e) {
       console.warn('search_imap_server_older failed:', e)
     } finally {
-      loadingServerOlder = false
+      if (no === searchNo) loadingServerOlder = false
     }
   }
 
@@ -348,13 +296,13 @@
         {/if}
       </div>
     {:else}
-      {#each hits as hit (`${hit.folder}:${hit.uid}`)}
+      {#each hits as hit (messageKey(hit))}
         <button
           class="w-full text-left px-4 py-3 border-b border-surface-100 dark:border-surface-800 transition-colors
-            {selectedUid === hit.uid
+            {isSameMessage(selected, hit)
             ? 'bg-primary-500/10'
             : 'hover:bg-primary-500/10'}"
-          onclick={() => onselect(hit.uid, hit.folder)}
+          onclick={() => onselect({ accountId: hit.accountId, folder: hit.folder, uid: hit.uid })}
         >
           <div class="flex items-center justify-between mb-1">
             <span class="text-sm {!hit.isRead ? 'font-semibold' : 'font-normal'} truncate pr-2">

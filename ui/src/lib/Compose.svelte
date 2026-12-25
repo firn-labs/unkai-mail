@@ -1356,7 +1356,7 @@
     ncId: string,
     addr: string,
   ): Promise<InternalUserHit | null> {
-    const key = addr.toLowerCase()
+    const key = `${ncId}\n${addr.toLowerCase()}`
     if (internalLookup.has(key)) return internalLookup.get(key) ?? null
     try {
       const m = await api.nextcloud.findNextcloudUserByEmail({

@@ -34,3 +34,8 @@ export function formatError(e: unknown): string {
   }
   return String(e)
 }
+
+/** Did someone else change the item since we got it? */
+export function isEtagMismatch(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && 'EtagMismatch' in e
+}

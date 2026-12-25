@@ -221,7 +221,7 @@
       await refreshStatus(account.id)
       oncrypto_changed?.()
     } catch (e) {
-      errorMessage = String(e)
+      errorMessage = formatError(e)
     } finally {
       busy = false
     }
@@ -240,7 +240,7 @@
       await refreshUnlockStatus(account.id)
       oncrypto_changed?.()
     } catch (e) {
-      errorMessage = String(e)
+      errorMessage = formatError(e)
     } finally {
       busy = false
     }

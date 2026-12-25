@@ -35,9 +35,9 @@
    */
 
   import * as api from './api'
-  import { isNextcloudSource } from './ncSources'
   import { openExternalPopout } from './standalonePopoutWindow'
-  import { onDestroy, onMount } from 'svelte'
+  import { useNextcloudSource } from './nextcloudSource.svelte'
+  import { formatRelative } from './relativeTime'
   import DateField from './DateField.svelte'
   import { formatError } from './errors'
   import FileTypeIcon from './FileTypeIcon.svelte'
@@ -46,13 +46,6 @@
   import PasswordInput from './PasswordInput.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
-
-  interface NextcloudAccount {
-    id: string
-    server_url: string
-    username: string
-    display_name?: string | null
-  }
 
   /** Row shape mirrors the Rust `NextcloudShareRow` struct. */
   interface ShareRow {
@@ -79,8 +72,14 @@
   // dedicated Close button in the header but that button has been
   // retired since it duplicated the rail's job.
 
-  let accounts = $state<NextcloudAccount[]>([])
-  let accountId = $state('')
+  const source = useNextcloudSource({
+    everyMs: 60_000,
+    clear: () => (shares = []),
+    refresh: (background) => refresh({ silent: background }),
+    onerror: (e) => (error = formatError(e) || m.shares_view_load_accounts_error()),
+  })
+  const accounts = $derived(source.accounts)
+  const accountId = $derived(source.accountId)
   let shares = $state<ShareRow[]>([])
   let loading = $state(false)
   let error = $state('')
@@ -102,54 +101,10 @@
     })
   })
 
-  // Periodic refresh — slower than Talk's 30s because share lists
-  // don't carry urgent "someone's waiting on you" state.  60s is
-  // enough to catch a share created in the web UI without spamming
-  // the OCS endpoint.
-  const REFRESH_INTERVAL_MS = 60_000
-  let pollTimer: number | null = null
-
-  onMount(async () => {
-    await loadAccounts()
-  })
-
-  onDestroy(() => {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-  })
-
-  async function loadAccounts() {
-    try {
-      // Nextcloud-app feature — skip generic-DAV / local sources (#413).
-      const list = (
-        await api.nextcloud.getNextcloudAccounts()
-      ).filter(isNextcloudSource)
-      accounts = list
-      if (list.length === 1 && !accountId) {
-        accountId = list[0].id
-        await refresh()
-        startPolling()
-      }
-    } catch (e) {
-      error = formatError(e) || m.shares_view_load_accounts_error()
-    }
-  }
-
-  async function selectAccount(id: string) {
-    accountId = id
-    shares = []
-    await refresh()
-    startPolling()
-  }
-
-  function startPolling() {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    pollTimer = window.setInterval(() => {
-      void refresh({ silent: true })
-    }, REFRESH_INTERVAL_MS)
-  }
-
   async function refresh(opts: { silent?: boolean } = {}) {
     if (!accountId) return
+    const sameAccount = source.watch()
+    const isCurrent = source.watchList()
     if (!opts.silent) loading = true
     if (!opts.silent) error = ''
     try {
@@ -160,11 +115,11 @@
       // likely to be on their mind, mirroring how the web UI orders
       // the "Shared with others" list.
       list.sort((a, b) => b.stime - a.stime)
-      shares = list
+      if (isCurrent()) shares = list
     } catch (e) {
-      if (!opts.silent) error = formatError(e) || m.shares_view_load_shares_error()
+      if (!opts.silent && sameAccount()) error = formatError(e) || m.shares_view_load_shares_error()
     } finally {
-      if (!opts.silent) loading = false
+      if (!opts.silent && sameAccount()) loading = false
     }
   }
 
@@ -194,17 +149,6 @@
     if (!y || !m || !d) return iso
     const date = new Date(y, m - 1, d)
     return date.toLocaleDateString()
-  }
-
-  function formatRelative(unix: number): string {
-    if (!unix) return ''
-    const now = Date.now() / 1000
-    const delta = now - unix
-    if (delta < 60) return m.shares_view_row_just_now()
-    if (delta < 3600) return `${Math.floor(delta / 60)}m ago`
-    if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`
-    if (delta < 7 * 86400) return `${Math.floor(delta / 86400)}d ago`
-    return new Date(unix * 1000).toLocaleDateString()
   }
 
   /** Same permission vocabulary the create dialog surfaces — kept
@@ -339,7 +283,8 @@
         ncId: row.nc_id,
         shareId: row.id,
       })
-      shares = shares.filter((s) => s.id !== row.id)
+      source.wrote()
+      shares = shares.filter((s) => s.id !== row.id || s.nc_id !== row.nc_id)
     } catch (e) {
       error = formatError(e) || m.shares_view_delete_error()
     } finally {
@@ -453,6 +398,7 @@
 
     try {
       await api.nextcloud.updateNextcloudShare(payload)
+      source.wrote()
       // Optimistically reflect the change in the local row so the UI
       // doesn't lag behind the next refresh tick.
       const idx = shares.findIndex((s) => s.id === editing!.id)
@@ -542,7 +488,7 @@
             value: a.id,
             label: `${a.display_name ?? a.username} (${a.server_url})`,
           }))}
-          onchange={(v) => void selectAccount(v)}
+          onchange={(v) => void source.select(v)}
         />
       </div>
     {/if}

@@ -15,10 +15,12 @@
   import * as api from './api'
   import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { formatError } from './errors'
+  import { groupByFolder, isSameMessage, messageKey, refOf, type MessageRef } from './messageRef'
   import { mergeEnvelopes, reconcileEnvelopes } from './envelopeMerge'
   import { fetchNextOlderRows, type OlderCursor } from './olderPages'
   import { openMailInStandaloneWindow } from './standaloneMailWindow'
   import Avatar from './Avatar.svelte'
+  import type { FolderRole } from './folderRole'
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
   import { parseFromHeader, senderLabel } from './fromHeader'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -126,7 +128,8 @@
         single account. The list shows an extra account label per row
         and reports the row's `account_id` back through `onselect`. */
     unified?: boolean
-    selectedUid: number | null
+    /** The mail that is open. */
+    selected: MessageRef | null
     /** Bumped by the parent to force a network re-fetch (manual refresh). */
     refreshToken?: number
     /** Bumped by the parent when a bulk operation rewrote the current
@@ -138,16 +141,9 @@
      *  post-operation cache — the only way rows that were *deleted*
      *  server-side actually disappear without a folder switch. */
     resetToken?: number
-    /** `accountId` is passed back when in unified mode so the parent
-        can route the open-message action to the right account. In
-        single-account mode it's omitted (the active account is implicit).
-        `folder` is passed back when the current view's `selectedFolder`
-        doesn't match the row's actual folder — i.e. the global "All
-        Sent" / "All Drafts" sentinel views (#322), where each row's
-        real IMAP folder differs per account. The parent stores it as
-        `selectedMessageFolder` so MailView can fetch from the right
-        mailbox. */
-    onselect: (uid: number, accountId?: string, folder?: string) => void
+    /** The unified views mix accounts and folders, so the row's own
+        account and folder come back, not the shown ones. */
+    onselect: (mail: MessageRef) => void
     /** Bindable mirror of the rendered envelope list.  Lets the
         parent peek at "what's currently shown" without re-fetching —
         used by the auto-advance-after-delete logic to pick the next
@@ -158,7 +154,7 @@
         in `Sidebar`: parent uses it to drop the source-folder
         envelope and run the auto-advance flow when the moved row
         was the currently-open one. */
-    onmessagemoved?: (removedUid: number) => void
+    onmessagemoved?: (moved: MessageRef) => void
     /** Bindable hint to the parent that the network refresh after
      *  the cache-paint is still in flight.  `App.svelte` ORs this
      *  with MailView's flag and surfaces it as a calm spinner on
@@ -182,13 +178,15 @@
      *  user's `conversation_view_enabled` app preference; the
      *  parent passes the current value through. */
     conversationView?: boolean
+    /** What the shown folder is for. */
+    folderRole?: FolderRole
   }
   let {
     accounts = [],
     accountId,
     folder = 'INBOX',
     unified = false,
-    selectedUid,
+    selected: selectedMail,
     refreshToken = 0,
     resetToken = 0,
     onselect,
@@ -197,32 +195,12 @@
     refreshing = $bindable(false),
     threadMembersByEnv = $bindable(new Map<string, EmailEnvelope[]>()),
     conversationView = true,
+    folderRole,
   }: Props = $props()
 
-  // ── Trash detection (#504) ──────────────────────────────────
-  // Gates the "Restore to Inbox" affordances (context-menu entry +
-  // hover quick-action).  Mirrors the Rust-side `FolderRole::Trash`
-  // name-hint list — the authoritative `\Trash` special-use
-  // attribute lives on the server and we don't propagate it to the
-  // frontend yet, so this is the same pragmatic heuristic App.svelte
-  // uses for its Drafts / Sent folder checks.  Multi-word hints
-  // match anywhere in the path; the short generic names only match
-  // the last path segment exactly, so a user folder like
-  // "Projects/Binders" never triggers it.
-  const TRASH_NAME_HINTS = ['trash', 'deleted items', 'deleted messages', 'papierkorb', 'corbeille']
-  const TRASH_SEGMENT_NAMES = ['bin', 'deleted']
-  function isTrashFolderName(name: string): boolean {
-    const lower = name.toLowerCase()
-    const segment = lower.split('/').pop() ?? lower
-    return (
-      TRASH_NAME_HINTS.some((h) => lower.includes(h)) ||
-      TRASH_SEGMENT_NAMES.includes(segment)
-    )
-  }
   const archived = $derived(isArchive(accountId) && !unified)
-  const isTrashFolder = $derived(
-    !archived && (unifiedSpecialKind(folder) === 'trash' || isTrashFolderName(folder)),
-  )
+  /** Gates "Restore to Inbox" (#504). */
+  const isTrashFolder = $derived(!archived && folderRole === 'trash')
 
   /** Deleting mail from an archive (#658) is final, so it asks first. */
   function confirmDelete(count: number): boolean {
@@ -438,12 +416,9 @@
     pinnedSection?: boolean
   }
 
-  /** Stable identity key for an envelope across the bound list.  UID
-   *  alone collides across folders / accounts in unified mode, so we
-   *  combine all three.  Used by `threadMembersByEnv` lookups in
-   *  `affectedEnvelopes` (#289 follow-up). */
+  /** Key of a row in `threadMembersByEnv` and the multi-selection. */
   function envKey(e: EmailEnvelope): string {
-    return `${e.account_id}::${e.folder}::${e.uid}`
+    return messageKey(refOf(e))
   }
 
   const threadView = $derived.by(():
@@ -756,19 +731,15 @@
   // session as long as the folder + account stay the same — we
   // clear it whenever the inputs change so a leftover selection
   // never leaks across folders.
-  let multiSelectedUids = $state<Set<number>>(new Set())
+  let multiSelected = $state<Set<string>>(new Set())
 
   $effect(() => {
     // Tracked so the effect re-runs on context change.
     void accountId
     void folder
     void unified
-    multiSelectedUids = new Set()
+    multiSelected = new Set()
   })
-
-  function isMulti(uid: number): boolean {
-    return multiSelectedUids.has(uid)
-  }
 
   function onRowClick(e: MouseEvent, env: EmailEnvelope) {
     if (e.ctrlKey || e.metaKey) {
@@ -781,37 +752,19 @@
       // A wasn't in the multi-set and got left behind on every
       // batch operation, which is what looked like "the last
       // selected mail won't move".
-      const next = new Set(multiSelectedUids)
-      if (next.size === 0 && selectedUid != null && selectedUid !== env.uid) {
-        next.add(selectedUid)
+      const next = new Set(multiSelected)
+      const key = envKey(env)
+      if (next.size === 0 && selectedMail && messageKey(selectedMail) !== key) {
+        next.add(messageKey(selectedMail))
       }
-      if (next.has(env.uid)) next.delete(env.uid)
-      else next.add(env.uid)
-      multiSelectedUids = next
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      multiSelected = next
       return
     }
     // Plain click — clear multi-select and open as before.
-    if (multiSelectedUids.size > 0) multiSelectedUids = new Set()
-    // Hand the row's folder back to the parent when we're on a
-    // unified-special sentinel view (#322): the parent's
-    // `selectedFolder` is the sentinel, but the message lives in this
-    // row's actual per-account folder. For the unified Inbox both
-    // values are `INBOX`, so the override is unnecessary there.
-    const folderOverride =
-      unified && env.folder && unifiedSpecialKind(folder) !== null ? env.folder : undefined
-    onselect(env.uid, unified ? env.account_id : undefined, folderOverride)
-  }
-
-  /** Resolve the right (accountId, folder) tuple for a given
-   *  envelope.  In unified mode the row carries its owning account
-   *  on `env.account_id`; outside unified mode the active account +
-   *  folder props are the truth.  Used by drag, right-click move,
-   *  and the picker callback. */
-  function srcCoordinates(env: EmailEnvelope) {
-    return {
-      accountId: unified && env.account_id ? env.account_id : accountId,
-      folder: env.folder || folder,
-    }
+    if (multiSelected.size > 0) multiSelected = new Set()
+    onselect(refOf(env))
   }
 
   /** Envelopes that should be acted on for an operation triggered
@@ -855,8 +808,8 @@
       return [e]
     }
 
-    if (multiSelectedUids.size > 1 && multiSelectedUids.has(env.uid)) {
-      const selected = envelopes.filter((e) => multiSelectedUids.has(e.uid))
+    if (multiSelected.size > 1 && multiSelected.has(envKey(env))) {
+      const selected = envelopes.filter((e) => multiSelected.has(envKey(e)))
       if (!expand) return selected
       const out: EmailEnvelope[] = []
       const seen = new Set<string>()
@@ -889,18 +842,8 @@
     // dropping the last move in the burst due to rapid connection
     // recycling — the batched command does the whole subgroup in
     // one COPY + STORE + EXPUNGE round-trip.
-    const groups = new Map<
-      string,
-      { accountId: string; folder: string; uids: number[] }
-    >()
-    for (const env of group) {
-      const { accountId: src, folder: srcFolder } = srcCoordinates(env)
-      if (dest === srcFolder) continue
-      const key = `${src} ${srcFolder}`
-      const existing = groups.get(key)
-      if (existing) existing.uids.push(env.uid)
-      else groups.set(key, { accountId: src, folder: srcFolder, uids: [env.uid] })
-    }
+    const moving = group.map(refOf).filter((mail) => mail.folder !== dest)
+    const groups = groupByFolder(moving)
 
     // Optimistic UI (#174): snapshot the envelope set being moved
     // for restore-on-failure, then notify the parent for each
@@ -912,21 +855,14 @@
     // backend call's `move_messages` IPC also tombstones the
     // matching cache rows so a folder switch mid-flight doesn't
     // briefly resurrect them.
-    const movedUidSet = new Set(group.map((e) => `${e.account_id}::${e.folder}::${e.uid}`))
-    const removedSnapshot: { env: EmailEnvelope; idx: number }[] = []
-    envelopes.forEach((e, i) => {
-      const key = `${e.account_id}::${e.folder}::${e.uid}`
-      if (movedUidSet.has(key)) {
-        removedSnapshot.push({ env: e, idx: i })
-      }
-    })
-    for (const { env: e } of removedSnapshot) {
-      onmessagemoved?.(e.uid)
-    }
+    const movedKeys = new Set(moving.map(messageKey))
+    const removedSnapshot = envelopes.filter((e) => movedKeys.has(envKey(e)))
+    for (const e of removedSnapshot) onmessagemoved?.(refOf(e))
 
     const succeeded: number[] = []
-    const failures: { uids: number[]; err: unknown }[] = []
-    for (const g of groups.values()) {
+    const failed = new Set<string>()
+    const failures: unknown[] = []
+    for (const g of groups) {
       try {
         const moved = await api.mail.moveMessages({
           accountId: g.accountId,
@@ -937,17 +873,18 @@
         succeeded.push(...moved)
       } catch (err) {
         console.warn('move_messages failed', err)
-        failures.push({ uids: g.uids, err })
+        failures.push(err)
+        for (const uid of g.uids) failed.add(messageKey({ ...g, uid }))
       }
     }
     if (failures.length > 0) {
       // Re-insert any envelopes whose subgroup failed.  We rebuild
       // the list rather than splice-by-index because successful
       // moves in earlier subgroups have already shifted indexes.
-      const failedUids = new Set(failures.flatMap((f) => f.uids))
-      const restore = removedSnapshot
-        .filter((r) => failedUids.has(r.env.uid))
-        .map((r) => r.env)
+      const shown = new Set(envelopes.map(envKey))
+      const restore = removedSnapshot.filter(
+        (e) => failed.has(envKey(e)) && !shown.has(envKey(e)),
+      )
       // Keep the user's date-sorted order — easier to merge than
       // try to re-establish exact original indexes against the
       // mutated list.
@@ -957,10 +894,10 @@
       envelopes = merged
       error =
         succeeded.length === 0
-          ? formatError(failures[0].err) || 'Failed to move message'
-          : `Moved ${succeeded.length} of ${group.length} messages — ${failures.length} group(s) failed.`
+          ? formatError(failures[0]) || 'Failed to move message'
+          : `Moved ${succeeded.length} of ${moving.length} messages — ${failures.length} group(s) failed.`
     }
-    multiSelectedUids = new Set()
+    multiSelected = new Set()
   }
 
   // ── Drag source: serialize a list of {accountId, folder, uid}
@@ -986,10 +923,7 @@
     // that behaviour; multi-drag preview's "[+] N" badge then
     // reflects the actual total moved.
     const group = affectedEnvelopes(env, { expandThread: true })
-    const payload = group.map((g) => {
-      const { accountId: src, folder: srcFolder } = srcCoordinates(g)
-      return { accountId: src, folder: srcFolder, uid: g.uid }
-    })
+    const payload = group.map(refOf)
     e.dataTransfer.setData(
       'application/x-unkai-mail',
       JSON.stringify(payload),
@@ -1593,27 +1527,22 @@
   // dblclick / dragstart never fires alongside the action.
 
   async function quickDelete(env: EmailEnvelope) {
-    const srcAccountId = env.account_id || accountId
-    const srcFolder = env.folder || folder
+    const mail = refOf(env)
     // Optimistic: notify the parent FIRST so its auto-advance
     // (`App.onMessageRemoved`) can find the next neighbour
     // against the still-populated list, then splice the row out
     // via the bound `mailListEnvelopes` mirror.  Doing the
     // local splice before `onmessagemoved` left the parent
     // unable to find the removed row by uid (it was already
-    // gone), so `selectedUid` defaulted to `null` and the
+    // gone), so the selection defaulted to `null` and the
     // reading pane went blank instead of advancing (#174 bug).
     const idx = envelopes.findIndex(
-      (e) => e.uid === env.uid && e.folder === env.folder && e.account_id === env.account_id,
+      (e) => isSameMessage(refOf(e), mail),
     )
     const removed = idx >= 0 ? envelopes[idx] : null
-    onmessagemoved?.(env.uid)
+    onmessagemoved?.(mail)
     try {
-      await api.mail.deleteMessage({
-        accountId: srcAccountId,
-        folder: srcFolder,
-        uid: env.uid,
-      })
+      await api.mail.deleteMessage(mail)
     } catch (err) {
       console.warn('quickDelete failed', err)
       error = formatError(err) || 'Failed to delete'
@@ -1655,9 +1584,7 @@
     closeContextMenu()
     try {
       await api.mail.setMessageRead({
-        accountId: env.account_id || accountId,
-        folder: env.folder,
-        uid: env.uid,
+        ...refOf(env),
         read: next,
       })
     } catch (e) {
@@ -1686,9 +1613,7 @@
     closeContextMenu()
     try {
       await api.mail.setMessageFlagged({
-        accountId: env.account_id || accountId,
-        folder: env.folder,
-        uid: env.uid,
+        ...refOf(env),
         flagged: next,
       })
     } catch (e) {
@@ -1703,9 +1628,7 @@
     closeContextMenu()
     try {
       await api.mail.setMessagePinned({
-        accountId: env.account_id || accountId,
-        folder: env.folder,
-        uid: env.uid,
+        ...refOf(env),
         pinned: next,
       })
     } catch (e) {
@@ -1723,9 +1646,7 @@
     closeContextMenu()
     try {
       await api.mail.setMessagePriority({
-        accountId: env.account_id || accountId,
-        folder: env.folder,
-        uid: env.uid,
+        ...refOf(env),
         priority,
       })
     } catch (e) {
@@ -1782,9 +1703,7 @@
     closeContextMenu()
     try {
       await api.mail.setMessageReminder({
-        accountId: env.account_id || accountId,
-        folder: env.folder,
-        uid: env.uid,
+        ...refOf(env),
         remindAt: when,
       })
     } catch (e) {
@@ -1837,8 +1756,8 @@
         {:else if !row.pinnedSection && i > 0 && renderRows[i - 1].pinnedSection}
           <div class="border-b-2 border-primary-500/30" aria-hidden="true"></div>
         {/if}
-        {@const selected = selectedUid === env.uid && (!unified || selectedUid === env.uid)}
-        {@const multi = isMulti(env.uid)}
+        {@const selected = isSameMessage(selectedMail, refOf(env))}
+        {@const multi = multiSelected.has(envKey(env))}
         <!-- Sender avatar lookup (#305).  `env.from` is the raw
              RFC 5322 header, so we parse out the email first and
              try to resolve it against the shared contact cache.
@@ -1939,11 +1858,7 @@
             ondragstart={(e) => onMailDragStart(e, env)}
             onclick={(e) => onRowClick(e, env)}
             ondblclick={() =>
-              openMailInStandaloneWindow(
-                unified && env.account_id ? env.account_id : accountId,
-                folder,
-                env.uid,
-              )}
+              openMailInStandaloneWindow(env.account_id, env.folder, env.uid)}
             onkeydown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault()
@@ -2298,7 +2213,7 @@
           for (const env of ctxGroup) {
             if (env.is_read !== target) void toggleEnvelopeRead(env)
           }
-          multiSelectedUids = new Set()
+          multiSelected = new Set()
           closeContextMenu()
         } else {
           void toggleEnvelopeRead(contextMenu.env)
@@ -2494,7 +2409,7 @@
         // hand-picked the rows) so the overhead is acceptable.
         if (groupSize > 1) {
           for (const env of ctxGroup) void quickDelete(env)
-          multiSelectedUids = new Set()
+          multiSelected = new Set()
         } else {
           void quickDelete(contextMenu.env)
         }

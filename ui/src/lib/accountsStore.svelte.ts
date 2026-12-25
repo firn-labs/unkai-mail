@@ -58,3 +58,20 @@ class AccountsStore {
 }
 
 export const accountsStore = new AccountsStore()
+
+let last: Promise<unknown> = Promise.resolve()
+
+/** Change some fields of an account.  The backend only takes whole
+ *  accounts, so this reads the account of now first: the one on screen
+ *  may be older than what another window or a debounced save wrote. */
+export function changeAccount(id: string, change: Partial<Account>): Promise<void> {
+  const saved = last.then(async () => {
+    const now = (await api.accounts.getAccounts()).find((a) => a.id === id)
+    if (!now) throw new Error('the account is gone')
+    await api.accounts.updateAccount({ account: { ...now, ...change } })
+    const shown = accountsStore.list.find((a) => a.id === id)
+    if (shown) Object.assign(shown, change)
+  })
+  last = saved.catch(() => {})
+  return saved
+}

@@ -316,8 +316,13 @@
   let categories = $state<ContactCategoryView[]>([])
   let mailingLists = $state<MailingListView[]>([])
   /** Currently-active sidebar selection on the Contacts tab.
-   *  Strings: `'all'` | `'addressbook:<path>'` | `'category:<name>'`. */
+   *  Strings: `'all'` | `'addressbook:<account>::<name>'` | `'category:<name>'`. */
   let selectedScope = $state<string>('all')
+  /** `name` is the last part of the address book's URL.  Two accounts
+   *  often have a book of the same name. */
+  function bookScope(ncId: string, name: string): string {
+    return `addressbook:${ncId}::${name}`
+  }
 
   /** Drag state for the drop-a-contact-on-a-Contact Group
    *  flow.  Carries the *app-side* contact id (`nc::uid`)
@@ -627,25 +632,15 @@
       email: target.email[0]?.value ?? '',
     }
     if (ml.source === 'manual') {
-      const groupId = ml.id.startsWith('list:') ? ml.id.slice(5) : ml.id
-      const currentUids = ml.members
-        .map((m) => {
-          const c = contacts.find((cc) =>
-            cc.email.some((e) => e.value.toLowerCase() === m.email.toLowerCase()),
-          )
-          return c ? bareUidOfContact(c) : null
-        })
-        .filter((u): u is string => !!u)
-      const targetUid = bareUidOfContact(target)
-      if (currentUids.includes(targetUid)) return
       mailingLists = mailingLists.map((m) =>
         m.id === ml.id ? { ...m, members: [...m.members, memberView] } : m,
       )
       try {
-        await api.contacts.updateContactGroup({
-          groupId,
-          displayName: null,
-          memberUids: [...currentUids, targetUid],
+        await changeMembers(ml, (group) => {
+          if (group.nextcloudAccountId !== target.nextcloud_account_id) {
+            throw new Error('A list can only hold contacts of its own account')
+          }
+          return [...new Set([...group.memberUids, bareUidOfContact(target.id)])]
         })
       } catch (e) {
         // Roll back the optimistic add on failure.
@@ -681,16 +676,6 @@
     const ml = selectedList
     const lower = email.toLowerCase()
     if (ml.source === 'manual') {
-      const groupId = ml.id.startsWith('list:') ? ml.id.slice(5) : ml.id
-      const remainingUids = ml.members
-        .filter((m) => m.email.toLowerCase() !== lower)
-        .map((m) => {
-          const c = contacts.find((cc) =>
-            cc.email.some((e) => e.value.toLowerCase() === m.email.toLowerCase()),
-          )
-          return c ? bareUidOfContact(c) : null
-        })
-        .filter((u): u is string => !!u)
       const before = ml.members
       mailingLists = mailingLists.map((m) =>
         m.id === ml.id
@@ -698,10 +683,13 @@
           : m,
       )
       try {
-        await api.contacts.updateContactGroup({
-          groupId,
-          displayName: null,
-          memberUids: remainingUids,
+        await changeMembers(ml, (group) => {
+          const gone = new Set(
+            group.members
+              .filter((m) => m.email.toLowerCase() === lower)
+              .map((m) => bareUidOfContact(m.id)),
+          )
+          return group.memberUids.filter((uid) => !gone.has(uid))
         })
       } catch (e) {
         mailingLists = mailingLists.map((m) =>
@@ -710,8 +698,10 @@
         formError = formatError(e) || 'Failed to remove member'
       }
     } else if (ml.source === 'category') {
-      const target = contacts.find((c) =>
-        c.email.some((e) => e.value.toLowerCase() === lower),
+      const target = contacts.find(
+        (c) =>
+          c.categories?.includes(ml.name) &&
+          c.email.some((e) => e.value.toLowerCase() === lower),
       )
       if (!target) return
       mailingLists = mailingLists.map((m) =>
@@ -735,10 +725,33 @@
       }
     }
   }
-  /** Bare vcard UID — composite ids look like `nc::uid`. */
-  function bareUidOfContact(c: Contact): string {
-    const segs = c.id.split('::')
-    return segs[1] ?? c.id
+  /** Change the members of a manual list.  It is the UIDs of the server
+   *  that count: the list on screen has no members without an address. */
+  async function changeMembers(
+    ml: MailingListView,
+    change: (group: ContactGroup) => string[],
+  ): Promise<void> {
+    const groupId = ml.id.replace(/^list:/, '')
+    const groups: ContactGroup[] = await api.contacts.listContactGroups()
+    const group = groups.find((g) => g.id === groupId)
+    if (!group) throw new Error('The list is gone')
+    await api.contacts.updateContactGroup({
+      groupId,
+      displayName: null,
+      memberUids: change(group),
+    })
+  }
+  interface ContactGroup {
+    id: string
+    nextcloudAccountId: string
+    memberUids: string[]
+    members: { id: string; email: string }[]
+  }
+
+  /** Bare vCard UID.  Contact ids look like `nc::uid`. */
+  function bareUidOfContact(id: string): string {
+    const at = id.indexOf('::')
+    return at < 0 ? id : id.slice(at + 2)
   }
 
   async function toggleMailingListHidden(id: string, currently: boolean) {
@@ -811,12 +824,9 @@
     const q = query.trim().toLowerCase()
     let scope = contacts
     if (selectedScope.startsWith('addressbook:')) {
-      const name = selectedScope.slice('addressbook:'.length)
-      // The cache stores the addressbook *name* (the last
-      // segment of the CardDAV URL — e.g. "contacts") as each
-      // contact's `addressbook` value, so filtering compares
-      // names, not full URLs.
-      scope = contacts.filter((c) => c.addressbook === name)
+      scope = contacts.filter(
+        (c) => bookScope(c.nextcloud_account_id, c.addressbook ?? '') === selectedScope,
+      )
     } else if (selectedScope.startsWith('category:')) {
       const name = selectedScope.slice('category:'.length)
       scope = contacts.filter((c) => c.categories?.includes(name))
@@ -1721,13 +1731,13 @@
           Addressbooks
         </div>
         {#each allAddressbooks as b (`${b.ncId}::${b.name}`)}
-          {@const sel = selectedScope === `addressbook:${b.name}`}
+          {@const sel = selectedScope === bookScope(b.ncId, b.name)}
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors
                    {sel
                      ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
                      : 'hover:bg-primary-500/10'}"
-            onclick={() => (selectedScope = `addressbook:${b.name}`)}
+            onclick={() => (selectedScope = bookScope(b.ncId, b.name))}
           >
             <span class="w-6 flex items-center justify-center"><Icon name="address-book" size={16} /></span>
             <span class="flex-1 truncate">{b.displayName ?? b.name}</span>

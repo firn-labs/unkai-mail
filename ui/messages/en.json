@@ -656,7 +656,6 @@
   "shares_view_expires_title": "Expires on this date",
   "shares_view_share_label_title": "Share label",
   "shares_view_perm_title": "Public link permissions",
-  "shares_view_row_just_now": "just now",
   "shares_view_copy_link": "Copy link",
   "shares_view_copied": "Copied",
   "shares_view_copy_title": "Copy public link",
@@ -1052,7 +1051,6 @@
   "forms_view_link_set_title": "This form has a public link",
   "forms_view_link_none_title": "No public link yet — Copy link or Share in mail creates one",
   "forms_view_updated_title": "Last edited",
-  "forms_view_row_just_now": "just now",
   "forms_view_open_editor_title": "Open the form editor",
   "forms_view_copy_link": "Copy link",
   "forms_view_copied": "Copied",
@@ -1221,5 +1219,13 @@
   "link_unsafe_open": "Open link anyway",
   "mail_view_remove_failed": "The message you just moved or deleted is still there. ({error})",
   "mail_view_error_dismiss": "Dismiss",
-  "note_images_blocked": "The images in this note were not loaded, because loading them tells their server that you opened it."
+  "note_images_blocked": "The images in this note were not loaded, because loading them tells their server that you opened it.",
+  "mail_link_unknown_account": "This link points to a mail of an account that isn't set up here.",
+  "profiles_switch_discards_drafts": "There are open drafts. Switching the profile discards them. Switch anyway?",
+  "accounts_load_failed": "Your accounts could not be loaded: {reason}",
+  "note_from_encrypted_mail_confirm": "This mail is encrypted. The note would hold its decrypted text, and the Nextcloud server could read it. Save it anyway?",
+  "draft_not_saved": "Your last changes could not be saved.",
+  "draft_discard_confirm": "Your last changes could not be saved. Discard them?",
+  "draft_conflict_confirm": "This entry was changed somewhere else in the meantime. OK saves your changes over it, Cancel loads the other version.",
+  "event_editor_delete_talk_room_confirm": "A Talk room is linked in this event. Delete the room as well, with its whole history and for everyone in it?"
 }

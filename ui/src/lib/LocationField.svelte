@@ -83,8 +83,16 @@
   // typist gets a single request per pause.
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
-  function scheduleFetch(query: string) {
+  /** Typing on or picking makes the answer to the last search useless. */
+  let search = 0
+  function stopSearch() {
+    search += 1
+    loading = false
     if (debounceTimer) clearTimeout(debounceTimer)
+  }
+
+  function scheduleFetch(query: string) {
+    stopSearch()
     // Privacy gate — don't even schedule the fetch when the
     // user hasn't opted in.  Settings can flip this live; on
     // the next keystroke after the toggle goes off, the field
@@ -105,21 +113,24 @@
   }
 
   async function runFetch(query: string) {
+    const mine = ++search
     loading = true
     try {
       const hits = await api.calendar.geocodeSearch({
         query,
         lang,
       })
+      if (mine !== search) return
       suggestions = hits
       open = hits.length > 0
       activeIndex = hits.length > 0 ? 0 : -1
     } catch (e) {
       console.warn('geocode_search failed', e)
+      if (mine !== search) return
       suggestions = []
       open = false
     } finally {
-      loading = false
+      if (mine === search) loading = false
     }
   }
 
@@ -138,6 +149,7 @@
   }
 
   function pick(hit: GeocodeResult) {
+    stopSearch()
     onpick(hit.displayName, hit.lat, hit.lon)
     open = false
     suggestions = []

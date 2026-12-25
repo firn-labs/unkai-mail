@@ -16,8 +16,8 @@
    */
 
   import * as api from './api'
-  import { isNextcloudSource } from './ncSources'
-  import { onDestroy, onMount } from 'svelte'
+  import { useNextcloudSource } from './nextcloudSource.svelte'
+  import { formatRelative } from './relativeTime'
   import { formatError } from './errors'
   import CreateTalkRoomModal, { type TalkRoom } from './CreateTalkRoomModal.svelte'
   import type { ComposeInitial } from './Compose.svelte'
@@ -26,21 +26,20 @@
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
-  interface NextcloudAccount {
-    id: string
-    server_url: string
-    username: string
-    display_name?: string | null
-  }
-
   interface Props {
     /** Open Compose with the given prefill (used for "Share link"). */
     oncompose: (initial: ComposeInitial) => void
   }
   const { oncompose }: Props = $props()
 
-  let accounts = $state<NextcloudAccount[]>([])
-  let accountId = $state('')
+  const source = useNextcloudSource({
+    everyMs: 30_000,
+    clear: () => (rooms = []),
+    refresh: (background) => refresh({ silent: background }),
+    onerror: (e) => (error = formatError(e) || 'Failed to load Nextcloud accounts'),
+  })
+  const accounts = $derived(source.accounts)
+  const accountId = $derived(source.accountId)
   let rooms = $state<TalkRoom[]>([])
   let loading = $state(false)
   let error = $state('')
@@ -77,55 +76,10 @@
     }
   })
 
-  // Periodic refresh — 30s is the same cadence the Nextcloud web UI
-  // polls at. Long enough to be cheap, short enough that the unread
-  // counts don't lie for more than half a minute.
-  const REFRESH_INTERVAL_MS = 30_000
-  let pollTimer: number | null = null
-
-  onMount(async () => {
-    await loadAccounts()
-  })
-
-  onDestroy(() => {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-  })
-
-  async function loadAccounts() {
-    try {
-      // Nextcloud-app feature — skip generic-DAV / local sources (#413).
-      const list = (
-        await api.nextcloud.getNextcloudAccounts()
-      ).filter(isNextcloudSource)
-      accounts = list
-      if (list.length === 1 && !accountId) {
-        accountId = list[0].id
-        await refresh()
-        startPolling()
-      }
-    } catch (e) {
-      error = formatError(e) || 'Failed to load Nextcloud accounts'
-    }
-  }
-
-  async function selectAccount(id: string) {
-    accountId = id
-    rooms = []
-    await refresh()
-    startPolling()
-  }
-
-  function startPolling() {
-    if (pollTimer !== null) window.clearInterval(pollTimer)
-    pollTimer = window.setInterval(() => {
-      // Silent refresh — don't flash the loading indicator on the
-      // periodic ticks. Errors stay quiet too; the next tick retries.
-      void refresh({ silent: true })
-    }, REFRESH_INTERVAL_MS)
-  }
-
   async function refresh(opts: { silent?: boolean } = {}) {
     if (!accountId) return
+    const sameAccount = source.watch()
+    const isCurrent = source.watchList()
     if (!opts.silent) loading = true
     if (!opts.silent) error = ''
     try {
@@ -134,11 +88,11 @@
       // splits active vs. archived into two visual sections so we
       // don't need to interleave them here.
       list.sort((a, b) => b.last_activity - a.last_activity)
-      rooms = list
+      if (isCurrent()) rooms = list
     } catch (e) {
-      if (!opts.silent) error = formatError(e) || 'Failed to load Talk rooms'
+      if (!opts.silent && sameAccount()) error = formatError(e) || 'Failed to load Talk rooms'
     } finally {
-      if (!opts.silent) loading = false
+      if (!opts.silent && sameAccount()) loading = false
     }
   }
 
@@ -175,6 +129,7 @@
     deletingToken = room.token
     try {
       await api.talk.deleteTalkRoom({ ncId: accountId, roomToken: room.token })
+      source.wrote()
       rooms = rooms.filter((r) => r.token !== room.token)
     } catch (e) {
       error = formatError(e) || 'Failed to delete Talk room'
@@ -186,18 +141,8 @@
   function onRoomCreated(room: TalkRoom) {
     // Optimistically prepend the new room — the next periodic refresh
     // (or the user's manual refresh) will reconcile any drift.
+    source.wrote()
     rooms = [room, ...rooms.filter((r) => r.token !== room.token)]
-  }
-
-  function formatRelative(unix: number): string {
-    if (!unix) return ''
-    const now = Date.now() / 1000
-    const delta = now - unix
-    if (delta < 60) return 'just now'
-    if (delta < 3600) return `${Math.floor(delta / 60)}m ago`
-    if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`
-    if (delta < 7 * 86400) return `${Math.floor(delta / 86400)}d ago`
-    return new Date(unix * 1000).toLocaleDateString()
   }
 
   /** Stroke-icon name for each Talk room kind.  One-to-one
@@ -274,7 +219,7 @@
             value: a.id,
             label: `${a.display_name ?? a.username} (${a.server_url})`,
           }))}
-          onchange={(v) => void selectAccount(v)}
+          onchange={(v) => void source.select(v)}
         />
       </div>
     {/if}

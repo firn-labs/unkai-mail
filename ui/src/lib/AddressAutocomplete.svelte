@@ -139,7 +139,12 @@
   const DEBOUNCE_MS = 150
   const LIMIT = 8  // max dropdown rows; bigger lists scroll
 
+  /** Typing on, picking and leaving the field all make the answer to
+   *  the last search useless. */
+  let search = 0
+
   async function runSearch(query: string) {
+    const mine = ++search
     if (query.length < 2) {
       suggestions = []
       open = false
@@ -150,6 +155,7 @@
         query,
         limit: LIMIT,
       })
+      if (mine !== search) return
       // Match groups client-side from the cached `allGroups` —
       // they're typically a handful per user, so a substring
       // scan beats round-tripping a dedicated IPC.
@@ -193,6 +199,11 @@
     }
   }
 
+  function stopSearch() {
+    search += 1
+    if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+  }
+
   function onInput() {
     // In replace-address mode the whole value is one query — there
     // are no comma-separated tokens to peel apart.
@@ -200,7 +211,7 @@
       pickMode === 'replace-address'
         ? value.trim()
         : lastAddress(value).token
-    if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+    stopSearch()
     debounceTimer = window.setTimeout(() => runSearch(token), DEBOUNCE_MS)
   }
 
@@ -243,6 +254,7 @@
   }
 
   function pick(s: Suggestion) {
+    stopSearch()
     if (s.kind === 'contact') pickContact(s.contact, s.email.value)
     else pickList(s.list)
   }
@@ -274,6 +286,7 @@
   }
 
   function onBlur() {
+    stopSearch()
     // Close on a tick so a click on a suggestion can fire first;
     // onmousedown on the suggestion will have already committed.
     setTimeout(() => {
