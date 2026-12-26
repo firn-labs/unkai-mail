@@ -134,6 +134,15 @@ impl From<CacheError> for UnkaiError {
     }
 }
 
+/// One place where a mail is, from [`Cache::mail_copies`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailCopy {
+    pub account_id: String,
+    pub folder: String,
+    pub uid: u32,
+    pub is_answered: bool,
+}
+
 /// Cached per-folder sync bookmark.
 ///
 /// `uidvalidity` is the IMAP server's guarantee that existing UIDs in the
@@ -1465,7 +1474,8 @@ impl Cache {
     /// `is_answered = 1` (so the row keeps the generic-reply
     /// fallback even after the IMAP `\Answered` flag round-trips
     /// from the server) and `replied_kind` to one of `"reply"`,
-    /// `"reply-all"`, or `"meeting"`.
+    /// `"reply-all"`, or `"meeting"`.  `None` when nobody knows the
+    /// kind: what is stored about an earlier answer stays.
     ///
     /// Called from the Compose send path after a successful
     /// reply / reply-all / meeting reply.  Idempotent: re-running
@@ -1478,17 +1488,45 @@ impl Cache {
         account_id: &str,
         folder: &str,
         uid: u32,
-        kind: &str,
+        kind: Option<&str>,
     ) -> Result<(), CacheError> {
         let conn = self.conn()?;
         conn.execute(
             "UPDATE messages
              SET is_answered = 1,
-                 replied_kind = ?4
+                 replied_kind = COALESCE(?4, replied_kind)
              WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
             params![account_id, folder, uid as i64, kind],
         )?;
         Ok(())
+    }
+
+    /// Where the copies of a mail are, those in `preferred_account` first.
+    ///
+    /// Whoever writes a mail chooses its Message-ID, so any number of
+    /// mails can claim the same one.  The limit keeps that from causing
+    /// work without end.
+    pub fn mail_copies(
+        &self,
+        message_id: &str,
+        preferred_account: &str,
+    ) -> Result<Vec<MailCopy>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT account_id, folder, uid, is_answered FROM messages
+             WHERE message_id = ?1 AND pending_action IS NULL
+             ORDER BY account_id = ?2 DESC, internal_date DESC
+             LIMIT 10",
+        )?;
+        let rows = stmt.query_map(params![message_id, preferred_account], |r| {
+            Ok(MailCopy {
+                account_id: r.get(0)?,
+                folder: r.get(1)?,
+                uid: r.get(2)?,
+                is_answered: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Set or clear the cached `is_starred` flag (#414) — the local
@@ -3149,6 +3187,44 @@ mod tests {
         env.references_ids.clear();
         cache.upsert_envelopes_for_account("acc", &[env]).unwrap();
         assert_eq!(thread(&cache), before);
+    }
+
+    #[test]
+    fn finds_all_copies_of_a_mail() {
+        let cache = open_test_cache();
+        let store = |account: &str, folder: &str, uid, id: &str| {
+            let mut env = make_envelope(uid, folder, 0);
+            env.message_id = Some(id.into());
+            cache.upsert_envelopes_for_account(account, &[env]).unwrap();
+        };
+        store("acc", "INBOX", 1, "a@x");
+        store("acc", "INBOX", 2, "b@x");
+        store("acc", "Work", 8, "a@x");
+        store("other", "INBOX", 1, "a@x");
+        cache
+            .upsert_message_pending("acc", "Work", 8, "delete")
+            .unwrap();
+        let find = |id: &str, preferred: &str| -> Vec<_> {
+            let copies = cache.mail_copies(id, preferred).unwrap();
+            let place = |c: MailCopy| (c.account_id, c.folder, c.uid, c.is_answered);
+            copies.into_iter().map(place).collect()
+        };
+        let here = ("acc".to_string(), "INBOX".to_string(), 1, false);
+        let there = ("other".to_string(), "INBOX".to_string(), 1, false);
+        assert_eq!(find("a@x", "acc"), [here.clone(), there.clone()]);
+        assert_eq!(find("a@x", "other"), [there, here]);
+        assert!(find("' OR 1=1 --", "acc").is_empty());
+
+        // An answer of unknown kind doesn't hide the known one.
+        for kind in [Some("meeting"), None] {
+            cache
+                .mark_envelope_replied("acc", "INBOX", 1, kind)
+                .unwrap();
+        }
+        assert!(find("a@x", "acc")[0].3);
+        let list = cache.get_envelopes("acc", "INBOX", 10).unwrap();
+        let env = list.iter().find(|e| e.uid == 1).unwrap();
+        assert_eq!(env.replied_kind.as_deref(), Some("meeting"));
     }
 
     #[test]

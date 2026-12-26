@@ -5,7 +5,7 @@
 mod mock;
 
 use mock::Mock;
-use unkai_backend::{JmapBackend, MailBackend, search_folders, search_start};
+use unkai_backend::{JmapBackend, MailBackend, find_by_message_id, search_folders, search_start};
 use unkai_core::UnkaiError;
 use unkai_core::search::MailQuery;
 use unkai_jmap::JmapClient;
@@ -492,6 +492,28 @@ async fn all_folders_are_searched_as_one() {
         let expected: Vec<_> = (0..130).rev().map(|n| format!("m{n:03}")).collect();
         assert_eq!(found, expected, "in order, limit {limit}");
     }
+}
+
+#[tokio::test]
+async fn mail_that_is_not_cached_is_found_and_marked_as_answered() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    let raw = |id: &str| format!("From: a@example.com\nMessage-ID: <{id}>\n\nhi\n");
+    mock.server().deliver("other", "in", 1, &raw("other@x"));
+    mock.server().deliver("wanted", "work", 0, &raw("wanted@x"));
+    let mut jmap = backend(&mock, &cache).await;
+    let mut folders = jmap.list_folders().await.unwrap();
+    folders.retain(|f| ["Inbox", "Inbox/Work", "Sent", "Drafts"].contains(&f.name.as_str()));
+
+    let found = find_by_message_id(&mut jmap, &folders, "wanted@x").await;
+    let (folder, uid) = found.unwrap().unwrap();
+    assert_eq!(folder, "Inbox/Work");
+    jmap.mark_as_answered(&folder, uid).await.unwrap();
+    let batch = jmap.fetch_envelopes(&folder, 10, None).await.unwrap();
+    assert!(batch.envelopes[0].is_answered);
+
+    let missing = find_by_message_id(&mut jmap, &folders, "nobody@x").await;
+    assert_eq!(missing.unwrap(), None);
 }
 
 #[tokio::test]

@@ -287,7 +287,11 @@ export type ProfileIcon =
   | { kind: 'emoji'; value: string }
   | { kind: 'named'; value: string }
 export type ProviderPreset = any
-export type RepliedToRef = any
+/** The answered mail, or only the account that had the draft of the
+ *  answer. */
+export type RepliedTo =
+  | { accountId: string; folder: string; uid: number; kind: string }
+  | { accountId: string }
 export type SavedDraft = any
 export type SearchFilters = any
 export type SearchHit = any

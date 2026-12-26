@@ -12,14 +12,14 @@ import type {
   OutboxRowDto,
   OutboxSourceRef,
   OutgoingEmail,
-  RepliedToRef,
+  RepliedTo,
   SavedDraft,
 } from './types'
 
 export function sendEmail(args: {
   accountId: string
   email: OutgoingEmail
-  repliedTo?: RepliedToRef | null
+  repliedTo?: RepliedTo | null
   outboxSource?: OutboxSourceRef | null
   pgpPassphrase?: string | null
 }): Promise<number> {

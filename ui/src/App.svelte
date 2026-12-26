@@ -21,6 +21,14 @@
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import { htmlToText, quotableBody } from './lib/mailHtml'
   import { bareAddress, joinAddressList } from './lib/fromHeader'
+  import {
+    answerFromOutbox,
+    keepEncrypted,
+    reopenedDraft,
+    threadingForReply,
+    wasEncrypted,
+    withDecrypted,
+  } from './lib/mailDraft'
   import { setMailtoHandler } from './lib/links'
   import Icon from './lib/Icon.svelte'
   import PasswordInput from './lib/PasswordInput.svelte'
@@ -2229,21 +2237,10 @@
       alert(`Stored Outbox payload was unreadable: ${e}`)
       return
     }
-    let repliedTo: ComposeInitial['repliedTo']
+    let answered = null
     if (row.repliedToJson) {
       try {
-        const parsed = JSON.parse(row.repliedToJson)
-        if (parsed && typeof parsed === 'object') {
-          repliedTo = {
-            accountId: row.accountId,
-            folder: parsed.folder,
-            uid: parsed.uid,
-            kind: parsed.kind,
-            // The parent is the last of the references (RFC 5322).
-            parentMessageId: outgoing.in_reply_to ?? null,
-            parentReferences: (outgoing.references ?? []).slice(0, -1),
-          }
-        }
+        answered = JSON.parse(row.repliedToJson)
       } catch (e) {
         console.warn('outbox repliedToJson parse failed', e)
       }
@@ -2256,7 +2253,7 @@
       bodyHtml: outgoing.body_html || undefined,
       bodyText: outgoing.body_text ?? '',
       attachments: outgoing.attachments.map((a) => ({ ...a, data: new Uint8Array(a.data) })),
-      repliedTo,
+      ...answerFromOutbox(outgoing, answered, row.accountId),
       outboxSource: { id: row.id },
       protection: {
         encryption_mode: outgoing.encryption_mode,
@@ -2484,31 +2481,6 @@
   // Compose window instead of the in-window modal — without the
   // shared helpers, the popout path would silently drift away
   // from the main-window flow on every future tweak.
-  /** #341 — does this message carry a PGP-encrypted payload?  Both
-   *  the encrypt-only and the signed-and-encrypted variants from
-   *  the receive path qualify.  The third `"encrypted-cannot-decrypt"`
-   *  state from the JMAP-no-raw-blob fallback is intentionally
-   *  excluded — we can't decrypt those locally so the Reply/Forward
-   *  flow can't carry a quoted body anyway. */
-  function wasEncrypted(mail: OpenMail): boolean {
-    const p = mail.protection
-    return p === 'encrypted' || p === 'signed-and-encrypted'
-  }
-
-  /** An answer or a draft stays encrypted, with PGP or S/MIME like the
-   *  mail it comes from (#700). */
-  function keepEncrypted(
-    mail: OpenMail,
-  ): Pick<ComposeInitial, 'encryptByDefault' | 'protection'> {
-    if (!wasEncrypted(mail)) return {}
-    return {
-      encryptByDefault: true,
-      protection: mail.encrypted_with
-        ? { encryption_mode: mail.encrypted_with, signing_enabled: false }
-        : undefined,
-    }
-  }
-
   /** #341 — does the cached body actually need a decrypt round-trip?
    *  Only true when the message was encrypted *and* neither plain
    *  text nor HTML body is sitting in the local cache.  When the
@@ -2555,18 +2527,13 @@
       // does *not* pre-enable encryption: the user is changing
       // recipients and the new target may not have a key.
       ...keepEncrypted(mail),
+      threading: threadingForReply(mail),
       repliedTo: {
         accountId: mail.account_id,
         folder: mail.folder,
         uid: mail.uid,
         // #255 — also picks the icon in the mail list.
         kind,
-        // RFC 5322 threading anchors (#277).  Carrying these on
-        // the reply context lets Compose stamp `In-Reply-To` /
-        // `References` on the outgoing message so other clients
-        // group it with the parent.
-        parentMessageId: mail.message_id ?? null,
-        parentReferences: mail.references_ids ?? [],
       },
     }
   }
@@ -2713,13 +2680,7 @@
       })
       if (auto) {
         return {
-          mail: {
-            ...mail,
-            body_text: auto.body_text,
-            body_html: auto.body_html,
-            attachments: auto.attachments,
-            encrypted_with: auto.encrypted_with,
-          } as T,
+          mail: withDecrypted(mail, auto),
           // Empty-string passphrase — downstream attachment fetches
           // inside the forward fan-out route through the keychain
           // via the backend's `resolve_pgp_passphrase` fallback,
@@ -2786,13 +2747,7 @@
         })
         pendingDecryptPrompt = null
         return {
-          mail: {
-            ...mail,
-            body_text: decrypted.body_text,
-            body_html: decrypted.body_html,
-            attachments: decrypted.attachments,
-            encrypted_with: decrypted.encrypted_with,
-          } as T,
+          mail: withDecrypted(mail, decrypted),
           passphrase,
         }
       } catch (e) {
@@ -2855,9 +2810,9 @@
    *      can expunge the server-side copy once the edit is sent or
    *      re-saved (otherwise the Drafts mailbox accumulates one
    *      copy per edit).
-   *  The reply-style guard fields (`in_reply_to`) stay unset: this is
-   *  a continuation of the user's own work, not a response to someone
-   *  else, so the signature effect correctly skips re-inserting. */
+   *  A reply draft keeps its thread, but not `repliedTo`: the draft
+   *  doesn't say in which folder the answered mail is, so the backend
+   *  looks for it once the draft is sent. */
   type DraftMail = ForwardableMail & {
     bcc?: string[]
     body_html: string | null
@@ -2877,24 +2832,7 @@
     // The attachments get new content IDs, so links to them in the old
     // body no longer work and have to be inserted again.
     const attachments = await downloadForwardAttachments(mail, passphrase)
-    openAnswer(mail, {
-      to: joinAddressList(mail.to),
-      cc: joinAddressList(mail.cc),
-      bcc: joinAddressList(mail.bcc ?? []),
-      subject: mail.subject,
-      bodyHtml: mail.body_html || undefined,
-      bodyText: mail.body_text ?? '',
-      remoteImagesShown: mail.remote_images_shown,
-      attachments,
-      ...keepEncrypted(mail),
-      draftSource: { accountId: mail.account_id, folder: mail.folder, uid: mail.uid },
-      // The saved draft body already carries the signature Compose
-      // appended on its previous save — re-stamping a fresh one
-      // here would stack signatures on every edit/save round-trip
-      // (#292 follow-up).  Same idiom the edit-from-outbox path
-      // uses (#276): treat the persisted body as authoritative.
-      skipSignatureInsert: true,
-    })
+    openAnswer(mail, reopenedDraft(mail, attachments))
   }
 
   function buildForwardInitial(mail: OpenMail): ComposeInitial {

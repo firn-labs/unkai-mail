@@ -48,7 +48,7 @@
   import CreateTalkRoomModal, { type TalkRoom } from './CreateTalkRoomModal.svelte'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import { openComposeInStandaloneWindow } from './standaloneComposeWindow'
-  import { isArchive } from './archives'
+  import { answeredMail, outgoingMail, type Threading } from './mailDraft'
 
   /** Slim Nextcloud account row — same shape `TalkView` / `Sidebar` use.
       We only need the id to pass to the Talk + Calendar commands. */
@@ -110,7 +110,6 @@
     bodyHtml?: string
     /** The body as plain text, shown exactly as it is. */
     bodyText?: string
-    in_reply_to?: number | null
     /** Files to pre-attach. Used by `FilesView`'s "New mail with
         attachment" action so the user can pick files in the Files
         view and land in Compose with them already attached. */
@@ -151,25 +150,20 @@
         `\Answered` on the original message and stamp the local
         cache row's `replied_kind` — that's what drives the small
         reply icon in front of the subject in the mail list.
-        Unset for fresh composes, forwards, draft-edits, and the
-        calendar-machinery sends. */
+        Unset for fresh composes, forwards, the calendar-machinery
+        sends, and draft-edits: for those the backend looks the
+        original up by `threading.in_reply_to`. */
     repliedTo?: {
       accountId: string
       folder: string
       uid: number
       kind: 'reply' | 'reply-all' | 'meeting'
-      /** Parent's `Message-ID:` (without angle brackets), used to
-       *  set the outgoing `In-Reply-To:` header (#277).  Optional
-       *  because older cached messages predate the header
-       *  parsing — without it the new mail still sends but
-       *  threads as an orphan in other clients. */
-      parentMessageId?: string | null
-      /** Parent's `References:` chain (without angle brackets),
-       *  oldest-first.  The new mail's `References:` becomes
-       *  `[...parentReferences, parentMessageId]` per RFC 5322
-       *  §3.6.4.  Empty array for top-of-thread parents. */
-      parentReferences?: string[]
     }
+    /** The `In-Reply-To` and `References` this mail goes out with (#277).
+        Apart from `repliedTo`, because a reopened draft knows its thread
+        but not where the original mail is.  Unset for a mail that starts
+        a thread. */
+    threading?: Threading
     /** When Compose is opened by clicking "Edit" on an existing draft
         in the Drafts folder, this points at the server-side copy we
         opened from. Once the user sends or re-saves, that copy needs
@@ -1866,6 +1860,7 @@
 
   async function persistDraftToImapInner(): Promise<void> {
     const src = currentDraftSource
+    const bodyHtml = bodyHtmlForSubmission()
     // Optimistically tell the parent the old Drafts row is gone
     // BEFORE the IMAP roundtrip — without this the mail-list's
     // `mergeEnvelopes` keeps the soon-to-be-deleted UID visible
@@ -1879,19 +1874,19 @@
     const result = await api.compose.saveDraft(
       {
         accountId: src?.accountId ?? fromAccountId,
-        email: {
+        email: outgoingMail({
           from: fromHeader,
           to: splitAddressList(to),
           cc: splitAddressList(cc),
           bcc: splitAddressList(bcc),
-          reply_to: null,
           subject,
-          body_text: htmlToPlainBody(bodyHtmlForSubmission()),
-          body_html: bodyHtmlForSubmission() || null,
+          bodyText: htmlToPlainBody(bodyHtml),
+          bodyHtml,
           attachments,
+          threading: initial?.threading,
           // The backend encrypts the draft of an encrypted mail.
-          ...protectionFields(),
-        },
+          protection: protectionFields(),
+        }),
         replaceSource: src ? { folder: src.folder, uid: src.uid } : null,
       },
     )
@@ -2134,8 +2129,9 @@
     attachments = attachments.filter((_, idx) => idx !== i)
   }
 
-  /** Everything another Compose needs to go on with this mail. */
-  function reopenable(): ComposeInitial {
+  /** Everything another Compose needs to go on with this mail.  The
+   *  type names `threading`, so that nobody can leave it out. */
+  function reopenable(): ComposeInitial & { threading: Threading | undefined } {
     return {
       to,
       cc,
@@ -2145,8 +2141,8 @@
       // The cards and the signature are in the body.
       skipSignatureInsert: true,
       attachments: [...attachments],
-      in_reply_to: initial?.in_reply_to ?? null,
       repliedTo: initial?.repliedTo,
+      threading: $state.snapshot(initial?.threading),
       outboxSource: initial?.outboxSource,
       // The live pointer: minimising saves the draft under a new UID.
       draftSource: $state.snapshot(currentDraftSource) ?? undefined,
@@ -2228,6 +2224,7 @@
       reopenable: reopenable(),
       subject,
       bodyHtml: bodyHtmlForSubmission(),
+      threading: $state.snapshot(initial?.threading),
       protection: protectionFields(),
       pgpPassphrase: needsPassphrase ? pgpPassphrase : null,
       requestReadReceipt,
@@ -2378,6 +2375,7 @@
     reopenable: ComposeInitial
     subject: string
     bodyHtml: string
+    threading: Threading | undefined
     protection: Protection
     pgpPassphrase: string | null
     requestReadReceipt: boolean
@@ -2396,34 +2394,21 @@
     stagedEvent: StagedMeetingEvent | null
   }): Promise<void> {
     try {
-      // RFC 5322 threading payload for replies (#277).  When
-      // Compose was opened from a parent message we know the
-      // parent's `Message-ID` and `References` chain — combine
-      // them per RFC 5322 §3.6.4 to produce the new message's
-      // `In-Reply-To` (= parent.Message-ID) and `References`
-      // (= parent.References ++ parent.Message-ID).  The SMTP
-      // builder wraps each id in angle brackets when emitting.
-      const repliedToInfo = snap.initialAtSend?.repliedTo
-      const parentMessageId = repliedToInfo?.parentMessageId ?? null
-      const parentReferences = repliedToInfo?.parentReferences ?? []
-      const newReferences: string[] = parentMessageId
-        ? [...parentReferences, parentMessageId]
-        : []
       const newOutboxId = await api.compose.sendEmail({
         accountId: snap.fromAccountId,
         email: {
-          from: snap.fromHeader,
-          to: snap.toList,
-          cc: snap.ccList,
-          bcc: snap.bccList,
-          reply_to: null,
-          subject: snap.subject,
-          body_text: htmlToPlainBody(snap.bodyHtml),
-          body_html: snap.bodyHtml || null,
-          attachments: snap.attachments,
-          in_reply_to: parentMessageId,
-          references: newReferences,
-          ...snap.protection,
+          ...outgoingMail({
+            from: snap.fromHeader,
+            to: snap.toList,
+            cc: snap.ccList,
+            bcc: snap.bccList,
+            subject: snap.subject,
+            bodyText: htmlToPlainBody(snap.bodyHtml),
+            bodyHtml: snap.bodyHtml,
+            attachments: snap.attachments,
+            threading: snap.threading,
+            protection: snap.protection,
+          }),
           // #416: ask the recipient's client to send a read receipt.
           request_read_receipt: snap.requestReadReceipt,
           // #461: ask the receiving server for a delivery confirmation.
@@ -2433,10 +2418,7 @@
         // original + persist `replied_kind` for the mail-list
         // reply icon.  Only present when this Compose was opened
         // by a reply / reply-all / "respond with meeting" flow.
-        // An archive's mail isn't in the sending account, so there is
-        // nothing to mark there (#658).
-        repliedTo:
-          repliedToInfo && !isArchive(repliedToInfo.accountId) ? repliedToInfo : null,
+        repliedTo: answeredMail(snap.initialAtSend),
         // #276 follow-up: when this Compose was opened by
         // editing a queued Outbox row, the source row id rides
         // through to the backend so it can drop the original
