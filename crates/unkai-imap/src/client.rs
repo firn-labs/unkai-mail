@@ -1932,21 +1932,15 @@ impl ImapClient {
         query: &MailQuery,
         before_uid: Option<u32>,
         limit: u32,
-    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-        let mut criterion = criterion(query);
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
+        let criterion = criterion(query);
         if criterion.is_empty() {
-            return Ok(Vec::new());
+            return Ok(OlderEnvelopeBatch {
+                envelopes: Vec::new(),
+                next_before_uid: 1,
+            });
         }
-        match before_uid {
-            Some(0 | 1) => return Ok(Vec::new()),
-            Some(before) => criterion = format!("UID 1:{} {criterion}", before - 1),
-            None => {}
-        }
-        self.select_folder(folder).await?;
-        let uids = newest(self.search_uids(&criterion).await?, limit);
-        let envelopes = self.envelopes_of(folder, &uids).await?;
-        info!("Search in '{folder}': {} hits", envelopes.len());
-        Ok(envelopes)
+        self.page_of(folder, &criterion, before_uid, limit).await
     }
 
     /// Fetch up to `limit` envelopes with a UID below `before_uid`, newest
@@ -1961,28 +1955,39 @@ impl ImapClient {
         before_uid: u32,
         limit: u32,
     ) -> Result<OlderEnvelopeBatch, UnkaiError> {
-        if before_uid <= 1 {
-            return Ok(OlderEnvelopeBatch {
-                envelopes: Vec::new(),
-                next_before_uid: 1,
-            });
-        }
-        self.select_folder(folder).await?;
-        let criterion = if before_uid == u32::MAX {
-            "ALL".to_string()
-        } else {
-            format!("UID 1:{}", before_uid - 1)
+        let before_uid = (before_uid != u32::MAX).then_some(before_uid);
+        self.page_of(folder, "ALL", before_uid, limit).await
+    }
+
+    /// The `limit` highest UIDs that match a criterion.
+    async fn page_of(
+        &mut self,
+        folder: &str,
+        criterion: &str,
+        before_uid: Option<u32>,
+        limit: u32,
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
+        let criterion = match before_uid {
+            Some(0 | 1) => {
+                return Ok(OlderEnvelopeBatch {
+                    envelopes: Vec::new(),
+                    next_before_uid: 1,
+                });
+            }
+            Some(before) => format!("UID 1:{} {criterion}", before - 1),
+            None => criterion.to_string(),
         };
-        let older = self.search_uids(&criterion).await?;
-        let more_below = older.len() > limit as usize;
-        let uids = newest(older, limit);
+        self.select_folder(folder).await?;
+        let found = self.search_uids(&criterion).await?;
+        let more_below = found.len() > limit as usize;
+        let uids = newest(found, limit);
         let next_before_uid = match uids.last() {
             Some(&lowest) if more_below => lowest,
             _ => 1,
         };
         let envelopes = self.envelopes_of(folder, &uids).await?;
         info!(
-            "Fetched {} older envelopes in '{folder}' before UID {before_uid}",
+            "Found {} envelopes in '{folder}' before UID {before_uid:?}",
             envelopes.len()
         );
         Ok(OlderEnvelopeBatch {

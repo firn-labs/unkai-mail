@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
-use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::models::{Email, Folder};
 use unkai_core::search::MailQuery;
 use unkai_imap::{EnvelopeBatch, FlagSnapshot, ImapClient, OlderEnvelopeBatch};
 
@@ -109,7 +109,7 @@ impl MailBackend for ImapClient {
         query: &MailQuery,
         before_uid: Option<u32>,
         limit: u32,
-    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
         ImapClient::search_envelopes(self, folder, query, before_uid, limit).await
     }
 

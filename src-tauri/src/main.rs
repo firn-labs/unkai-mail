@@ -3255,16 +3255,16 @@ fn search_emails(
 #[tauri::command]
 async fn search_server(
     account_id: String,
-    folder: String,
+    folder: Option<String>,
     query: String,
-    before_uid: Option<u32>,
+    continue_at: Option<Vec<cmds::mail::SearchPosition>>,
     limit: u32,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+) -> Result<cmds::mail::SearchPage, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::search_server(account_id, folder, query, before_uid, limit, &cache).await
+    cmds::mail::search_server(account_id, folder, query, continue_at, limit, &cache).await
 }
 
 #[tauri::command]

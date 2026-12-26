@@ -274,15 +274,29 @@ export function searchEmails(args: {
   return call('search_emails', args)
 }
 
-/** Search one folder on the mail server. `beforeUid` continues below the
- *  lowest UID of an earlier call. */
+/** Where a server search goes on. Only to be passed back. */
+export interface SearchPosition {
+  folder: string
+  before_uid: number | null
+}
+
+export interface ServerSearchPage {
+  envelopes: EmailEnvelope[]
+  /** For `continueAt`. Empty at the end; a short page is not the end. */
+  next: SearchPosition[]
+  /** Folders the server refused to search. */
+  failed_folders: string[]
+}
+
+/** Search on the mail server, in one folder or, without `folder`, in all.
+ *  `in:` in the query beats both. */
 export function searchServer(args: {
   accountId: string
-  folder: string
+  folder?: string | null
   query: string
-  beforeUid?: number
+  continueAt?: SearchPosition[] | null
   limit: number
-}): Promise<EmailEnvelope[]> {
+}): Promise<ServerSearchPage> {
   return call('search_server', args)
 }
 

@@ -5,7 +5,7 @@
 mod mock;
 
 use mock::Mock;
-use unkai_backend::{JmapBackend, MailBackend};
+use unkai_backend::{JmapBackend, MailBackend, search_folders, search_start};
 use unkai_core::UnkaiError;
 use unkai_core::search::MailQuery;
 use unkai_jmap::JmapClient;
@@ -377,7 +377,8 @@ async fn search(
     let hits = jmap
         .search_envelopes("Inbox", &query, before_uid, limit)
         .await
-        .unwrap();
+        .unwrap()
+        .envelopes;
     assert!(hits.iter().all(|e| e.folder == "Inbox"));
     hits.into_iter().map(|e| (e.uid, e.subject)).collect()
 }
@@ -446,4 +447,76 @@ async fn pages_of_hits_have_no_gaps_and_no_repeats() {
         found.extend(page);
     }
     assert_eq!(subjects(&found), ["moved", "m5", "m4", "m3", "m2", "m1"]);
+}
+
+#[tokio::test]
+async fn all_folders_are_searched_as_one() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    // More in one folder than it is asked for at once.
+    for n in 0..130 {
+        let mailbox = if n < 70 {
+            "in"
+        } else {
+            ["in", "work", "sent"][n % 3]
+        };
+        let name = format!("m{n:03}");
+        mock.server()
+            .deliver(&name, mailbox, n as u32, &mail(&name));
+    }
+    mock.server()
+        .deliver("hidden", "work", 500, "Subject: x\n\nno\n");
+    let mut jmap = backend(&mock, &cache).await;
+    let mut folders = jmap.list_folders().await.unwrap();
+    // The mock has two that are inside each other.
+    folders.retain(|f| ["Inbox", "Inbox/Work", "Sent", "Drafts"].contains(&f.name.as_str()));
+    let query = MailQuery::parse("body");
+
+    for limit in [1000, 60, 7] {
+        let mut positions = search_start(&query, None, &folders);
+        assert_eq!(positions.len(), 4);
+        let mut found = Vec::new();
+        loop {
+            let page = search_folders(&mut jmap, &query, positions, limit)
+                .await
+                .unwrap();
+            assert!(page.envelopes.len() <= limit as usize);
+            assert!(page.failed_folders.is_empty());
+            found.extend(page.envelopes);
+            positions = page.next;
+            if positions.is_empty() {
+                break;
+            }
+        }
+        let found: Vec<_> = found.into_iter().map(|e| e.subject).collect();
+        let expected: Vec<_> = (0..130).rev().map(|n| format!("m{n:03}")).collect();
+        assert_eq!(found, expected, "in order, limit {limit}");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_fails_does_not_stop_the_others() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    mock.server().deliver("m", "in", 0, &mail("m"));
+    let mut jmap = backend(&mock, &cache).await;
+    let query = MailQuery::parse("body");
+    let position = |folder: &str| unkai_backend::SearchPosition {
+        folder: folder.into(),
+        before_uid: None,
+    };
+
+    let both = vec![position("Deleted meanwhile"), position("Inbox")];
+    let page = search_folders(&mut jmap, &query, both, 10).await.unwrap();
+    assert_eq!(page.envelopes.len(), 1);
+    assert_eq!(page.failed_folders, ["Deleted meanwhile"]);
+    assert!(page.next.is_empty());
+
+    mock.server().broken = vec!["Email/query"];
+    let refused = vec![position("Inbox"), position("Sent")];
+    assert!(
+        search_folders(&mut jmap, &query, refused, 10)
+            .await
+            .is_err()
+    );
 }

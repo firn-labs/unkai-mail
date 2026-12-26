@@ -365,7 +365,7 @@
       typeof accountId === 'string'
     ) {
       try {
-        const fallback = await api.mail.searchServer({
+        const { envelopes: fallback } = await api.mail.searchServer({
           accountId,
           folder: 'INBOX',
           query,

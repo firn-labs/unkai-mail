@@ -44,7 +44,10 @@ impl JmapBackend {
         if let Some(id) = self.mailboxes.get(folder) {
             return Ok(id.clone());
         }
-        let id = self.client.mailbox_id(folder).await?;
+        // The server lists all of them anyway, which helps if several
+        // folders are searched.
+        let (id, all) = self.client.find_mailbox(folder).await?;
+        self.mailboxes.extend(all);
         self.mailboxes.insert(folder.to_string(), id.clone());
         Ok(id)
     }
@@ -263,14 +266,18 @@ impl MailBackend for JmapBackend {
         query: &MailQuery,
         before_uid: Option<u32>,
         limit: u32,
-    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
+        let nothing = OlderEnvelopeBatch {
+            envelopes: Vec::new(),
+            next_before_uid: 1,
+        };
         if query.is_empty() {
-            return Ok(Vec::new());
+            return Ok(nothing);
         }
         let mailbox = self.mailbox(folder).await?;
         let ids = self.client.search_ids(&mailbox, query).await?;
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(nothing);
         }
         let before = before_uid.unwrap_or(u32::MAX);
         let mut rows: Vec<(u32, String)> = self
@@ -281,8 +288,15 @@ impl MailBackend for JmapBackend {
             .map(|(id, uid)| (uid, id))
             .collect();
         rows.sort_unstable_by(|a, b| b.cmp(a));
+        let more_below = rows.len() > limit as usize;
         rows.truncate(limit as usize);
-        self.envelopes(folder, &mailbox, &rows).await
+        Ok(OlderEnvelopeBatch {
+            envelopes: self.envelopes(folder, &mailbox, &rows).await?,
+            next_before_uid: match rows.last() {
+                Some((lowest, _)) if more_below => *lowest,
+                _ => 1,
+            },
+        })
     }
 
     async fn fetch_message(
