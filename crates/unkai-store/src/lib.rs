@@ -19,6 +19,8 @@ pub mod set_aside;
 pub mod settings_bundle;
 pub mod settings_sync;
 pub mod shared_cache;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use archives::{ArchiveStore, NewArchive};
 pub use cache::{

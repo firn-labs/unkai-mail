@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# A keychain in memory for the tests of other crates.
+test-support = []
+
 [dependencies]
 unkai-core.workspace = true
 serde.workspace = true

@@ -304,6 +304,7 @@ fn cached_message(uid: u32, subject: &str, body: &str, protection: Option<&str>)
         in_reply_to: None,
         references_ids: Vec::new(),
         protection: protection.map(str::to_string),
+        encrypted_with: None,
         signature_status: None,
         signer_fingerprint: None,
         is_pinned: false,

@@ -40,6 +40,8 @@
 pub mod keys;
 pub mod ops;
 pub mod smime;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod types;
 
 pub use keys::{PrivateKey, PublicKey, parse_private_key, parse_public_key};

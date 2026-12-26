@@ -6,10 +6,8 @@
 //! stack.  This is the concrete implementation that reaches into
 //! `unkai-crypto` and the keychain.
 //!
-//! It was called `AppCryptoBridge` when it lived in `main.rs`.  It
-//! never touched a Tauri type — the name only ever meant "the bridge
-//! the Tauri layer installs" — so moving it out of that layer renames
-//! it to `AppCryptoBridge`.
+//! It is in this crate because the app and the MCP server both write
+//! drafts, and both have to encrypt them the same way (#700).
 
 use unkai_core::UnkaiError;
 use unkai_core::address::bare_address;
@@ -20,10 +18,11 @@ use unkai_store::Cache;
 use unkai_store::cache::PgpPublicKeyRow;
 use unkai_store::cache::SmimeCertRow;
 use unkai_store::cache::SmimeCertSource;
-use unkai_store::credentials;
+use unkai_store::{account_store, credentials};
 
-use crate::contacts::ContactKey;
 use zeroize::Zeroizing;
+
+use crate::contact_keys::ContactKey;
 
 /// Pick the passphrase that should unlock this account's PGP key
 /// for one operation (#341).
@@ -87,7 +86,7 @@ impl KeySource {
     /// `cache` is always the profile's main cache.
     pub fn new(account_id: &str, cache: &Cache) -> Result<Self, UnkaiError> {
         let account_ids = if unkai_core::archive_id::is_archive(account_id) {
-            unkai_store::account_store::load_accounts(cache)?
+            account_store::load_accounts(cache)?
                 .into_iter()
                 .map(|a| a.id)
                 .collect()
@@ -155,7 +154,10 @@ pub fn remember_own_certificate(
 ) {
     let store = || -> Result<(), UnkaiError> {
         let cert = identity.leaf_certificate();
-        let account = crate::support::load_account(cache, account_id)?;
+        let account = account_store::load_accounts(cache)?
+            .into_iter()
+            .find(|a| a.id == account_id)
+            .ok_or_else(|| UnkaiError::Other(format!("no account with id '{account_id}'")))?;
         Ok(cache.upsert_smime_cert(&SmimeCertRow {
             fingerprint: cert.fingerprint(),
             email: Some(account.email),
@@ -722,20 +724,11 @@ fn try_each<K, T>(
 
 #[cfg(test)]
 mod tests {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use openssl::asn1::Asn1Time;
-    use openssl::cms::{CMSOptions, CmsContentInfo};
-    use openssl::hash::MessageDigest;
-    use openssl::pkcs12::Pkcs12;
-    use openssl::pkey::{PKey, Private};
-    use openssl::rsa::Rsa;
-    use openssl::stack::Stack;
-    use openssl::symm::Cipher;
-    use openssl::x509::{X509, X509Name};
-    use unkai_store::cache::CompleteMessage;
+    use unkai_crypto::test_support::{SmimePerson, pkcs7};
+    use unkai_store::cache::PgpKeySource;
+    use unkai_store::test_support::use_memory_keychain;
 
     use super::*;
-    use crate::archives::tests::Setup;
 
     const ALICE: &str = "alice@example.com";
     /// Signed content the way Outlook writes it, without mail headers.
@@ -745,77 +738,31 @@ mod tests {
         --m\r\nContent-Type: application/pdf; name=a.pdf\r\n\
         Content-Disposition: attachment; filename=a.pdf\r\n\r\nPDF\r\n--m--\r\n";
 
-    struct Person {
-        cert: X509,
-        key: PKey<Private>,
+    /// Add the certificate to the ones known for `email`.
+    fn known_as(person: &SmimePerson, email: &str, cache: &Cache) {
+        let cert = person.certificate();
+        cache
+            .upsert_smime_cert(&SmimeCertRow {
+                fingerprint: cert.fingerprint(),
+                email: Some(email.into()),
+                der_cert: cert.to_der().unwrap(),
+                source: SmimeCertSource::Manual,
+                added_at: 0,
+            })
+            .unwrap();
     }
 
-    impl Person {
-        fn new(name: &str) -> Self {
-            let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-            let mut subject = X509Name::builder().unwrap();
-            subject.append_entry_by_text("CN", name).unwrap();
-            let subject = subject.build();
-            let mut cert = X509::builder().unwrap();
-            cert.set_version(2).unwrap();
-            cert.set_subject_name(&subject).unwrap();
-            cert.set_issuer_name(&subject).unwrap();
-            cert.set_pubkey(&key).unwrap();
-            let (from, to) = (Asn1Time::days_from_now(0), Asn1Time::days_from_now(9));
-            cert.set_not_before(&from.unwrap()).unwrap();
-            cert.set_not_after(&to.unwrap()).unwrap();
-            cert.sign(&key, MessageDigest::sha256()).unwrap();
-            let cert = cert.build();
-            Self { cert, key }
-        }
-
-        fn identity(&self) -> unkai_crypto::CertificateWithKey {
-            let mut p12 = Pkcs12::builder();
-            p12.name("me").pkey(&self.key).cert(&self.cert);
-            let p12 = p12.build2("pw").unwrap().to_der().unwrap();
-            unkai_crypto::parse_pkcs12(&p12, "pw").unwrap()
-        }
-
-        fn sign(&self, content: &[u8]) -> Vec<u8> {
-            let (cert, key) = (Some(&*self.cert), Some(&*self.key));
-            CmsContentInfo::sign(cert, key, None, Some(content), CMSOptions::BINARY)
-                .unwrap()
-                .to_der()
-                .unwrap()
-        }
-
-        fn encrypt(&self, content: &[u8]) -> Vec<u8> {
-            let mut to = Stack::new().unwrap();
-            to.push(self.cert.clone()).unwrap();
-            CmsContentInfo::encrypt(&to, content, Cipher::aes_256_cbc(), CMSOptions::BINARY)
-                .unwrap()
-                .to_der()
-                .unwrap()
-        }
-
-        /// Add the certificate to the ones known for `email`.
-        fn known_as(&self, email: &str, cache: &Cache) {
-            let der_cert = self.cert.to_der().unwrap();
-            let cert = unkai_crypto::parse_der_cert(&der_cert).unwrap();
-            cache
-                .upsert_smime_cert(&SmimeCertRow {
-                    fingerprint: cert.fingerprint(),
-                    email: Some(email.into()),
-                    der_cert,
-                    source: SmimeCertSource::Manual,
-                    added_at: 0,
-                })
-                .unwrap();
-        }
-    }
-
-    fn pkcs7(headers: &str, cms: &[u8]) -> Vec<u8> {
-        format!(
-            "{headers}Content-Type: application/pkcs7-mime; name=smime.p7m\r\n\
-             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-            STANDARD.encode(cms)
-        )
-        .into_bytes()
+    fn import_pgp_key(armored: &str, email: Option<&str>, cache: &Cache) {
+        let key = unkai_crypto::parse_public_key(armored.as_bytes()).unwrap();
+        cache
+            .upsert_pgp_public_key(&PgpPublicKeyRow {
+                fingerprint: key.fingerprint(),
+                email: email.map(str::to_string),
+                armored_key: armored.into(),
+                source: PgpKeySource::Manual,
+                added_at: 0,
+            })
+            .unwrap();
     }
 
     fn mail(cms: &[u8]) -> Vec<u8> {
@@ -829,11 +776,12 @@ mod tests {
     /// keychain entry exists here.
     #[test]
     fn a_draft_is_encrypted_with_our_own_certificate() {
+        use_memory_keychain();
         use unkai_core::crypto::CryptoBridge;
 
-        let me = Person::new("me");
+        let me = SmimePerson::new("me");
         let cache = Cache::open_in_memory().unwrap();
-        me.known_as("me@example.com", &cache);
+        known_as(&me, "me@example.com", &cache);
         let mut account: Account = serde_json::from_value(serde_json::json!({
             "id": "draft-test", "display_name": "Me", "email": "me@example.com",
             "imap_host": "imap.example.com", "imap_port": 993,
@@ -858,6 +806,7 @@ mod tests {
         let opened =
             unkai_imap::parse_eml_bytes_with_crypto(&raw, "D:1", "a", "D", Some(&reader)).unwrap();
         assert_eq!(opened.body_text.unwrap().trim(), "top secret");
+        assert_eq!(opened.encrypted_with.as_deref(), Some("smime"));
 
         // Without a certificate it isn't saved at all.
         account.smime_cert_fingerprint = None;
@@ -871,10 +820,47 @@ mod tests {
     }
 
     #[test]
-    fn mail_opens_with_the_key_of_any_account() {
-        let (alice, work, home) = (Person::new("a"), Person::new("w"), Person::new("h"));
+    fn a_draft_is_encrypted_with_our_own_pgp_key() {
+        use_memory_keychain();
+        let armored = unkai_crypto::test_support::pgp_private_key("Me <me@example.com>");
+        credentials::store_pgp_private_key("pgp-draft-test", &armored).unwrap();
+        let mut account: Account = serde_json::from_value(serde_json::json!({
+            "id": "pgp-draft-test", "display_name": "Me", "email": "me@example.com",
+            "imap_host": "imap.example.com", "imap_port": 993,
+            "smtp_host": "smtp.example.com", "smtp_port": 465,
+        }))
+        .unwrap();
+        let email: OutgoingEmail = serde_json::from_value(serde_json::json!({
+            "from": "Me <me@example.com>", "to": ["you@example.com"], "cc": [], "bcc": [],
+            "subject": "Plan", "body_text": "top secret", "attachments": [],
+            "encryption_mode": "pgp",
+        }))
+        .unwrap();
         let cache = Cache::open_in_memory().unwrap();
-        alice.known_as(ALICE, &cache);
+
+        let raw = crate::drafts::build(&account, &email, &cache).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("top secret"));
+        let mut reader = AppCryptoBridge::verify_only(cache.clone());
+        reader.private_keys =
+            vec![unkai_crypto::parse_private_key(armored.as_bytes(), Some("")).unwrap()];
+        let opened =
+            unkai_imap::parse_eml_bytes_with_crypto(&raw, "D:1", "a", "D", Some(&reader)).unwrap();
+        assert_eq!(opened.body_text.unwrap().trim(), "top secret");
+        assert_eq!(opened.encrypted_with.as_deref(), Some("pgp"));
+
+        account.id = "pgp-draft-test-without-key".into();
+        assert!(crate::drafts::build(&account, &email, &cache).is_err());
+    }
+
+    #[test]
+    fn mail_opens_with_the_key_of_any_account() {
+        let (alice, work, home) = (
+            SmimePerson::new("a"),
+            SmimePerson::new("w"),
+            SmimePerson::new("h"),
+        );
+        let cache = Cache::open_in_memory().unwrap();
+        known_as(&alice, ALICE, &cache);
         let raw = mail(&home.encrypt(&pkcs7("", &alice.sign(CONTENT))));
 
         let mut bridge = AppCryptoBridge::verify_only(cache);
@@ -905,41 +891,6 @@ mod tests {
         assert!(message(&bridge).contains("Wrong encryption passphrase"));
     }
 
-    #[tokio::test]
-    async fn signed_mail_in_an_archive_is_checked_with_the_main_cache() {
-        let alice = Person::new("a");
-        let setup = Setup::new(u32::MAX);
-        alice.known_as(ALICE, &setup.main);
-        let mut new = setup.archives.create().unwrap();
-        let id = new.finish("Old").unwrap().id;
-        let cache = new.cache().clone();
-        let raw = mail(&alice.sign(CONTENT));
-        let email = unkai_imap::parse_stored_message(&raw, &id, "F", 1).unwrap();
-        assert_eq!(email.protection.as_deref(), Some("signed"));
-        let message = CompleteMessage {
-            email,
-            uid: 1,
-            is_answered: false,
-            raw,
-        };
-        cache.insert_complete_messages(&[message]).unwrap();
-
-        // The second time it comes from the cache, already opened.
-        for _ in 0..2 {
-            let ui = setup.ui.as_ref();
-            let email =
-                crate::mail::fetch_message(ui, id.clone(), "F".into(), 1, &cache, &setup.main)
-                    .await
-                    .unwrap();
-            assert_eq!(email.from, "Alice <alice@example.com>");
-            assert!(email.body_text.unwrap().contains("the plan"));
-            assert_eq!(email.signature_status.as_deref(), Some("valid"));
-            assert_eq!(email.attachments.len(), 1);
-        }
-        let pdf = crate::mail::download_email_attachment(id, "F".into(), 1, 0, &cache).await;
-        assert_eq!(pdf.unwrap(), b"PDF");
-    }
-
     const SIGNED_KEY: &str = include_str!("../../unkai-crypto/testdata/signed.asc");
     const SIGNATURE: &[u8] = include_bytes!("../../unkai-crypto/testdata/signed.sig");
 
@@ -957,10 +908,7 @@ mod tests {
     fn a_pgp_signature_only_counts_for_the_owner_of_the_key() {
         let cache = Cache::open_in_memory().unwrap();
         assert_eq!(pgp_status(&cache, "signed@example.com"), "unknown-signer");
-        let import = |email: Option<&str>| {
-            let (key, email) = (SIGNED_KEY.to_string(), email.map(str::to_string));
-            crate::crypto::pgp_import_public_key(key, email, &cache).unwrap()
-        };
+        let import = |email| import_pgp_key(SIGNED_KEY, email, &cache);
         import(Some("eve@example.com"));
         assert_eq!(pgp_status(&cache, "Eve <Eve@example.com>"), "valid");
         // Whatever the key says about itself, it was imported as Eve's.
@@ -977,9 +925,9 @@ mod tests {
 
     #[test]
     fn a_shown_sender_is_the_one_that_was_checked() {
-        let (eve, me) = (Person::new("e"), Person::new("m"));
+        let (eve, me) = (SmimePerson::new("e"), SmimePerson::new("m"));
         let cache = Cache::open_in_memory().unwrap();
-        eve.known_as("eve@example.com", &cache);
+        known_as(&eve, "eve@example.com", &cache);
         let mut bridge = AppCryptoBridge::verify_only(cache);
         bridge.smime_identities = vec![me.identity()];
         let inner = pkcs7("From: Boss <boss@example.com>\r\n", &eve.sign(CONTENT));
@@ -1001,7 +949,7 @@ mod tests {
             Err(UnkaiError::CryptoKeyNotFound(_))
         ));
         let old = include_str!("../../unkai-crypto/testdata/old.asc");
-        crate::crypto::pgp_import_public_key(old.into(), Some(to[0].clone()), &cache).unwrap();
+        import_pgp_key(old, Some(&to[0]), &cache);
         assert!(bridge.collect_recipient_keys(&to).is_err());
     }
 }

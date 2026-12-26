@@ -43,8 +43,10 @@
 //! [`crypto_bridge`] (the `CryptoBridge` impl the protocol crates use),
 //! [`background`] (the startup loops), and [`geocode`].
 
+/// Shared with the MCP server, so it lives further down (#700).
+pub use unkai_backend::crypto_bridge;
+
 pub mod background;
-pub mod crypto_bridge;
 pub mod geocode;
 pub mod notify;
 pub mod state;

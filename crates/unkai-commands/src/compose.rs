@@ -8,7 +8,7 @@ use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
 use unkai_core::models::OutgoingEmail;
 use unkai_jmap::JmapClient;
-use unkai_smtp::{PlannedEnvelope, Protection, SmtpClient, build_draft, build_outgoing_message};
+use unkai_smtp::{PlannedEnvelope, Protection, SmtpClient, build_outgoing_message};
 use unkai_store::Cache;
 use unkai_store::credentials;
 use unkai_store::{OutboxClaim, OutboxRow};
@@ -768,7 +768,7 @@ pub fn extract_message_id(raw: &[u8]) -> Option<String> {
 /// devices and the user can finish / send it later.
 ///
 /// The draft of a mail that will be encrypted is encrypted to the
-/// account's own key, see [`AppCryptoBridge::for_draft`].
+/// account's own key, see [`unkai_backend::drafts::build`].
 ///
 /// When `replace_source` is set, the save is treated as a
 /// continuation of an existing draft the user opened from Drafts:
@@ -788,13 +788,7 @@ pub async fn save_draft(
 
     BackendKind::of(&account).require(Operation::SaveDraft)?;
 
-    let bridge = AppCryptoBridge::for_draft(&account, &email, cache)?;
-    let raw = build_draft(
-        &email,
-        bridge
-            .as_ref()
-            .map(|b| b as &dyn unkai_core::crypto::CryptoBridge),
-    )?;
+    let raw = unkai_backend::drafts::build(&account, &email, cache)?;
     // Pulled before APPEND so the post-APPEND SEARCH has a value
     // to match against even if some later step (e.g. the replace
     // delete) panics — `None` here just means we can't dedup the

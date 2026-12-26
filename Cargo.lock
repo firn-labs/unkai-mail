@@ -7325,6 +7325,7 @@ version = "0.7.2"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "chrono",
  "serde",
  "serde_json",
@@ -7333,11 +7334,14 @@ dependencies = [
  "unkai-caldav",
  "unkai-carddav",
  "unkai-core",
+ "unkai-crypto",
  "unkai-imap",
  "unkai-jmap",
  "unkai-nextcloud",
+ "unkai-smtp",
  "unkai-store",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -7530,6 +7534,8 @@ dependencies = [
  "unkai-caldav",
  "unkai-carddav",
  "unkai-core",
+ "unkai-crypto",
+ "unkai-imap",
  "unkai-nextcloud",
  "unkai-smtp",
  "unkai-store",

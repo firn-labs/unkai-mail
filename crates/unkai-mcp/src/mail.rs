@@ -41,10 +41,10 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{Value, json};
-use unkai_backend::{BackendKind, Connector, Operation};
+use unkai_backend::{BackendKind, Connector, Operation, drafts};
+use unkai_core::UnkaiError;
 use unkai_core::mail_util;
 use unkai_core::models::{Account, Email, OutgoingEmail, is_encrypted};
-use unkai_smtp::build_draft;
 use unkai_store::cache::{SearchFilters, SearchHit, SearchScope};
 
 use crate::registry::{ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
@@ -192,8 +192,11 @@ pub(crate) fn register_mail_tools(registry: &mut ToolRegistry) {
                  appears on the user's other devices). The draft is NOT sent and there is no \
                  tool that sends mail: the user reviews and sends from Unkai Mail. To reply to \
                  a message, pass its folder/uid as reply_to — threading headers are set \
-                 automatically, but compose the subject yourself (e.g. \"Re: …\"). Plain-text \
-                 body only.",
+                 automatically, but compose the subject yourself (e.g. \"Re: …\"). A reply to an \
+                 end-to-end encrypted message is stored encrypted to the user's own key; its \
+                 subject and recipients stay readable, so keep confidential content out of the \
+                 subject. If that is refused, tell the user, and never write the reply without \
+                 reply_to instead, which would store it unencrypted. Plain-text body only.",
         },
         schema(json!({
             "type": "object",
@@ -501,10 +504,11 @@ async fn create_draft(
 
     // Reply threading: resolve the parent from the cache so the
     // agent never has to handle raw Message-IDs.
-    let reply_parent = match reply_to_ref(&args)? {
+    let reply_ref = reply_to_ref(&args)?;
+    let reply_parent = match &reply_ref {
         Some((reply_folder, reply_uid)) => Some(
             ctx.cache
-                .get_message(&account_id, &reply_folder, reply_uid)
+                .get_message(&account_id, reply_folder, *reply_uid)
                 .map_err(|e| internal(format!("cache read failed: {e}")))?
                 .ok_or_else(|| {
                     invalid(
@@ -515,20 +519,21 @@ async fn create_draft(
         ),
         None => None,
     };
-    // This would put the reply on the server in plain text, and the user
-    // could send it like that, together with what it quotes.
-    if reply_parent
-        .as_ref()
-        .is_some_and(|parent| is_encrypted(parent.protection.as_deref()))
-    {
-        return Err(invalid(
-            "the message is end-to-end encrypted, and this tool can only write unencrypted \
-             drafts — the user has to reply from Unkai Mail",
-        ));
-    }
-
-    let outgoing =
+    let mut outgoing =
         build_draft_outgoing(&account, to, cc, bcc, subject, body, reply_parent.as_ref());
+    // A plain reply would be readable on the server, and the user could
+    // send it like that, together with what it quotes.
+    let encrypted = reply_parent
+        .as_ref()
+        .is_some_and(|parent| is_encrypted(parent.protection.as_deref()));
+    if encrypted && let Some((folder, uid)) = &reply_ref {
+        let raw = ctx
+            .cache
+            .get_encrypted_raw_eml(&account_id, folder, *uid)
+            .map_err(|e| internal(format!("cache read failed: {e}")))?;
+        let mode = drafts::reply_encryption_mode(&account, raw.as_deref());
+        outgoing.encryption_mode = Some(mode.into());
+    }
     let saved = append_draft(&ctx, &account, &outgoing).await?;
 
     Ok(json_result(json!({
@@ -536,6 +541,7 @@ async fn create_draft(
         "account_id": account_id,
         "folder": saved.folder,
         "uid": saved.uid,
+        "encrypted": encrypted,
         "note": "The draft was saved, not sent. The user can review and send it from Unkai Mail.",
     })))
 }
@@ -552,13 +558,15 @@ pub(crate) struct SavedDraft {
 /// `create_draft` and the `create_meeting_invite` composite
 /// (#441).  The caller has already checked
 /// that the account can save drafts.
+///
+/// Fails before anything is stored if the draft has to be encrypted and
+/// can't be.
 pub(crate) async fn append_draft(
     ctx: &ToolContext,
     account: &Account,
     outgoing: &OutgoingEmail,
 ) -> Result<SavedDraft, ErrorData> {
-    let raw = build_draft(outgoing, None)
-        .map_err(|e| invalid(format!("could not build the draft message: {e}")))?;
+    let raw = draft_bytes(ctx, account, outgoing)?;
     let message_id = mail_util::extract_message_id(&raw);
 
     let drafts_folder = drafts_folder(ctx, &account.id)?;
@@ -602,6 +610,29 @@ pub(crate) async fn append_draft(
     Ok(SavedDraft {
         folder: drafts_folder,
         uid,
+    })
+}
+
+/// Build the draft the way the app does, encrypted if it has to be.
+fn draft_bytes(
+    ctx: &ToolContext,
+    account: &Account,
+    outgoing: &OutgoingEmail,
+) -> Result<Vec<u8>, ErrorData> {
+    drafts::build(account, outgoing, &ctx.cache).map_err(|e| {
+        if !matches!(e, UnkaiError::Protocol(_)) && outgoing.encryption_mode.is_some() {
+            // The error is written for Compose, where the user can turn
+            // encryption off.  An agent must not get that idea.
+            tracing::warn!("could not encrypt the draft of an agent: {e}");
+            return invalid(
+                "the message is end-to-end encrypted, so a reply has to be stored encrypted \
+                 too, but the user's own key for this account is missing or can't be used. \
+                 Nothing was saved. The user has to import a key in the encryption settings of \
+                 Unkai Mail (for an S/MIME certificate, also turn on \"Unlock automatically\" \
+                 once) or reply from there. Don't create the draft without reply_to instead.",
+            );
+        }
+        invalid(format!("could not build the draft message: {e}"))
     })
 }
 
@@ -707,8 +738,13 @@ mod tests {
 
     use chrono::Utc;
     use tokio::sync::RwLock;
+    use unkai_backend::crypto_bridge::AppCryptoBridge;
     use unkai_core::models::{AppSettings, EmailAttachment, EmailEnvelope, Folder};
-    use unkai_store::{Cache, account_store};
+    use unkai_crypto::test_support::{SmimePerson, pgp_private_key};
+    use unkai_smtp::build_draft;
+    use unkai_store::cache::{SmimeCertRow, SmimeCertSource};
+    use unkai_store::test_support::use_memory_keychain;
+    use unkai_store::{Cache, account_store, credentials};
 
     fn test_context(expose: bool) -> ToolContext {
         let settings = AppSettings {
@@ -742,6 +778,7 @@ mod tests {
             in_reply_to: None,
             references_ids: Vec::new(),
             protection: protection.map(str::to_string),
+            encrypted_with: None,
             signature_status: None,
             signer_fingerprint: None,
             is_pinned: false,
@@ -1153,15 +1190,12 @@ mod tests {
         assert_eq!(result_payload(&result)["result_count"], 1);
     }
 
-    #[tokio::test]
-    async fn no_plain_draft_answers_an_encrypted_mail() {
-        let ctx = test_context(true);
-        account_store::add_account(&ctx.cache, account("acc")).unwrap();
+    async fn answer_encrypted_mail(ctx: &ToolContext) -> ErrorData {
         ctx.cache
-            .upsert_message(&message(1, "Hi", "secret", Some("encrypted")))
+            .upsert_message(&message(1, "Hi", "secret", Some("signed-and-encrypted")))
             .unwrap();
-        let err = invoke(
-            &ctx,
+        invoke(
+            ctx,
             "create_draft",
             json!({
                 "account_id": "acc",
@@ -1170,8 +1204,104 @@ mod tests {
             }),
         )
         .await
-        .expect_err("a plain reply should be refused");
-        assert!(err.message.contains("encrypted"));
+        .expect_err("no test has a mail server")
+    }
+
+    #[tokio::test]
+    async fn no_plain_draft_answers_an_encrypted_mail() {
+        use_memory_keychain();
+        let ctx = test_context(true);
+        // Its fingerprint is known, but the key is gone.
+        account_store::add_account(&ctx.cache, account("acc")).unwrap();
+        let err = answer_encrypted_mail(&ctx).await;
+        assert!(err.message.contains("Nothing was saved"), "{}", err.message);
+        assert!(!err.message.contains("plain text"));
+    }
+
+    /// Encrypt a draft as `mode`, and read it again with `reader`.
+    fn round_trip(ctx: &ToolContext, account: &Account, mode: &str, reader: &AppCryptoBridge) {
+        let mut parent = message(1, "Hi", "secret", Some("encrypted"));
+        parent.message_id = Some("root@example.com".into());
+        let mut outgoing = build_draft_outgoing(
+            account,
+            vec!["r@example.com".into()],
+            vec![],
+            vec!["hidden@example.com".into()],
+            "Re: Hi".into(),
+            "the answer".into(),
+            Some(&parent),
+        );
+        outgoing.encryption_mode = Some(mode.into());
+        let raw = draft_bytes(ctx, account, &outgoing).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("the answer"));
+        assert!(mail_util::extract_message_id(&raw).is_some());
+        let mail =
+            unkai_imap::parse_eml_bytes_with_crypto(&raw, "D:1", "acc", "D", Some(reader)).unwrap();
+        assert_eq!(mail.body_text.unwrap().trim(), "the answer");
+        assert_eq!(mail.bcc, ["hidden@example.com"]);
+        assert_eq!(mail.in_reply_to, parent.message_id);
+        // What makes Compose open it with encryption switched on.
+        assert_eq!(mail.protection.as_deref(), Some("encrypted"));
+        assert_eq!(mail.encrypted_with.as_deref(), Some(mode));
+    }
+
+    #[test]
+    fn a_reply_is_encrypted_with_the_users_pgp_key() {
+        use_memory_keychain();
+        let ctx = test_context(false);
+        let account = account("mcp-pgp");
+        let armored = pgp_private_key("Alex <alex@example.com>");
+        credentials::store_pgp_private_key(&account.id, &armored).unwrap();
+        let mut reader = AppCryptoBridge::verify_only(ctx.cache.clone());
+        let key = unkai_crypto::parse_private_key(armored.as_bytes(), Some("")).unwrap();
+        reader.private_keys.push(key);
+        round_trip(&ctx, &account, "pgp", &reader);
+    }
+
+    #[test]
+    fn a_reply_is_encrypted_with_the_users_certificate() {
+        use_memory_keychain();
+        let ctx = test_context(false);
+        let me = SmimePerson::new("alex");
+        let cert = me.certificate();
+        let mut account = account("mcp-smime");
+        account.pgp_key_fingerprint = None;
+        account.smime_cert_fingerprint = Some(cert.fingerprint());
+        ctx.cache
+            .upsert_smime_cert(&SmimeCertRow {
+                fingerprint: cert.fingerprint(),
+                email: Some(account.email.clone()),
+                der_cert: cert.to_der().unwrap(),
+                source: SmimeCertSource::Manual,
+                added_at: 0,
+            })
+            .unwrap();
+        let mut reader = AppCryptoBridge::verify_only(ctx.cache.clone());
+        reader.smime_identities.push(me.identity());
+        round_trip(&ctx, &account, "smime", &reader);
+    }
+
+    /// With a key the tool gets as far as looking for the Drafts folder.
+    #[tokio::test]
+    async fn an_encrypted_mail_can_be_answered() {
+        use_memory_keychain();
+        let ctx = test_context(false);
+        let me = SmimePerson::new("alex").certificate();
+        let mut account = account("acc");
+        account.pgp_key_fingerprint = None;
+        account.smime_cert_fingerprint = Some(me.fingerprint());
+        account_store::add_account(&ctx.cache, account).unwrap();
+        ctx.cache
+            .upsert_smime_cert(&SmimeCertRow {
+                fingerprint: me.fingerprint(),
+                email: None,
+                der_cert: me.to_der().unwrap(),
+                source: SmimeCertSource::Manual,
+                added_at: 0,
+            })
+            .unwrap();
+        let err = answer_encrypted_mail(&ctx).await;
+        assert!(err.message.contains("no Drafts folder"), "{}", err.message);
     }
 
     #[test]

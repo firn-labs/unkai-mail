@@ -237,6 +237,7 @@ pub(crate) fn parse_readable_message(
         // leaves them as None so legacy callers keep their
         // historical "no chip" rendering.
         protection: None,
+        encrypted_with: None,
         signature_status: None,
         signer_fingerprint: None,
         // #414: pin + override are local-only cache state; the
@@ -401,6 +402,7 @@ fn apply_pgp_envelope(
                 }
                 .to_string(),
             );
+            email.encrypted_with = Some("pgp".to_string());
             email.signature_status = payload.signature_status;
             email.signer_fingerprint = payload.signer_fingerprint;
             Ok(email)
@@ -598,6 +600,21 @@ pub(crate) fn envelope_protection(raw: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// What this message is encrypted with, as `Email::encrypted_with`.
+/// Needs no key.
+pub fn encrypted_with(raw: &[u8]) -> Option<&'static str> {
+    if envelope_protection(raw) != Some("encrypted") {
+        return None;
+    }
+    let headers = MessageParser::default().parse_headers(raw)?;
+    let ct = headers.content_type()?;
+    if is_pkcs7_mime(ct.ctype(), ct.subtype().unwrap_or("")) {
+        Some("smime")
+    } else {
+        Some("pgp")
+    }
+}
+
 /// Decrypt an S/MIME message and, if it was signed before encrypting
 /// (RFC 8551 §3.7), open and check that signature too.
 ///
@@ -653,6 +670,7 @@ fn apply_smime_envelope(
                 }
                 .to_string(),
             );
+            email.encrypted_with = Some("smime".to_string());
             email.signature_status = payload.signature_status;
             email.signer_fingerprint = payload.signer_fingerprint;
             Ok(email)

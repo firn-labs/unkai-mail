@@ -785,3 +785,66 @@ pub fn smime_get_certs_for_email(
         .map_err(UnkaiError::from)?;
     Ok(rows.into_iter().map(smime_cert_dto).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use unkai_crypto::test_support::{SmimePerson, pkcs7};
+    use unkai_store::cache::{CompleteMessage, SmimeCertRow, SmimeCertSource};
+
+    use crate::archives::tests::Setup;
+
+    /// Signed content without mail headers.
+    const CONTENT: &[u8] = b"MIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=m\r\n\r\n\
+        --m\r\nContent-Type: text/plain\r\n\r\nthe plan\r\n\
+        --m\r\nContent-Type: application/pdf; name=a.pdf\r\n\
+        Content-Disposition: attachment; filename=a.pdf\r\n\r\nPDF\r\n--m--\r\n";
+
+    #[tokio::test]
+    async fn signed_mail_in_an_archive_is_checked_with_the_main_cache() {
+        let alice = SmimePerson::new("a");
+        let setup = Setup::new(u32::MAX);
+        let cert = alice.certificate();
+        setup
+            .main
+            .upsert_smime_cert(&SmimeCertRow {
+                fingerprint: cert.fingerprint(),
+                email: Some("alice@example.com".into()),
+                der_cert: cert.to_der().unwrap(),
+                source: SmimeCertSource::Manual,
+                added_at: 0,
+            })
+            .unwrap();
+        let mut new = setup.archives.create().unwrap();
+        let id = new.finish("Old").unwrap().id;
+        let cache = new.cache().clone();
+        let raw = pkcs7(
+            "From: Alice <alice@example.com>\r\nSubject: Plan\r\nMIME-Version: 1.0\r\n",
+            &alice.sign(CONTENT),
+        );
+        let email = unkai_imap::parse_stored_message(&raw, &id, "F", 1).unwrap();
+        assert_eq!(email.protection.as_deref(), Some("signed"));
+        let message = CompleteMessage {
+            email,
+            uid: 1,
+            is_answered: false,
+            raw,
+        };
+        cache.insert_complete_messages(&[message]).unwrap();
+
+        // The second time it comes from the cache, already opened.
+        for _ in 0..2 {
+            let ui = setup.ui.as_ref();
+            let email =
+                crate::mail::fetch_message(ui, id.clone(), "F".into(), 1, &cache, &setup.main)
+                    .await
+                    .unwrap();
+            assert_eq!(email.from, "Alice <alice@example.com>");
+            assert!(email.body_text.unwrap().contains("the plan"));
+            assert_eq!(email.signature_status.as_deref(), Some("valid"));
+            assert_eq!(email.attachments.len(), 1);
+        }
+        let pdf = crate::mail::download_email_attachment(id, "F".into(), 1, 0, &cache).await;
+        assert_eq!(pdf.unwrap(), b"PDF");
+    }
+}

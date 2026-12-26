@@ -13,7 +13,7 @@ mod search;
 mod stream;
 
 pub use client::{
-    EnvelopeBatch, FlagSnapshot, ImapClient, MdnReportData, OlderEnvelopeBatch,
+    EnvelopeBatch, FlagSnapshot, ImapClient, MdnReportData, OlderEnvelopeBatch, encrypted_with,
     extract_decrypted_attachment, is_opaque_signed, parse_eml_bytes, parse_eml_bytes_with_crypto,
     parse_mdn_report, probe_server_certificate, verify_signed_message,
 };

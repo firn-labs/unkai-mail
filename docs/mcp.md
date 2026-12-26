@@ -159,7 +159,7 @@ tools are neither advertised nor callable.
 | `search_mail` | Mail | Read | On | — | Full-text search over locally synced mail (`from:`, `subject:`, `has:attachment`, … operators). |
 | `get_message` | Mail | Read | On | — | Reads one cached message. Encrypted bodies are withheld unless you opt in (see below). |
 | `get_thread` | Mail | Read | On | — | Lists a conversation's messages (envelopes only). |
-| `create_draft` | Mail | **Write** | **Off** | — | Saves a draft to the Drafts folder (syncs to your other devices). **Never sends** — no tool can. Refuses replies to encrypted messages, because the draft would be unencrypted. |
+| `create_draft` | Mail | **Write** | **Off** | — | Saves a draft to the Drafts folder (syncs to your other devices). **Never sends** — no tool can. A reply to an encrypted message is stored encrypted to your own key, with a readable subject; without a usable key it is refused. |
 | `search_contacts` | Contacts | Read | On | Contacts | Searches synced contacts by name/email. Never returns photos. |
 | `create_contact` | Contacts | **Write** | **Off** | Contacts | Creates a contact in one of your addressbooks (CardDAV). Other URLs are refused. |
 | `list_calendars` | Calendar | Read | On | Calendar | Lists synced calendars incl. read-only flag. |
