@@ -57,7 +57,7 @@ pub use notes::NotesSyncState;
 pub use outbox::{OutboxClaim, OutboxEnqueue, OutboxRow};
 pub use pgp_keys::{PgpKeySource, PgpPublicKeyRow};
 pub use raw_messages::CompleteMessage;
-pub use search::{DatePeriod, SearchFilters, SearchHit, SearchScope, parse_date_period};
+pub use search::{SearchFilters, SearchHit, SearchScope};
 pub use server_answers::{ASK_AGAIN_AFTER_SECS, ServerQuestion};
 pub use smime_certs::{SmimeCertRow, SmimeCertSource};
 pub use tasks::{CachedTaskList, TaskListSyncState};

@@ -114,9 +114,7 @@ impl BackendKind {
     pub fn supports(self, op: Operation) -> bool {
         match self {
             BackendKind::Imap => true,
-            BackendKind::Jmap => {
-                !matches!(op, Operation::ServerSearch | Operation::BackgroundBodies)
-            }
+            BackendKind::Jmap => op != Operation::BackgroundBodies,
             BackendKind::Archive => matches!(
                 op,
                 Operation::SetFlags
@@ -187,7 +185,7 @@ mod tests {
             assert!(BackendKind::Imap.require(op).is_ok(), "IMAP {op:?}");
             assert_eq!(
                 BackendKind::Jmap.supports(op),
-                !matches!(op, Operation::ServerSearch | Operation::BackgroundBodies),
+                op != Operation::BackgroundBodies,
                 "JMAP {op:?}"
             );
         }
@@ -211,11 +209,10 @@ mod tests {
     #[test]
     fn unsupported_names_the_action_and_the_backend() {
         let err = BackendKind::Jmap
-            .require(Operation::ServerSearch)
+            .require(Operation::BackgroundBodies)
             .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Server search via JMAP is not yet implemented — this account uses JMAP")
-        );
+        assert!(err.to_string().contains(
+            "Background message processing via JMAP is not yet implemented — this account uses JMAP"
+        ));
     }
 }

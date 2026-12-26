@@ -48,6 +48,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::search::MailQuery;
 
 pub use connect::{Connector, connect};
 pub use jmap::JmapBackend;
@@ -149,11 +150,15 @@ pub trait MailBackend: Send {
         Err(self.kind().unsupported(Operation::LoadOlder))
     }
 
-    /// Server-side search.  `before_uid` pages past earlier hits.
+    /// Search one folder on the server, for mail that isn't in the cache.
+    ///
+    /// Returns the matches with the highest UIDs, highest first.  The next
+    /// page starts below the lowest: pass that as `before_uid`.  A folder
+    /// in the query is ignored, and an empty query finds nothing.
     async fn search_envelopes(
         &mut self,
         _folder: &str,
-        _criterion: &str,
+        _query: &MailQuery,
         _before_uid: Option<u32>,
         _limit: u32,
     ) -> Result<Vec<EmailEnvelope>, UnkaiError> {

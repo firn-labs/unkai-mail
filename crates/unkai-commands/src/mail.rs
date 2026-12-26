@@ -12,6 +12,7 @@ use unkai_core::models::Account;
 use unkai_core::models::Email;
 use unkai_core::models::EmailEnvelope;
 use unkai_core::models::Folder;
+use unkai_core::search::MailQuery;
 use unkai_smtp::SmtpClient;
 use unkai_store::Cache;
 use unkai_store::SharedCache;
@@ -20,7 +21,6 @@ use unkai_store::cache::SearchFilters;
 use unkai_store::cache::SearchHit;
 use unkai_store::cache::SearchScope;
 use unkai_store::cache::SyncState;
-use unkai_store::cache::parse_date_period;
 use unkai_store::credentials;
 use unkai_store::link_check;
 
@@ -2029,10 +2029,9 @@ pub fn get_cached_message(
 //   1. `search_emails`  — instant, against the local FTS5 index.
 //                         Covers everything in the cache.
 //
-//   2. `search_imap_server` — explicit fallback that hits IMAP
-//                             `UID SEARCH`. Slower, server-dependent,
-//                             only run when the user asks for it
-//                             ("Search server too" button).
+//   2. `search_server` — on the mail server, for mail that isn't cached.
+//                        Slower, server-dependent, only run when the
+//                        user asks for it ("Search server too" button).
 //
 // The cache-first path is the default UX. The fallback is a button
 // because (a) it's slow and (b) we don't want to spam the server on
@@ -2058,258 +2057,38 @@ pub fn search_emails(
         .map_err(Into::into)
 }
 
-/// Server-side IMAP SEARCH fallback.  JMAP accounts only have the local
-/// index so far: the criterion is an IMAP one and would have to become a
-/// filter for `Email/query`.
+/// Search one folder on the mail server.
 ///
-/// Returns envelopes in the same shape as `fetch_envelopes` so the
-/// frontend can feed them into the existing mail-list renderer and
-/// also upserts them into the local cache so the next search
-/// finds them instantly without another round-trip.
-pub async fn search_imap_server(
+/// Understands the same syntax as [`search_emails`].  `before_uid`
+/// continues below the lowest UID of an earlier call (#194).  A backend
+/// that can't search on a server finds nothing.
+///
+/// The hits also go into the cache, so the next search finds them there.
+pub async fn search_server(
     account_id: String,
     folder: String,
     query: String,
-    limit: u32,
-    cache: &Cache,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    search_server(&account_id, &folder, &query, None, limit, cache).await
-}
-
-/// "Load older server-search results" — same shape as
-/// `search_imap_server` but takes a `before_uid` cursor so
-/// SearchResults can paginate the IMAP search hits past the
-/// initial round (#194 follow-up). The frontend tracks the
-/// smallest UID it currently has from a previous server-search
-/// call and passes it here; we return up to `limit` envelopes
-/// matching the same criterion with UID < before_uid.
-///
-/// JMAP returns empty, like `search_imap_server`.
-pub async fn search_imap_server_older(
-    account_id: String,
-    folder: String,
-    query: String,
-    before_uid: u32,
-    limit: u32,
-    cache: &Cache,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    search_server(&account_id, &folder, &query, Some(before_uid), limit, cache).await
-}
-
-async fn search_server(
-    account_id: &str,
-    folder: &str,
-    query: &str,
     before_uid: Option<u32>,
     limit: u32,
     cache: &Cache,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let account = load_account(cache, account_id)?;
-    if !BackendKind::of(&account).supports(Operation::ServerSearch) {
-        return Ok(Vec::new());
-    }
-
-    let criterion = imap_search_criterion(query);
-    if criterion.is_empty() {
+    let account = load_account(cache, &account_id)?;
+    let query = MailQuery::parse(&query);
+    if query.is_empty() || !BackendKind::of(&account).supports(Operation::ServerSearch) {
         return Ok(Vec::new());
     }
 
     let mut client = connect(&account, cache).await?;
     let hits = client
-        .search_envelopes(folder, &criterion, before_uid, limit)
-        .await?;
+        .search_envelopes(&folder, &query, before_uid, limit)
+        .await;
     let _ = client.logout().await;
+    let hits = hits?;
 
-    // Warm the cache so the next query is served locally.
     if !hits.is_empty() {
-        cache.upsert_envelopes_for_account(account_id, &hits)?;
+        cache.upsert_envelopes_for_account(&account_id, &hits)?;
     }
     Ok(hits)
-}
-
-/// Translate a user query into an IMAP SEARCH criterion string.
-///
-/// We keep this much simpler than the FTS parser — IMAP SEARCH
-/// doesn't have rich boolean syntax and most servers only support
-/// a small subset of RFC 3501's operators. We emit a conjunction
-/// (implicit AND) of `TEXT`/`FROM`/`TO`/`SUBJECT` terms, plus the
-/// RFC 3501 date criteria for the `after:`/`before:`/`on:` operators
-/// (the operand grammar is shared with the FTS parser via
-/// `unkai_store::cache::parse_date_period` so both tiers agree on
-/// what a date means).
-///
-/// `in:`/`folder:` tokens are dropped here — an IMAP SEARCH always
-/// runs inside the folder the frontend selected, so a folder operator
-/// can't be honoured server-side and must not degrade into a TEXT
-/// term that matches nothing.
-///
-/// The result is a single string like:
-///   `SUBJECT "foo" FROM "alice" SINCE 01-Jan-2026 TEXT "budget"`
-pub fn imap_search_criterion(query: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let mut free_text: Vec<String> = Vec::new();
-
-    for token in tokenize_imap_query(query) {
-        if let Some((op, value)) = token.split_once(':') {
-            let value = value.trim_matches('"');
-            if value.is_empty() {
-                continue;
-            }
-            let key = match op.to_ascii_lowercase().as_str() {
-                "from" => Some("FROM"),
-                "to" => Some("TO"),
-                "cc" => Some("CC"),
-                "subject" | "title" => Some("SUBJECT"),
-                "body" => Some("BODY"),
-                _ => None,
-            };
-            if let Some(k) = key {
-                parts.push(format!("{k} \"{}\"", imap_quote(value)));
-                continue;
-            }
-            match op.to_ascii_lowercase().as_str() {
-                // RFC 3501: SINCE is on-or-after, BEFORE is strictly-
-                // before — the same semantics the local FTS tier gives
-                // `after:`/`before:`. Both compare the server's internal
-                // date, date-only, so no timezone conversion applies.
-                "after" | "since" => {
-                    if let Some(p) = parse_date_period(value) {
-                        parts.push(format!("SINCE {}", imap_date(p.start)));
-                        continue;
-                    }
-                }
-                "before" => {
-                    if let Some(p) = parse_date_period(value) {
-                        parts.push(format!("BEFORE {}", imap_date(p.start)));
-                        continue;
-                    }
-                }
-                "on" => {
-                    if let Some(p) = parse_date_period(value) {
-                        // A one-day period maps to ON; a month/year
-                        // period becomes the equivalent SINCE+BEFORE
-                        // range (ON only takes a single day).
-                        if p.start.succ_opt() == Some(p.next_start) {
-                            parts.push(format!("ON {}", imap_date(p.start)));
-                        } else {
-                            parts.push(format!(
-                                "SINCE {} BEFORE {}",
-                                imap_date(p.start),
-                                imap_date(p.next_start)
-                            ));
-                        }
-                        continue;
-                    }
-                }
-                // Folder scoping is meaningless within a single-folder
-                // IMAP SEARCH — swallow the token entirely.
-                "in" | "folder" => continue,
-                _ => {}
-            }
-        }
-        let cleaned = token.trim_matches('"');
-        if !cleaned.is_empty() {
-            free_text.push(cleaned.to_string());
-        }
-    }
-
-    for text in free_text {
-        parts.push(format!("TEXT \"{}\"", imap_quote(&text)));
-    }
-
-    parts.join(" ")
-}
-
-/// Format a date as RFC 3501's `date-text` (`1-Jan-2026`). `%b` in
-/// chrono always emits the English month abbreviations RFC 3501
-/// expects, independent of system locale.
-pub fn imap_date(date: chrono::NaiveDate) -> String {
-    date.format("%-d-%b-%Y").to_string()
-}
-
-/// Split a query into tokens, keeping quoted phrases intact.
-pub fn tokenize_imap_query(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quote = false;
-    for c in input.chars() {
-        match c {
-            '"' => {
-                in_quote = !in_quote;
-                cur.push(c);
-            }
-            w if w.is_whitespace() && !in_quote => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
-/// Escape `"` and `\` inside an IMAP quoted string (RFC 3501 §4.3).  Line
-/// breaks aren't allowed there and would start a new command.
-pub fn imap_quote(s: &str) -> String {
-    s.replace(char::is_control, " ")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-}
-
-#[cfg(test)]
-pub mod search_criterion_tests {
-    use super::{imap_quote, imap_search_criterion};
-
-    #[test]
-    fn a_search_can_not_contain_a_second_command() {
-        assert_eq!(imap_quote("a\r\nb \"c\""), "a  b \\\"c\\\"");
-    }
-
-    #[test]
-    fn maps_field_and_text_terms() {
-        assert_eq!(
-            imap_search_criterion("from:alice budget"),
-            "FROM \"alice\" TEXT \"budget\""
-        );
-    }
-
-    #[test]
-    fn maps_date_operators() {
-        assert_eq!(
-            imap_search_criterion("after:2026-01-05"),
-            "SINCE 5-Jan-2026"
-        );
-        assert_eq!(
-            imap_search_criterion("before:2026-02-01"),
-            "BEFORE 1-Feb-2026"
-        );
-        assert_eq!(imap_search_criterion("on:31.01.2026"), "ON 31-Jan-2026");
-        // Month-long periods become a SINCE+BEFORE range — ON only
-        // accepts a single day.
-        assert_eq!(
-            imap_search_criterion("on:2026-03"),
-            "SINCE 1-Mar-2026 BEFORE 1-Apr-2026"
-        );
-    }
-
-    #[test]
-    fn unparseable_date_degrades_to_text() {
-        assert_eq!(
-            imap_search_criterion("before:lunch"),
-            "TEXT \"before:lunch\""
-        );
-    }
-
-    #[test]
-    fn folder_operator_is_dropped() {
-        // `in:` can't be honoured inside a single-folder SEARCH and
-        // must not turn into a TEXT term that matches nothing.
-        assert_eq!(imap_search_criterion("in:Sent budget"), "TEXT \"budget\"");
-    }
 }
 
 /// One poll across every configured account's INBOX. Emits `new-mail`

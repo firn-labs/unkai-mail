@@ -1,5 +1,5 @@
-//! JMAP: everything but searching on the server and reading mail in the
-//! background, which fall back to the trait's "not yet implemented".
+//! JMAP: everything but reading mail in the background, which falls back to
+//! the trait's "not yet implemented".
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::search::MailQuery;
 use unkai_imap::{EnvelopeBatch, FlagSnapshot, OlderEnvelopeBatch};
 use unkai_jmap::{JmapClient, RawMessage};
 use unkai_store::Cache;
@@ -251,6 +252,37 @@ impl MailBackend for JmapBackend {
                 });
             }
         }
+    }
+
+    /// Asks for the IDs of all matches each time.  Our UIDs don't follow
+    /// the server's order, as mail that was moved here has a high one, so
+    /// only the whole list tells which matches come next.
+    async fn search_envelopes(
+        &mut self,
+        folder: &str,
+        query: &MailQuery,
+        before_uid: Option<u32>,
+        limit: u32,
+    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mailbox = self.mailbox(folder).await?;
+        let ids = self.client.search_ids(&mailbox, query).await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let before = before_uid.unwrap_or(u32::MAX);
+        let mut rows: Vec<(u32, String)> = self
+            .uids(&mailbox, &ids)
+            .await?
+            .into_iter()
+            .filter(|(_, uid)| *uid < before)
+            .map(|(id, uid)| (uid, id))
+            .collect();
+        rows.sort_unstable_by(|a, b| b.cmp(a));
+        rows.truncate(limit as usize);
+        self.envelopes(folder, &mailbox, &rows).await
     }
 
     async fn fetch_message(

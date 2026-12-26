@@ -9,6 +9,7 @@ mod inline_images;
 mod mime_parts;
 mod mutf7;
 mod raw_message;
+mod search;
 mod stream;
 
 pub use client::{

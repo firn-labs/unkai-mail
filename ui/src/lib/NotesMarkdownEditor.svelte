@@ -267,7 +267,7 @@
   /** Look up rows for the current mention context.  Contact lookup
    *  is synchronous (filter the in-memory `allContacts`).  Mail
    *  lookup hits `search_emails` (cross-folder FTS5 cache) and
-   *  optionally falls back to `search_imap_server` for the active
+   *  optionally falls back to `search_server` for the active
    *  account's INBOX when the cache returns sparse results. */
   function resolvePickerItems(ctx: MentionContext | null): void {
     // Cancel any in-flight `/mail` debounce — a fresh context (even
@@ -353,9 +353,9 @@
     if (token !== pickerQueryToken) return
     let rows = hits.slice(0, 8).map(hitToMailItem)
     // Server-side fallback (#260): if the local cache returned
-    // sparse results and we have an active non-JMAP account, also
-    // hit IMAP `UID SEARCH` on its INBOX so recent / unsynced mail
-    // is reachable.  Per-account-INBOX scope is a deliberate
+    // sparse results and we have an active account, also
+    // search its INBOX on the server so recent / unsynced mail is
+    // reachable.  Per-account-INBOX scope is a deliberate
     // simplification: cross-folder server search is much slower
     // and the picker has to feel responsive.  Documented limitation.
     if (
@@ -365,7 +365,7 @@
       typeof accountId === 'string'
     ) {
       try {
-        const fallback = await api.mail.searchImapServer({
+        const fallback = await api.mail.searchServer({
           accountId,
           folder: 'INBOX',
           query,
@@ -393,9 +393,8 @@
           if (rows.length >= 12) break
         }
       } catch (e) {
-        // JMAP accounts return empty (handled server-side); other
-        // failures (offline, auth) shouldn't break the picker.
-        console.warn('NotesMarkdownEditor: search_imap_server fallback failed', e)
+        // Failures (offline, auth) shouldn't break the picker.
+        console.warn('NotesMarkdownEditor: search_server fallback failed', e)
       }
     }
     if (token !== pickerQueryToken) return

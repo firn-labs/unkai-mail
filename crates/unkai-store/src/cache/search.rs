@@ -14,39 +14,14 @@
 //!
 //! # Query syntax
 //!
-//! Operator-prefixed query syntax (FROM:, TO:, SUBJECT:, etc.) — we
-//! translate it to FTS5's native `column:term` expression and WHERE-
-//! clause filters on the real columns. Supported forms:
-//!
-//! - `from:alice`        → match in `from_addr`
-//! - `to:bob`            → match in `to_addrs`
-//! - `subject:foo`       → match in `subject`
-//! - `body:bar`          → match in `body`
-//! - `"exact phrase"`    → phrase search, all indexed columns
-//! - `has:attachment`    → filter `has_attachments = 1`
-//! - `is:unread`         → filter `is_read = 0`
-//! - `is:read`           → filter `is_read = 1`
-//! - `is:flagged`        → filter `is_starred = 1`
-//! - `after:2026-01-31`  → sent on or after that date (`since:` alias)
-//! - `before:2026-01-31` → sent strictly before that date
-//! - `on:2026-01-31`     → sent within that day
-//! - `in:Sent`           → only that folder (`folder:` alias);
-//!   `in:anywhere` widens a folder-scoped search back to all folders
-//! - plain words         → match in any indexed column
-//!
-//! Date operands accept `YYYY-MM-DD`, `YYYY/MM/DD`, `DD.MM.YYYY`,
-//! and the coarser `YYYY-MM` / `YYYY` (which mean the whole month /
-//! year — `on:2026-03` is all of March). Dates are interpreted in
-//! the user's local timezone, matching what the mail list displays.
-//!
-//! Operators combine with AND semantics. Everything after a known
-//! operator up to the next whitespace is the operand, unless the
-//! operand is a double-quoted phrase — then we keep going until the
-//! closing quote.
+//! See [`unkai_core::search`], which parses it for all kinds of search.
+//! Here the texts become an FTS5 expression (`column:term`) and the rest
+//! `WHERE` clauses on the real columns.
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{ToSql, params_from_iter};
 use serde::{Deserialize, Serialize};
+use unkai_core::search::{MailQuery, SearchField, start_of_day};
 
 use crate::cache::{Cache, CacheError};
 
@@ -129,7 +104,7 @@ impl Cache {
     /// Run a search against the local FTS5 index.
     ///
     /// Returns hits newest-first. The query is parsed by
-    /// [`parse_query`]; `scope` restricts to an account/folder and
+    /// [`MailQuery`]; `scope` restricts to an account/folder and
     /// caps the result count; `filters` layers boolean toggles on
     /// top (UI chips). An empty query with only filters is valid and
     /// returns the newest matching messages — equivalent to a
@@ -140,7 +115,8 @@ impl Cache {
         scope: &SearchScope,
         filters: &SearchFilters,
     ) -> Result<Vec<SearchHit>, CacheError> {
-        let parsed = parse_query(query);
+        let parsed = MailQuery::parse(query);
+        let expression = match_expression(&parsed);
         let conn = self.conn()?;
 
         // Build SQL + bindings incrementally so we can toggle the
@@ -154,7 +130,7 @@ impl Cache {
         );
         let mut params: Vec<Box<dyn ToSql>> = Vec::new();
 
-        if parsed.has_text() {
+        if !expression.is_empty() {
             // Snippet args: (table, col, start, end, ellipsis, tokens).
             // `col = -1` tells FTS5 "pick the best matching column".
             sql.push_str(" snippet(search_index, -1, '<mark>', '</mark>', '…', 16) AS snippet ");
@@ -172,7 +148,7 @@ impl Cache {
                  WHERE search_index MATCH ?
                    AND m.pending_action IS NULL",
             );
-            params.push(Box::new(parsed.match_expression()));
+            params.push(Box::new(expression.clone()));
             if filters.ignore_encrypted_text {
                 sql.push_str(
                     " AND (COALESCE(b.protection, m.protection, '')
@@ -181,8 +157,7 @@ impl Cache {
                              SELECT rowid FROM search_index WHERE search_index MATCH ?))",
                 );
                 params.push(Box::new(format!(
-                    "{{subject from_addr to_addrs cc_addrs}} : ({})",
-                    parsed.match_expression()
+                    "{{subject from_addr to_addrs cc_addrs}} : ({expression})"
                 )));
             }
         } else {
@@ -214,7 +189,7 @@ impl Cache {
             sql.push_str(" AND m.folder = ? COLLATE NOCASE");
             params.push(Box::new(f.clone()));
         } else if let Some(f) = &scope.folder
-            && !parsed.folder_any
+            && !parsed.any_folder
         {
             sql.push_str(" AND m.folder = ?");
             params.push(Box::new(f.clone()));
@@ -230,11 +205,13 @@ impl Cache {
         }
         // Date bounds: UI-filter bounds and operator bounds (`after:` /
         // `before:` / `on:`) intersect — every source only ever narrows.
-        let date_from = match (filters.date_from, parsed.date_from) {
+        let parsed_from = parsed.since.map(|day| start_of_day(day).timestamp());
+        let parsed_to = parsed.before.map(|day| start_of_day(day).timestamp() - 1);
+        let date_from = match (filters.date_from, parsed_from) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        let date_to = match (filters.date_to, parsed.date_to) {
+        let date_to = match (filters.date_to, parsed_to) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -248,15 +225,15 @@ impl Cache {
         }
 
         // Fold operator-based filters from the parsed query.
-        if parsed.is_unread == Some(true) {
+        if parsed.unread == Some(true) {
             sql.push_str(" AND m.is_read = 0");
-        } else if parsed.is_unread == Some(false) {
+        } else if parsed.unread == Some(false) {
             sql.push_str(" AND m.is_read = 1");
         }
-        if parsed.is_flagged == Some(true) {
+        if parsed.flagged {
             sql.push_str(" AND m.is_starred = 1");
         }
-        if parsed.has_attachment == Some(true) {
+        if parsed.has_attachment {
             sql.push_str(" AND COALESCE(b.has_attachments, 0) = 1");
         }
 
@@ -292,340 +269,28 @@ impl Cache {
     }
 }
 
-// ── Query parser ────────────────────────────────────────────────
+// ── FTS5 expression ─────────────────────────────────────────────
 
-/// Parsed components of a search query string.
-///
-/// Separated from `SearchFilters` because they come from operator
-/// syntax in the query box, while filters are the chip toggles.
-/// Kept pub for tests only.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct ParsedQuery {
-    /// Free-text terms and column-scoped terms to feed FTS5.
-    /// Each entry is already a valid FTS5 atom (e.g. `alice`,
-    /// `subject:"project x"`, `"exact phrase"`).
-    fts_atoms: Vec<String>,
-    /// `Some(true)` = require unread, `Some(false)` = require read,
-    /// `None` = don't filter on read state.
-    is_unread: Option<bool>,
-    is_flagged: Option<bool>,
-    has_attachment: Option<bool>,
-    /// Inclusive epoch bounds from `after:` / `before:` / `on:`.
-    /// Repeated date operators intersect (later bounds only ever
-    /// tighten), matching the parser's overall AND semantics.
-    date_from: Option<i64>,
-    date_to: Option<i64>,
-    /// Folder named via `in:` / `folder:` — overrides the UI scope's
-    /// folder because typing an operator is the more explicit intent.
-    folder: Option<String>,
-    /// `in:anywhere` — drop the folder restriction entirely, even a
-    /// scope-supplied one. Wins over `folder` above.
-    folder_any: bool,
-}
-
-impl ParsedQuery {
-    /// Tighten the lower date bound (keep the later of the two).
-    fn tighten_from(&mut self, v: i64) {
-        self.date_from = Some(self.date_from.map_or(v, |cur| cur.max(v)));
-    }
-
-    /// Tighten the upper date bound (keep the earlier of the two).
-    fn tighten_to(&mut self, v: i64) {
-        self.date_to = Some(self.date_to.map_or(v, |cur| cur.min(v)));
-    }
-}
-
-impl ParsedQuery {
-    fn push_term(&mut self, word: &str) {
-        self.fts_atoms.push(fts_term(word));
-    }
-
-    /// `from:""` asks for nothing, and FTS5 has no syntax for it.
-    fn push_column(&mut self, column: &str, value: &str) {
-        if !value.trim().is_empty() {
-            self.fts_atoms.push(format!("{column}:{}", fts_term(value)));
-        }
-    }
-
-    fn has_text(&self) -> bool {
-        !self.fts_atoms.is_empty()
-    }
-
-    /// Build the `MATCH` expression FTS5 consumes. Atoms are joined
-    /// with implicit AND (FTS5's default when atoms are whitespace-
-    /// separated at the top level).
-    fn match_expression(&self) -> String {
-        self.fts_atoms.join(" ")
-    }
-}
-
-/// Parse an operator-prefixed search string into FTS5 atoms + filters.
-///
-/// Runs in O(n) over the input, no regex. Unknown `op:value` tokens
-/// are treated as free text — we never reject user input, we just
-/// ignore operators we don't know (forward-compat with future syntax).
-pub(crate) fn parse_query(input: &str) -> ParsedQuery {
-    let mut out = ParsedQuery::default();
-    let mut chars = input.char_indices().peekable();
-
-    while let Some((_, c)) = chars.peek().copied() {
-        if c.is_whitespace() {
-            chars.next();
-            continue;
-        }
-        // Read a "token" — either a quoted phrase or a whitespace-
-        // delimited word, possibly with an operator prefix.
-        if c == '"' {
-            let phrase = read_quoted(&mut chars);
-            if !phrase.is_empty() {
-                out.fts_atoms.push(fts_phrase(&phrase));
-            }
-            continue;
-        }
-        let word = read_word(&mut chars);
-        if let Some((op, rest)) = split_operator(&word) {
-            apply_operator(&mut out, op, rest, &mut chars);
-        } else if !word.is_empty() {
-            out.push_term(&word);
-        }
-    }
-
-    out
-}
-
-/// Read characters up to the next unescaped whitespace.
-fn read_word(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) -> String {
-    let mut s = String::new();
-    while let Some(&(_, c)) = chars.peek() {
-        if c.is_whitespace() {
-            break;
-        }
-        s.push(c);
-        chars.next();
-    }
-    s
-}
-
-/// Read characters between a starting `"` and the closing `"` (or EOF).
-fn read_quoted(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) -> String {
-    chars.next(); // consume opening "
-    let mut s = String::new();
-    for (_, c) in chars.by_ref() {
-        if c == '"' {
-            break;
-        }
-        s.push(c);
-    }
-    s
-}
-
-/// Split `op:value` into `("op", "value")`. Returns `None` if the
-/// word doesn't contain a colon, or if it starts with one (URLs
-/// like `https://…` would otherwise be treated as `https:` operator).
-fn split_operator(word: &str) -> Option<(&str, &str)> {
-    let idx = word.find(':')?;
-    if idx == 0 || idx + 1 >= word.len() {
-        return None;
-    }
-    let op = &word[..idx];
-    let rest = &word[idx + 1..];
-    // Only treat as operator if the op part is pure alpha — avoids
-    // catching URLs and future `scheme://` patterns.
-    if op.chars().all(|c| c.is_ascii_alphabetic()) {
-        Some((op, rest))
-    } else {
-        None
-    }
-}
-
-fn apply_operator(
-    out: &mut ParsedQuery,
-    op: &str,
-    rest: &str,
-    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
-) {
-    // Operand may be quoted — if `rest` starts with `"`, pull in
-    // everything until the closing quote from the remaining stream.
-    let operand = if let Some(stripped) = rest.strip_prefix('"') {
-        let mut s = String::from(stripped);
-        let mut closed = stripped.ends_with('"') && !stripped.is_empty();
-        if closed {
-            s.pop();
-        }
-        while !closed {
-            match chars.next() {
-                Some((_, '"')) => closed = true,
-                Some((_, c)) => s.push(c),
-                None => break,
-            }
-        }
-        s
-    } else {
-        rest.to_string()
-    };
-
-    match op.to_ascii_lowercase().as_str() {
-        "from" => out.push_column("from_addr", &operand),
-        "to" => out.push_column("to_addrs", &operand),
-        "cc" => out.push_column("cc_addrs", &operand),
-        "subject" | "title" => out.push_column("subject", &operand),
-        "body" => out.push_column("body", &operand),
-        "has" | "hasattachment" | "hasattachments" => {
-            if matches!(
-                operand.to_ascii_lowercase().as_str(),
-                "attachment" | "attachments" | "yes" | "true" | "1"
-            ) {
-                out.has_attachment = Some(true);
-            }
-        }
-        "is" | "state" => match operand.to_ascii_lowercase().as_str() {
-            "unread" | "new" => out.is_unread = Some(true),
-            "read" | "seen" => out.is_unread = Some(false),
-            "flagged" | "starred" | "important" => out.is_flagged = Some(true),
-            _ => {}
-        },
-        // Date operators. `after:` is on-or-after (the named day counts),
-        // `before:` is strictly-before — together `after:X before:Y` is
-        // the half-open range [X, Y). An unparseable operand falls back
-        // to free text below, same as unknown operators.
-        "after" | "since" => match parse_date_period(&operand) {
-            Some(p) => out.tighten_from(p.start_epoch()),
-            None => push_fallback(out, op, &operand),
-        },
-        "before" => match parse_date_period(&operand) {
-            Some(p) => out.tighten_to(p.start_epoch() - 1),
-            None => push_fallback(out, op, &operand),
-        },
-        "on" => match parse_date_period(&operand) {
-            Some(p) => {
-                out.tighten_from(p.start_epoch());
-                out.tighten_to(p.end_epoch());
-            }
-            None => push_fallback(out, op, &operand),
-        },
-        // Folder scoping. `in:anywhere` (or `all`/`any`) widens back
-        // out to every folder; anything else names a folder to search.
-        "in" | "folder" => {
-            if matches!(
-                operand.to_ascii_lowercase().as_str(),
-                "anywhere" | "all" | "any"
-            ) {
-                out.folder_any = true;
-            } else if !operand.is_empty() {
-                out.folder = Some(operand);
-            }
-        }
-        // Unknown operator — fall back to a free-text atom so the
-        // user's typing still does something useful.
-        _ => push_fallback(out, op, &operand),
-    }
-}
-
-/// Rebuild an `op:value` token as a free-text atom. Used both for
-/// unknown operators and for known operators with operands we can't
-/// interpret (e.g. a half-typed date) — we never reject user input.
-fn push_fallback(out: &mut ParsedQuery, op: &str, operand: &str) {
-    out.push_term(&format!("{op}:{operand}"));
-}
-
-// ── Date operands ───────────────────────────────────────────────
-
-/// The calendar period a date operand names — a day, a whole month,
-/// or a whole year. Public so the IMAP search-criterion builder in
-/// the app crate can reuse the exact same operand grammar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DatePeriod {
-    /// First day of the period.
-    pub start: NaiveDate,
-    /// First day *after* the period (exclusive end).
-    pub next_start: NaiveDate,
-}
-
-impl DatePeriod {
-    /// Inclusive epoch-seconds start: local midnight of `start`.
-    pub fn start_epoch(&self) -> i64 {
-        local_midnight_epoch(self.start)
-    }
-
-    /// Inclusive epoch-seconds end: one second before local midnight
-    /// of `next_start`.
-    pub fn end_epoch(&self) -> i64 {
-        local_midnight_epoch(self.next_start) - 1
-    }
-}
-
-/// Epoch seconds of local midnight on `date`. On DST transitions
-/// where midnight doesn't exist or exists twice, take the earliest
-/// valid interpretation — being off by an hour twice a year beats
-/// dropping the operator on the floor.
-fn local_midnight_epoch(date: NaiveDate) -> i64 {
-    let midnight = date.and_hms_opt(0, 0, 0).expect("00:00:00 is valid");
-    Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        .map(|dt| dt.timestamp())
-        .unwrap_or_else(|| Utc.from_utc_datetime(&midnight).timestamp())
-}
-
-/// Parse a date operand into the period it names.
-///
-/// Accepted forms:
-/// - `YYYY-MM-DD` / `YYYY/MM/DD` — one day
-/// - `DD.MM.YYYY`                — one day (common European order)
-/// - `YYYY-MM` / `YYYY/MM`       — the whole month
-/// - `YYYY`                      — the whole year
-///
-/// Returns `None` for anything else (including out-of-range dates)
-/// so callers can fall back to treating the token as free text.
-pub fn parse_date_period(s: &str) -> Option<DatePeriod> {
-    let s = s.trim();
-    if s.contains('.') {
-        // DD.MM.YYYY
-        let mut it = s.split('.');
-        let (d, m, y) = (it.next()?, it.next()?, it.next()?);
-        if it.next().is_some() {
-            return None;
-        }
-        let date = NaiveDate::from_ymd_opt(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?)?;
-        return Some(DatePeriod {
-            start: date,
-            next_start: date.succ_opt()?,
-        });
-    }
-
-    let parts: Vec<&str> = s.split(['-', '/']).collect();
-    match parts.as_slice() {
-        [y] => {
-            let year: i32 = y.parse().ok()?;
-            // Require a plausible 4-digit year — a bare `in:2026` should
-            // parse, but `before:5` is more likely a typo than year 5.
-            if !(1000..=9999).contains(&year) {
-                return None;
-            }
-            Some(DatePeriod {
-                start: NaiveDate::from_ymd_opt(year, 1, 1)?,
-                next_start: NaiveDate::from_ymd_opt(year + 1, 1, 1)?,
-            })
-        }
-        [y, m] => {
-            let (year, month): (i32, u32) = (y.parse().ok()?, m.parse().ok()?);
-            let start = NaiveDate::from_ymd_opt(year, month, 1)?;
-            let next_start = if month == 12 {
-                NaiveDate::from_ymd_opt(year + 1, 1, 1)?
-            } else {
-                NaiveDate::from_ymd_opt(year, month + 1, 1)?
-            };
-            Some(DatePeriod { start, next_start })
-        }
-        [y, m, d] => {
-            let date = NaiveDate::from_ymd_opt(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?)?;
-            Some(DatePeriod {
-                start: date,
-                next_start: date.succ_opt()?,
-            })
-        }
-        _ => None,
-    }
+/// The `MATCH` expression for the texts of a query.  FTS5 combines terms
+/// with AND.
+fn match_expression(query: &MailQuery) -> String {
+    let terms = query.texts.iter().map(|t| {
+        let term = if t.exact {
+            fts_phrase(&t.text)
+        } else {
+            fts_term(&t.text)
+        };
+        let column = match t.field {
+            SearchField::Anywhere => return term,
+            SearchField::From => "from_addr",
+            SearchField::To => "to_addrs",
+            SearchField::Cc => "cc_addrs",
+            SearchField::Subject => "subject",
+            SearchField::Body => "body",
+        };
+        format!("{column}:{term}")
+    });
+    terms.collect::<Vec<_>>().join(" ")
 }
 
 /// Sanitise and wrap a free-text term for FTS5.
@@ -662,7 +327,7 @@ fn fts_phrase(phrase: &str) -> String {
 mod tests {
     use super::*;
     use crate::cache::Cache;
-    use chrono::Duration;
+    use chrono::{Duration, Local, NaiveDate};
     use unkai_core::models::Email;
 
     fn open() -> Cache {
@@ -703,50 +368,15 @@ mod tests {
     }
 
     #[test]
-    fn parse_free_text() {
-        // Free-text words are emitted as FTS5 prefix atoms so typing
-        // `dam` already matches `damm`, `damage`, etc.
-        let p = parse_query("project budget");
-        assert_eq!(p.fts_atoms, vec!["\"project\"*", "\"budget\"*"]);
-        assert!(p.has_text());
-    }
-
-    #[test]
-    fn parse_operators() {
-        let p = parse_query("from:alice subject:\"weekly update\" has:attachment");
-        // `alice` is a bare word → prefix-match. `weekly update` is a
-        // quoted phrase → stays an exact phrase.
+    fn plain_words_match_longer_ones_and_phrases_do_not() {
+        // Typing `dam` already finds `damage`.
+        let expression = |query| match_expression(&MailQuery::parse(query));
         assert_eq!(
-            p.fts_atoms,
-            vec!["from_addr:\"alice\"*", "subject:\"weekly update\"",]
+            expression("from:alice \"quarterly report\" budget subject:\"a b\""),
+            "from_addr:\"alice\"* \"quarterly report\" \"budget\"* subject:\"a b\""
         );
-        assert_eq!(p.has_attachment, Some(true));
-    }
-
-    #[test]
-    fn parse_state_operators() {
-        let p = parse_query("is:unread is:flagged");
-        assert!(p.fts_atoms.is_empty());
-        assert_eq!(p.is_unread, Some(true));
-        assert_eq!(p.is_flagged, Some(true));
-    }
-
-    #[test]
-    fn parse_ignores_urls() {
-        // A `scheme://host` in the query should not be parsed as
-        // `scheme:` operator (non-alpha after colon wins, plus the
-        // slashes stay in the term).
-        let p = parse_query("https://example.com/foo");
-        assert_eq!(p.fts_atoms.len(), 1);
-        assert!(p.fts_atoms[0].contains("https"));
-    }
-
-    #[test]
-    fn parse_quoted_phrase() {
-        let p = parse_query("\"quarterly report\" urgent");
-        // Quoted phrase stays exact; the bare word becomes prefix-match.
-        assert_eq!(p.fts_atoms[0], "\"quarterly report\"");
-        assert_eq!(p.fts_atoms[1], "\"urgent\"*");
+        assert_eq!(expression("c++ before:lunch"), "\"c++\" \"before:lunch\"");
+        assert_eq!(expression("is:unread after:2026"), "");
     }
 
     /// Local noon on the given day, as the UTC instant the cache
@@ -763,87 +393,6 @@ mod tests {
             .earliest()
             .unwrap()
             .with_timezone(&Utc)
-    }
-
-    #[test]
-    fn parse_date_periods() {
-        let day = parse_date_period("2026-01-31").unwrap();
-        assert_eq!(day.start, NaiveDate::from_ymd_opt(2026, 1, 31).unwrap());
-        assert_eq!(day.next_start, NaiveDate::from_ymd_opt(2026, 2, 1).unwrap());
-
-        // Alternative separators and the European day-first order all
-        // name the same day.
-        assert_eq!(parse_date_period("2026/01/31"), Some(day));
-        assert_eq!(parse_date_period("31.01.2026"), Some(day));
-
-        let month = parse_date_period("2026-03").unwrap();
-        assert_eq!(month.start, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap());
-        assert_eq!(
-            month.next_start,
-            NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()
-        );
-
-        let year = parse_date_period("2026").unwrap();
-        assert_eq!(year.start, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
-        assert_eq!(
-            year.next_start,
-            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
-        );
-
-        // Nonsense stays unparsed so the caller can treat it as text.
-        assert_eq!(parse_date_period("tomorrow"), None);
-        assert_eq!(parse_date_period("2026-13-01"), None);
-        assert_eq!(parse_date_period("5"), None);
-    }
-
-    #[test]
-    fn parse_date_operators() {
-        let p = parse_query("after:2026-01-01 before:2026-02-01");
-        assert!(p.fts_atoms.is_empty());
-        let jan = parse_date_period("2026-01-01").unwrap();
-        let feb = parse_date_period("2026-02-01").unwrap();
-        assert_eq!(p.date_from, Some(jan.start_epoch()));
-        // `before:` is strictly-before → upper bound ends the moment
-        // the named day starts.
-        assert_eq!(p.date_to, Some(feb.start_epoch() - 1));
-    }
-
-    #[test]
-    fn parse_on_month_covers_whole_month() {
-        let p = parse_query("on:2026-03");
-        let march = parse_date_period("2026-03").unwrap();
-        assert_eq!(p.date_from, Some(march.start_epoch()));
-        assert_eq!(p.date_to, Some(march.end_epoch()));
-    }
-
-    #[test]
-    fn parse_repeated_date_operators_intersect() {
-        // Two lower bounds → the later one wins (AND semantics).
-        let p = parse_query("after:2026-01-01 after:2026-06-01");
-        let june = parse_date_period("2026-06-01").unwrap();
-        assert_eq!(p.date_from, Some(june.start_epoch()));
-    }
-
-    #[test]
-    fn parse_invalid_date_falls_back_to_text() {
-        let p = parse_query("before:lunch");
-        assert_eq!(p.date_to, None);
-        assert_eq!(p.fts_atoms, vec!["\"before:lunch\""]);
-    }
-
-    #[test]
-    fn parse_folder_operators() {
-        let p = parse_query("in:Sent");
-        assert_eq!(p.folder.as_deref(), Some("Sent"));
-        assert!(!p.folder_any);
-
-        let p = parse_query("folder:\"Project X\" budget");
-        assert_eq!(p.folder.as_deref(), Some("Project X"));
-        assert_eq!(p.fts_atoms, vec!["\"budget\"*"]);
-
-        let p = parse_query("in:anywhere");
-        assert!(p.folder_any);
-        assert_eq!(p.folder, None);
     }
 
     #[test]

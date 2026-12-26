@@ -19,6 +19,7 @@
 //! sources share.
 
 mod client;
+mod search;
 mod types;
 
 pub use client::{JmapClient, Keywords, RawMessage, Submission};

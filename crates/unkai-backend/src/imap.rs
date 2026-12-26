@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::search::MailQuery;
 use unkai_imap::{EnvelopeBatch, FlagSnapshot, ImapClient, OlderEnvelopeBatch};
 
 use crate::{BackendKind, MailBackend};
@@ -105,16 +106,11 @@ impl MailBackend for ImapClient {
     async fn search_envelopes(
         &mut self,
         folder: &str,
-        criterion: &str,
+        query: &MailQuery,
         before_uid: Option<u32>,
         limit: u32,
     ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-        match before_uid {
-            Some(uid) => {
-                ImapClient::search_envelopes_older(self, folder, criterion, uid, limit).await
-            }
-            None => ImapClient::search_envelopes(self, folder, criterion, limit).await,
-        }
+        ImapClient::search_envelopes(self, folder, query, before_uid, limit).await
     }
 
     async fn fetch_attachment(

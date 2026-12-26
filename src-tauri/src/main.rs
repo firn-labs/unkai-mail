@@ -3253,32 +3253,18 @@ fn search_emails(
 }
 
 #[tauri::command]
-async fn search_imap_server(
+async fn search_server(
     account_id: String,
     folder: String,
     query: String,
+    before_uid: Option<u32>,
     limit: u32,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::search_imap_server(account_id, folder, query, limit, &cache).await
-}
-
-#[tauri::command]
-async fn search_imap_server_older(
-    account_id: String,
-    folder: String,
-    query: String,
-    before_uid: u32,
-    limit: u32,
-    window: tauri::Window,
-    reg: State<'_, ProfileRegistry>,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    let h = profile_ctx(&window, &reg)?;
-    let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::search_imap_server_older(account_id, folder, query, before_uid, limit, &cache).await
+    cmds::mail::search_server(account_id, folder, query, before_uid, limit, &cache).await
 }
 
 #[tauri::command]
@@ -4713,8 +4699,7 @@ fn main() {
             get_cached_folders,
             test_jmap_connection,
             search_emails,
-            search_imap_server,
-            search_imap_server_older,
+            search_server,
             start_nextcloud_login,
             poll_nextcloud_login,
             get_nextcloud_accounts,
