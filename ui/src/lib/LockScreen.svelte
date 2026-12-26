@@ -147,9 +147,7 @@
               ? 'text-warning-500'
               : 'text-surface-500'}"
         >
-          {attemptsRemaining === 1
-            ? m.lock_screen_tries_remaining_one()
-            : m.lock_screen_tries_remaining_many({ count: attemptsRemaining })}
+          {m.lock_screen_tries_remaining({ count: attemptsRemaining })}
         </p>
       {/if}
     </div>

@@ -987,13 +987,7 @@
                   <p class="text-xs mb-1"><span class="text-surface-500">{m.account_setup_cert_host_label()}</span> <span class="font-mono">{davPendingCert.host}</span></p>
                   <div class="text-xs mb-3">
                     <p class="text-surface-500 mb-1">
-                      {#if davPendingCert.chain.length === 1}
-                        {m.account_setup_cert_fingerprint_one()}
-                      {:else if davPendingCert.chain.length === 2}
-                        {m.account_setup_cert_fingerprint_many({ n: 1 })}
-                      {:else}
-                        {m.account_setup_cert_fingerprint_many_plural({ n: davPendingCert.chain.length - 1 })}
-                      {/if}
+                      {m.account_setup_cert_fingerprint({ count: davPendingCert.chain.length - 1 })}
                     </p>
                     <ul class="space-y-1">
                       {#each davPendingCert.chain as entry, i (entry.sha256)}
@@ -1022,11 +1016,7 @@
               {#if davTrustedCerts.length > 0 && !davPendingCert}
                 <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
                   <Icon name="verified" size={14} />
-                  {#if davTrustedCerts.length === 1}
-                    {m.account_setup_cert_trusting_one()}
-                  {:else}
-                    {m.account_setup_cert_trusting_many({ n: davTrustedCerts.length })}
-                  {/if}
+                  {m.account_setup_cert_trusting({ count: davTrustedCerts.length })}
                 </div>
               {/if}
 
@@ -1074,13 +1064,7 @@
             <p class="text-xs mb-1"><span class="text-surface-500">{m.account_setup_cert_host_label()}</span> <span class="font-mono">{probed.host}</span></p>
             <div class="text-xs mb-3">
               <p class="text-surface-500 mb-1">
-                {#if probed.chain.length === 1}
-                  {m.account_setup_cert_fingerprint_one()}
-                {:else if probed.chain.length === 2}
-                  {m.account_setup_cert_fingerprint_many({ n: 1 })}
-                {:else}
-                  {m.account_setup_cert_fingerprint_many_plural({ n: probed.chain.length - 1 })}
-                {/if}
+                {m.account_setup_cert_fingerprint({ count: probed.chain.length - 1 })}
               </p>
               <ul class="space-y-1">
                 {#each probed.chain as entry, i (entry.sha256)}
@@ -1110,11 +1094,7 @@
       {#if trustedCerts.length > 0 && pendingCerts.length === 0}
         <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
           <Icon name="verified" size={14} />
-          {#if trustedCerts.length === 1}
-            {m.account_setup_cert_trusting_one()}
-          {:else}
-            {m.account_setup_cert_trusting_many({ n: trustedCerts.length })}
-          {/if}
+          {m.account_setup_cert_trusting({ count: trustedCerts.length })}
         </div>
       {/if}
 

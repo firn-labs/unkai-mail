@@ -4060,11 +4060,7 @@
         {m.compose_forward_attachments_title()}
       </h2>
       <p class="text-sm text-surface-600 dark:text-surface-300 mb-4">
-        {pendingForwardPrompt.count === 1
-          ? m.compose_forward_attachments_body_one()
-          : m.compose_forward_attachments_body_many({
-              n: pendingForwardPrompt.count,
-            })}
+        {m.compose_forward_attachments_body({ count: pendingForwardPrompt.count })}
       </p>
       <div class="flex justify-end gap-2">
         <button

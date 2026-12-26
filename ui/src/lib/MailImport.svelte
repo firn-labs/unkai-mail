@@ -431,7 +431,7 @@
     <p class="text-sm text-surface-500 mb-4">{m.mail_import_contents_explainer()}</p>
     <div class="flex items-center justify-between mb-2 text-xs text-surface-500">
       <span>
-        {m.mail_import_selected({ folders: count(chosen.size), items: count(Object.values(chosenItems).reduce((sum, n) => sum + n, 0)) })}
+        {m.mail_import_selected({ folders: chosen.size, items: Object.values(chosenItems).reduce((sum, n) => sum + n, 0) })}
       </span>
       <button type="button" class="text-primary-600 dark:text-primary-300 hover:underline" onclick={toggleAll}>
         {chosen.size === folders.length
