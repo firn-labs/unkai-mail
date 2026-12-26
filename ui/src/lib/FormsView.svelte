@@ -344,7 +344,7 @@
                 <div class="flex items-center gap-3 mt-1 text-[11px] text-surface-500">
                   <span class="inline-flex items-center gap-1" title={m.forms_view_submissions_title()}>
                     <Icon name="tasks" size={12} />
-                    {m.forms_view_submissions({ n: String(row.submission_count ?? 0) })}
+                    {m.forms_view_submissions({ count: row.submission_count ?? 0 })}
                   </span>
                   <span
                     class="inline-flex items-center gap-1"

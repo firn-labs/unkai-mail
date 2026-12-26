@@ -1369,9 +1369,7 @@
         {m.notes_view_folder_delete_title({ path: folderDeleteConfirm.path })}
       </h2>
       <p class="text-sm text-surface-600 dark:text-surface-300 mb-4">
-        {folderDeleteConfirm.affectedCount === 1
-          ? m.notes_view_folder_delete_body_one()
-          : m.notes_view_folder_delete_body_many({ count: folderDeleteConfirm.affectedCount })}
+        {m.notes_view_folder_delete_body({ count: folderDeleteConfirm.affectedCount })}
       </p>
       <!-- Labelled buttons deliberately — a destructive confirm
            should read as words, not glyphs (same trade the

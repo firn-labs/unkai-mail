@@ -286,11 +286,7 @@
         </p>
         <div class="text-xs mb-3">
           <p class="text-surface-500 mb-1">
-            {#if pendingCert.chain.length === 1}
-              {m.nextcloud_connect_cert_fingerprint_one()}
-            {:else}
-              {m.nextcloud_connect_cert_fingerprint_many({ n: pendingCert.chain.length - 1 })}
-            {/if}
+            {m.nextcloud_connect_cert_fingerprint({ count: pendingCert.chain.length - 1 })}
           </p>
           <ul class="space-y-1">
             {#each pendingCert.chain as entry, i (entry.sha256)}
@@ -319,11 +315,7 @@
     {#if trustedCerts.length > 0 && !pendingCert}
       <div class="mt-3 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
         <Icon name="verified" size={14} />
-        {#if trustedCerts.length === 1}
-          {m.nextcloud_connect_trusting_one()}
-        {:else}
-          {m.nextcloud_connect_trusting_many({ n: trustedCerts.length })}
-        {/if}
+        {m.nextcloud_connect_trusting({ count: trustedCerts.length })}
       </div>
     {/if}
   </div>
