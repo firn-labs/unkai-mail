@@ -68,7 +68,7 @@ use unkai_commands::calendar::{
     NextcloudMapsCapability, SyncCalendarsReport,
 };
 use unkai_commands::compose::{
-    DraftReplaceSource, OutboxRowDto, OutboxSourceRef, RepliedToRef, SavedDraft,
+    DraftReplaceSource, OutboxRowDto, OutboxSourceRef, RepliedTo, SavedDraft,
 };
 use unkai_commands::contacts::{
     AddressbookSummary, ContactCategoryView, ContactGroupView, ContactInput, ContactPhoto,
@@ -3271,7 +3271,7 @@ async fn search_server(
 async fn send_email(
     account_id: String,
     email: OutgoingEmail,
-    replied_to: Option<RepliedToRef>,
+    replied_to: Option<RepliedTo>,
     outbox_source: Option<OutboxSourceRef>,
     pgp_passphrase: Option<String>,
     window: tauri::Window,

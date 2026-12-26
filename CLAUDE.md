@@ -289,7 +289,8 @@ The webview can call the backend, so script from a mail would run with the right
 ### What must survive in the reader and in Compose
 
 - **After every `await` in MailView ask `whileOpen()`** whether the same mail is still open. Otherwise the answer for one mail changes the next one, and "Delete" hits the wrong mail. Problems with an action go into `actionError`, which leaves the mail on screen; `error` replaces it.
-- **A mail moves to another Compose only through `reopenable()`** (own window, failed send). It keeps the protection, the reply context and everything made for the mail (meeting, Talk room, shares, form). New state that the send depends on belongs in there, and into the snapshot in `send()`, because the component is gone while the mail is sent.
+- **A mail moves to another Compose only through `reopenable()`** (own window, failed send). It keeps the protection, the thread, the reply context and everything made for the mail (meeting, Talk room, shares, form). New state that the send depends on belongs in there, and into the snapshot in `send()`, because the component is gone while the mail is sent.
+- **A mail's thread is `ComposeInitial.threading`, its answered original is `repliedTo`.** They are separate because a reopened draft only knows its thread; `mark_answered` in Rust finds its original by `In-Reply-To` after sending, in the cache or on the server. `mailDraft.ts` builds the threading, reopens drafts (`reopenedDraft`) and builds the mail for saving and sending (`outgoingMail`), so a header added there is in both.
 - **The text of an encrypted mail never goes into a calendar event.** The server stores it readable and sends it to all attendees.
 
 ### Inline body images — `cid:` (#471)

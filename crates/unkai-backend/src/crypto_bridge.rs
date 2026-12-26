@@ -793,6 +793,7 @@ mod tests {
             "from": "Me <me@example.com>", "to": [], "cc": [], "bcc": [],
             "subject": "Plan", "body_text": "top secret", "attachments": [],
             "encryption_mode": "smime",
+            "in_reply_to": "b@x", "references": ["a@x", "b@x"],
         }))
         .unwrap();
 
@@ -807,6 +808,8 @@ mod tests {
             unkai_imap::parse_eml_bytes_with_crypto(&raw, "D:1", "a", "D", Some(&reader)).unwrap();
         assert_eq!(opened.body_text.unwrap().trim(), "top secret");
         assert_eq!(opened.encrypted_with.as_deref(), Some("smime"));
+        assert_eq!(opened.in_reply_to.as_deref(), Some("b@x"));
+        assert_eq!(opened.references_ids, ["a@x", "b@x"]);
 
         // Without a certificate it isn't saved at all.
         account.smime_cert_fingerprint = None;
@@ -834,6 +837,7 @@ mod tests {
             "from": "Me <me@example.com>", "to": ["you@example.com"], "cc": [], "bcc": [],
             "subject": "Plan", "body_text": "top secret", "attachments": [],
             "encryption_mode": "pgp",
+            "in_reply_to": "b@x", "references": ["a@x", "b@x"],
         }))
         .unwrap();
         let cache = Cache::open_in_memory().unwrap();
@@ -847,6 +851,8 @@ mod tests {
             unkai_imap::parse_eml_bytes_with_crypto(&raw, "D:1", "a", "D", Some(&reader)).unwrap();
         assert_eq!(opened.body_text.unwrap().trim(), "top secret");
         assert_eq!(opened.encrypted_with.as_deref(), Some("pgp"));
+        assert_eq!(opened.in_reply_to.as_deref(), Some("b@x"));
+        assert_eq!(opened.references_ids, ["a@x", "b@x"]);
 
         account.id = "pgp-draft-test-without-key".into();
         assert!(crate::drafts::build(&account, &email, &cache).is_err());

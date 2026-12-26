@@ -2,7 +2,9 @@
 //!
 //! Mirrors `ui/src/lib/api/compose.ts`.
 
-use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
+use std::time::Duration;
+
+use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect, find_by_message_id};
 use unkai_core::UnkaiError;
 use unkai_core::mail_util::FolderRole;
 use unkai_core::models::Account;
@@ -29,20 +31,41 @@ use crate::support::{folder_for, load_account, should_clean_cache_for_delete};
 /// (or JMAP `$answered` keyword) on the original and stamp the
 /// per-kind `replied_kind` into the local cache, which drives the
 /// reply-icon prefix on the mail-list row.  `None` for fresh
-/// composes / forwards / drafts — none of which are "answers".
+/// composes and forwards, which aren't answers, and for reply drafts
+/// that were opened again: those only know the Message-ID of the
+/// original, see [`mark_answered`].
 ///
 /// `Serialize` so the Outbox (#276) can stash this alongside the
 /// queued `OutgoingEmail` and replay it on a successful drain
 /// retry.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepliedToRef {
+    /// The account that has the original, which needn't be the one that
+    /// sends the answer: UIDs of one mean other mails in the other.
+    /// Missing in rows that an older version queued.
+    #[serde(default)]
+    pub account_id: Option<String>,
     pub folder: String,
     pub uid: u32,
     /// `"reply"` / `"reply-all"` / `"meeting"`.  Anything else falls
     /// through to a generic answered icon — the validation here is
     /// loose because the backend treats this as opaque metadata.
-    pub kind: String,
+    /// `None` for a reply draft, which doesn't say.
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// What Compose knows about the mail that is being answered.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum RepliedTo {
+    /// The user clicked "Reply" on this one.
+    Mail(RepliedToRef),
+    /// The answer was a draft in this account.  It only has the Message-ID
+    /// of the original.
+    #[serde(rename_all = "camelCase")]
+    Draft { account_id: String },
 }
 
 /// Source row for the edit-from-outbox flow (#276).  Tells
@@ -95,7 +118,7 @@ pub fn outbox_display_fields(email: &OutgoingEmail) -> (String, String, String) 
 pub async fn send_email(
     account_id: String,
     mut email: OutgoingEmail,
-    replied_to: Option<RepliedToRef>,
+    replied_to: Option<RepliedTo>,
     outbox_source: Option<OutboxSourceRef>,
     pgp_passphrase: Option<String>,
     ctx: &AppContext,
@@ -236,7 +259,7 @@ pub async fn try_drain_outbox_entry_with_passphrase(
             return Err(UnkaiError::Other(msg));
         }
     };
-    let replied_to: Option<RepliedToRef> =
+    let replied_to: Option<RepliedTo> =
         row.replied_to_json
             .as_deref()
             .and_then(|s| match serde_json::from_str(s) {
@@ -254,23 +277,17 @@ pub async fn try_drain_outbox_entry_with_passphrase(
     // Outbox sweeps (no passphrase) surface "needs interactive
     // retry" for encrypted rows; the first-attempt path from
     // `send_email` carries the freshly-prompted passphrase forward.
-    let send_result = run_send_pipeline(
-        ui,
-        cache,
-        &account,
-        &row,
-        &email,
-        replied_to.as_ref(),
-        pgp_passphrase,
-    )
-    .await;
+    let send_result = run_send_pipeline(cache, &account, &row, &email, pgp_passphrase).await;
 
     match send_result {
         Ok(()) => {
             if let Err(e) = cache.remove_outbox(&claim) {
                 tracing::warn!("remove_outbox after success failed: {e}");
             }
+            drop(claim);
             emit_outbox_updated(cache, ui);
+            // Can take a while, and the mail is out already.
+            mark_answered(ui, cache, &account, &email, replied_to).await;
             Ok(())
         }
         Err(e) => {
@@ -291,19 +308,17 @@ pub async fn try_drain_outbox_entry_with_passphrase(
 /// Build, protect and send one mail, for every outbox attempt.
 ///
 /// Once the servers have taken the mail this returns `Ok`: a failure to
-/// store the Sent copy or to flag the original is only logged, because
-/// a retry would send the mail again.
+/// store the Sent copy is only logged, because a retry would send the
+/// mail again.
 ///
 /// `pgp_passphrase` (#57) unlocks the key for protected mail.  A
 /// background retry doesn't have it, so without a saved passphrase such
 /// a mail fails with a clear error and is never sent as plain text.
 pub async fn run_send_pipeline(
-    ui: &dyn UiNotifier,
     cache: &Cache,
     account: &Account,
     row: &OutboxRow,
     email: &OutgoingEmail,
-    replied_to: Option<&RepliedToRef>,
     pgp_passphrase: Option<&str>,
 ) -> Result<(), UnkaiError> {
     let bridge = sending_bridge(account, cache, email, pgp_passphrase)?;
@@ -348,10 +363,6 @@ pub async fn run_send_pipeline(
         tracing::warn!("record_receipt_request failed: {e}");
     }
 
-    if let Some(rt) = replied_to {
-        mark_original_answered(account, cache, rt).await;
-        emit_mail_flags_updated(ui, &account.id, &rt.folder);
-    }
     Ok(())
 }
 
@@ -663,29 +674,153 @@ pub async fn delete_outbox_entry(
     Ok(())
 }
 
+/// How long to look for the answered mail on the server.
+const FIND_ORIGINAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The copies of an answered mail in the cache that aren't marked yet.
+/// `None` if the cache doesn't have the mail at all.
+///
+/// They are all in one account: `preferred`, or another one if only that
+/// has the mail, because the user changed the sender.
+fn cached_originals(cache: &Cache, preferred: &str, id: &str) -> Option<Vec<RepliedToRef>> {
+    let copies = cache.mail_copies(id, preferred).unwrap_or_else(|e| {
+        tracing::warn!("looking up the answered mail failed: {e}");
+        Vec::new()
+    });
+    let account_id = copies.first()?.account_id.clone();
+    Some(
+        copies
+            .into_iter()
+            .filter(|copy| copy.account_id == account_id && !copy.is_answered)
+            .map(|copy| RepliedToRef {
+                account_id: Some(copy.account_id),
+                folder: copy.folder,
+                uid: copy.uid,
+                kind: None,
+            })
+            .collect(),
+    )
+}
+
+/// Look for an answered mail on the server of `account`.
+async fn original_on_server(cache: &Cache, account: &Account, id: &str) -> Option<RepliedToRef> {
+    let find = async {
+        let folders = cache.get_folders(&account.id)?;
+        let mut client = connect(account, cache).await?;
+        let found = find_by_message_id(client.as_mut(), &folders, id).await;
+        let _ = client.logout().await;
+        found
+    };
+    match tokio::time::timeout(FIND_ORIGINAL_TIMEOUT, find).await {
+        Ok(Ok(found)) => found.map(|(folder, uid)| RepliedToRef {
+            account_id: Some(account.id.clone()),
+            folder,
+            uid,
+            kind: None,
+        }),
+        Ok(Err(e)) => {
+            tracing::warn!("looking for the answered mail failed: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("looking for the answered mail took too long");
+            None
+        }
+    }
+}
+
+/// The accounts whose servers may be asked for an answered mail, the most
+/// likely one first: the one that had the draft and the one that sends.
+/// Their servers got the Message-ID with the draft and the answer anyway.
+/// Those of other accounts have no business knowing it.
+fn accounts_to_ask(cache: &Cache, sender: &Account, draft_account: Option<&str>) -> Vec<Account> {
+    let mut accounts = Vec::new();
+    if let Some(id) = draft_account.filter(|id| *id != sender.id) {
+        match load_account(cache, id) {
+            Ok(account) => accounts.push(account),
+            Err(e) => tracing::warn!("the account of the draft is gone: {e}"),
+        }
+    }
+    accounts.push(sender.clone());
+    accounts
+}
+
+/// Find the mail that an answer belongs to by its Message-ID.
+async fn find_originals(
+    cache: &Cache,
+    sender: &Account,
+    draft_account: Option<&str>,
+    id: &str,
+) -> Vec<RepliedToRef> {
+    if let Some(cached) = cached_originals(cache, draft_account.unwrap_or(&sender.id), id) {
+        return cached;
+    }
+    for account in accounts_to_ask(cache, sender, draft_account) {
+        if let Some(found) = original_on_server(cache, &account, id).await {
+            return vec![found];
+        }
+    }
+    Vec::new()
+}
+
 /// Best-effort: stamp the local cache row + the server's "answered" flag
-/// on the original message that a Compose reply just answered (#255).
+/// on the mail that `email` answers (#255).
 /// Logs on failure rather than propagating — the user's mail already
 /// left the building.
-async fn mark_original_answered(account: &Account, cache: &Cache, rt: &RepliedToRef) {
-    mark_replied_in_cache(account, cache, rt);
-    match connect(account, cache).await {
+///
+/// Compose names the mail the user clicked "Reply" on.  A reply draft from
+/// the Drafts folder can't, so its original is looked up by the
+/// `In-Reply-To` header.  Only now and not when the draft is opened,
+/// because the original may have moved until the mail is out.
+async fn mark_answered(
+    ui: &dyn UiNotifier,
+    cache: &Cache,
+    sender: &Account,
+    email: &OutgoingEmail,
+    replied_to: Option<RepliedTo>,
+) {
+    let draft_account = match &replied_to {
+        Some(RepliedTo::Draft { account_id }) => Some(account_id.as_str()),
+        _ => None,
+    };
+    let originals = match (&replied_to, email.in_reply_to.as_deref()) {
+        (Some(RepliedTo::Mail(rt)), _) => vec![rt.clone()],
+        (_, Some(id)) => find_originals(cache, sender, draft_account, id).await,
+        (_, None) => return,
+    };
+    let Some(first) = originals.first() else {
+        return;
+    };
+    let account = match first.account_id.as_deref() {
+        Some(id) if id != sender.id => match load_account(cache, id) {
+            Ok(account) => account,
+            Err(e) => return tracing::warn!("answered flag skipped: {e}"),
+        },
+        _ => sender.clone(),
+    };
+    for rt in &originals {
+        if let Err(e) =
+            cache.mark_envelope_replied(&account.id, &rt.folder, rt.uid, rt.kind.as_deref())
+        {
+            tracing::warn!(
+                "answered-cache update failed for account '{}', folder '{}', uid {}: {e}",
+                account.id,
+                rt.folder,
+                rt.uid
+            );
+        }
+    }
+    match connect(&account, cache).await {
         Ok(mut client) => {
-            store_answered_flag(client.as_mut(), rt).await;
+            for rt in &originals {
+                store_answered_flag(client.as_mut(), rt).await;
+            }
             let _ = client.logout().await;
         }
         Err(e) => tracing::warn!("answered flag skipped — connect failed: {e}"),
     }
-}
-
-fn mark_replied_in_cache(account: &Account, cache: &Cache, rt: &RepliedToRef) {
-    if let Err(e) = cache.mark_envelope_replied(&account.id, &rt.folder, rt.uid, &rt.kind) {
-        tracing::warn!(
-            "answered-cache update failed for account '{}', folder '{}', uid {}: {e}",
-            account.id,
-            rt.folder,
-            rt.uid
-        );
+    for rt in &originals {
+        emit_mail_flags_updated(ui, &account.id, &rt.folder);
     }
 }
 
@@ -1129,6 +1264,83 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mailer.sent, ["bcc1@example.com"]);
+    }
+
+    #[test]
+    fn a_reopened_reply_draft_finds_the_mail_it_answers() {
+        let cache = Cache::open_in_memory().unwrap();
+        let store = |account: &str, folder: &str, uid: u32| {
+            let raw = b"From: a@example.com\r\nMessage-ID: <b@x>\r\n\r\nhi\r\n";
+            let id = format!("{folder}:{uid}");
+            let mail = unkai_imap::parse_eml_bytes(raw, &id, account, folder).unwrap();
+            cache.upsert_message(&mail).unwrap();
+        };
+        let find = |sender: &str, id: &str| {
+            let found = cached_originals(&cache, sender, id)?;
+            let place = |rt: RepliedToRef| (rt.account_id.unwrap(), rt.folder, rt.uid);
+            Some(found.into_iter().map(place).collect::<Vec<_>>())
+        };
+        store("other", "INBOX", 5);
+        let there = ("other".to_string(), "INBOX".to_string(), 5);
+        // Sent from another account than the one that has the mail.
+        assert_eq!(find("acc", "b@x"), Some(vec![there.clone()]));
+        // The sending account comes first, the other one isn't touched.
+        store("acc", "Work", 9);
+        let here = ("acc".to_string(), "Work".to_string(), 9);
+        assert_eq!(find("acc", "b@x"), Some(vec![here]));
+        assert_eq!(find("other", "b@x"), Some(vec![there]));
+
+        // Marked already: nothing to do, and nothing to look for either.
+        cache.mark_envelope_replied("acc", "Work", 9, None).unwrap();
+        assert_eq!(find("acc", "b@x"), Some(vec![]));
+        assert_eq!(find("acc", "unknown@x"), None);
+    }
+
+    #[test]
+    fn only_servers_that_know_the_mail_are_asked_for_it() {
+        let cache = Cache::open_in_memory().unwrap();
+        let account = |id: &str| -> Account {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "display_name": "Me", "email": "me@example.com",
+                "imap_host": "imap.example.com", "imap_port": 993,
+                "smtp_host": "smtp.example.com", "smtp_port": 465,
+            }))
+            .unwrap()
+        };
+        for id in ["sender", "draft", "unrelated"] {
+            unkai_store::account_store::add_account(&cache, account(id)).unwrap();
+        }
+        let ask = |draft_account| -> Vec<String> {
+            accounts_to_ask(&cache, &account("sender"), draft_account)
+                .into_iter()
+                .map(|a| a.id)
+                .collect()
+        };
+        assert_eq!(ask(Some("draft")), ["draft", "sender"]);
+        assert_eq!(ask(Some("sender")), ["sender"]);
+        assert_eq!(ask(Some("removed")), ["sender"]);
+        assert_eq!(ask(None), ["sender"]);
+    }
+
+    #[test]
+    fn the_outbox_remembers_what_is_answered() {
+        let read = |json: &str| serde_json::from_str::<RepliedTo>(json).unwrap();
+        let mail = read(r#"{"accountId":"a","folder":"INBOX","uid":5,"kind":"reply"}"#);
+        assert!(matches!(&mail, RepliedTo::Mail(rt) if rt.uid == 5));
+        let draft = read(r#"{"accountId":"a"}"#);
+        assert_eq!(
+            draft,
+            RepliedTo::Draft {
+                account_id: "a".into()
+            }
+        );
+        for known in [mail, draft] {
+            assert_eq!(read(&serde_json::to_string(&known).unwrap()), known);
+        }
+
+        // Queued by an older version.
+        let old = read(r#"{"folder":"INBOX","uid":5,"kind":"reply"}"#);
+        assert!(matches!(old, RepliedTo::Mail(rt) if rt.account_id.is_none()));
     }
 
     #[tokio::test]

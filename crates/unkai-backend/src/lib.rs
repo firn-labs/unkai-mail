@@ -58,7 +58,7 @@ use unkai_core::search::MailQuery;
 pub use connect::{Connector, connect};
 pub use jmap::JmapBackend;
 pub use kind::{BackendKind, Operation};
-pub use search::{SearchPage, SearchPosition, search_folders, search_start};
+pub use search::{SearchPage, SearchPosition, find_by_message_id, search_folders, search_start};
 pub use unkai_imap::{EnvelopeBatch, FlagSnapshot, OlderEnvelopeBatch};
 
 /// An open connection to one mail source.

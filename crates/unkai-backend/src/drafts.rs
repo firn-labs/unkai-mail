@@ -67,4 +67,36 @@ mod tests {
         assert_eq!(mode(false, true, None), "smime");
         assert_eq!(mode(false, false, None), "pgp");
     }
+
+    #[test]
+    fn a_reply_draft_stays_in_its_thread() {
+        let account: Account = serde_json::from_value(serde_json::json!({
+            "id": "a", "display_name": "Me", "email": "me@example.com",
+            "imap_host": "imap.example.com", "imap_port": 993,
+            "smtp_host": "smtp.example.com", "smtp_port": 465,
+        }))
+        .unwrap();
+        let cache = Cache::open_in_memory().unwrap();
+        let read = |raw: &[u8]| unkai_imap::parse_eml_bytes(raw, "D:1", "a", "D").unwrap();
+        let mut email: OutgoingEmail = serde_json::from_value(serde_json::json!({
+            "from": "Me <me@example.com>", "to": ["you@example.com"], "cc": [], "bcc": [],
+            "subject": "Re: Plan", "body_text": "yes", "attachments": [],
+            "in_reply_to": "b@x", "references": ["a@x", "b@x"],
+        }))
+        .unwrap();
+
+        // Saved and opened again, twice.
+        for _ in 0..2 {
+            let draft = read(&build(&account, &email, &cache).unwrap());
+            assert_eq!(draft.in_reply_to.as_deref(), Some("b@x"));
+            assert_eq!(draft.references_ids, ["a@x", "b@x"]);
+            email.in_reply_to = draft.in_reply_to;
+            email.references = draft.references_ids;
+        }
+
+        let sent = unkai_smtp::prepare(&email, None).unwrap();
+        let sent = read(&sent.copies[0].wire_bytes);
+        assert_eq!(sent.in_reply_to.as_deref(), Some("b@x"));
+        assert_eq!(sent.references_ids, ["a@x", "b@x"]);
+    }
 }

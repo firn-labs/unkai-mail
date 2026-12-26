@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use unkai_core::UnkaiError;
+use unkai_core::mail_util::FolderRole;
 use unkai_core::models::{EmailEnvelope, Folder};
 use unkai_core::search::MailQuery;
 
@@ -150,6 +151,53 @@ pub async fn search_folders(
     }
 }
 
+/// Where a mail is on the server, as folder and UID.  `message_id` has no
+/// angle brackets.
+///
+/// For mail that was received: drafts, junk and deleted mail are left out.
+/// Looks into one folder after the other and stops at the first hit, so
+/// it starts where the mail most likely is.  A folder that can't be
+/// searched doesn't stop it, a lost connection does.
+pub async fn find_by_message_id(
+    backend: &mut dyn MailBackend,
+    folders: &[Folder],
+    message_id: &str,
+) -> Result<Option<(String, u32)>, UnkaiError> {
+    let id = format!("<{message_id}>");
+    for folder in folders_with_received_mail(folders) {
+        match backend.find_uid_by_message_id(folder, &id).await {
+            Ok(Some(uid)) => return Ok(Some((folder.to_string(), uid))),
+            Ok(None) => {}
+            Err(e @ (UnkaiError::Network(_) | UnkaiError::Auth(_))) => return Err(e),
+            Err(e) => tracing::warn!("could not search '{folder}': {e}"),
+        }
+    }
+    Ok(None)
+}
+
+/// The inbox first and the sent mail last.
+fn folders_with_received_mail(folders: &[Folder]) -> Vec<&str> {
+    let without =
+        [FolderRole::Drafts, FolderRole::Junk, FolderRole::Trash].map(|role| role.find(folders));
+    let sent = FolderRole::Sent.find(folders);
+    let mut names: Vec<&str> = folders
+        .iter()
+        .filter(|f| f.can_hold_mail())
+        .map(|f| f.name.as_str())
+        .filter(|name| !without.iter().flatten().any(|w| w == name))
+        .collect();
+    names.sort_by_key(|name| {
+        if name.eq_ignore_ascii_case("INBOX") {
+            0
+        } else if sent.as_deref() == Some(*name) {
+            2
+        } else {
+            1
+        }
+    });
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +209,23 @@ mod tests {
             attributes: attributes.iter().map(ToString::to_string).collect(),
             unread_count: None,
         }
+    }
+
+    #[test]
+    fn received_mail_is_looked_for_in_the_inbox_first() {
+        let folders = [
+            folder("Drafts", &["\\Drafts"]),
+            folder("Sent", &["\\Sent"]),
+            folder("Trash", &[]),
+            folder("Spam", &[]),
+            folder("Work", &[]),
+            folder("Lists", &["NoSelect"]),
+            folder("INBOX", &[]),
+        ];
+        assert_eq!(
+            folders_with_received_mail(&folders),
+            ["INBOX", "Work", "Sent"]
+        );
     }
 
     #[test]
