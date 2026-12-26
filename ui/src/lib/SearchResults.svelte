@@ -18,6 +18,7 @@
   import { isSameMessage, messageKey, type MessageRef } from './messageRef'
   import { isArchive } from './archives'
   import Icon from './Icon.svelte'
+  import { m } from '../paraglide/messages'
 
   interface SearchHit {
     accountId: string
@@ -34,7 +35,7 @@
 
   interface Props {
     accountId: string
-    /** Fallback folder for server-side search when scope is a single folder. */
+    /** The open folder.  Hits from others show theirs. */
     currentFolder: string
     query: string
     scope: SearchScope
@@ -72,9 +73,10 @@
 
   /** Counts the searches, so an answer to an earlier one is dropped. */
   let searchNo = 0
-  /** The folder searched on the server and the oldest mail it returned.
-   *  Picking a hit can change `currentFolder` in the middle of it. */
-  let serverCursor: { folder: string; beforeUid: number } | null = null
+  /** Where the server search goes on, null before the first page. */
+  let serverCursor: api.mail.SearchPosition[] | null = null
+  /** Folders the server refused to search. */
+  let failedFolders = $state<string[]>([])
 
   // A new search starts from scratch, with the server button on offer.
   $effect(() => {
@@ -85,6 +87,7 @@
     loadingServerOlder = false
     serverOlderExhausted = false
     serverCursor = null
+    failedFolders = []
     void runLocal(searchNo)
   })
 
@@ -107,23 +110,23 @@
    *  come with a snippet. */
   async function searchServer() {
     const no = searchNo
-    const args = {
-      accountId,
-      folder: serverCursor?.folder ?? scope.folder ?? currentFolder,
+    const searched = accountId
+    const page = await api.mail.searchServer({
+      accountId: searched,
+      folder: scope.folder,
       query,
+      continueAt: serverCursor,
       limit: SERVER_PAGE_SIZE,
-    }
-    const page = await api.mail.searchServer({ ...args, beforeUid: serverCursor?.beforeUid })
+    })
     if (no !== searchNo) return
-    if (page.length < SERVER_PAGE_SIZE) serverOlderExhausted = true
-    if (page.length > 0) {
-      serverCursor = { folder: args.folder, beforeUid: Math.min(...page.map((s) => s.uid)) }
-    }
+    serverCursor = page.next
+    serverOlderExhausted = page.next.length === 0
+    failedFolders = [...failedFolders, ...page.failed_folders]
 
     const seen = new Set(hits.map(messageKey))
-    const found = page
+    const found = page.envelopes
       .map((s) => ({
-        accountId: args.accountId,
+        accountId: searched,
         folder: s.folder,
         uid: s.uid,
         from: s.from,
@@ -199,7 +202,7 @@
   $effect(() => {
     // Re-key on the user's query + folder so each fresh search
     // gets its own prefetch round.
-    const key = `${query}::${scope.folder ?? currentFolder}`
+    const key = `${query}::${scope.folder ?? ''}`
     if (!serverSearched) return
     if (loadingServerOlder) return
     if (serverOlderExhausted) return
@@ -257,6 +260,12 @@
       </button>
     {/if}
   </div>
+
+  {#if failedFolders.length > 0}
+    <div class="px-3 py-1.5 text-xs text-warning-600 dark:text-warning-400" role="status">
+      {m.search_failed_folders({ folders: failedFolders.join(', ') })}
+    </div>
+  {/if}
 
   <div class="flex-1 overflow-y-auto" onscroll={onListScroll}>
     {#if error}

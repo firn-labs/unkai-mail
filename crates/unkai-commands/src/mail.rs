@@ -5,6 +5,9 @@
 use serde::Deserialize;
 use serde::Serialize;
 use unkai_backend::{BackendKind, Connector, MailBackend, Operation, connect};
+use unkai_backend::{search_folders, search_start};
+// Part of the signature of `search_server`.
+pub use unkai_backend::{SearchPage, SearchPosition};
 use unkai_core::UnkaiError;
 use unkai_core::address::addresses_match;
 use unkai_core::mail_util::FolderRole;
@@ -2057,38 +2060,46 @@ pub fn search_emails(
         .map_err(Into::into)
 }
 
-/// Search one folder on the mail server.
+/// Search on the mail server, in the folders [`search_emails`] would
+/// search in the cache: `folder`, or all of the account if it is `None`,
+/// unless the query has an `in:`.
 ///
-/// Understands the same syntax as [`search_emails`].  `before_uid`
-/// continues below the lowest UID of an earlier call (#194).  A backend
-/// that can't search on a server finds nothing.
+/// `continue_at` is `next` from the page before.  A backend that can't
+/// search on a server finds nothing.
 ///
 /// The hits also go into the cache, so the next search finds them there.
 pub async fn search_server(
     account_id: String,
-    folder: String,
+    folder: Option<String>,
     query: String,
-    before_uid: Option<u32>,
+    continue_at: Option<Vec<SearchPosition>>,
     limit: u32,
     cache: &Cache,
-) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+) -> Result<SearchPage, UnkaiError> {
     let account = load_account(cache, &account_id)?;
     let query = MailQuery::parse(&query);
     if query.is_empty() || !BackendKind::of(&account).supports(Operation::ServerSearch) {
-        return Ok(Vec::new());
+        return Ok(SearchPage::default());
+    }
+    let positions = match continue_at {
+        Some(positions) => positions,
+        // The cached list is what the user sees.  Asking the server for it
+        // takes long with IMAP, which counts the unread mail too.
+        None => search_start(&query, folder.as_deref(), &cache.get_folders(&account_id)?),
+    };
+    if positions.is_empty() {
+        return Ok(SearchPage::default());
     }
 
     let mut client = connect(&account, cache).await?;
-    let hits = client
-        .search_envelopes(&folder, &query, before_uid, limit)
-        .await;
+    let page = search_folders(client.as_mut(), &query, positions, limit).await;
     let _ = client.logout().await;
-    let hits = hits?;
+    let page = page?;
 
-    if !hits.is_empty() {
-        cache.upsert_envelopes_for_account(&account_id, &hits)?;
+    if !page.envelopes.is_empty() {
+        cache.upsert_envelopes_for_account(&account_id, &page.envelopes)?;
     }
-    Ok(hits)
+    Ok(page)
 }
 
 /// One poll across every configured account's INBOX. Emits `new-mail`

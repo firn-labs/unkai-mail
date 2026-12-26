@@ -273,12 +273,22 @@ impl JmapClient {
         Ok(folders)
     }
 
-    /// The ID of the mailbox [`Self::list_folders`] calls `folder`.
-    pub async fn mailbox_id(&self, folder: &str) -> Result<String, UnkaiError> {
+    /// The ID of the mailbox [`Self::list_folders`] calls `folder`, and
+    /// the IDs of all mailboxes by their name there.
+    pub async fn find_mailbox(
+        &self,
+        folder: &str,
+    ) -> Result<(String, HashMap<String, String>), UnkaiError> {
         let mailboxes = self.mailboxes().await?;
-        find_mailbox(&mailboxes, folder)
+        let id = find_mailbox(&mailboxes, folder)
             .map(|m| m.id.clone())
-            .ok_or_else(|| no_mailbox(folder))
+            .ok_or_else(|| no_mailbox(folder))?;
+        let by_id = mailboxes.iter().map(|m| (m.id.as_str(), m)).collect();
+        let all = mailboxes
+            .iter()
+            .map(|m| (build_full_name(m, &by_id), m.id.clone()))
+            .collect();
+        Ok((id, all))
     }
 
     /// Create a mailbox, and those above it that are missing.

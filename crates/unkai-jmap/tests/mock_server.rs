@@ -57,9 +57,9 @@ async fn folders_have_full_names_and_roles() {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
     for (name, id) in [("INBOX", "in"), ("Inbox/Work", "work"), ("Sent", "sent")] {
-        assert_eq!(client.mailbox_id(name).await.unwrap(), id);
+        assert_eq!(client.find_mailbox(name).await.unwrap().0, id);
     }
-    assert!(client.mailbox_id("Work").await.is_err());
+    assert!(client.find_mailbox("Work").await.is_err());
 }
 
 #[tokio::test]

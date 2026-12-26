@@ -40,6 +40,7 @@ mod jmap;
 mod kind;
 pub mod nextcloud;
 mod pool;
+mod search;
 pub mod server_answers;
 
 use std::collections::HashSet;
@@ -47,12 +48,13 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use unkai_core::UnkaiError;
-use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::models::{Email, Folder};
 use unkai_core::search::MailQuery;
 
 pub use connect::{Connector, connect};
 pub use jmap::JmapBackend;
 pub use kind::{BackendKind, Operation};
+pub use search::{SearchPage, SearchPosition, search_folders, search_start};
 pub use unkai_imap::{EnvelopeBatch, FlagSnapshot, OlderEnvelopeBatch};
 
 /// An open connection to one mail source.
@@ -152,16 +154,16 @@ pub trait MailBackend: Send {
 
     /// Search one folder on the server, for mail that isn't in the cache.
     ///
-    /// Returns the matches with the highest UIDs, highest first.  The next
-    /// page starts below the lowest: pass that as `before_uid`.  A folder
-    /// in the query is ignored, and an empty query finds nothing.
+    /// Returns the matches with the highest UIDs and what to pass as
+    /// `before_uid` for the next ones.  A folder in the query is ignored,
+    /// and an empty query finds nothing.  Commands use [`search_folders`].
     async fn search_envelopes(
         &mut self,
         _folder: &str,
         _query: &MailQuery,
         _before_uid: Option<u32>,
         _limit: u32,
-    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+    ) -> Result<OlderEnvelopeBatch, UnkaiError> {
         Err(self.kind().unsupported(Operation::ServerSearch))
     }
 
