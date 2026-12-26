@@ -274,23 +274,16 @@ export function searchEmails(args: {
   return call('search_emails', args)
 }
 
-export function searchImapServer(args: {
+/** Search one folder on the mail server. `beforeUid` continues below the
+ *  lowest UID of an earlier call. */
+export function searchServer(args: {
   accountId: string
   folder: string
   query: string
+  beforeUid?: number
   limit: number
 }): Promise<EmailEnvelope[]> {
-  return call('search_imap_server', args)
-}
-
-export function searchImapServerOlder(args: {
-  accountId: string
-  folder: string
-  query: string
-  beforeUid: number
-  limit: number
-}): Promise<EmailEnvelope[]> {
-  return call('search_imap_server_older', args)
+  return call('search_server', args)
 }
 
 export function checkMailNow(): Promise<void> {

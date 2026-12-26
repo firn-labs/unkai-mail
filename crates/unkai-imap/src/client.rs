@@ -21,10 +21,12 @@ use unkai_core::error::UnkaiError;
 use unkai_core::models::{
     Email, EmailAttachment, EmailEnvelope, Folder, TrustedCert, priority_from_headers,
 };
+use unkai_core::search::MailQuery;
 use unkai_core::tls;
 
 use crate::attachment_filename::decode_attachment_filename;
 use crate::mime_parts;
+use crate::search::criterion;
 
 use crate::mutf7;
 use crate::stream::SilenceLimit;
@@ -1922,33 +1924,29 @@ impl ImapClient {
     ///
     /// How well and how fast this works depends on the server, so the UI
     /// only calls it when the user asks for it.
+    ///
+    /// `before_uid` continues below the hits of an earlier call (#194).
     pub async fn search_envelopes(
         &mut self,
         folder: &str,
-        criterion: &str,
+        query: &MailQuery,
+        before_uid: Option<u32>,
         limit: u32,
     ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
+        let mut criterion = criterion(query);
+        if criterion.is_empty() {
+            return Ok(Vec::new());
+        }
+        match before_uid {
+            Some(0 | 1) => return Ok(Vec::new()),
+            Some(before) => criterion = format!("UID 1:{} {criterion}", before - 1),
+            None => {}
+        }
         self.select_folder(folder).await?;
-        let uids = newest(self.search_uids(criterion).await?, limit);
+        let uids = newest(self.search_uids(&criterion).await?, limit);
         let envelopes = self.envelopes_of(folder, &uids).await?;
         info!("Search in '{folder}': {} hits", envelopes.len());
         Ok(envelopes)
-    }
-
-    /// The next page of [`Self::search_envelopes`]: only hits with a UID
-    /// below `before_uid` (#194).
-    pub async fn search_envelopes_older(
-        &mut self,
-        folder: &str,
-        criterion: &str,
-        before_uid: u32,
-        limit: u32,
-    ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-        if before_uid <= 1 {
-            return Ok(Vec::new());
-        }
-        let criterion = format!("UID 1:{} {criterion}", before_uid - 1);
-        self.search_envelopes(folder, &criterion, limit).await
     }
 
     /// Fetch up to `limit` envelopes with a UID below `before_uid`, newest

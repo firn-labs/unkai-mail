@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use tokio::time::{Instant, timeout};
 use unkai_core::UnkaiError;
 use unkai_core::models::{Account, Email, EmailEnvelope, Folder};
+use unkai_core::search::MailQuery;
 
 use crate::{BackendKind, EnvelopeBatch, FlagSnapshot, MailBackend, OlderEnvelopeBatch};
 
@@ -273,13 +274,13 @@ impl MailBackend for Lent {
     async fn search_envelopes(
         &mut self,
         folder: &str,
-        criterion: &str,
+        query: &MailQuery,
         before_uid: Option<u32>,
         limit: u32,
     ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
         let result = self
             .begin()
-            .search_envelopes(folder, criterion, before_uid, limit)
+            .search_envelopes(folder, query, before_uid, limit)
             .await;
         self.finish(result)
     }

@@ -7,6 +7,7 @@ mod mock;
 use mock::Mock;
 use unkai_backend::{JmapBackend, MailBackend};
 use unkai_core::UnkaiError;
+use unkai_core::search::MailQuery;
 use unkai_jmap::JmapClient;
 use unkai_store::Cache;
 use unkai_store::cache::SyncState;
@@ -363,4 +364,86 @@ async fn an_unchanged_folder_is_not_listed_again() {
         .unwrap();
     let healed = jmap.list_all_uids("Inbox").await.unwrap();
     assert_eq!(healed.len(), 5);
+}
+
+/// UIDs and subjects of one page of hits.
+async fn search(
+    jmap: &mut JmapBackend,
+    query: &str,
+    before_uid: Option<u32>,
+    limit: u32,
+) -> Vec<(u32, String)> {
+    let query = MailQuery::parse(query);
+    let hits = jmap
+        .search_envelopes("Inbox", &query, before_uid, limit)
+        .await
+        .unwrap();
+    assert!(hits.iter().all(|e| e.folder == "Inbox"));
+    hits.into_iter().map(|e| (e.uid, e.subject)).collect()
+}
+
+fn subjects(hits: &[(u32, String)]) -> Vec<&str> {
+    hits.iter().map(|(_, subject)| subject.as_str()).collect()
+}
+
+#[tokio::test]
+async fn the_server_finds_mail_that_is_not_cached() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 0..5 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    mock.server().deliver("other", "work", 9, &mail("m1"));
+    let mut jmap = backend(&mock, &cache).await;
+    let newest = sync(&mut jmap, &cache, 1).await[0].0;
+
+    let hits = search(&mut jmap, "subject:m1", None, 10).await;
+    assert_eq!(subjects(&hits), ["m1"], "not the one in the other folder");
+    assert!(hits[0].0 < newest, "old mail must not count as new");
+    let email = jmap.fetch_message("Inbox", hits[0].0, "acc").await.unwrap();
+    assert_eq!(email.subject, "m1");
+
+    jmap.set_read("Inbox", hits[0].0, true).await.unwrap();
+    let hits = search(&mut jmap, "is:read \"body of\"", None, 10).await;
+    assert_eq!(subjects(&hits), ["m1"]);
+    assert!(search(&mut jmap, "before:2025", None, 10).await.is_empty());
+
+    // Nothing to search for is not everything.
+    let queries = mock.server().count("Email/query");
+    assert!(search(&mut jmap, "in:Sent", None, 10).await.is_empty());
+    assert_eq!(mock.server().count("Email/query"), queries);
+
+    mock.server().broken = vec!["Email/query"];
+    let query = MailQuery::parse("m1");
+    let refused = jmap.search_envelopes("Inbox", &query, None, 10).await;
+    assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn pages_of_hits_have_no_gaps_and_no_repeats() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 1..6 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    let mut jmap = backend(&mock, &cache).await;
+    sync(&mut jmap, &cache, 9).await;
+    // The oldest message, but the last to arrive in this folder.
+    mock.server().deliver("moved", "in", 0, &mail("moved"));
+    // The server hands out less than we ask for.
+    mock.server().page_size = Some(2);
+
+    let mut found = Vec::new();
+    let mut before = None;
+    loop {
+        let page = search(&mut jmap, "body", before, 4).await;
+        let Some((lowest, _)) = page.last() else {
+            break;
+        };
+        before = Some(*lowest);
+        found.extend(page);
+    }
+    assert_eq!(subjects(&found), ["moved", "m5", "m4", "m3", "m2", "m1"]);
 }

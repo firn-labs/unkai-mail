@@ -22,6 +22,32 @@ impl Mail {
     pub fn is_only_in(&self, mailbox: &str) -> bool {
         self.mailboxes.iter().eq([mailbox])
     }
+
+    fn matches(&self, filter: &Value) -> bool {
+        if let Some(conditions) = filter["conditions"].as_array() {
+            assert_eq!(filter["operator"], "AND");
+            return conditions.iter().all(|c| self.matches(c));
+        }
+        let raw = String::from_utf8_lossy(&self.raw);
+        let mut conditions = filter.as_object().unwrap().iter();
+        conditions.all(|(key, value)| {
+            let text = value.as_str().unwrap_or_default().trim_matches('"');
+            match key.as_str() {
+                "inMailbox" => self.mailboxes.contains(text),
+                "hasKeyword" => self.keywords.contains_key(text),
+                "notKeyword" => !self.keywords.contains_key(text),
+                "after" => self.received.as_str() >= text,
+                "before" => self.received.as_str() < text,
+                "header" => raw.contains(value[1].as_str().unwrap()),
+                "text" => raw.contains(text),
+                "subject" => raw.lines().any(|line| {
+                    line.strip_prefix("Subject: ")
+                        .is_some_and(|subject| subject.contains(text))
+                }),
+                other => panic!("unknown condition {other}"),
+            }
+        })
+    }
 }
 
 /// ID, name, role and parent.
@@ -154,18 +180,7 @@ impl Server {
         let mut hits: Vec<_> = self
             .mails
             .iter()
-            .filter(|(_, m)| {
-                m.mailboxes
-                    .contains(args["filter"]["inMailbox"].as_str().unwrap())
-            })
-            .filter(|(_, m)| match args["filter"]["notKeyword"].as_str() {
-                Some(keyword) => !m.keywords.contains_key(keyword),
-                None => true,
-            })
-            .filter(|(_, m)| match args["filter"]["header"][1].as_str() {
-                Some(text) => String::from_utf8_lossy(&m.raw).contains(text),
-                None => true,
-            })
+            .filter(|(_, m)| m.matches(&args["filter"]))
             .map(|(id, m)| (&m.received, id))
             .collect();
         hits.sort();

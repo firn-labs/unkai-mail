@@ -11,6 +11,7 @@ pub mod image;
 pub mod mail_util;
 pub mod merge;
 pub mod models;
+pub mod search;
 pub mod smime;
 pub mod tls;
 pub mod url;

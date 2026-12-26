@@ -497,7 +497,7 @@ Tracked in [GitHub Issues](https://github.com/firn-labs/unkai-mail/issues).
 **Done**
 - IMAP: connect, list folders, fetch envelopes + full messages
 - SMTP: send messages with rich-text + attachments
-- JMAP: modern mail access (read, send, move, delete, drafts, folders)
+- JMAP: modern mail access (read, send, search, move, delete, drafts, folders)
 - Move messages between folders + offline outbox with per-message retry
 - End-to-end mail encryption — **OpenPGP** and **S/MIME**: encrypt, sign,
   decrypt, signature verification (TOFU + CA-chain trust), per-recipient

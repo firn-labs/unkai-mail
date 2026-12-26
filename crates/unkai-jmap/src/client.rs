@@ -13,10 +13,12 @@ use std::time::Duration;
 use tracing::{info, warn};
 use unkai_core::error::UnkaiError;
 use unkai_core::models::{EmailEnvelope, Folder, TrustedCert, priority_from_headers};
+use unkai_core::search::MailQuery;
 use unkai_core::tls::build_client_config;
 use unkai_core::url::{ensure_https, percent_encode};
 use url::Url;
 
+use crate::search::filter;
 use crate::types::*;
 
 /// An authenticated JMAP client.
@@ -380,6 +382,16 @@ impl JmapClient {
         self.all_matching(json!({ "inMailbox": mailbox_id, "notKeyword": "$seen" }))
             .await
             .map(|(ids, _state)| ids)
+    }
+
+    /// The IDs of all messages in a mailbox that match, newest first.
+    pub async fn search_ids(
+        &self,
+        mailbox_id: &str,
+        query: &MailQuery,
+    ) -> Result<Vec<String>, UnkaiError> {
+        let (ids, _state) = self.all_matching(filter(mailbox_id, query)).await?;
+        Ok(ids)
     }
 
     async fn all_matching(&self, filter: Value) -> Result<(Vec<String>, String), UnkaiError> {

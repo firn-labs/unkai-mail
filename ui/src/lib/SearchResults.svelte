@@ -3,9 +3,9 @@
    * SearchResults — replaces MailList when a search is active.
    *
    * Runs `search_emails` against the local FTS5 index, then offers
-   * a "Search server too" button for IMAP SEARCH fallback when the
-   * user suspects the mail they want isn't cached (e.g. old archive
-   * messages they've never opened on this machine).
+   * a "Search server too" button for when the user suspects the mail
+   * they want isn't cached (e.g. old archive messages they've never
+   * opened on this machine).
    *
    * Hit rows look like mail-list rows plus a highlighted snippet
    * rendered from `<mark>` the backend inserted around matches.
@@ -113,10 +113,7 @@
       query,
       limit: SERVER_PAGE_SIZE,
     }
-    const page =
-      serverCursor === null
-        ? await api.mail.searchImapServer(args)
-        : await api.mail.searchImapServerOlder({ ...args, beforeUid: serverCursor.beforeUid })
+    const page = await api.mail.searchServer({ ...args, beforeUid: serverCursor?.beforeUid })
     if (no !== searchNo) return
     if (page.length < SERVER_PAGE_SIZE) serverOlderExhausted = true
     if (page.length > 0) {
@@ -165,7 +162,7 @@
     try {
       await searchServer()
     } catch (e) {
-      console.warn('search_imap_server_older failed:', e)
+      console.warn('search_server failed:', e)
     } finally {
       if (no === searchNo) loadingServerOlder = false
     }
