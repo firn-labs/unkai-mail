@@ -1729,15 +1729,11 @@ impl ImapClient {
         folder: &str,
         message_id: &str,
     ) -> Result<Option<u32>, UnkaiError> {
+        let Some(criterion) = message_id_criterion(message_id) else {
+            return Ok(None);
+        };
         let _ = self.select_folder(folder).await?;
         let session = self.session()?;
-
-        // IMAP quoted strings only need to escape `\` and `"` — the
-        // Message-ID's `<uuid@host>` shape contains neither, but
-        // escape defensively anyway in case a future caller passes
-        // a less well-behaved value through.
-        let escaped = message_id.replace('\\', "\\\\").replace('"', "\\\"");
-        let criterion = format!("HEADER \"Message-ID\" \"{escaped}\"");
         let uids: Vec<u32> = session
             .uid_search(&criterion)
             .await
@@ -2259,6 +2255,19 @@ fn format_address_list(addrs: Option<&Vec<async_imap::imap_proto::Address<'_>>>)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The SEARCH for a Message-ID.
+///
+/// The ID often comes from someone else's mail, and nothing below this
+/// checks it.  A line break would end the command and start another one,
+/// so there is no search for such an ID.
+fn message_id_criterion(message_id: &str) -> Option<String> {
+    if message_id.chars().any(char::is_control) {
+        return None;
+    }
+    let escaped = message_id.replace('\\', "\\\\").replace('"', "\\\"");
+    Some(format!("HEADER \"Message-ID\" \"{escaped}\""))
 }
 
 /// Pull RFC 5322 threading headers off a `Fetch` response (#277).
@@ -3275,6 +3284,17 @@ mod tests {
         assert_eq!(email.subject, "plans");
         assert_eq!(email.date.to_rfc3339(), "2020-06-01T10:00:00+00:00");
         assert_eq!(email.message_id.as_deref(), Some("1@example.com"));
+    }
+
+    #[test]
+    fn a_message_id_can_not_start_another_command() {
+        let search = super::message_id_criterion;
+        assert_eq!(search("<a@x>").unwrap(), r#"HEADER "Message-ID" "<a@x>""#);
+        assert_eq!(
+            search(r#"<a"\@x>"#).unwrap(),
+            r#"HEADER "Message-ID" "<a\"\\@x>""#
+        );
+        assert_eq!(search("<a@x>\r\nA1 DELETE INBOX"), None);
     }
 
     #[test]
