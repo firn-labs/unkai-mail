@@ -8,10 +8,6 @@ publish.workspace = true
 unkai-core.workspace = true
 unkai-backend.workspace = true
 unkai-store.workspace = true
-# The mail tools (#440): create_draft builds MIME via unkai-smtp's
-# message builder and APPENDs it through unkai-backend.  Both are
-# internal workspace crates — no new external dependencies.
-unkai-smtp.workspace = true
 # The groupware tools (#441): calendar reads/writes + free-busy,
 # contact search/create, Talk rooms, and the meeting-invite
 # composite.  All internal workspace crates — no new external
@@ -51,6 +47,10 @@ base64.workspace = true
 keyring.workspace = true
 
 [dev-dependencies]
+unkai-crypto = { workspace = true, features = ["test-support"] }
+unkai-store = { workspace = true, features = ["test-support"] }
+unkai-imap.workspace = true
+unkai-smtp.workspace = true
 # Plain HTTP client for the integration tests that poke the
 # running server (auth rejection, Host/Origin validation, locked
 # vault).  Workspace version, rustls-only feature set.

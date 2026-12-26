@@ -2444,6 +2444,8 @@
      *  empty "On <date> X wrote:" block), and Reply pre-enables the
      *  Encryption tab toggle so the thread stays encrypted. */
     protection?: string | null
+    /** `'pgp'` or `'smime'`, only known right after decrypting. */
+    encrypted_with?: string | null
     /** Whether MailView shows the remote images of this mail, so that
      *  the quote in Compose does the same. */
     remote_images_shown?: boolean
@@ -2493,6 +2495,20 @@
     return p === 'encrypted' || p === 'signed-and-encrypted'
   }
 
+  /** An answer or a draft stays encrypted, with PGP or S/MIME like the
+   *  mail it comes from (#700). */
+  function keepEncrypted(
+    mail: OpenMail,
+  ): Pick<ComposeInitial, 'encryptByDefault' | 'protection'> {
+    if (!wasEncrypted(mail)) return {}
+    return {
+      encryptByDefault: true,
+      protection: mail.encrypted_with
+        ? { encryption_mode: mail.encrypted_with, signing_enabled: false }
+        : undefined,
+    }
+  }
+
   /** #341 — does the cached body actually need a decrypt round-trip?
    *  Only true when the message was encrypted *and* neither plain
    *  text nor HTML body is sitting in the local cache.  When the
@@ -2538,7 +2554,7 @@
       // click it back off if they want to send plaintext.  Forward
       // does *not* pre-enable encryption: the user is changing
       // recipients and the new target may not have a key.
-      encryptByDefault: wasEncrypted(mail),
+      ...keepEncrypted(mail),
       repliedTo: {
         accountId: mail.account_id,
         folder: mail.folder,
@@ -2702,6 +2718,7 @@
             body_text: auto.body_text,
             body_html: auto.body_html,
             attachments: auto.attachments,
+            encrypted_with: auto.encrypted_with,
           } as T,
           // Empty-string passphrase — downstream attachment fetches
           // inside the forward fan-out route through the keychain
@@ -2774,6 +2791,7 @@
             body_text: decrypted.body_text,
             body_html: decrypted.body_html,
             attachments: decrypted.attachments,
+            encrypted_with: decrypted.encrypted_with,
           } as T,
           passphrase,
         }
@@ -2868,7 +2886,7 @@
       bodyText: mail.body_text ?? '',
       remoteImagesShown: mail.remote_images_shown,
       attachments,
-      encryptByDefault: wasEncrypted(mail),
+      ...keepEncrypted(mail),
       draftSource: { accountId: mail.account_id, folder: mail.folder, uid: mail.uid },
       // The saved draft body already carries the signature Compose
       // appended on its previous save — re-stamping a fresh one

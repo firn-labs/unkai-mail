@@ -22,7 +22,8 @@
 //! Beside that stands what the app and the MCP server share for
 //! groupware accounts, which have no `MailBackend`: [`nextcloud`] loads
 //! them, [`calendar`] and [`dav_write`] read and change their objects, and
-//! [`server_answers`] remembers what a server refused.
+//! [`server_answers`] remembers what a server refused.  [`drafts`] builds
+//! drafts for both, encrypted with [`crypto_bridge`] if they have to be.
 //!
 //! ```ignore
 //! BackendKind::of(&account).require(Operation::Delete)?;
@@ -34,7 +35,10 @@
 mod archive;
 pub mod calendar;
 mod connect;
+pub mod contact_keys;
+pub mod crypto_bridge;
 pub mod dav_write;
+pub mod drafts;
 mod imap;
 mod jmap;
 mod kind;

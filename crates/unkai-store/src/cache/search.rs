@@ -355,6 +355,7 @@ mod tests {
             in_reply_to: None,
             references_ids: Vec::new(),
             protection: None,
+            encrypted_with: None,
             signature_status: None,
             signer_fingerprint: None,
             is_pinned: false,

@@ -915,6 +915,13 @@ pub struct Email {
     /// this field; the UI renders no chip in either case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection: Option<String>,
+    /// What it was encrypted with, in the words of
+    /// `OutgoingEmail::encryption_mode`: `"pgp"` or `"smime"`.  An
+    /// answer or a draft goes on with the same (#700).  Only known
+    /// right after decrypting, so always `None` for a mail from the
+    /// cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_with: Option<String>,
     /// Signature-verification outcome (#57).  Kebab-case string
     /// form of `unkai_crypto::SignatureStatus`:
     /// `"valid" | "invalid" | "unknown-signer"`.  `None` when
