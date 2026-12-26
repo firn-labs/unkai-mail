@@ -1600,7 +1600,7 @@
     // No confirm dialog yet — matches the "click = commit" shape of
     // the rest of the toolbar. A Trash-folder intermediate (and
     // undo) can come later; for now Delete is outright expunge.
-    if (archived && !confirm(m.archives_delete_one())) return
+    if (archived && !confirm(m.archives_delete({ count: 1 }))) return
     const removed = { accountId: email.account_id, folder: email.folder, uid }
     onmessageremoved?.(removed)
     try {

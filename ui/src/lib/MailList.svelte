@@ -205,9 +205,7 @@
   /** Deleting mail from an archive (#658) is final, so it asks first. */
   function confirmDelete(count: number): boolean {
     if (!archived) return true
-    return confirm(
-      count === 1 ? m.archives_delete_one() : m.archives_delete_many({ count }),
-    )
+    return confirm(m.archives_delete({ count }))
   }
 
   // ── Conversation-view grouping (#277) ───────────────────────

@@ -152,6 +152,7 @@
           'unkai-mail': {
             type: 'http',
             url: endpointUrl,
+            // i18n-ignore: part of a config file
             headers: { Authorization: `Bearer ${generatedToken ?? 'YOUR_TOKEN'}` },
           },
         },

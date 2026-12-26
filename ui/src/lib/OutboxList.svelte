@@ -186,13 +186,9 @@
         {#if rows.length === 0}
           {m.outbox_banner_empty()}
         {:else if rowsHaveErrors()}
-          {rows.length === 1
-            ? m.outbox_banner_failed_singular()
-            : m.outbox_banner_failed({ count: rows.length })}
+          {m.outbox_banner_failed({ count: rows.length })}
         {:else}
-          {rows.length === 1
-            ? m.outbox_banner_in_flight_singular()
-            : m.outbox_banner_in_flight({ count: rows.length })}
+          {m.outbox_banner_in_flight({ count: rows.length })}
         {/if}
       </div>
     </div>

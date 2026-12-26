@@ -36,9 +36,7 @@
       <div class="flex flex-col min-w-0">
         <span class="font-medium">{m.mail_view_links_all_safe()}</span>
         <span class="text-xs opacity-80">
-          {summary.total === 1
-            ? m.mail_view_links_all_safe_detail_one()
-            : m.mail_view_links_all_safe_detail({ count: summary.total })}
+          {m.mail_view_links_all_safe_detail({ count: summary.total })}
         </span>
       </div>
     </div>

@@ -142,4 +142,5 @@ jobs:
       - name: npm audit (high+ severity)
         run: npm audit --audit-level=high
       - run: npm run check
+      - run: npm test
       - run: npm run build

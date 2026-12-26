@@ -61,12 +61,40 @@
   "nextcloud_connect_cert_title": "The server's TLS certificate isn't trusted by default.",
   "nextcloud_connect_cert_explainer": "This is normal for self-hosted Nextcloud servers using a self-signed certificate. Compare the fingerprint below with the certificate on your server before trusting.",
   "nextcloud_connect_cert_host_label": "Host:",
-  "nextcloud_connect_cert_fingerprint_one": "SHA-256 fingerprint (leaf):",
-  "nextcloud_connect_cert_fingerprint_many": "SHA-256 fingerprints (leaf + {n} intermediate):",
+  "nextcloud_connect_cert_fingerprint": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "plural"
+      ],
+      "match": {
+        "count=0, plural=*": "SHA-256 fingerprint (leaf):",
+        "count=*, plural=one": "SHA-256 fingerprints (leaf + {count} intermediate):",
+        "count=*, plural=other": "SHA-256 fingerprints (leaf + {count} intermediates):"
+      }
+    }
+  ],
   "nextcloud_connect_cert_button_trust": "Trust this server and continue",
   "nextcloud_connect_cert_button_cancel": "Cancel",
-  "nextcloud_connect_trusting_one": "Trusting 1 self-signed certificate for this connection.",
-  "nextcloud_connect_trusting_many": "Trusting {n} self-signed certificates for this connection.",
+  "nextcloud_connect_trusting": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Trusting 1 self-signed certificate for this connection.",
+        "plural=other": "Trusting {count} self-signed certificates for this connection."
+      }
+    }
+  ],
   "nextcloud_connect_waiting": "Waiting for authorisation in your browser…",
   "nextcloud_connect_waiting_fallback": "If nothing opened, click here:",
   "nextcloud_connect_button_cancel": "Cancel",
@@ -160,22 +188,61 @@
   "account_setup_cert_title": "The server's TLS certificate isn't trusted by default.",
   "account_setup_cert_explainer": "This is normal for self-hosted mail servers using a self-signed certificate. Compare the fingerprint below with your server's actual certificate before trusting.",
   "account_setup_cert_host_label": "Host:",
-  "account_setup_cert_fingerprint_one": "SHA-256 fingerprint (leaf):",
-  "account_setup_cert_fingerprint_many_leaf_only": "SHA-256 fingerprints (leaf):",
-  "account_setup_cert_fingerprint_many": "SHA-256 fingerprints (leaf + {n} intermediate):",
-  "account_setup_cert_fingerprint_many_plural": "SHA-256 fingerprints (leaf + {n} intermediates):",
+  "account_setup_cert_fingerprint": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "plural"
+      ],
+      "match": {
+        "count=0, plural=*": "SHA-256 fingerprint (leaf):",
+        "count=*, plural=one": "SHA-256 fingerprints (leaf + {count} intermediate):",
+        "count=*, plural=other": "SHA-256 fingerprints (leaf + {count} intermediates):"
+      }
+    }
+  ],
   "account_setup_cert_button_trust": "Trust this server and continue",
   "account_setup_cert_button_cancel": "Cancel",
   "account_setup_cert_probe_failed": "Could not retrieve the server certificate to display: {reason}",
-  "account_setup_cert_trusting_one": "Trusting 1 self-signed certificate for this account.",
-  "account_setup_cert_trusting_many": "Trusting {n} self-signed certificates for this account.",
+  "account_setup_cert_trusting": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Trusting 1 self-signed certificate for this account.",
+        "plural=other": "Trusting {count} self-signed certificates for this account."
+      }
+    }
+  ],
   "account_setup_save_failed": "Failed to save account",
   "compose_attachment_warning_title": "You mentioned an attachment but didn't attach a file.",
   "compose_attachment_warning_body": "Add a file before sending, or dismiss this warning if it's a false alarm.",
   "compose_attachment_warning_dismiss": "Dismiss",
   "compose_forward_attachments_title": "Include original attachments?",
-  "compose_forward_attachments_body_one": "The forwarded message has 1 attachment. Add it to your forward?",
-  "compose_forward_attachments_body_many": "The forwarded message has {n} attachments. Add them to your forward?",
+  "compose_forward_attachments_body": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "The forwarded message has 1 attachment. Add it to your forward?",
+        "plural=other": "The forwarded message has {count} attachments. Add them to your forward?"
+      }
+    }
+  ],
   "compose_forward_attachments_include": "Include attachments",
   "compose_forward_attachments_skip": "Forward without",
   "compose_forward_attachments_download_failed": "Could not load some attachments: {reason}",
@@ -336,13 +403,59 @@
   "contact_import_running": "Importing…",
   "contact_import_cancel": "Cancel",
   "contact_import_close": "Close",
-  "contact_import_summary": "Imported {imported} of {total} contacts, skipped {skipped} duplicates.",
+  "contact_import_summary": [
+    {
+      "declarations": [
+        "input imported",
+        "input total",
+        "input skipped",
+        "local totalPlural = total: plural",
+        "local skippedPlural = skipped: plural"
+      ],
+      "selectors": [
+        "totalPlural",
+        "skippedPlural"
+      ],
+      "match": {
+        "totalPlural=one, skippedPlural=one": "Imported {imported} of {total} contact, skipped {skipped} duplicate.",
+        "totalPlural=one, skippedPlural=other": "Imported {imported} of {total} contact, skipped {skipped} duplicates.",
+        "totalPlural=other, skippedPlural=one": "Imported {imported} of {total} contacts, skipped {skipped} duplicate.",
+        "totalPlural=other, skippedPlural=other": "Imported {imported} of {total} contacts, skipped {skipped} duplicates."
+      }
+    }
+  ],
   "contact_import_errors_label": "Some entries could not be imported:",
   "outbox_banner_empty": "The Outbox is empty. Mail you send appears here briefly while it's on its way.",
-  "outbox_banner_failed": "{count} messages couldn't be sent yet — Unkai will keep retrying on every sync. You can retry now, edit, or discard each one.",
-  "outbox_banner_failed_singular": "1 message couldn't be sent yet — Unkai will keep retrying on every sync. You can retry now, edit, or discard it.",
-  "outbox_banner_in_flight": "{count} messages in flight. They'll move to Sent once the server confirms.",
-  "outbox_banner_in_flight_singular": "1 message in flight. It'll move to Sent once the server confirms.",
+  "outbox_banner_failed": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 message couldn't be sent yet — Unkai will keep retrying on every sync. You can retry now, edit, or discard it.",
+        "plural=other": "{count} messages couldn't be sent yet — Unkai will keep retrying on every sync. You can retry now, edit, or discard each one."
+      }
+    }
+  ],
+  "outbox_banner_in_flight": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 message in flight. It'll move to Sent once the server confirms.",
+        "plural=other": "{count} messages in flight. They'll move to Sent once the server confirms."
+      }
+    }
+  ],
   "outbox_loading": "Loading…",
   "outbox_empty": "No queued messages.",
   "outbox_no_subject": "(no subject)",
@@ -350,8 +463,6 @@
   "outbox_label_to": "To:",
   "outbox_label_from": "From:",
   "outbox_label_last_error": "Last error:",
-  "outbox_label_attempts": "{count} attempts",
-  "outbox_label_attempts_singular": "1 attempt",
   "outbox_button_retry": "Retry now",
   "outbox_button_retry_with_passphrase": "Retry with passphrase",
   "outbox_button_retry_with_passphrase_title": "Re-supply your PGP passphrase and try sending this encrypted message again",
@@ -509,8 +620,21 @@
   "mail_view_chip_signed_revoked": "Signed (key revoked)",
   "mail_view_chip_signed_revoked_tooltip": "The owner of this key declared it invalid. Someone else may have written this message.",
   "mail_view_links_all_safe": "All links safe",
-  "mail_view_links_all_safe_detail": "All {count} links in this message were checked against URLhaus — no known threats.",
-  "mail_view_links_all_safe_detail_one": "The link in this message was checked against URLhaus — no known threats.",
+  "mail_view_links_all_safe_detail": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "The link in this message was checked against URLhaus — no known threats.",
+        "plural=other": "All {count} links in this message were checked against URLhaus — no known threats."
+      }
+    }
+  ],
   "mail_view_link_pill_unsafe": "Unsafe",
   "mail_view_link_unsafe_tooltip_exact": "URLhaus flagged this URL — threat: {threat}",
   "mail_view_link_unsafe_tooltip_domain": "URLhaus has flagged other URLs on this domain — threat: {threat}",
@@ -616,7 +740,27 @@
   "calendar_import_running": "Importing…",
   "calendar_import_cancel": "Cancel",
   "calendar_import_close": "Close",
-  "calendar_import_summary": "Imported {imported} of {total} events, skipped {skipped} duplicates.",
+  "calendar_import_summary": [
+    {
+      "declarations": [
+        "input imported",
+        "input total",
+        "input skipped",
+        "local totalPlural = total: plural",
+        "local skippedPlural = skipped: plural"
+      ],
+      "selectors": [
+        "totalPlural",
+        "skippedPlural"
+      ],
+      "match": {
+        "totalPlural=one, skippedPlural=one": "Imported {imported} of {total} event, skipped {skipped} duplicate.",
+        "totalPlural=one, skippedPlural=other": "Imported {imported} of {total} event, skipped {skipped} duplicates.",
+        "totalPlural=other, skippedPlural=one": "Imported {imported} of {total} events, skipped {skipped} duplicate.",
+        "totalPlural=other, skippedPlural=other": "Imported {imported} of {total} events, skipped {skipped} duplicates."
+      }
+    }
+  ],
   "calendar_import_errors_label": "Some entries could not be imported:",
   "talk_view_new_room": "New room",
   "talk_view_new_room_title": "Start a new Talk room",
@@ -630,6 +774,20 @@
   "talk_view_delete": "Delete",
   "talk_view_deleting": "Deleting…",
   "talk_view_delete_title": "Delete this Talk room for everyone",
+  "talk_view_title": "Talk rooms",
+  "talk_view_load_accounts_error": "Failed to load Nextcloud accounts",
+  "talk_view_load_error": "Failed to load Talk rooms",
+  "talk_view_delete_error": "Failed to delete Talk room",
+  "talk_view_delete_confirm": "Delete \"{name}\"?\n\nThis removes the room for every participant — there's no undo.",
+  "talk_view_no_account_html": "No Nextcloud account connected. Add one under <strong>Settings → Nextcloud</strong> first.",
+  "talk_view_account_label": "Account",
+  "talk_view_account_placeholder": "Choose an account",
+  "talk_view_pick_account_hint": "Pick an account to view its Talk rooms.",
+  "talk_view_loading": "Loading rooms…",
+  "talk_view_empty": "No Talk rooms yet. Click \"{button}\" to start your first conversation.",
+  "talk_view_mentioned": "You were mentioned",
+  "talk_view_unread": "Unread messages",
+  "talk_view_archived": "Archived",
   "shares_view_title": "Share Links",
   "shares_view_search_placeholder": "Search shares",
   "shares_view_no_matches": "No share links match this search.",
@@ -758,8 +916,21 @@
   "notes_view_folder_actions": "Folder actions",
   "notes_view_remove_folder": "Remove folder",
   "notes_view_folder_delete_title": "Remove folder \"{path}\"?",
-  "notes_view_folder_delete_body_one": "1 note in this folder (and any sub-folders) will be moved to Uncategorized. The note itself isn't deleted.",
-  "notes_view_folder_delete_body_many": "{count} notes in this folder (and any sub-folders) will be moved to Uncategorized. The notes themselves aren't deleted.",
+  "notes_view_folder_delete_body": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 note in this folder (and any sub-folders) will be moved to Uncategorized. The note itself isn't deleted.",
+        "plural=other": "{count} notes in this folder (and any sub-folders) will be moved to Uncategorized. The notes themselves aren't deleted."
+      }
+    }
+  ],
   "notes_view_cancel": "Cancel",
   "notes_view_remove": "Remove",
   "notes_view_removing": "Removing…",
@@ -953,8 +1124,21 @@
   "account_settings_accounts_empty": "No accounts configured yet.",
   "lock_screen_title": "Unkai is locked",
   "lock_screen_subtitle": "Authenticate to open your encrypted mail cache.",
-  "lock_screen_tries_remaining_one": "1 try remaining before the cache is wiped",
-  "lock_screen_tries_remaining_many": "{count} tries remaining before the cache is wiped",
+  "lock_screen_tries_remaining": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 try remaining before the cache is wiped",
+        "plural=other": "{count} tries remaining before the cache is wiped"
+      }
+    }
+  ],
   "lock_screen_no_methods": "No unlock methods are registered. Use the Settings → Security panel to enroll a hardware key or recovery passphrase before switching to FIDO-only mode.",
   "lock_screen_method_passphrase": "Passphrase",
   "lock_screen_method_passphrase_hint": "Recovery method",
@@ -1049,7 +1233,21 @@
   "forms_view_untitled": "Untitled form",
   "forms_view_state_closed": "Closed",
   "forms_view_state_archived": "Archived",
-  "forms_view_submissions": "{n} responses",
+  "forms_view_submissions": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} response",
+        "plural=other": "{count} responses"
+      }
+    }
+  ],
   "forms_view_submissions_title": "Responses received",
   "forms_view_link_set": "Public link",
   "forms_view_link_none": "No public link",
@@ -1103,8 +1301,21 @@
   "archives_remove": "Remove archive",
   "archives_remove_confirm": "Remove the archive \"{name}\"? All its mail is deleted from Unkai, including any changes you made. The file you imported stays where it is.",
   "archives_open": "Open archive {name}",
-  "archives_delete_one": "Delete this message from the archive? This can't be undone.",
-  "archives_delete_many": "Delete {count} messages from the archive? This can't be undone.",
+  "archives_delete": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Delete this message from the archive? This can't be undone.",
+        "plural=other": "Delete {count} messages from the archive? This can't be undone."
+      }
+    }
+  ],
   "archives_delete_folder": "Delete {folder} from the archive, with all its messages and subfolders? This can't be undone.",
   "archives_delete_tooltip": "Delete this message from the archive",
   "folder_only_subfolders": "This folder only holds subfolders",
@@ -1125,7 +1336,28 @@
   "mail_import_file_untouched": "Unkai only reads the file and never changes it.",
   "mail_import_no_mail": "This file has no folders with mail, contacts, events, tasks or notes.",
   "mail_import_contents_explainer": "Everything is selected. Untick the folders you don't need. A folder's subfolders follow it.",
-  "mail_import_selected": "{folders} folders, {items} items selected",
+  "mail_import_selected": [
+    {
+      "declarations": [
+        "input folders",
+        "input items",
+        "local foldersPlural = folders: plural",
+        "local itemsPlural = items: plural",
+        "local foldersText = folders: number",
+        "local itemsText = items: number"
+      ],
+      "selectors": [
+        "foldersPlural",
+        "itemsPlural"
+      ],
+      "match": {
+        "foldersPlural=one, itemsPlural=one": "{foldersText} folder, {itemsText} item selected",
+        "foldersPlural=one, itemsPlural=other": "{foldersText} folder, {itemsText} items selected",
+        "foldersPlural=other, itemsPlural=one": "{foldersText} folders, {itemsText} item selected",
+        "foldersPlural=other, itemsPlural=other": "{foldersText} folders, {itemsText} items selected"
+      }
+    }
+  ],
   "mail_import_select_all": "Select all",
   "mail_import_select_none": "Select none",
   "mail_import_other_folders": "Folders that Unkai can't bring over, such as the journal and Outlook's own lists: {folders}.",
@@ -1232,7 +1464,22 @@
   "draft_not_saved": "Your last changes could not be saved.",
   "draft_discard_confirm": "Your last changes could not be saved. Discard them?",
   "files_set_aside": "Unkai Mail could not read these files. It kept them and started with empty ones:\n\n{files}",
-  "trusted_senders_restore": "The backup trusts {count} senders you have not trusted here yet. Images in their mails load without asking:\n\n{senders}\n\nTrust them?",
+  "trusted_senders_restore": [
+    {
+      "declarations": [
+        "input count",
+        "input senders",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "The backup trusts 1 sender you have not trusted here yet. Images in their mails load without asking:\n\n{senders}\n\nTrust them?",
+        "plural=other": "The backup trusts {count} senders you have not trusted here yet. Images in their mails load without asking:\n\n{senders}\n\nTrust them?"
+      }
+    }
+  ],
   "draft_conflict_confirm": "This entry was changed somewhere else in the meantime. OK saves your changes over it, Cancel loads the other version.",
   "event_editor_delete_talk_room_confirm": "A Talk room is linked in this event. Delete the room as well, with its whole history and for everyone in it?",
   "series_scope_edit_title": "Change repeating event",

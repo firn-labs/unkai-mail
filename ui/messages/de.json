@@ -61,12 +61,40 @@
   "nextcloud_connect_cert_title": "Das TLS-Zertifikat des Servers ist nicht standardmäßig vertrauenswürdig.",
   "nextcloud_connect_cert_explainer": "Das ist normal bei selbst gehosteten Nextcloud-Servern mit selbst signiertem Zertifikat. Vergleichen Sie den Fingerabdruck unten mit dem Zertifikat auf Ihrem Server, bevor Sie ihm vertrauen.",
   "nextcloud_connect_cert_host_label": "Host:",
-  "nextcloud_connect_cert_fingerprint_one": "SHA-256-Fingerabdruck (Leaf):",
-  "nextcloud_connect_cert_fingerprint_many": "SHA-256-Fingerabdrücke (Leaf + {n} Zwischenzertifikate):",
+  "nextcloud_connect_cert_fingerprint": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "plural"
+      ],
+      "match": {
+        "count=0, plural=*": "SHA-256-Fingerabdruck (Leaf):",
+        "count=*, plural=one": "SHA-256-Fingerabdrücke (Leaf + {count} Zwischenzertifikat):",
+        "count=*, plural=other": "SHA-256-Fingerabdrücke (Leaf + {count} Zwischenzertifikate):"
+      }
+    }
+  ],
   "nextcloud_connect_cert_button_trust": "Diesem Server vertrauen und fortfahren",
   "nextcloud_connect_cert_button_cancel": "Abbrechen",
-  "nextcloud_connect_trusting_one": "1 selbst signiertem Zertifikat wird für diese Verbindung vertraut.",
-  "nextcloud_connect_trusting_many": "{n} selbst signierten Zertifikaten wird für diese Verbindung vertraut.",
+  "nextcloud_connect_trusting": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 selbst signiertem Zertifikat wird für diese Verbindung vertraut.",
+        "plural=other": "{count} selbst signierten Zertifikaten wird für diese Verbindung vertraut."
+      }
+    }
+  ],
   "nextcloud_connect_waiting": "Warte auf Autorisierung in Ihrem Browser…",
   "nextcloud_connect_waiting_fallback": "Falls sich nichts geöffnet hat, klicken Sie hier:",
   "nextcloud_connect_button_cancel": "Abbrechen",
@@ -160,22 +188,61 @@
   "account_setup_cert_title": "Das TLS-Zertifikat des Servers ist nicht standardmäßig vertrauenswürdig.",
   "account_setup_cert_explainer": "Das ist normal bei selbst gehosteten Mailservern mit selbst signiertem Zertifikat. Vergleichen Sie den Fingerabdruck unten mit dem tatsächlichen Zertifikat Ihres Servers, bevor Sie ihm vertrauen.",
   "account_setup_cert_host_label": "Host:",
-  "account_setup_cert_fingerprint_one": "SHA-256-Fingerabdruck (Blatt):",
-  "account_setup_cert_fingerprint_many_leaf_only": "SHA-256-Fingerabdrücke (Blatt):",
-  "account_setup_cert_fingerprint_many": "SHA-256-Fingerabdrücke (Blatt + {n} Zwischenzertifikat):",
-  "account_setup_cert_fingerprint_many_plural": "SHA-256-Fingerabdrücke (Blatt + {n} Zwischenzertifikate):",
+  "account_setup_cert_fingerprint": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "plural"
+      ],
+      "match": {
+        "count=0, plural=*": "SHA-256-Fingerabdruck (Blatt):",
+        "count=*, plural=one": "SHA-256-Fingerabdrücke (Blatt + {count} Zwischenzertifikat):",
+        "count=*, plural=other": "SHA-256-Fingerabdrücke (Blatt + {count} Zwischenzertifikate):"
+      }
+    }
+  ],
   "account_setup_cert_button_trust": "Diesem Server vertrauen und fortfahren",
   "account_setup_cert_button_cancel": "Abbrechen",
   "account_setup_cert_probe_failed": "Server-Zertifikat konnte nicht abgerufen werden: {reason}",
-  "account_setup_cert_trusting_one": "1 selbst signiertes Zertifikat wird für dieses Konto akzeptiert.",
-  "account_setup_cert_trusting_many": "{n} selbst signierte Zertifikate werden für dieses Konto akzeptiert.",
+  "account_setup_cert_trusting": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 selbst signiertes Zertifikat wird für dieses Konto akzeptiert.",
+        "plural=other": "{count} selbst signierte Zertifikate werden für dieses Konto akzeptiert."
+      }
+    }
+  ],
   "account_setup_save_failed": "Konto konnte nicht gespeichert werden",
   "compose_attachment_warning_title": "Sie haben einen Anhang erwähnt, aber keine Datei angehängt.",
   "compose_attachment_warning_body": "Fügen Sie vor dem Senden eine Datei hinzu oder schließen Sie diese Warnung, falls es ein Fehlalarm ist.",
   "compose_attachment_warning_dismiss": "Schließen",
   "compose_forward_attachments_title": "Originalanhänge übernehmen?",
-  "compose_forward_attachments_body_one": "Die weitergeleitete Nachricht enthält 1 Anhang. Soll er in die Weiterleitung übernommen werden?",
-  "compose_forward_attachments_body_many": "Die weitergeleitete Nachricht enthält {n} Anhänge. Sollen sie in die Weiterleitung übernommen werden?",
+  "compose_forward_attachments_body": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Die weitergeleitete Nachricht enthält 1 Anhang. Soll er in die Weiterleitung übernommen werden?",
+        "plural=other": "Die weitergeleitete Nachricht enthält {count} Anhänge. Sollen sie in die Weiterleitung übernommen werden?"
+      }
+    }
+  ],
   "compose_forward_attachments_include": "Anhänge übernehmen",
   "compose_forward_attachments_skip": "Ohne Anhänge weiterleiten",
   "compose_forward_attachments_download_failed": "Einige Anhänge konnten nicht geladen werden: {reason}",
@@ -336,13 +403,59 @@
   "contact_import_running": "Importiere…",
   "contact_import_cancel": "Abbrechen",
   "contact_import_close": "Schließen",
-  "contact_import_summary": "{imported} von {total} Kontakten importiert, {skipped} Duplikate übersprungen.",
+  "contact_import_summary": [
+    {
+      "declarations": [
+        "input imported",
+        "input total",
+        "input skipped",
+        "local totalPlural = total: plural",
+        "local skippedPlural = skipped: plural"
+      ],
+      "selectors": [
+        "totalPlural",
+        "skippedPlural"
+      ],
+      "match": {
+        "totalPlural=one, skippedPlural=one": "{imported} von {total} Kontakt importiert, {skipped} Duplikat übersprungen.",
+        "totalPlural=one, skippedPlural=other": "{imported} von {total} Kontakt importiert, {skipped} Duplikate übersprungen.",
+        "totalPlural=other, skippedPlural=one": "{imported} von {total} Kontakten importiert, {skipped} Duplikat übersprungen.",
+        "totalPlural=other, skippedPlural=other": "{imported} von {total} Kontakten importiert, {skipped} Duplikate übersprungen."
+      }
+    }
+  ],
   "contact_import_errors_label": "Einige Einträge konnten nicht importiert werden:",
   "outbox_banner_empty": "Der Postausgang ist leer. Hier erscheinen kurz Ihre versendeten Nachrichten, während sie unterwegs sind.",
-  "outbox_banner_failed": "{count} Nachrichten konnten noch nicht versendet werden — Unkai versucht es bei jeder Synchronisierung erneut. Sie können jede Nachricht jetzt wiederholen, bearbeiten oder verwerfen.",
-  "outbox_banner_failed_singular": "1 Nachricht konnte noch nicht versendet werden — Unkai versucht es bei jeder Synchronisierung erneut. Sie können sie jetzt wiederholen, bearbeiten oder verwerfen.",
-  "outbox_banner_in_flight": "{count} Nachrichten unterwegs. Sie wandern in den Gesendet-Ordner, sobald der Server sie bestätigt.",
-  "outbox_banner_in_flight_singular": "1 Nachricht unterwegs. Sie wandert in den Gesendet-Ordner, sobald der Server sie bestätigt.",
+  "outbox_banner_failed": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 Nachricht konnte noch nicht versendet werden — Unkai versucht es bei jeder Synchronisierung erneut. Sie können sie jetzt wiederholen, bearbeiten oder verwerfen.",
+        "plural=other": "{count} Nachrichten konnten noch nicht versendet werden — Unkai versucht es bei jeder Synchronisierung erneut. Sie können jede Nachricht jetzt wiederholen, bearbeiten oder verwerfen."
+      }
+    }
+  ],
+  "outbox_banner_in_flight": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 Nachricht unterwegs. Sie wandert in den Gesendet-Ordner, sobald der Server sie bestätigt.",
+        "plural=other": "{count} Nachrichten unterwegs. Sie wandern in den Gesendet-Ordner, sobald der Server sie bestätigt."
+      }
+    }
+  ],
   "outbox_loading": "Lade…",
   "outbox_empty": "Keine wartenden Nachrichten.",
   "outbox_no_subject": "(kein Betreff)",
@@ -350,8 +463,6 @@
   "outbox_label_to": "An:",
   "outbox_label_from": "Von:",
   "outbox_label_last_error": "Letzter Fehler:",
-  "outbox_label_attempts": "{count} Versuche",
-  "outbox_label_attempts_singular": "1 Versuch",
   "outbox_button_retry": "Jetzt wiederholen",
   "outbox_button_retry_with_passphrase": "Mit Passphrase wiederholen",
   "outbox_button_retry_with_passphrase_title": "PGP-Passphrase erneut eingeben und diese verschlüsselte Nachricht erneut senden",
@@ -509,8 +620,21 @@
   "mail_view_chip_signed_revoked": "Signiert (Schlüssel widerrufen)",
   "mail_view_chip_signed_revoked_tooltip": "Der Besitzer hat diesen Schlüssel für ungültig erklärt. Die Nachricht könnte von jemand anderem stammen.",
   "mail_view_links_all_safe": "Alle Links sicher",
-  "mail_view_links_all_safe_detail": "Alle {count} Links in dieser Nachricht wurden mit URLhaus geprüft — keine bekannten Bedrohungen.",
-  "mail_view_links_all_safe_detail_one": "Der Link in dieser Nachricht wurde mit URLhaus geprüft — keine bekannten Bedrohungen.",
+  "mail_view_links_all_safe_detail": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Der Link in dieser Nachricht wurde mit URLhaus geprüft — keine bekannten Bedrohungen.",
+        "plural=other": "Alle {count} Links in dieser Nachricht wurden mit URLhaus geprüft — keine bekannten Bedrohungen."
+      }
+    }
+  ],
   "mail_view_link_pill_unsafe": "Unsicher",
   "mail_view_link_unsafe_tooltip_exact": "URLhaus hat diese URL gemeldet — Bedrohung: {threat}",
   "mail_view_link_unsafe_tooltip_domain": "URLhaus hat andere URLs dieser Domain gemeldet — Bedrohung: {threat}",
@@ -616,7 +740,27 @@
   "calendar_import_running": "Importiere…",
   "calendar_import_cancel": "Abbrechen",
   "calendar_import_close": "Schließen",
-  "calendar_import_summary": "{imported} von {total} Terminen importiert, {skipped} Duplikate übersprungen.",
+  "calendar_import_summary": [
+    {
+      "declarations": [
+        "input imported",
+        "input total",
+        "input skipped",
+        "local totalPlural = total: plural",
+        "local skippedPlural = skipped: plural"
+      ],
+      "selectors": [
+        "totalPlural",
+        "skippedPlural"
+      ],
+      "match": {
+        "totalPlural=one, skippedPlural=one": "{imported} von {total} Termin importiert, {skipped} Duplikat übersprungen.",
+        "totalPlural=one, skippedPlural=other": "{imported} von {total} Termin importiert, {skipped} Duplikate übersprungen.",
+        "totalPlural=other, skippedPlural=one": "{imported} von {total} Terminen importiert, {skipped} Duplikat übersprungen.",
+        "totalPlural=other, skippedPlural=other": "{imported} von {total} Terminen importiert, {skipped} Duplikate übersprungen."
+      }
+    }
+  ],
   "calendar_import_errors_label": "Einige Einträge konnten nicht importiert werden:",
   "talk_view_new_room": "Neuer Raum",
   "talk_view_new_room_title": "Einen neuen Talk-Raum starten",
@@ -630,6 +774,20 @@
   "talk_view_delete": "Löschen",
   "talk_view_deleting": "Lösche…",
   "talk_view_delete_title": "Diesen Talk-Raum für alle löschen",
+  "talk_view_title": "Talk-Räume",
+  "talk_view_load_accounts_error": "Nextcloud-Konten konnten nicht geladen werden",
+  "talk_view_load_error": "Talk-Räume konnten nicht geladen werden",
+  "talk_view_delete_error": "Der Talk-Raum konnte nicht gelöscht werden",
+  "talk_view_delete_confirm": "„{name}“ löschen?\n\nDer Raum wird für alle Teilnehmenden gelöscht. Das lässt sich nicht rückgängig machen.",
+  "talk_view_no_account_html": "Kein Nextcloud-Konto verbunden. Füge zuerst eines unter <strong>Einstellungen → Nextcloud</strong> hinzu.",
+  "talk_view_account_label": "Konto",
+  "talk_view_account_placeholder": "Konto auswählen",
+  "talk_view_pick_account_hint": "Wähle ein Konto, um dessen Talk-Räume zu sehen.",
+  "talk_view_loading": "Räume werden geladen…",
+  "talk_view_empty": "Noch keine Talk-Räume. Klicke auf „{button}“, um dein erstes Gespräch zu beginnen.",
+  "talk_view_mentioned": "Du wurdest erwähnt",
+  "talk_view_unread": "Ungelesene Nachrichten",
+  "talk_view_archived": "Archiviert",
   "shares_view_title": "Freigabe-Links",
   "shares_view_search_placeholder": "Freigaben durchsuchen",
   "shares_view_no_matches": "Keine Freigabe-Links passen zu dieser Suche.",
@@ -758,8 +916,21 @@
   "notes_view_folder_actions": "Ordner-Aktionen",
   "notes_view_remove_folder": "Ordner entfernen",
   "notes_view_folder_delete_title": "Ordner \"{path}\" entfernen?",
-  "notes_view_folder_delete_body_one": "1 Notiz in diesem Ordner (und allen Unterordnern) wird nach Ohne Kategorie verschoben. Die Notiz selbst wird nicht gelöscht.",
-  "notes_view_folder_delete_body_many": "{count} Notizen in diesem Ordner (und allen Unterordnern) werden nach Ohne Kategorie verschoben. Die Notizen selbst werden nicht gelöscht.",
+  "notes_view_folder_delete_body": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 Notiz in diesem Ordner (und allen Unterordnern) wird nach Ohne Kategorie verschoben. Die Notiz selbst wird nicht gelöscht.",
+        "plural=other": "{count} Notizen in diesem Ordner (und allen Unterordnern) werden nach Ohne Kategorie verschoben. Die Notizen selbst werden nicht gelöscht."
+      }
+    }
+  ],
   "notes_view_cancel": "Abbrechen",
   "notes_view_remove": "Entfernen",
   "notes_view_removing": "Entferne…",
@@ -953,8 +1124,21 @@
   "account_settings_accounts_empty": "Noch keine Konten eingerichtet.",
   "lock_screen_title": "Unkai ist gesperrt",
   "lock_screen_subtitle": "Authentifizieren Sie sich, um Ihren verschlüsselten Mail-Cache zu öffnen.",
-  "lock_screen_tries_remaining_one": "Noch 1 Versuch, bevor der Cache gelöscht wird",
-  "lock_screen_tries_remaining_many": "Noch {count} Versuche, bevor der Cache gelöscht wird",
+  "lock_screen_tries_remaining": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Noch 1 Versuch, bevor der Cache gelöscht wird",
+        "plural=other": "Noch {count} Versuche, bevor der Cache gelöscht wird"
+      }
+    }
+  ],
   "lock_screen_no_methods": "Es sind keine Entsperrmethoden registriert. Registrieren Sie unter Einstellungen → Sicherheit einen Hardware-Schlüssel oder eine Wiederherstellungs-Passphrase, bevor Sie in den FIDO-only-Modus wechseln.",
   "lock_screen_method_passphrase": "Passphrase",
   "lock_screen_method_passphrase_hint": "Wiederherstellungsmethode",
@@ -1049,7 +1233,21 @@
   "forms_view_untitled": "Unbenanntes Formular",
   "forms_view_state_closed": "Geschlossen",
   "forms_view_state_archived": "Archiviert",
-  "forms_view_submissions": "{n} Antworten",
+  "forms_view_submissions": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Antwort",
+        "plural=other": "{count} Antworten"
+      }
+    }
+  ],
   "forms_view_submissions_title": "Eingegangene Antworten",
   "forms_view_link_set": "Öffentlicher Link",
   "forms_view_link_none": "Kein öffentlicher Link",
@@ -1103,8 +1301,21 @@
   "archives_remove": "Archiv entfernen",
   "archives_remove_confirm": "Archiv „{name}“ entfernen? Alle Mails darin werden aus Unkai gelöscht, auch deine Änderungen. Die importierte Datei bleibt unverändert.",
   "archives_open": "Archiv {name} öffnen",
-  "archives_delete_one": "Diese Nachricht aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
-  "archives_delete_many": "{count} Nachrichten aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
+  "archives_delete": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Diese Nachricht aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
+        "plural=other": "{count} Nachrichten aus dem Archiv löschen? Das lässt sich nicht rückgängig machen."
+      }
+    }
+  ],
   "archives_delete_folder": "{folder} mit allen Nachrichten und Unterordnern aus dem Archiv löschen? Das lässt sich nicht rückgängig machen.",
   "archives_delete_tooltip": "Diese Nachricht aus dem Archiv löschen",
   "folder_only_subfolders": "Dieser Ordner enthält nur Unterordner",
@@ -1125,7 +1336,28 @@
   "mail_import_file_untouched": "Unkai liest die Datei nur und verändert sie nie.",
   "mail_import_no_mail": "Diese Datei enthält keine Ordner mit Mails, Kontakten, Terminen, Aufgaben oder Notizen.",
   "mail_import_contents_explainer": "Alles ist ausgewählt. Entferne die Haken bei Ordnern, die du nicht brauchst. Unterordner folgen ihrem Ordner.",
-  "mail_import_selected": "{folders} Ordner, {items} Einträge ausgewählt",
+  "mail_import_selected": [
+    {
+      "declarations": [
+        "input folders",
+        "input items",
+        "local foldersPlural = folders: plural",
+        "local itemsPlural = items: plural",
+        "local foldersText = folders: number",
+        "local itemsText = items: number"
+      ],
+      "selectors": [
+        "foldersPlural",
+        "itemsPlural"
+      ],
+      "match": {
+        "foldersPlural=one, itemsPlural=one": "{foldersText} Ordner, {itemsText} Eintrag ausgewählt",
+        "foldersPlural=one, itemsPlural=other": "{foldersText} Ordner, {itemsText} Einträge ausgewählt",
+        "foldersPlural=other, itemsPlural=one": "{foldersText} Ordner, {itemsText} Eintrag ausgewählt",
+        "foldersPlural=other, itemsPlural=other": "{foldersText} Ordner, {itemsText} Einträge ausgewählt"
+      }
+    }
+  ],
   "mail_import_select_all": "Alle auswählen",
   "mail_import_select_none": "Keine auswählen",
   "mail_import_other_folders": "Ordner, die Unkai nicht übernehmen kann, zum Beispiel das Journal und Outlooks eigene Listen: {folders}.",
@@ -1232,7 +1464,22 @@
   "draft_not_saved": "Deine letzten Änderungen konnten nicht gespeichert werden.",
   "draft_discard_confirm": "Deine letzten Änderungen konnten nicht gespeichert werden. Verwerfen?",
   "files_set_aside": "Unkai Mail konnte diese Dateien nicht lesen. Sie wurden aufgehoben und durch leere ersetzt:\n\n{files}",
-  "trusted_senders_restore": "Die Sicherung vertraut {count} Absendern, denen du hier noch nicht vertraust. Bilder in ihren Mails laden ohne Nachfrage:\n\n{senders}\n\nIhnen vertrauen?",
+  "trusted_senders_restore": [
+    {
+      "declarations": [
+        "input count",
+        "input senders",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Die Sicherung vertraut 1 Absender, dem du hier noch nicht vertraust. Bilder in seinen Mails laden ohne Nachfrage:\n\n{senders}\n\nIhm vertrauen?",
+        "plural=other": "Die Sicherung vertraut {count} Absendern, denen du hier noch nicht vertraust. Bilder in ihren Mails laden ohne Nachfrage:\n\n{senders}\n\nIhnen vertrauen?"
+      }
+    }
+  ],
   "draft_conflict_confirm": "Dieser Eintrag wurde inzwischen anderswo geändert. OK speichert deine Änderungen darüber, Abbrechen lädt die andere Version.",
   "event_editor_delete_talk_room_confirm": "In diesem Termin ist ein Talk-Raum verlinkt. Soll der Raum auch gelöscht werden, mit dem ganzen Verlauf und für alle darin?",
   "series_scope_edit_title": "Wiederkehrenden Termin ändern",

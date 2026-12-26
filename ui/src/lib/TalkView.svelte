@@ -36,7 +36,7 @@
     everyMs: 30_000,
     clear: () => (rooms = []),
     refresh: (background) => refresh({ silent: background }),
-    onerror: (e) => (error = formatError(e) || 'Failed to load Nextcloud accounts'),
+    onerror: (e) => (error = formatError(e) || m.talk_view_load_accounts_error()),
   })
   const accounts = $derived(source.accounts)
   const accountId = $derived(source.accountId)
@@ -90,7 +90,7 @@
       list.sort((a, b) => b.last_activity - a.last_activity)
       if (isCurrent()) rooms = list
     } catch (e) {
-      if (!opts.silent && sameAccount()) error = formatError(e) || 'Failed to load Talk rooms'
+      if (!opts.silent && sameAccount()) error = formatError(e) || m.talk_view_load_error()
     } finally {
       if (!opts.silent && sameAccount()) loading = false
     }
@@ -108,6 +108,7 @@
    */
   function shareRoom(room: TalkRoom) {
     oncompose({
+      // i18n-ignore: the recipient reads it; gets the language of the invitation card (#701)
       subject: `Join Talk: ${room.display_name}`,
       talkLink: { name: room.display_name, url: room.web_url },
     })
@@ -122,9 +123,7 @@
   let deletingToken = $state<string | null>(null)
   async function deleteRoom(room: TalkRoom) {
     if (!accountId) return
-    const ok = window.confirm(
-      `Delete "${room.display_name}"?\n\nThis removes the room for every participant — there's no undo.`,
-    )
+    const ok = window.confirm(m.talk_view_delete_confirm({ name: room.display_name }))
     if (!ok) return
     deletingToken = room.token
     try {
@@ -132,7 +131,7 @@
       source.wrote()
       rooms = rooms.filter((r) => r.token !== room.token)
     } catch (e) {
-      error = formatError(e) || 'Failed to delete Talk room'
+      error = formatError(e) || m.talk_view_delete_error()
     } finally {
       deletingToken = null
     }
@@ -168,7 +167,7 @@
     class="flex items-center gap-3 px-6 py-3 border-b glass-panel"
   >
     <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">Talk Rooms</h2>
+      <h2 class="text-xl font-semibold truncate">{m.talk_view_title()}</h2>
       <div class="flex items-center gap-2 shrink-0">
         <!-- Primary CTA: "New room" stays filled-primary so it still
              reads as the page's main action.  Icon-only via the
@@ -202,19 +201,18 @@
 
   {#if accounts.length === 0}
     <div class="p-6 text-sm text-surface-500">
-      No Nextcloud account connected. Add one under
-      <strong>Settings → Nextcloud</strong> first.
+      {@html m.talk_view_no_account_html()}
     </div>
   {:else}
     {#if accounts.length > 1}
       <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <label for="talk-account" class="text-xs text-surface-500">Account</label>
+        <label for="talk-account" class="text-xs text-surface-500">{m.talk_view_account_label()}</label>
         <Select
           id="talk-account"
           size="sm"
           class="w-72 max-w-full"
           value={accountId}
-          placeholder="Choose an account"
+          placeholder={m.talk_view_account_placeholder()}
           options={accounts.map((a) => ({
             value: a.id,
             label: `${a.display_name ?? a.username} (${a.server_url})`,
@@ -229,12 +227,12 @@
     {/if}
 
     {#if !accountId}
-      <p class="p-6 text-sm text-surface-500">Pick an account to view its Talk rooms.</p>
+      <p class="p-6 text-sm text-surface-500">{m.talk_view_pick_account_hint()}</p>
     {:else if loading && rooms.length === 0}
-      <p class="p-6 text-sm text-surface-500">Loading rooms…</p>
+      <p class="p-6 text-sm text-surface-500">{m.talk_view_loading()}</p>
     {:else if rooms.length === 0}
       <div class="p-6 text-sm text-surface-500">
-        No Talk rooms yet. Click <strong>+ New room</strong> to start your first conversation.
+        {m.talk_view_empty({ button: m.talk_view_new_room() })}
       </div>
     {:else if filteredRooms.length === 0}
       <!-- Non-empty room list but the filter narrowed everything
@@ -254,7 +252,7 @@
                 <span
                   class="badge text-xs flex-shrink-0
                          {room.unread_mention ? 'preset-filled-error-500' : 'preset-filled-primary-500'}"
-                  title={room.unread_mention ? 'You were mentioned' : 'Unread messages'}
+                  title={room.unread_mention ? m.talk_view_mentioned() : m.talk_view_unread()}
                 >{room.unread_messages}</span>
               {/if}
             </div>
@@ -314,7 +312,7 @@
                 style="transform: rotate({showArchived ? 90 : 0}deg)"
                 aria-hidden="true"
               ><Icon name="caret-right" size={14} /></span>
-              <span class="font-medium">Archived</span>
+              <span class="font-medium">{m.talk_view_archived()}</span>
               <span class="text-xs">({archivedRooms.length})</span>
             </span>
             <span class="flex-1 h-px bg-surface-200 dark:bg-surface-700 group-hover:bg-surface-300 dark:group-hover:bg-surface-600 transition-colors"></span>
