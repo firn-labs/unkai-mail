@@ -527,7 +527,7 @@
       })
     } catch (e: any) {
       error = m.account_setup_cert_probe_failed({
-        reason: formatError(e) || 'unknown error',
+        reason: formatError(e) || m.nextcloud_connect_unknown_error(),
       })
     }
   }
@@ -833,7 +833,7 @@
             <div class="signature-editor-shell mt-1">
               <RichTextEditor
                 content={signature}
-                placeholder={`Jane Doe\nProduct Manager · Example Corp\n+1 555 0100`}
+                placeholder={m.account_setup_signature_placeholder()}
                 onchange={(html) => (signature = html)}
               />
             </div>
@@ -992,7 +992,7 @@
                     <ul class="space-y-1">
                       {#each davPendingCert.chain as entry, i (entry.sha256)}
                         <li class="font-mono break-all">
-                          <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
+                          <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
                           {entry.sha256}
                         </li>
                       {/each}
@@ -1069,7 +1069,7 @@
               <ul class="space-y-1">
                 {#each probed.chain as entry, i (entry.sha256)}
                   <li class="font-mono break-all">
-                    <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
+                    <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
                     {entry.sha256}
                   </li>
                 {/each}

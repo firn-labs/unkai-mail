@@ -291,7 +291,7 @@
           <ul class="space-y-1">
             {#each pendingCert.chain as entry, i (entry.sha256)}
               <li class="font-mono break-all">
-                <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
+                <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
                 {entry.sha256}
               </li>
             {/each}

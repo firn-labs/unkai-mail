@@ -16,6 +16,8 @@
 // error if the engine doesn't expose it; the Settings UI surfaces
 // that as a tooltip on the disabled button.
 
+import { m } from '../paraglide/messages'
+
 const RP_NAME = 'Unkai Mail'
 
 // The Relying Party ID must be a registrable suffix of (or equal to)
@@ -124,7 +126,7 @@ export async function enrollFidoCredential(
       } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null
-  if (!cred) throw new Error('WebAuthn returned no credential')
+  if (!cred) throw new Error(m.webauthn_no_credential())
   const exts = cred.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & {
     prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } }
   }
@@ -146,17 +148,9 @@ export async function enrollFidoCredential(
     //      this surfaces the same root cause as #1.
     const enabled = exts.prf?.enabled === true
     if (enabled) {
-      throw new Error(
-        'Authenticator registered, but the PRF extension didn\'t evaluate at enroll time. ' +
-          'Try a different authenticator, or wait for the next browser engine update.',
-      )
+      throw new Error(m.webauthn_prf_not_evaluated())
     }
-    throw new Error(
-      'PRF extension unavailable from this WebAuthn implementation. ' +
-        'On Linux this usually means WebKitGTK is below 2.46 — update libwebkit2gtk ' +
-        '(Ubuntu 24.04+, Fedora 40+, Arch all ship 2.46+). On macOS / Windows the OS ' +
-        'shipped engines support PRF on recent versions.',
-    )
+    throw new Error(m.webauthn_prf_unsupported())
   }
   return {
     credentialIdB64: bufToB64(cred.rawId),
@@ -185,12 +179,7 @@ export async function evaluateFidoPrf(
     !navigator.credentials ||
     typeof navigator.credentials.get !== 'function'
   ) {
-    throw new Error(
-      "Your platform's WebView doesn't expose WebAuthn, so this hardware key can't be used here. " +
-        'On Linux this usually means WebKitGTK is below 2.46 — update libwebkit2gtk ' +
-        '(Ubuntu 24.04+, Fedora 40+, Arch all ship 2.46+). On macOS / Windows the OS-shipped ' +
-        'engines support WebAuthn on recent versions.',
-    )
+    throw new Error(m.webauthn_unavailable())
   }
   const credentialId = b64ToBuf(credentialIdB64)
   const salt = b64ToBuf(saltB64)
@@ -207,13 +196,13 @@ export async function evaluateFidoPrf(
       } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null
-  if (!assertion) throw new Error('WebAuthn returned no assertion')
+  if (!assertion) throw new Error(m.webauthn_no_assertion())
   const exts = assertion.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & {
     prf?: { results?: { first?: ArrayBuffer } }
   }
   const prfFirst = exts.prf?.results?.first
   if (!prfFirst) {
-    throw new Error('Authenticator did not return a PRF output')
+    throw new Error(m.webauthn_no_prf_output())
   }
   return bufToB64(prfFirst)
 }
