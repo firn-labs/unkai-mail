@@ -108,8 +108,8 @@
    */
   function shareRoom(room: TalkRoom) {
     oncompose({
-      // i18n-ignore: the recipient reads it; gets the language of the invitation card (#701)
-      subject: `Join Talk: ${room.display_name}`,
+      // Compose changes it along with the language of the card.
+      subject: m.invite_card_talk_subject({ name: room.display_name }),
       talkLink: { name: room.display_name, url: room.web_url },
     })
   }

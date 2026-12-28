@@ -5,7 +5,7 @@
 
   A part starts with its name in a comment and ends at the next one.
   Both sides put values, already escaped, in place of the names in double
-  braces.
+  braces.  The texts are the `invite_card_*` messages in `ui/messages`.
 
   Mail programs drop style sheets, classes and often images: only inline
   styles, system fonts and emoji.  `data-unkai-block` lets the editor
@@ -50,5 +50,5 @@
 <!-- part: footer -->
 <div style="margin:20px 0 0 0;padding:14px 16px;background:#f8fafc;border-radius:10px;font-size:12px;line-height:1.5;color:#475569;">
   <span style="color:#0f172a;font-weight:600;">📨 {{text}}</span><br />
-  <span>Accept the invitation in your mail client or directly in Nextcloud — your calendar updates either way.</span>
+  <span>{{hint}}</span>
 </div>

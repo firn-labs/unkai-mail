@@ -49,6 +49,7 @@
   import { formatError } from './errors'
   import { m } from '../paraglide/messages'
   import { getLocale, locales } from '../paraglide/runtime'
+  import { LOCALE_LABELS } from './i18n/localeLabels'
   import {
     downloadBundle,
     getSyncState,
@@ -63,16 +64,6 @@
     listTrustedSenders,
     removeTrustedSender,
   } from './trustedSenders'
-
-  // Friendly labels for the locale picker.  Keep the codes in
-  // lockstep with `project.inlang/settings.json`.  Native
-  // names (the language as written in *that* language) so the
-  // user can find their language even when the UI is in a
-  // language they don't read.
-  const LOCALE_LABELS: Record<string, string> = {
-    en: 'English',
-    de: 'Deutsch',
-  }
 
   /** Drives the "Restart required" prompt that appears after
    *  the user picks a new locale (#190).  Paraglide reads its
@@ -1431,7 +1422,7 @@
               size="sm"
               class="flex-1 max-w-65"
               value={appSettings.ui_locale || (locales as readonly string[])[0]}
-              options={locales.map((code) => ({ value: code as string, label: LOCALE_LABELS[code] ?? code }))}
+              options={locales.map((code) => ({ value: code as string, label: LOCALE_LABELS[code] }))}
               onchange={(v) => {
                 appSettings.ui_locale = v
                 if ((locales as readonly string[]).includes(v)) {

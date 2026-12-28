@@ -1274,9 +1274,8 @@
     try {
       // Room name = event title when present, falling back to a
       // generic label.  Talk rejects empty names and clamps long
-      // ones; "Meeting" is the same default the NC Calendar app
-      // uses for unnamed rooms.
-      const roomName = summary.trim() || 'Meeting'
+      // ones.
+      const roomName = summary.trim() || m.event_editor_talk_room_default()
       const room = await api.talk.createTalkRoom({
         ncId,
         roomName,

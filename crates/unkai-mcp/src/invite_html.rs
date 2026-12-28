@@ -1,12 +1,101 @@
 //! The meeting card of `create_meeting_invite` (#441).
 //!
 //! It looks the same as the one in the app (`ui/src/lib/inviteHtml.ts`),
-//! because both are built from the parts in `inviteCard.html`.  Only the
-//! date line differs, see [`format_range`].
+//! because both are built from the parts in `inviteCard.html` and the
+//! texts in `ui/messages`.  Only the date line differs, see
+//! [`format_range`].
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 
 const TEMPLATE: &str = include_str!("../../../ui/src/lib/inviteCard.html");
+
+/// The language of a card.  The recipient reads it, so it is chosen per
+/// mail (#701).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Language {
+    En,
+    De,
+}
+
+impl Language {
+    pub(crate) const ALL: [Language; 2] = [Language::En, Language::De];
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Language::En => "en",
+            Language::De => "de",
+        }
+    }
+
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.code() == code)
+    }
+
+    /// The message `invite_card_<name>`, the same one the app uses.
+    pub(crate) fn text(self, name: &str) -> &'static str {
+        static EN: LazyLock<Messages> =
+            LazyLock::new(|| messages(include_str!("../../../ui/messages/en.json")));
+        static DE: LazyLock<Messages> =
+            LazyLock::new(|| messages(include_str!("../../../ui/messages/de.json")));
+        let messages = match self {
+            Language::En => &EN,
+            Language::De => &DE,
+        };
+        messages.get(name).expect("the card has this text")
+    }
+
+    fn date<Tz: TimeZone>(self, d: &DateTime<Tz>) -> String {
+        const DAYS: [&str; 7] = [
+            "Montag",
+            "Dienstag",
+            "Mittwoch",
+            "Donnerstag",
+            "Freitag",
+            "Samstag",
+            "Sonntag",
+        ];
+        const MONTHS: [&str; 12] = [
+            "Januar",
+            "Februar",
+            "März",
+            "April",
+            "Mai",
+            "Juni",
+            "Juli",
+            "August",
+            "September",
+            "Oktober",
+            "November",
+            "Dezember",
+        ];
+        match self {
+            Language::En => d.naive_local().format("%A, %B %-d").to_string(),
+            Language::De => format!(
+                "{}, {}. {}",
+                DAYS[d.weekday().num_days_from_monday() as usize],
+                d.day(),
+                MONTHS[d.month0() as usize]
+            ),
+        }
+    }
+}
+
+type Messages = HashMap<String, String>;
+
+/// The texts of the cards, without the prefix of their keys.
+fn messages(json: &str) -> Messages {
+    let all: HashMap<String, serde_json::Value> =
+        serde_json::from_str(json).expect("the messages are valid JSON");
+    all.into_iter()
+        .filter_map(|(key, value)| {
+            let name = key.strip_prefix("invite_card_")?;
+            Some((name.to_string(), value.as_str()?.to_string()))
+        })
+        .collect()
+}
 
 /// Text in HTML and in attributes.
 fn esc(s: &str) -> String {
@@ -48,14 +137,15 @@ fn row(emoji: &str, label: &str, value: &str) -> String {
 /// Format a start/end pair as the single human line the "When" row
 /// carries: `Tuesday, May 6 · 14:00 – 15:00` (same-day) or
 /// `Tuesday, May 6 14:00 – Wednesday, May 7 15:00` (cross-day).
-/// English names + 24-hour clock — the
-/// app itself uses the format of the system, which Rust doesn't know.
-pub(crate) fn format_range<Tz: TimeZone>(start: &DateTime<Tz>, end: &DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let date = |d: &DateTime<Tz>| d.format("%A, %B %-d").to_string();
-    let time = |d: &DateTime<Tz>| d.format("%H:%M").to_string();
+/// Always a 24-hour clock — the app itself knows which variant of the
+/// language the user has, Rust doesn't.
+pub(crate) fn format_range<Tz: TimeZone>(
+    start: &DateTime<Tz>,
+    end: &DateTime<Tz>,
+    language: Language,
+) -> String {
+    let date = |d: &DateTime<Tz>| language.date(d);
+    let time = |d: &DateTime<Tz>| d.naive_local().format("%H:%M").to_string();
     let same_day =
         start.year() == end.year() && start.month() == end.month() && start.day() == end.day();
     if same_day {
@@ -82,6 +172,7 @@ pub(crate) struct MeetingInviteCard {
     pub location: Option<String>,
     pub description: Option<String>,
     pub talk_url: Option<String>,
+    pub language: Language,
 }
 
 /// Render the card.
@@ -90,51 +181,50 @@ pub(crate) fn meeting_invite_html(card: &MeetingInviteCard) -> String {
 }
 
 /// [`meeting_invite_html`] in a given time zone, for the tests.
-fn meeting_invite_html_in<Tz: TimeZone>(card: &MeetingInviteCard, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn meeting_invite_html_in<Tz: TimeZone>(card: &MeetingInviteCard, tz: &Tz) -> String {
     fn filled(text: &Option<String>) -> Option<String> {
         let text = text.as_deref()?.trim();
         (!text.is_empty()).then(|| esc(text))
     }
-    let range = format_range(&card.start.with_timezone(tz), &card.end.with_timezone(tz));
+    let text = |name| card.language.text(name);
+    let range = format_range(
+        &card.start.with_timezone(tz),
+        &card.end.with_timezone(tz),
+        card.language,
+    );
     let talk_url = filled(&card.talk_url);
 
     let mut rows = vec![row(
         "📅",
-        "When",
+        text("when"),
         &part("strong", &[("text", &esc(&range))]),
     )];
     if let Some(location) = filled(&card.location) {
-        rows.push(row("📍", "Where", &location));
+        rows.push(row("📍", text("where"), &location));
     }
     if let Some(url) = &talk_url {
-        rows.push(row("💬", "Talk room", &part("link", &[("url", url)])));
+        rows.push(row("💬", text("talk_room"), &part("link", &[("url", url)])));
     }
     if let Some(notes) = filled(&card.description) {
         let notes = notes.replace("\r\n", "\n").replace('\n', "<br />");
-        rows.push(row("📝", "Notes", &notes));
+        rows.push(row("📝", text("notes"), &notes));
     }
     let button = talk_url.map_or(String::new(), |url| {
-        part("button", &[("url", &url), ("text", "Join Talk meeting")])
+        part("button", &[("url", &url), ("text", text("talk_join"))])
     });
     let footer = part(
         "footer",
-        &[(
-            "text",
-            "You'll be invited via Nextcloud — accepting in your mail client adds the event to your calendar.",
-        )],
+        &[
+            ("text", text("meeting_footer")),
+            ("hint", text("accept_hint")),
+        ],
     );
     part(
         "card",
         &[
             ("kind", "meeting-invite"),
             ("title", &esc(&card.summary)),
-            (
-                "subtitle",
-                "A calendar invitation has been created in Nextcloud and shared with everyone on this thread.",
-            ),
+            ("subtitle", text("meeting_subtitle")),
             ("rows", &rows.join("\n")),
             ("button", &button),
             ("footer", &footer),
@@ -159,10 +249,17 @@ mod tests {
     fn format_range_same_day_and_cross_day() {
         let start = Utc.with_ymd_and_hms(2026, 5, 5, 14, 0, 0).unwrap();
         let end = Utc.with_ymd_and_hms(2026, 5, 5, 15, 0, 0).unwrap();
-        assert_eq!(format_range(&start, &end), "Tuesday, May 5 · 14:00 – 15:00");
+        assert_eq!(
+            format_range(&start, &end, Language::En),
+            "Tuesday, May 5 · 14:00 – 15:00"
+        );
+        assert_eq!(
+            format_range(&start, &end, Language::De),
+            "Dienstag, 5. Mai · 14:00 – 15:00"
+        );
         let end = Utc.with_ymd_and_hms(2026, 5, 6, 9, 30, 0).unwrap();
         assert_eq!(
-            format_range(&start, &end),
+            format_range(&start, &end, Language::En),
             "Tuesday, May 5 14:00 – Wednesday, May 6 09:30"
         );
     }
@@ -176,6 +273,7 @@ mod tests {
             location: Some("Room 5 & annex".into()),
             description: Some("Agenda:\n1. Numbers\n2. <Plans>".into()),
             talk_url: Some("https://cloud.example.com/call/xyz".into()),
+            language: Language::En,
         };
         let html = meeting_invite_html_in(&card, &Utc);
         assert!(
@@ -190,6 +288,20 @@ mod tests {
         assert!(html.contains("href=\"https://cloud.example.com/call/xyz\""));
         assert!(html.contains("Join Talk meeting →"));
         assert_eq!(html.matches("{{").count(), 1);
+
+        let html = meeting_invite_html_in(
+            &MeetingInviteCard {
+                language: Language::De,
+                ..card
+            },
+            &Utc,
+        );
+        assert!(html.contains("Dienstag, 5. Mai · 14:00 – 15:00"));
+        assert!(html.contains("An Talk-Besprechung teilnehmen →"));
+        for english in ["When", "Where", "Notes", "Talk room", "Join", "Accept"] {
+            assert!(!html.contains(english), "{english}");
+        }
+        assert_eq!(html.matches("{{").count(), 1);
     }
 
     #[test]
@@ -201,6 +313,7 @@ mod tests {
             location: None,
             description: None,
             talk_url: None,
+            language: Language::En,
         };
         let html = meeting_invite_html_in(&card, &Utc);
         assert!(!html.contains("Join Talk meeting"));

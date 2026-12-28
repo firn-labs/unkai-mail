@@ -87,6 +87,10 @@
      *  Nextcloud-share block injection — all three want the same
      *  landing zone. */
     insertAboveSignature: (html: string) => void
+    /** Exchange cards that are already in the document, in one undo
+     *  step.  `change` gets the HTML of every `unkaiBlock` of the kinds
+     *  asked for and returns the new HTML, or null to leave it. */
+    replaceBlocks: (kinds: string[], change: (html: string) => string | null) => void
   }
 
   interface Props {
@@ -1127,6 +1131,16 @@
             pos = ed.state.doc.content.size
           }
           ed.chain().insertContentAt(pos, html).run()
+        },
+        replaceBlocks: (kinds, change) => {
+          const { tr } = ed.state
+          ed.state.doc.descendants((node, pos) => {
+            if (node.type.name !== 'unkaiBlock' || !kinds.includes(node.attrs.kind)) return
+            const html = change(node.attrs.html)
+            // The size of an atom never changes, so later positions stay right.
+            if (html !== null) tr.setNodeMarkup(pos, undefined, { ...node.attrs, html: sanitizeMailHtml(html) })
+          })
+          if (tr.docChanged) ed.view.dispatch(tr)
         },
       })
     }

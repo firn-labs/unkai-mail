@@ -2,27 +2,38 @@
  * The blocks that Compose puts into a mail: cards for meetings, Talk
  * rooms and forms (#195, #572), and the wrappers around quoted and
  * forwarded mail.  The look of the cards is in `inviteCard.html`.
+ *
+ * The recipient reads a card, so its language is chosen per mail and is
+ * not always the one of the app (#701).
  */
 
 import template from './inviteCard.html?raw'
 // These values go into text and into attributes, so escape for both.
-import { escapeAttribute as esc } from './mailHtml'
+import { escapeAttribute as esc, htmlToText } from './mailHtml'
+import { m } from '../paraglide/messages'
+import { locales, type Locale } from '../paraglide/runtime'
+
+/** The locale for dates in this language: the user's own variant of it,
+ *  like `en-GB`, if there is one. */
+function dateLocale(language: Locale): string {
+  return navigator.languages.find((l) => l.split('-')[0] === language) ?? language
+}
 
 /** Format an ISO / Date pair as a single human line:
- *  "Tuesday, May 6 · 14:00 – 15:00".  Locale-aware via Intl,
- *  weekday-first because that's how every mature calendar
- *  invitation reads. */
-function formatRange(start: Date, end: Date): string {
+ *  "Tuesday, May 6 · 14:00 – 15:00".  Weekday-first because
+ *  that's how every mature calendar invitation reads. */
+function formatRange(start: Date, end: Date, language: Locale): string {
+  const locale = dateLocale(language)
   const sameDay =
     start.getFullYear() === end.getFullYear() &&
     start.getMonth() === end.getMonth() &&
     start.getDate() === end.getDate()
-  const dateFmt = new Intl.DateTimeFormat(undefined, {
+  const dateFmt = new Intl.DateTimeFormat(locale, {
     weekday: 'long',
     month: 'long',
     day: 'numeric',
   })
-  const timeFmt = new Intl.DateTimeFormat(undefined, {
+  const timeFmt = new Intl.DateTimeFormat(locale, {
     hour: '2-digit',
     minute: '2-digit',
   })
@@ -48,6 +59,7 @@ const PARTS = new Map(
  *  are not looked at again: a title may contain braces. */
 function part(name: string, values: Record<string, string>): string {
   const html = PARTS.get(name)
+  // i18n-ignore: a mistake in this file, never shown
   if (html === undefined) throw new Error(`no such part: ${name}`)
   return html.replace(/\{\{(\w+)\}\}/g, (_, key: string) => values[key] ?? '')
 }
@@ -56,6 +68,8 @@ const row = (emoji: string, label: string, value: string) => part('row', { emoji
 const strong = (text: string) => part('strong', { text: esc(text) })
 const link = (url: string) => part('link', { url: esc(url) })
 const button = (url: string, text: string) => part('button', { url: esc(url), text })
+const footer = (text: string, language: Locale) =>
+  part('footer', { text, hint: m.invite_card_accept_hint({}, { locale: language }) })
 
 // ── Public renderers ────────────────────────────────────────────
 
@@ -69,18 +83,18 @@ export interface TalkInvite {
 /** Render a Talk-meeting invitation card.  Used by Compose's
  *  "Insert Talk link" flow when the user attaches a freshly-
  *  created Talk room to an outgoing message. */
-export function talkInviteHtml(invite: TalkInvite): string {
+export function talkInviteHtml(invite: TalkInvite, language: Locale): string {
+  const inLanguage = { locale: language }
   return part('card', {
     kind: 'talk-invite',
-    title: "You're invited to a Talk meeting",
-    subtitle:
-      'Click the button below to join the conversation in Nextcloud Talk — works in any modern browser, no install.',
+    title: m.invite_card_talk_title({}, inLanguage),
+    subtitle: m.invite_card_talk_subtitle({}, inLanguage),
     rows: [
-      row('💬', 'Talk room', strong(invite.name)),
-      row('🔗', 'Join link', link(invite.url)),
+      row('💬', m.invite_card_talk_room({}, inLanguage), strong(invite.name)),
+      row('🔗', m.invite_card_talk_link({}, inLanguage), link(invite.url)),
     ].join('\n'),
-    button: button(invite.url, 'Join Talk meeting'),
-    footer: part('footer', { text: "You'll also be added as a participant in Nextcloud Talk." }),
+    button: button(invite.url, m.invite_card_talk_join({}, inLanguage)),
+    footer: footer(m.invite_card_talk_footer({}, inLanguage), language),
   })
 }
 
@@ -95,16 +109,17 @@ export interface FormInvite {
  *  Compose's "Form" button (after the form shell is minted) and
  *  by FormsView's "Share in mail" action.  Same chrome as the
  *  Talk card so a mail carrying both reads as one invitation. */
-export function formInviteHtml(invite: FormInvite): string {
+export function formInviteHtml(invite: FormInvite, language: Locale): string {
+  const inLanguage = { locale: language }
   return part('card', {
     kind: 'form-invite',
-    title: 'Please fill out this form',
-    subtitle: 'Open the link below to answer in your browser — no account or install needed.',
+    title: m.invite_card_form_title({}, inLanguage),
+    subtitle: m.invite_card_form_subtitle({}, inLanguage),
     rows: [
-      row('📋', 'Form', strong(invite.title)),
-      row('🔗', 'Link', link(invite.url)),
+      row('📋', m.invite_card_form({}, inLanguage), strong(invite.title)),
+      row('🔗', m.invite_card_form_link({}, inLanguage), link(invite.url)),
     ].join('\n'),
-    button: button(invite.url, 'Open form'),
+    button: button(invite.url, m.invite_card_form_open({}, inLanguage)),
   })
 }
 
@@ -130,26 +145,61 @@ export interface MeetingInvite {
 /** Render a calendar-meeting invitation card.  Used after the
  *  user saves an event from the "Respond with meeting" flow —
  *  Compose opens with this block pre-filled in the body. */
-export function meetingInviteHtml(invite: MeetingInvite): string {
-  const range = formatRange(new Date(invite.start), new Date(invite.end))
+export function meetingInviteHtml(invite: MeetingInvite, language: Locale): string {
+  const inLanguage = { locale: language }
+  const range = formatRange(new Date(invite.start), new Date(invite.end), language)
   const location = invite.location?.trim()
   const talkUrl = invite.talkUrl?.trim()
   const notes = invite.description?.trim()
-  const rows = [row('📅', 'When', strong(range))]
-  if (location) rows.push(row('📍', 'Where', esc(location)))
-  if (talkUrl) rows.push(row('💬', 'Talk room', link(talkUrl)))
-  if (notes) rows.push(row('📝', 'Notes', esc(notes).replace(/\r?\n/g, '<br />')))
+  const rows = [row('📅', m.invite_card_when({}, inLanguage), strong(range))]
+  if (location) rows.push(row('📍', m.invite_card_where({}, inLanguage), esc(location)))
+  if (talkUrl) rows.push(row('💬', m.invite_card_talk_room({}, inLanguage), link(talkUrl)))
+  if (notes) rows.push(row('📝', m.invite_card_notes({}, inLanguage), esc(notes).replace(/\r?\n/g, '<br />')))
   return part('card', {
     kind: 'meeting-invite',
     title: esc(invite.summary),
-    subtitle:
-      'A calendar invitation has been created in Nextcloud and shared with everyone on this thread.',
+    subtitle: m.invite_card_meeting_subtitle({}, inLanguage),
     rows: rows.join('\n'),
-    button: talkUrl ? button(talkUrl, 'Join Talk meeting') : '',
-    footer: part('footer', {
-      text: "You'll be invited via Nextcloud — accepting in your mail client adds the event to your calendar.",
-    }),
+    button: talkUrl ? button(talkUrl, m.invite_card_talk_join({}, inLanguage)) : '',
+    footer: footer(m.invite_card_meeting_footer({}, inLanguage), language),
   })
+}
+
+// ── Changing the language of a card ─────────────────────────────
+
+/** What a card was made from.  Compose keeps it to build the card again
+ *  in another language: the dates can't be read back from the HTML. */
+export type InviteCard =
+  | { kind: 'meeting-invite'; invite: MeetingInvite }
+  | { kind: 'talk-invite'; invite: TalkInvite }
+  | { kind: 'form-invite'; invite: FormInvite }
+
+export function inviteCardHtml(card: InviteCard, language: Locale): string {
+  switch (card.kind) {
+    case 'meeting-invite':
+      return meetingInviteHtml(card.invite, language)
+    case 'talk-invite':
+      return talkInviteHtml(card.invite, language)
+    case 'form-invite':
+      return formInviteHtml(card.invite, language)
+  }
+}
+
+/** Whether `html` is this card, in any language.  Compares the text
+ *  only, because the editor and the sanitiser rewrite the markup. */
+export function isInviteCard(html: string, card: InviteCard): boolean {
+  const text = (html: string) => htmlToText(html).replace(/\s+/g, '')
+  const wanted = text(html)
+  return locales.some((language) => text(inviteCardHtml(card, language)) === wanted)
+}
+
+/** The subject for the new language, if `subject` is the one that Unkai
+ *  wrote for this card.  One that the user wrote stays. */
+export function translateInviteSubject(subject: string, card: InviteCard, language: Locale): string {
+  if (card.kind !== 'talk-invite') return subject
+  const { name } = card.invite
+  const ours = locales.some((locale) => m.invite_card_talk_subject({ name }, { locale }) === subject)
+  return ours ? m.invite_card_talk_subject({ name }, { locale: language }) : subject
 }
 
 // ── Quoted-history wrapper (#195 follow-up) ─────────────────────
