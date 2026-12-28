@@ -28,6 +28,7 @@
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   interface FidoCredential {
     kind: 'fido_prf' | 'passphrase'
@@ -77,6 +78,7 @@
   /** Fixed label for the passphrase entry — there's only ever
    *  one passphrase wrap (it's the recovery slot, not a per-
    *  device thing), so the user doesn't need to name it. */
+  // i18n-ignore: stored with the entry, never shown
   const PASSPHRASE_LABEL = 'Recovery passphrase'
   let passphraseValue = $state('')
   let passphraseConfirm = $state('')
@@ -146,7 +148,7 @@
           persistToggle(false)
           await loadStatus()
         } catch (e) {
-          error = formatError(e) || 'Failed to disable key encryption'
+          error = formatError(e) || m.security_encryption_disable_failed()
         } finally {
           disablingEncryption = false
         }
@@ -171,7 +173,7 @@
         await api.settings.enableFidoOnlyMode()
         await loadStatus()
       } catch (e) {
-        error = formatError(e) || 'Failed to activate key encryption'
+        error = formatError(e) || m.security_encryption_activate_failed()
       }
     })()
   })
@@ -181,7 +183,7 @@
     try {
       status = await api.settings.fidoStatus()
     } catch (e) {
-      error = formatError(e) || 'Failed to load FIDO status'
+      error = formatError(e) || m.security_status_load_failed()
     } finally {
       loading = false
     }
@@ -224,7 +226,7 @@
       })
       wipePolicy = next
     } catch (e) {
-      error = formatError(e) || 'Failed to save wipe policy'
+      error = formatError(e) || m.security_wipe_save_failed()
     } finally {
       wipeSaving = false
     }
@@ -249,7 +251,7 @@
 
   async function addKey() {
     if (anyBusy) return
-    const label = newLabel.trim() || 'Untitled hardware key'
+    const label = newLabel.trim() || m.security_key_untitled()
     addingKey = true
     error = ''
     try {
@@ -268,7 +270,7 @@
       newLabel = ''
       await loadStatus()
     } catch (e) {
-      error = formatError(e) || 'Failed to enroll hardware key'
+      error = formatError(e) || m.security_add_key_failed()
     } finally {
       addingKey = false
     }
@@ -277,11 +279,11 @@
   async function addPassphrase() {
     if (anyBusy) return
     if (passphraseValue.length < 8) {
-      error = 'Passphrase must be at least 8 characters.'
+      error = m.security_passphrase_too_short()
       return
     }
     if (passphraseValue !== passphraseConfirm) {
-      error = "Passphrase and confirmation don't match."
+      error = m.security_passphrase_mismatch()
       return
     }
     savingPassphrase = true
@@ -296,7 +298,7 @@
       passphraseEditing = false
       await loadStatus()
     } catch (e) {
-      error = formatError(e) || 'Failed to enroll passphrase'
+      error = formatError(e) || m.security_passphrase_save_failed()
     } finally {
       savingPassphrase = false
     }
@@ -313,13 +315,12 @@
     if (status && !status.hasPlainKey && status.credentials.length <= 1) {
       error =
         c.kind === 'passphrase'
-          ? "Can't remove the passphrase — it's your only unlock method. Add a hardware key first, or turn off Key Encryption."
-          : "Can't remove this hardware key — it's your only unlock method. Add a passphrase or another hardware key first, or turn off Key Encryption."
+          ? m.security_remove_last_passphrase()
+          : m.security_remove_last_key()
       return
     }
-    const promptLabel = c.kind === 'passphrase' ? 'Recovery passphrase' : c.label
-    if (!confirm(`Remove "${promptLabel}"? You'll need to re-enroll to use it again.`))
-      return
+    const name = c.kind === 'passphrase' ? m.security_method_passphrase() : c.label
+    if (!confirm(m.security_remove_confirm({ name }))) return
     removingKey = true
     error = ''
     try {
@@ -337,7 +338,7 @@
       await api.settings.fidoRemove({ credentialIdB64: c.credentialId })
       await loadStatus()
     } catch (e) {
-      error = formatError(e) || 'Failed to remove credential'
+      error = formatError(e) || m.security_remove_failed()
     } finally {
       removingKey = false
     }
@@ -345,7 +346,7 @@
 
   function fmtDate(epoch: number): string {
     if (!epoch) return ''
-    return new Date(epoch * 1000).toLocaleDateString(undefined, {
+    return new Date(epoch * 1000).toLocaleDateString(getLocale(), {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -355,16 +356,14 @@
 
 <section class="space-y-6">
   <header>
-    <h2 class="text-xl font-semibold">Security</h2>
+    <h2 class="text-xl font-semibold">{m.settings_security_category()}</h2>
     <p class="text-sm text-surface-500 mt-1 max-w-xl">
-      Hardware-backed authentication for the local mail cache. Register a
-      hardware key (YubiKey, Apple Touch ID, Windows Hello, …) to seal the
-      cache's encryption key behind a tap or biometric.
+      {m.security_intro()}
     </p>
   </header>
 
   {#if loading}
-    <p class="text-sm text-surface-500">Loading…</p>
+    <p class="text-sm text-surface-500">{m.shell_loading()}</p>
   {:else}
     <!-- Master toggle.  Sits above the registration sections,
          left-aligned, rendered as a true iOS-style switch
@@ -375,29 +374,20 @@
     <div class="flex items-center gap-3">
       <Toggle
         checked={keyEncryptionEnabled}
-        label="Enable key encryption"
+        label={m.security_encryption_enable()}
         onchange={(v) => void setKeyEncryption(v)}
       />
       <div class="max-w-xl">
-        <p class="font-medium leading-tight">Key Encryption</p>
+        <p class="font-medium leading-tight">{m.security_encryption_title()}</p>
         <p class="text-xs text-surface-500 leading-snug mt-1">
           {#if !keyEncryptionEnabled}
-            Off — the cache opens automatically using the plain master key
-            stored in your OS keychain.  Turn on to seal the key behind a
-            registered hardware key, biometric, or passphrase.
+            {m.security_encryption_off()}
           {:else if status && !status.hasPlainKey}
-            Active — your cache is sealed.  Every cold launch will ask you
-            to authenticate with one of the registered methods below before
-            the inbox loads.
+            {m.security_encryption_active()}
           {:else if status && safeForFidoOnlyMode(status)}
-            Activating… your registered methods will protect the cache on
-            the next start.  (Activation usually completes within a moment
-            of enrollment.)
+            {m.security_encryption_activating()}
           {:else}
-            On — register at least one recovery method below.  As soon as
-            you have one passphrase or two hardware keys registered, key
-            encryption activates automatically and future launches will
-            require authentication.
+            {m.security_encryption_needs_method()}
           {/if}
         </p>
       </div>
@@ -415,29 +405,26 @@
           checked={wipePolicy.enabled}
           disabled={wipeSaving || !keyEncryptionEnabled}
           onchange={onWipeToggle}
-          label="Wipe cache on failed authentication"
+          label={m.security_wipe_title()}
           class="mt-0.5"
         />
         <div>
-          <h3 class="font-medium leading-tight">Wipe cache on failed authentication</h3>
+          <h3 class="font-medium leading-tight">{m.security_wipe_title()}</h3>
           <p class="text-xs text-surface-500 mt-1">
-            After the configured number of consecutive failed unlock
-            attempts, the encrypted cache is permanently deleted on
-            this device. You'll need to re-add your accounts on next
-            launch.
+            {m.security_wipe_hint()}
           </p>
         </div>
       </div>
       <div class="ml-12 {wipePolicy.enabled ? '' : 'opacity-50 pointer-events-none'}">
         <div class="flex items-center gap-3">
           <label class="text-sm text-surface-700 dark:text-surface-300" for="wipe-max">
-            Max attempts
+            {m.security_wipe_max_label()}
           </label>
           <input
             id="wipe-max"
             type="number"
             min="1"
-            placeholder="Unlimited"
+            placeholder={m.security_wipe_unlimited()}
             class="input w-32 text-sm px-3 py-1.5 rounded-lg"
             bind:value={wipeMaxAttemptsRaw}
             onchange={onWipeMaxAttemptsChange}
@@ -445,7 +432,7 @@
           />
         </div>
         <p class="text-xs text-surface-500 mt-1">
-          Empty = unlimited retries (toggle has no effect until a number is set).
+          {m.security_wipe_max_hint()}
         </p>
       </div>
     </div>
@@ -464,17 +451,15 @@
            path on those systems. -->
       {#if webauthnAvailable}
         <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-          <h3 class="font-medium mb-2">Add a hardware key</h3>
+          <h3 class="font-medium mb-2">{m.security_add_key_title()}</h3>
           <p class="text-xs text-surface-500 mb-3">
-            You'll be asked to authenticate (touch your security key, scan
-            a fingerprint, …). The OS handles the prompt; Unkai only sees
-            the resulting key material.
+            {m.security_add_key_hint()}
           </p>
           <div class="flex items-center gap-2">
             <input
               type="text"
               class="input flex-1 text-sm px-3 py-1.5 rounded-lg"
-              placeholder="Label — e.g. “YubiKey 5C”, “MacBook Touch ID”"
+              placeholder={m.security_key_label_placeholder()}
               bind:value={newLabel}
               disabled={anyBusy}
             />
@@ -489,14 +474,9 @@
         </div>
       {:else}
         <div class="rounded-lg border border-warning-500/40 bg-warning-500/10 p-4 text-sm text-warning-700 dark:text-warning-300">
-          <p class="font-medium mb-1">Hardware-key registration is unavailable on this build.</p>
+          <p class="font-medium mb-1">{m.security_webauthn_missing_title()}</p>
           <p class="text-xs">
-            The webview Tauri uses on Linux (<code>libwebkit2gtk</code>) doesn't
-            expose <code>navigator.credentials</code> on most stable distros
-            yet.  You can still register a recovery passphrase below — it
-            uses the same envelope and unlocks the same way at startup.
-            Hardware keys will become available once your distro ships
-            WebKitGTK ≥ 2.46 with WebAuthn enabled.
+            {@html m.security_webauthn_missing_hint_html()}
           </p>
         </div>
       {/if}
@@ -504,26 +484,22 @@
       {#if !hasPassphrase || passphraseEditing}
         <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
           <h3 class="font-medium mb-2">
-            {hasPassphrase ? 'Change recovery passphrase' : 'Add a recovery passphrase'}
+            {hasPassphrase ? m.security_passphrase_change_title() : m.security_passphrase_add_title()}
           </h3>
           <p class="text-xs text-surface-500 mb-3">
-            A passphrase derives the same kind of 32-byte key (via
-            PBKDF2-HMAC-SHA-256, 720 000 iterations) that a FIDO
-            authenticator's PRF output would. Useful as a fallback when a
-            hardware key is lost — and as the primary unlock method on
-            Linux until WebKitGTK ships the WebAuthn PRF extension.
+            {m.security_passphrase_hint()}
           </p>
           <div class="space-y-2">
             <PasswordInput
               inputClass="text-sm px-3 py-1.5 rounded-lg"
-              placeholder="Passphrase (8+ characters)"
+              placeholder={m.security_passphrase_placeholder()}
               bind:value={passphraseValue}
               disabled={anyBusy}
               autocomplete="new-password"
             />
             <PasswordInput
               inputClass="text-sm px-3 py-1.5 rounded-lg"
-              placeholder="Confirm passphrase"
+              placeholder={m.security_passphrase_confirm_placeholder()}
               bind:value={passphraseConfirm}
               disabled={anyBusy}
               autocomplete="new-password"
@@ -555,10 +531,10 @@
       {/if}
 
       <div>
-        <h3 class="font-medium mb-2">Registered methods</h3>
+        <h3 class="font-medium mb-2">{m.security_methods_title()}</h3>
         {#if status && status.credentials.length === 0}
           <p class="text-sm text-surface-500 italic">
-            No unlock methods registered yet.
+            {m.security_methods_empty()}
           </p>
         {:else if status}
           <ul class="divide-y divide-surface-200 dark:divide-surface-700 rounded-lg border border-surface-200 dark:border-surface-700">
@@ -575,11 +551,12 @@
                        keep the user-supplied label since that's
                        what distinguishes one device from another. -->
                   <p class="font-medium truncate">
-                    {c.kind === 'passphrase' ? 'Passphrase' : c.label}
+                    {c.kind === 'passphrase' ? m.security_method_passphrase() : c.label}
                   </p>
                   <p class="text-xs text-surface-500 truncate">
-                    {c.kind === 'passphrase' ? 'Recovery method' : 'Hardware key'}
-                    · Added {fmtDate(c.createdAt)}
+                    {c.kind === 'passphrase'
+                      ? m.security_method_passphrase_added({ date: fmtDate(c.createdAt) })
+                      : m.security_method_key_added({ date: fmtDate(c.createdAt) })}
                   </p>
                 </div>
                 {#if c.kind === 'passphrase'}

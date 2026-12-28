@@ -1,12 +1,3 @@
 {
-  "lib/AccountSetup.svelte": 5,
-  "lib/CreateTalkRoomModal.svelte": 10,
-  "lib/EncryptionSettings.svelte": 2,
-  "lib/FilesView.svelte": 14,
-  "lib/NextcloudConnect.svelte": 2,
-  "lib/NextcloudSettings.svelte": 22,
-  "lib/SecuritySettings.svelte": 48,
-  "lib/SmimeSettings.svelte": 2,
-  "lib/inviteHtml.ts": 14,
-  "lib/webauthnPrf.ts": 13
+  "lib/inviteHtml.ts": 14
 }

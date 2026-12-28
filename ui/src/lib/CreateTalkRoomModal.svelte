@@ -121,7 +121,7 @@
     error = ''
     const name = roomName.trim()
     if (!name) {
-      error = 'Room name is required.'
+      error = m.create_talk_room_name_required()
       return
     }
     creating = true
@@ -139,7 +139,7 @@
       oncreated(room, participants.map((p) => p.value))
       onclose()
     } catch (e) {
-      error = formatError(e) || 'Failed to create Talk room'
+      error = formatError(e) || m.create_talk_room_failed()
     } finally {
       creating = false
     }
@@ -165,27 +165,27 @@
 
     <div class="flex-1 overflow-y-auto p-5 space-y-3">
       <div class="flex items-center gap-2">
-        <label class="text-xs w-24 text-surface-500" for="talk-room-name">Room name</label>
+        <label class="text-xs w-24 text-surface-500" for="talk-room-name">{m.create_talk_room_name()}</label>
         <input
           id="talk-room-name"
           class="input flex-1 px-3 py-2 text-sm rounded-lg"
           bind:value={roomName}
-          placeholder="Project sync"
+          placeholder={m.create_talk_room_name_placeholder()}
           autocomplete="off"
         />
       </div>
 
       <div class="flex items-start gap-2">
-        <label class="text-xs w-24 text-surface-500 pt-2" for="talk-room-participants">Invite</label>
+        <label class="text-xs w-24 text-surface-500 pt-2" for="talk-room-participants">{m.create_talk_room_invite()}</label>
         <AddressAutocomplete
           id="talk-room-participants"
           bind:value={participantsText}
-          placeholder="alice@example.com, bob@example.com"
+          placeholder={m.create_talk_room_invite_placeholder()}
         />
       </div>
 
       <p class="text-xs text-surface-500 pl-26">
-        Each address gets a Talk invite. Recipients with a Nextcloud account on this server join directly; others get an invite link by email.
+        {m.create_talk_room_invite_hint()}
       </p>
 
       {#if error}
@@ -199,11 +199,11 @@
         disabled={creating || !roomName.trim()}
         onclick={create}
       >
-        {creating ? 'Creating…' : 'Create room'}
+        {creating ? m.create_talk_room_creating() : m.create_talk_room_submit()}
       </button>
       <div class="flex-1"></div>
       <button class="btn preset-outlined-surface-500" disabled={creating} onclick={onclose}>
-        Cancel
+        {m.create_talk_room_cancel()}
       </button>
     </footer>
   </div>

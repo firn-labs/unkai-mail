@@ -166,14 +166,14 @@
               data: bytes,
             } satisfies Attachment
           } catch (e) {
-            setDownloadStatus(p, { kind: 'failed', message: formatError(e) || 'Failed' })
+            setDownloadStatus(p, { kind: 'failed', message: formatError(e) || m.nextcloud_file_picker_failed() })
             throw e
           }
         }),
       )
       oncompose({ attachments })
     } catch (e) {
-      error = formatError(e) || 'Failed to download file(s)'
+      error = formatError(e) || m.nextcloud_file_picker_download_failed()
     } finally {
       attaching = false
     }
@@ -234,7 +234,7 @@
     class="flex items-center gap-3 px-6 py-3 border-b glass-panel"
   >
     <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">Nextcloud Files</h2>
+      <h2 class="text-xl font-semibold truncate">{m.files_view_title()}</h2>
       <div class="flex items-center gap-2 shrink-0">
         <button
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
@@ -315,11 +315,11 @@
               {#if status.kind === 'failed'}
                 <span class="shrink-0 text-error-500 truncate max-w-[180px]" title={status.message}>{status.message}</span>
               {:else if status.kind === 'done'}
-                <span class="shrink-0 text-success-500">Done</span>
+                <span class="shrink-0 text-success-500">{m.nextcloud_file_picker_done()}</span>
               {:else if status.kind === 'downloading'}
-                <span class="shrink-0 text-primary-500">Downloading…</span>
+                <span class="shrink-0 text-primary-500">{m.files_view_send_attachment_downloading()}</span>
               {:else}
-                <span class="shrink-0 text-surface-500">Queued</span>
+                <span class="shrink-0 text-surface-500">{m.nextcloud_file_picker_queued()}</span>
               {/if}
             </div>
             <!-- Indeterminate per-file bar (#160).  Same component
@@ -346,14 +346,13 @@
       <footer class="px-5 py-3 border-t border-surface-200 dark:border-surface-700 flex items-center gap-2">
         <span class="text-xs text-surface-500">
           {#if selected.size === 0}
-            Tick a file or folder to share via mail
+            {m.files_view_none_selected()}
           {:else if selectedFolderCount === 0}
-            {selectedFileCount} file{selectedFileCount === 1 ? '' : 's'} selected
+            {m.nextcloud_file_picker_files_selected({ count: selectedFileCount })}
           {:else if selectedFileCount === 0}
-            {selectedFolderCount} folder{selectedFolderCount === 1 ? '' : 's'} selected
+            {m.nextcloud_file_picker_folders_selected({ count: selectedFolderCount })}
           {:else}
-            {selectedFileCount} file{selectedFileCount === 1 ? '' : 's'},
-            {selectedFolderCount} folder{selectedFolderCount === 1 ? '' : 's'} selected
+            {m.nextcloud_file_picker_both_selected({ files: selectedFileCount, folders: selectedFolderCount })}
           {/if}
         </span>
         <div class="flex-1"></div>

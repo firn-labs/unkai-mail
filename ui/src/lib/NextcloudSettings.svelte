@@ -22,6 +22,7 @@
   import Icon from './Icon.svelte'
   import { ncProbeBundle, ncRestoreBundle } from './settingsBundle'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   // ── Props ───────────────────────────────────────────────────
   interface Props {
@@ -192,7 +193,7 @@
     } catch (e) {
       calendarsList[ncId] = prev
       const state = calendarsState[ncId]
-      if (state) state.error = formatError(e) || 'Failed to toggle calendar visibility'
+      if (state) state.error = formatError(e) || m.nextcloud_settings_calendar_visibility_failed()
     }
   }
 
@@ -217,7 +218,7 @@
       taskListsList[ncId] = prev
       const state = calendarsState[ncId]
       if (state) {
-        state.error = formatError(e) || 'Failed to toggle task list visibility'
+        state.error = formatError(e) || m.nextcloud_settings_task_list_visibility_failed()
       }
     }
   }
@@ -268,7 +269,7 @@
         }),
       )
     } catch (e) {
-      error = formatError(e) || 'Failed to load Nextcloud connections'
+      error = formatError(e) || m.nextcloud_settings_load_failed()
     } finally {
       loading = false
     }
@@ -338,7 +339,7 @@
       }
       await refreshContactsStatus(acct.id)
     } catch (e) {
-      state.error = formatError(e) || 'Sync failed'
+      state.error = formatError(e) || m.nextcloud_settings_sync_failed()
     } finally {
       state.syncing = false
     }
@@ -365,7 +366,7 @@
       // the visibility checkboxes reflect what's actually there now.
       await loadCalendarsList(acct.id)
     } catch (e) {
-      state.error = formatError(e) || 'Sync failed'
+      state.error = formatError(e) || m.nextcloud_settings_sync_failed()
     } finally {
       state.syncing = false
     }
@@ -405,7 +406,7 @@
       await refreshTasksStatus(acct.id)
       await loadTaskListsList(acct.id)
     } catch (e) {
-      state.error = formatError(e) || 'Sync failed'
+      state.error = formatError(e) || m.nextcloud_settings_sync_failed()
     } finally {
       state.syncing = false
     }
@@ -487,19 +488,15 @@
       if (!exportedAt) return
       const formatted = (() => {
         try {
-          return new Date(exportedAt).toLocaleString()
+          return new Date(exportedAt).toLocaleString(getLocale())
         } catch {
           return exportedAt
         }
       })()
-      const ok = confirm(
-        `Found a Unkai settings backup on this Nextcloud (saved ${formatted}). Restore it now? Existing accounts on this machine are kept; the bundle just adds back any that were missing and updates metadata.`,
-      )
+      const ok = confirm(m.nextcloud_settings_backup_found({ date: formatted }))
       if (!ok) return
       await ncRestoreBundle(ncId)
-      alert(
-        'Settings restored. Reload the window (or restart Unkai) to see every preference apply.',
-      )
+      alert(m.nextcloud_settings_backup_restored())
     } catch (e) {
       console.warn('post-connect bundle probe / restore failed', e)
     }
@@ -515,7 +512,7 @@
       await api.nextcloud.removeNextcloudAccount({ id: acct.id })
       await loadAccounts()
     } catch (e) {
-      error = formatError(e) || 'Failed to remove'
+      error = formatError(e) || m.nextcloud_settings_disconnect_failed()
     }
   }
 </script>
@@ -525,7 +522,7 @@
     <div>
       <h2 class="text-lg font-semibold">Nextcloud</h2>
       <p class="text-xs text-surface-500">
-        Connect a Nextcloud server to enable Talk, Files attachments, and calendar/contact sync.
+        {m.nextcloud_settings_intro()}
       </p>
     </div>
   </div>
@@ -535,7 +532,7 @@
   {/if}
 
   {#if loading}
-    <p class="text-surface-500 text-sm">Loading…</p>
+    <p class="text-surface-500 text-sm">{m.shell_loading()}</p>
   {:else}
     <!-- Connected accounts -->
     {#if accounts.length > 0}
@@ -570,25 +567,26 @@
                          categorical — one quiet tone, no rainbow
                          (docs/UI_CONVENTIONS.md rule 1). -->
                     {#if acct.capabilities.files}
-                      <Badge label="Files" tone="primary" />
+                      <Badge label={m.rail_files()} tone="primary" />
                     {/if}
                     {#if acct.capabilities.caldav}
-                      <Badge label="Calendar" tone="primary" />
+                      <Badge label={m.rail_calendar()} tone="primary" />
                     {/if}
                     {#if acct.capabilities.carddav}
-                      <Badge label="Contacts" tone="primary" />
+                      <Badge label={m.rail_contacts()} tone="primary" />
                     {/if}
                     {#if acct.capabilities.office}
+                      <!-- i18n-ignore: name of the app -->
                       <Badge label="Office" tone="primary" />
                     {/if}
                     {#if acct.capabilities.notes}
-                      <Badge label="Notes" tone="primary" />
+                      <Badge label={m.rail_notes()} tone="primary" />
                     {/if}
                     {#if acct.capabilities.tasks}
-                      <Badge label="Tasks" tone="primary" />
+                      <Badge label={m.rail_tasks()} tone="primary" />
                     {/if}
                     {#if acct.capabilities.forms}
-                      <Badge label="Forms" tone="primary" />
+                      <Badge label={m.rail_forms()} tone="primary" />
                     {/if}
                   </div>
                 {/if}
@@ -627,7 +625,7 @@
                    here to refresh. -->
               {#if acct.capabilities?.caldav !== false}
                 <SyncStatusRow
-                  label="Calendars"
+                  label={m.nextcloud_settings_row_calendars()}
                   count={cls?.count ?? null}
                   lastSyncedAt={cls?.lastSyncedAt ?? null}
                   syncing={cls?.syncing ?? false}
@@ -643,7 +641,7 @@
                 {#if (calendarsList[acct.id]?.length ?? 0) > 0}
                   <div class="pl-6 pb-2 pr-3">
                     <div class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider mb-1">
-                      Visibility
+                      {m.nextcloud_settings_visibility()}
                     </div>
                     <ul class="space-y-0.5">
                       {#each calendarsList[acct.id] as c (c.id)}
@@ -685,7 +683,7 @@
               {#if acct.capabilities?.tasks}
                 {@const ts = tasksState[acct.id]}
                 <SyncStatusRow
-                  label="Task lists"
+                  label={m.nextcloud_settings_row_task_lists()}
                   count={ts?.count ?? null}
                   lastSyncedAt={ts?.lastSyncedAt ?? null}
                   syncing={ts?.syncing ?? false}
@@ -695,7 +693,7 @@
                 {#if (taskListsList[acct.id]?.length ?? 0) > 0}
                   <div class="pl-6 pb-2 pr-3">
                     <div class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider mb-1">
-                      Visibility
+                      {m.nextcloud_settings_visibility()}
                     </div>
                     <ul class="space-y-0.5">
                       {#each taskListsList[acct.id] as l (l.id)}

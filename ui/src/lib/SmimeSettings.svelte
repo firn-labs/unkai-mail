@@ -111,7 +111,7 @@
       unlockEnabling = false
       await refreshUnlockStatus(account.id)
     } catch (e) {
-      const raw = formatError(e) || 'Failed to enable Unlock automatically'
+      const raw = formatError(e) || m.unlock_auto_enable_failed()
       // Strip the typed-enum prefix so wrong-passphrase reads as a
       // clean sentence — same idiom the OpenPGP panel uses.
       unlockError = raw.replace(/^Crypto:\s*/i, '')
@@ -130,7 +130,7 @@
       })
       await refreshUnlockStatus(account.id)
     } catch (e) {
-      unlockError = formatError(e) || 'Failed to disable Unlock automatically'
+      unlockError = formatError(e) || m.unlock_auto_disable_failed()
     } finally {
       unlockBusy = false
     }
