@@ -99,7 +99,7 @@
       if (no === searchNo) hits = result
     } catch (e: any) {
       if (no !== searchNo) return
-      error = formatError(e) || 'Search failed'
+      error = formatError(e) || m.search_results_failed()
       hits = []
     } finally {
       if (no === searchNo) loading = false
@@ -151,7 +151,7 @@
       await searchServer()
       if (no === searchNo) serverSearched = true
     } catch (e: any) {
-      if (no === searchNo) error = formatError(e) || 'Server search failed'
+      if (no === searchNo) error = formatError(e) || m.search_results_server_failed()
     } finally {
       if (no === searchNo) serverSearching = false
     }
@@ -243,9 +243,9 @@
   <div class="px-3 py-1.5 text-xs text-surface-600 dark:text-surface-300 flex items-center justify-between border-b border-surface-100 dark:border-surface-800">
     <span>
       {#if loading}
-        Searching…
+        {m.search_results_searching()}
       {:else}
-        {hits.length} result{hits.length === 1 ? '' : 's'}
+        {m.search_results_count({ count: hits.length })}
       {/if}
     </span>
     {#if query.trim() && !serverSearched && !archived}
@@ -254,9 +254,9 @@
         class="text-primary-600 dark:text-primary-300 hover:underline disabled:opacity-50"
         disabled={serverSearching}
         onclick={runServer}
-        title="Also search messages on the server (slower)"
+        title={m.search_results_server_title()}
       >
-        {serverSearching ? 'Searching server…' : 'Search server too'}
+        {serverSearching ? m.search_results_server_searching() : m.search_results_server_button()}
       </button>
     {/if}
   </div>
@@ -279,16 +279,16 @@
            may have matches the cache hasn't seen yet (#194). -->
       <div class="p-8 text-center max-w-md mx-auto">
         {#if !query.trim() || archived}
-          <p class="text-sm text-surface-500">No messages match.</p>
+          <p class="text-sm text-surface-500">{m.search_results_none()}</p>
         {:else if serverSearched}
-          <p class="text-sm text-surface-500">No messages match on this device or on the server.</p>
+          <p class="text-sm text-surface-500">{m.search_results_none_anywhere()}</p>
         {:else}
           <div class="inline-flex items-center justify-center w-12 h-12 mb-3 rounded-full bg-surface-200 dark:bg-surface-800 text-surface-500">
             <Icon name="search" size={22} />
           </div>
-          <p class="text-base font-medium mb-1">No cached messages match</p>
+          <p class="text-base font-medium mb-1">{m.search_results_none_cached_title()}</p>
           <p class="text-sm text-surface-500 mb-4">
-            Only messages already on this device were searched. Older mail you haven't opened or scrolled to yet may live on the server.
+            {m.search_results_none_cached_body()}
           </p>
           <button
             type="button"
@@ -297,7 +297,7 @@
             onclick={runServer}
           >
             <Icon name={serverSearching ? 'loading' : 'sync'} size={14} />
-            {serverSearching ? 'Searching server…' : 'Search server too'}
+            {serverSearching ? m.search_results_server_searching() : m.search_results_server_button()}
           </button>
         {/if}
       </div>
@@ -312,12 +312,12 @@
         >
           <div class="flex items-center justify-between mb-1">
             <span class="text-sm {!hit.isRead ? 'font-semibold' : 'font-normal'} truncate pr-2">
-              {hit.from || '(unknown sender)'}
+              {hit.from || m.mail_unknown_sender()}
             </span>
             <span class="text-xs text-surface-500 shrink-0">{formatDate(hit.date)}</span>
           </div>
           <p class="text-sm {!hit.isRead ? 'font-medium' : ''} truncate">
-            {hit.subject || '(no subject)'}
+            {hit.subject || m.mail_no_subject()}
           </p>
           {#if hit.snippet}
             <!-- Trusted: see safeSnippet() comment. -->
@@ -333,7 +333,7 @@
               </span>
             {/if}
             {#if hit.hasAttachments}
-              <span class="text-[10px]" title="Has attachment">&#x1F4CE;</span>
+              <span class="text-[10px]" title={m.search_results_attachment()}>&#x1F4CE;</span>
             {/if}
           </div>
         </button>
@@ -345,11 +345,11 @@
       {#if loadingServerOlder}
         <div class="px-4 py-3 text-center text-xs text-surface-500 inline-flex items-center justify-center gap-2 w-full">
           <Icon name="loading" size={14} />
-          Loading older server matches…
+          {m.search_results_loading_older()}
         </div>
       {:else if serverSearched && serverOlderExhausted && hits.length > 0}
         <div class="px-4 py-3 text-center text-[11px] text-surface-400 uppercase tracking-wider">
-          End of server results
+          {m.search_results_end()}
         </div>
       {/if}
     {/if}

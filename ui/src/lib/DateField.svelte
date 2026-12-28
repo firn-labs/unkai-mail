@@ -17,6 +17,8 @@
    */
 
   import { onMount } from 'svelte'
+  import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   let {
     value = $bindable(''),
@@ -38,9 +40,9 @@
    *  date).  Returns today on bad / empty input. */
   function parseDate(s: string): Date {
     if (!s) return new Date()
-    const [y, m, d] = s.split('-').map((p) => parseInt(p, 10))
-    if (!y || !m || !d) return new Date()
-    return new Date(y, m - 1, d)
+    const [year, month, day] = s.split('-').map((p) => parseInt(p, 10))
+    if (!year || !month || !day) return new Date()
+    return new Date(year, month - 1, day)
   }
   /** Format `Date` → `YYYY-MM-DD` (local-zone). */
   function formatISO(d: Date): string {
@@ -51,7 +53,7 @@
   function formatDisplay(s: string): string {
     if (!s) return ''
     const d = parseDate(s)
-    return d.toLocaleDateString(undefined, {
+    return d.toLocaleDateString(getLocale(), {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -173,19 +175,19 @@
   // the header can render them as two independently-clickable
   // buttons (drill into months grid / years grid respectively).
   let monthLabelOnly = $derived(
-    view.toLocaleDateString(undefined, { month: 'long' }),
+    view.toLocaleDateString(getLocale(), { month: 'long' }),
   )
   let yearLabelOnly = $derived(view.getFullYear())
 
-  // 12-cell month grid.  Labels respect the user's locale via
+  // 12-cell month grid.  Labels are in the app's language via
   // toLocaleDateString — same approach we use for weekdays.
   let monthCells = $derived.by(() => {
     const out: { idx: number; label: string }[] = []
-    for (let m = 0; m < 12; m++) {
-      const ref = new Date(view.getFullYear(), m, 1)
+    for (let idx = 0; idx < 12; idx++) {
+      const ref = new Date(view.getFullYear(), idx, 1)
       out.push({
-        idx: m,
-        label: ref.toLocaleDateString(undefined, { month: 'short' }),
+        idx,
+        label: ref.toLocaleDateString(getLocale(), { month: 'short' }),
       })
     }
     return out
@@ -223,7 +225,7 @@
   }
 
   // Mon … Sun — generated from a fixed reference week so the
-  // labels match whatever the browser's locale renders.
+  // labels match the language of the app.
   let weekdayLabels = $derived.by(() => {
     // 2024-01-01 was a Monday.
     const ref = new Date(2024, 0, 1)
@@ -231,7 +233,7 @@
     for (let i = 0; i < 7; i++) {
       const d = new Date(ref)
       d.setDate(ref.getDate() + i)
-      out.push(d.toLocaleDateString(undefined, { weekday: 'short' }))
+      out.push(d.toLocaleDateString(getLocale(), { weekday: 'short' }))
     }
     return out
   })
@@ -248,7 +250,7 @@
     onclick={() => (open = !open)}
   >
     <span class={value ? '' : 'text-surface-400'}>
-      {value ? formatDisplay(value) : 'Pick a date'}
+      {value ? formatDisplay(value) : m.date_field_pick()}
     </span>
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -270,7 +272,7 @@
     <div
       class="absolute z-50 mt-1 w-[280px] popover-opaque rounded-xl p-3"
       role="dialog"
-      aria-label="Pick a date"
+      aria-label={m.date_field_pick()}
     >
       <!-- Header: prev | month / year label(s) | next.  The
            label area renders one or two clickable buttons that
@@ -282,7 +284,7 @@
         <button
           type="button"
           class="btn btn-sm preset-tonal-surface w-8 h-8 p-0"
-          aria-label="Previous"
+          aria-label={m.date_field_previous()}
           onclick={() => stepHeader(-1)}
         >‹</button>
         <div class="flex items-center gap-1">
@@ -291,20 +293,20 @@
               type="button"
               class="px-2 py-1 rounded-lg hover:bg-surface-200 dark:hover:bg-surface-800 text-sm font-medium"
               onclick={() => (mode = 'months')}
-              aria-label="Pick month"
+              aria-label={m.date_field_pick_month()}
             >{monthLabelOnly}</button>
             <button
               type="button"
               class="px-2 py-1 rounded-lg hover:bg-surface-200 dark:hover:bg-surface-800 text-sm font-medium"
               onclick={() => (mode = 'years')}
-              aria-label="Pick year"
+              aria-label={m.date_field_pick_year()}
             >{yearLabelOnly}</button>
           {:else if mode === 'months'}
             <button
               type="button"
               class="px-2 py-1 rounded-lg hover:bg-surface-200 dark:hover:bg-surface-800 text-sm font-medium"
               onclick={() => (mode = 'years')}
-              aria-label="Pick year"
+              aria-label={m.date_field_pick_year()}
             >{yearLabelOnly}</button>
           {:else}
             <span class="px-2 py-1 text-sm font-medium">
@@ -315,7 +317,7 @@
         <button
           type="button"
           class="btn btn-sm preset-tonal-surface w-8 h-8 p-0"
-          aria-label="Next"
+          aria-label={m.date_field_next()}
           onclick={() => stepHeader(1)}
         >›</button>
       </div>
@@ -408,7 +410,7 @@
           type="button"
           class="btn btn-sm preset-tonal-primary"
           onclick={goToday}
-        >Today</button>
+        >{m.date_field_today()}</button>
       </div>
     </div>
   {/if}

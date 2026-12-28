@@ -6,6 +6,7 @@
   // theme tokens, so the chip re-tints when the user switches
   // themes.
   import Badge, { type BadgeTone } from './Badge.svelte'
+  import { m } from '../paraglide/messages'
 
   interface Props {
     /** vCard kind string — `HOME`, `WORK`, `CELL`, `OTHER`,
@@ -19,13 +20,14 @@
   const meta = $derived.by((): { label: string; tone: BadgeTone } | null => {
     const k = (kind ?? '').toLowerCase()
     if (!k) return null
-    if (k.includes('work')) return { label: 'Work', tone: 'primary' }
-    if (k.includes('home')) return { label: 'Home', tone: 'success' }
+    if (k.includes('work')) return { label: m.contact_form_kind_work(), tone: 'primary' }
+    if (k.includes('home')) return { label: m.contact_form_kind_home(), tone: 'success' }
     if (k.includes('cell') || k.includes('mobile'))
-      return { label: 'Mobile', tone: 'secondary' }
-    if (k.includes('fax')) return { label: 'Fax', tone: 'warning' }
-    if (k.includes('internet')) return { label: 'Internet', tone: 'tertiary' }
-    return { label: kind ?? 'Other', tone: 'neutral' }
+      return { label: m.contact_form_kind_mobile(), tone: 'secondary' }
+    if (k.includes('fax')) return { label: m.contact_form_kind_fax(), tone: 'warning' }
+    if (k.includes('internet')) return { label: m.email_kind_internet(), tone: 'tertiary' }
+    // Anything else is the user's own label.
+    return { label: k === 'other' ? m.contact_form_kind_other() : (kind ?? k), tone: 'neutral' }
   })
 </script>
 

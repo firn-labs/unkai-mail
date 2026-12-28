@@ -394,7 +394,7 @@
       onconflict: async () => {
         const all: Task[] = await api.tasks.syncNextcloudTasks({ ncId, listId })
         const newer = all.find((x) => taskKey(x) === taskKey(t))
-        if (!newer) throw new Error('the task was deleted')
+        if (!newer) throw new Error(m.tasks_view_err_gone())
         if (confirm(m.draft_conflict_confirm())) return newer.etag
         putTask(newer)
         if (draft === mine) showTask(newer)

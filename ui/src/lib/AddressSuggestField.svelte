@@ -273,7 +273,7 @@
     class="input rounded-lg w-full"
     value={street}
     {placeholder}
-    aria-label={placeholder || 'Street'}
+    aria-label={placeholder || m.contact_form_placeholder_street()}
     aria-autocomplete="list"
     aria-expanded={open}
     autocomplete="off"

@@ -12,6 +12,7 @@
    */
 
   import Icon from './Icon.svelte'
+  import { formatRelative } from './relativeTime'
   import { m } from '../paraglide/messages'
 
   interface Props {
@@ -43,8 +44,8 @@
     onsync,
   }: Props = $props()
 
-  /** Format a sync timestamp as a relative phrase ("just now",
-      "12m ago", "3d ago"). Computed inside an `$effect` so it
+  /** Format a sync timestamp as a relative phrase ("12 min.
+      ago", "yesterday"). Computed inside an `$effect` so it
       ticks once a minute and the row updates without the parent
       having to push a refresh signal — feels alive without being
       a perf concern (one closure, one setInterval per mount). */
@@ -57,16 +58,9 @@
   })
 
   const relative = $derived.by(() => {
-    if (!lastSyncedAt) return 'Never synced'
-    const ts = Date.parse(lastSyncedAt)
-    if (Number.isNaN(ts)) return 'Never synced'
-    const diffMs = now - ts
-    if (diffMs < 60_000) return 'Synced just now'
-    const mins = Math.floor(diffMs / 60_000)
-    if (mins < 60) return `Synced ${mins}m ago`
-    const hours = Math.floor(mins / 60)
-    if (hours < 24) return `Synced ${hours}h ago`
-    return `Synced ${Math.floor(hours / 24)}d ago`
+    const ts = Date.parse(lastSyncedAt ?? '')
+    if (Number.isNaN(ts)) return m.sync_status_row_never()
+    return m.sync_status_row_last({ time: formatRelative(ts / 1000, now) })
   })
 </script>
 
@@ -77,11 +71,11 @@
     <p class="font-medium truncate">
       {label}
       {#if count !== null && count > 0}
-        <span class="text-surface-500 font-normal">· {count} cached</span>
+        <span class="text-surface-500 font-normal">· {m.sync_status_row_cached({ count })}</span>
       {/if}
     </p>
     <p class="text-xs text-surface-500">
-      {syncing ? 'Syncing…' : relative}
+      {syncing ? m.sync_status_row_syncing() : relative}
     </p>
     {#if error}
       <p class="text-xs text-error-500 mt-1 break-all">{error}</p>

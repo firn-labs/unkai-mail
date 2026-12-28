@@ -377,14 +377,14 @@
   // the order canonical so we don't end up with the icons
   // shuffling when capabilities flip.
   const MAIN_NAV: NavEntry[] = [
-    { match: 'contacts', label: 'Contacts', icon: 'contacts' },
-    { match: 'calendar', label: 'Calendar', icon: 'calendar' },
-    { match: 'files', label: 'Files', icon: 'files' },
-    { match: 'shares', label: 'Share links', icon: 'share-links' },
-    { match: 'forms', label: 'Forms', icon: 'forms' },
+    { match: 'contacts', label: m.rail_contacts(), icon: 'contacts' },
+    { match: 'calendar', label: m.rail_calendar(), icon: 'calendar' },
+    { match: 'files', label: m.rail_files(), icon: 'files' },
+    { match: 'shares', label: m.rail_shares(), icon: 'share-links' },
+    { match: 'forms', label: m.rail_forms(), icon: 'forms' },
     { match: 'talk', label: 'Talk', icon: 'meetings' },
-    { match: 'tasks', label: 'Tasks', icon: 'tasks' },
-    { match: 'notes', label: 'Notes', icon: 'notes' },
+    { match: 'tasks', label: m.rail_tasks(), icon: 'tasks' },
+    { match: 'notes', label: m.rail_notes(), icon: 'notes' },
   ]
 
   /** Filtered view of `MAIN_NAV` honouring the Nextcloud
@@ -433,8 +433,8 @@
              {allActive
                ? 'bg-primary-500 text-white ring-2 ring-offset-2 ring-offset-surface-100 dark:ring-offset-surface-800 ring-primary-500'
                : 'bg-surface-300 dark:bg-surface-700 text-surface-700 dark:text-surface-300 hover:bg-surface-400 dark:hover:bg-surface-600'}"
-      title="All inboxes (unified)"
-      aria-label="All inboxes"
+      title={m.rail_all_inboxes_title()}
+      aria-label={m.rail_all_inboxes()}
       onclick={() => onselectaccount('__all__')}
     >
       <!-- Inbox glyph matches the Mail rail icon + the "All
@@ -460,13 +460,13 @@
         <span
           class="pointer-events-none absolute inset-0 rounded-full border-2 border-transparent border-t-white/80 animate-spin"
           aria-hidden="true"
-          title="Refreshing"
+          title={m.rail_refreshing()}
         ></span>
       {/if}
       {#if totalUnread > 0}
         <span
           class="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 text-[10px] rounded-full bg-red-500 text-white flex items-center justify-center font-semibold ring-2 ring-surface-100 dark:ring-surface-800"
-          title={`${totalUnread} unread across all inboxes`}
+          title={m.rail_all_inboxes_unread({ count: totalUnread })}
         >{totalUnread > 99 ? '99+' : totalUnread}</span>
       {/if}
     </button>
@@ -484,14 +484,15 @@
          mail" rather than "this account is selected." -->
     {@const active = !unified && !archiveId && accountId === a.id && currentView === 'inbox'}
     {@const unread = unreadFor(a.id)}
+    {@const name = a.display_name || a.email}
     <button
       class="relative w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold
              transition-colors
              {active
                ? 'bg-primary-500 text-white ring-2 ring-offset-2 ring-offset-surface-100 dark:ring-offset-surface-800 ring-primary-500'
                : 'bg-surface-300 dark:bg-surface-700 text-surface-700 dark:text-surface-300 hover:bg-surface-400 dark:hover:bg-surface-600'}"
-      title={`${a.display_name || a.email}${unread > 0 ? ` — ${unread} unread` : ''}`}
-      aria-label="Switch to {a.display_name || a.email}"
+      title={unread > 0 ? m.rail_account_unread({ name, count: unread }) : name}
+      aria-label={m.rail_account_switch({ name })}
       onclick={() => onselectaccount(a.id)}
     >
       {#if a.emoji && a.emoji.trim()}
@@ -510,7 +511,7 @@
         <span
           class="pointer-events-none absolute inset-0 rounded-full border-2 border-transparent border-t-white/80 animate-spin"
           aria-hidden="true"
-          title="Refreshing"
+          title={m.rail_refreshing()}
         ></span>
       {/if}
       {#if unread > 0}
@@ -580,7 +581,7 @@
                  {talkUnreadHasMention
                    ? 'bg-red-500 text-white'
                    : 'bg-primary-500 text-white'}"
-          title={talkUnreadHasMention ? 'You were mentioned' : 'Unread Talk messages'}
+          title={talkUnreadHasMention ? m.rail_talk_mentioned() : m.rail_talk_unread()}
         >{talkUnreadTotal}</span>
       {/if}
     </button>
@@ -650,8 +651,8 @@
              {currentView === 'settings'
                ? 'bg-primary-500/15 text-primary-500'
                : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
-      title="Settings"
-      aria-label="Settings"
+      title={m.rail_settings()}
+      aria-label={m.rail_settings()}
       data-tour="rail-settings"
       onclick={() => onselectview('settings')}
     >
