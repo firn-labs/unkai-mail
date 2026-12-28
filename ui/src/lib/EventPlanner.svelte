@@ -29,6 +29,7 @@
   import { formatError } from './errors'
   import { pointerOffsetIn, visualDeltaToLayout } from './coords'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   interface EventAttendee {
     email: string
@@ -443,11 +444,11 @@
   }
 
   // ── Date formatters ──────────────────────────────────────────
-  const dayLabelFmt = new Intl.DateTimeFormat(undefined, {
+  const dayLabelFmt = new Intl.DateTimeFormat(getLocale(), {
     weekday: 'short',
     day: 'numeric',
   })
-  const fullDayFmt = new Intl.DateTimeFormat(undefined, {
+  const fullDayFmt = new Intl.DateTimeFormat(getLocale(), {
     weekday: 'long',
     month: 'long',
     day: 'numeric',

@@ -18,6 +18,7 @@
  * a window boundary.
  */
 
+import { m } from '../paraglide/messages'
 import { openPopout, takePopoutPayload } from './standalonePopoutWindow'
 
 /** Snapshot of `CalendarSummary` — mirrors the in-App shape, kept
@@ -80,7 +81,7 @@ export async function openEventEditorInStandaloneWindow(
     view: 'event-editor',
     payload,
     window: {
-      title: payload.draft.summary || 'New event — Unkai Mail',
+      title: payload.draft.summary || m.event_editor_window_title(),
       width: 700,
       height: 760,
       minWidth: 500,

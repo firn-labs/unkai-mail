@@ -18,6 +18,9 @@
   import { formatError } from './errors'
   import Icon, { type IconName } from './Icon.svelte'
   import Select from './Select.svelte'
+  import { partstatLabel } from './partstat'
+  import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   /** Mirrors the Rust `EventAttendee` struct.  Optional fields
    *  are `null` over IPC; we treat them as missing. */
@@ -203,7 +206,7 @@
       next.set(key, ev)
       previewEventsByDate = next
     } catch (e) {
-      previewError = formatError(e) || 'Failed to load calendar preview'
+      previewError = formatError(e) || m.invite_preview_failed()
     } finally {
       previewLoading = false
     }
@@ -285,7 +288,7 @@
    *  shown in the preview — drives the centre label between
    *  the prev/next day arrows. */
   let previewDayLabel = $derived(
-    previewDate.toLocaleDateString(undefined, {
+    previewDate.toLocaleDateString(getLocale(), {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
@@ -333,7 +336,7 @@
    *  emails doesn't fill the panel with redundant "@domain"
    *  suffixes. */
   function attendeeName(a: InviteAttendee): string {
-    if (userIdentities.has(a.email.toLowerCase())) return 'You'
+    if (userIdentities.has(a.email.toLowerCase())) return m.event_you()
     if (a.common_name && a.common_name.trim()) return a.common_name.trim()
     const at = a.email.indexOf('@')
     return at > 0 ? a.email.slice(0, at) : a.email
@@ -646,7 +649,7 @@
       await api.calendar.dismissCancelledEvent({ uid: invite.uid })
       dismissed = true
     } catch (e) {
-      error = formatError(e) || 'Failed to remove the cancelled event'
+      error = formatError(e) || m.invite_remove_failed()
     } finally {
       dismissingCancel = false
     }
@@ -720,20 +723,11 @@
     })()
   })
 
-  /** Human-readable past-tense verb for the chosen response.
-   *  Used both in the "You replied: …" callout and as the label
-   *  on the highlighted button after the user has answered. */
-  function verbFor(p: Partstat): string {
-    if (p === 'ACCEPTED') return 'Accepted'
-    if (p === 'DECLINED') return 'Declined'
-    return 'Tentative'
-  }
-
   /** Pre-reply (or "change to") imperative label for each option. */
   function actionLabel(p: Partstat): string {
-    if (p === 'ACCEPTED') return 'Accept'
-    if (p === 'DECLINED') return 'Decline'
-    return 'Tentative'
+    if (p === 'ACCEPTED') return m.invite_accept()
+    if (p === 'DECLINED') return m.invite_decline()
+    return m.invite_tentative()
   }
 
   /** Same RSVP icon family the chip render uses, indexed by
@@ -756,28 +750,13 @@
       start.getFullYear() === end.getFullYear() &&
       start.getMonth() === end.getMonth() &&
       start.getDate() === end.getDate()
-    const dateStr = start.toLocaleDateString(undefined, {
-      weekday: 'short',
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    })
-    const timeFmt: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' }
-    // Multi-day events: build the format from explicit fields,
-    // not `dateStyle` — `Intl.DateTimeFormat` rejects mixing
-    // `dateStyle`/`timeStyle` with field-level options like
-    // `hour`/`minute` (`TypeError`).  Fields-only is the safe
-    // shape and matches the same-day branch's resolution.
-    const dateTimeFmt: Intl.DateTimeFormatOptions = {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }
+    // Dates have words in them and follow the app's language, times
+    // follow the system (12 or 24 hours).
+    const day = (d: Date, weekday?: 'short') =>
+      d.toLocaleDateString(getLocale(), { weekday, year: 'numeric', month: 'short', day: 'numeric' })
     return sameDay
-      ? `${dateStr} · ${start.toLocaleTimeString(undefined, timeFmt)} – ${end.toLocaleTimeString(undefined, timeFmt)}`
-      : `${start.toLocaleString(undefined, dateTimeFmt)} – ${end.toLocaleString(undefined, dateTimeFmt)}`
+      ? `${day(start, 'short')} · ${fmtClock(invite.start)} – ${fmtClock(invite.end)}`
+      : `${day(start)}, ${fmtClock(invite.start)} – ${day(end)}, ${fmtClock(invite.end)}`
   })
 
   /** Approximate duration string ("1h 30m") for the time slot —
@@ -789,9 +768,9 @@
     const totalMin = Math.round(ms / 60_000)
     const hours = Math.floor(totalMin / 60)
     const mins = totalMin % 60
-    if (hours === 0) return `${mins}m`
-    if (mins === 0) return `${hours}h`
-    return `${hours}h ${mins}m`
+    if (hours === 0) return m.duration_minutes({ minutes: mins })
+    if (mins === 0) return m.duration_hours({ hours })
+    return m.duration_hours_minutes({ hours, minutes: mins })
   })
 
   async function rsvp(partstat: Partstat) {
@@ -801,7 +780,7 @@
     if (busy) return
     if (respondedAs === partstat) return
     if (!selectedCalendarId) {
-      error = 'Pick a calendar before responding.'
+      error = m.invite_pick_calendar()
       return
     }
     error = ''
@@ -849,7 +828,7 @@
         void loadPreviewForDate(previewDate)
       }
     } catch (e) {
-      error = formatError(e) || 'Failed to record RSVP'
+      error = formatError(e) || m.invite_answer_failed()
     } finally {
       busy = null
     }
@@ -867,11 +846,11 @@
         <Icon name={isCancel ? 'rsvp-canceled' : 'calendar'} size={18} />
       </span>
       <span class="font-semibold {isCancel ? 'line-through' : ''}">
-        {invite.summary || '(untitled meeting)'}
+        {invite.summary || m.event_untitled()}
       </span>
       {#if isCancel}
         <span class="text-[10px] uppercase tracking-wide font-semibold px-1.5 py-px rounded-sm bg-error-500 text-white">
-          Cancelled
+          {m.invite_cancelled()}
         </span>
       {/if}
     </div>
@@ -901,7 +880,7 @@
   {#if invite.attendees.length > 0}
     <div class="text-xs text-surface-500 mt-1 flex items-center gap-1.5">
       <Icon name="contacts" size={12} class="shrink-0" />
-      <span>{invite.attendees.length} attendee{invite.attendees.length === 1 ? '' : 's'}</span>
+      <span>{m.invite_attendees({ count: invite.attendees.length })}</span>
     </div>
   {/if}
 
@@ -914,7 +893,7 @@
        (no calendar is being added to). -->
   {#if !isCancel && !respondedAs && calendars.length > 1}
     <div class="flex items-center gap-2 mt-3 text-xs">
-      <label class="text-surface-500" for="rsvp-calendar">Add to</label>
+      <label class="text-surface-500" for="rsvp-calendar">{m.invite_add_to()}</label>
       <Select
         id="rsvp-calendar"
         size="xs"
@@ -941,12 +920,12 @@
          to begin with), the button collapses to a confirmation
          line so the card communicates "you're done here". -->
     <p class="text-sm text-surface-700 dark:text-surface-300 mt-3">
-      The organiser cancelled this meeting.
+      {m.invite_organizer_cancelled()}
     </p>
     <div class="flex flex-wrap items-center gap-2 mt-2">
       {#if dismissed}
         <span class="text-xs text-surface-500 italic">
-          ✓ Removed from your calendar
+          {m.invite_removed()}
         </span>
       {:else if eventInCalendar === false}
         <!-- The meeting isn't on any of the user's calendars
@@ -954,7 +933,7 @@
              card still communicates state without surfacing a
              button that would no-op. -->
         <span class="text-xs text-surface-500 italic">
-          Not in your calendar — nothing to remove.
+          {m.invite_not_in_calendar()}
         </span>
       {:else}
         <button
@@ -963,9 +942,9 @@
           onclick={() => void dismissCancelledEvent()}
         >
           {#if dismissingCancel}
-            Removing…
+            {m.invite_removing()}
           {:else}
-            <Icon name="trash" size={14} class="inline-block align-text-bottom mr-1.5" />Remove from my calendar
+            <Icon name="trash" size={14} class="inline-block align-text-bottom mr-1.5" />{m.invite_remove()}
           {/if}
         </button>
       {/if}
@@ -978,7 +957,7 @@
          to …" so the user can flip their mind without losing
          the visual confirmation of "what did I answer?". -->
     <p class="text-sm text-surface-700 dark:text-surface-300 mt-3">
-      <span class="font-medium">You replied:</span> {verbFor(respondedAs)}
+      <span class="font-medium">{m.invite_your_answer()}</span> {partstatLabel(respondedAs)}
     </p>
     <div class="flex flex-wrap items-center gap-2 mt-2">
       {#each (['ACCEPTED', 'TENTATIVE', 'DECLINED'] as Partstat[]) as p}
@@ -990,13 +969,13 @@
             : 'preset-outlined-surface-500'}"
           disabled={busy !== null}
           onclick={() => void rsvp(p)}
-          title={isCurrent ? 'Your current response' : `Change response to ${verbFor(p)}`}
+          title={isCurrent ? m.invite_current_answer() : m.invite_change_answer_title({ answer: partstatLabel(p) })}
         >
           {#if busy === p}
-            Sending…
+            {m.invite_sending()}
           {:else}
             <span class={g.colorClass}><Icon name={g.name} size={14} /></span>
-            {isCurrent ? verbFor(p) : `Change to ${actionLabel(p)}`}
+            {isCurrent ? partstatLabel(p) : m.invite_change_answer({ answer: actionLabel(p) })}
           {/if}
         </button>
       {/each}
@@ -1009,9 +988,9 @@
         onclick={() => void rsvp('ACCEPTED')}
       >
         {#if busy === 'ACCEPTED'}
-          Sending…
+          {m.invite_sending()}
         {:else}
-          <Icon name="rsvp-accept" size={14} /> Accept
+          <Icon name="rsvp-accept" size={14} /> {m.invite_accept()}
         {/if}
       </button>
       <button
@@ -1020,9 +999,9 @@
         onclick={() => void rsvp('TENTATIVE')}
       >
         {#if busy === 'TENTATIVE'}
-          Sending…
+          {m.invite_sending()}
         {:else}
-          <span class="text-warning-500"><Icon name="rsvp-tentative" size={14} /></span> Tentative
+          <span class="text-warning-500"><Icon name="rsvp-tentative" size={14} /></span> {m.invite_tentative()}
         {/if}
       </button>
       <button
@@ -1031,9 +1010,9 @@
         onclick={() => void rsvp('DECLINED')}
       >
         {#if busy === 'DECLINED'}
-          Sending…
+          {m.invite_sending()}
         {:else}
-          <span class="text-error-500"><Icon name="rsvp-decline" size={14} /></span> Decline
+          <span class="text-error-500"><Icon name="rsvp-decline" size={14} /></span> {m.invite_decline()}
         {/if}
       </button>
     </div>
@@ -1050,7 +1029,7 @@
     aria-expanded={detailsOpen}
   >
     <span class="transition-transform inline-flex {detailsOpen ? 'rotate-90' : ''}"><Icon name="nav-forward" size={12} /></span>
-    {detailsOpen ? 'Hide details' : 'More info'}
+    {detailsOpen ? m.invite_details_hide() : m.invite_details_show()}
   </button>
 
   {#if detailsOpen}
@@ -1063,7 +1042,7 @@
       {#if invite.attendees.length > 0}
         <div>
           <div class="text-[10px] uppercase tracking-wider text-surface-500 mb-1.5">
-            Attendees ({invite.attendees.length})
+            {m.invite_attendees_heading({ count: invite.attendees.length })}
           </div>
           <!-- Attendee chips — same shape EventEditor uses
                (avatar + RSVP overlay badge), just simpler
@@ -1077,7 +1056,7 @@
               {@const photo = attendeePhotoUrl(a)}
               <span
                 class="inline-flex items-center gap-3 pl-1 pr-2 py-1 rounded-full text-xs bg-surface-200 dark:bg-surface-700 max-w-full"
-                title={a.email + ` — ${partstat.toLowerCase()}`}
+                title={`${a.email} — ${partstatLabel(partstat)}`}
               >
                 <span class="relative w-7 h-7 flex-shrink-0">
                   {#if photo}
@@ -1095,7 +1074,7 @@
                   {#if showRsvpBadge}
                     <span
                       class="absolute bottom-0 -right-2 w-4 h-4 rounded-full bg-surface-50 dark:bg-surface-900 ring-1 ring-surface-200 dark:ring-surface-700 flex items-center justify-center leading-none {g.colorClass}"
-                      aria-label={`Response: ${partstat.toLowerCase()}`}
+                      aria-label={m.partstat_response({ answer: partstatLabel(partstat) })}
                     >
                       <Icon name={g.name} size={10} class="block" />
                     </span>
@@ -1114,7 +1093,7 @@
            top via an absolutely-positioned overlay so they can
            span arbitrary minutes inside an hour cell. -->
       <div>
-        <div class="text-[10px] uppercase tracking-wider text-surface-500 mb-1.5">Your day</div>
+        <div class="text-[10px] uppercase tracking-wider text-surface-500 mb-1.5">{m.invite_your_day()}</div>
         <!-- Day navigation: ◀ <date> ▶ — keeps the date as the
              visual anchor between the arrows so the user reads
              a clear "where am I" line at a glance. -->
@@ -1122,8 +1101,8 @@
           <button
             type="button"
             class="w-7 h-7 rounded-lg flex items-center justify-center text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
-            aria-label="Previous day"
-            title="Previous day"
+            aria-label={m.invite_previous_day()}
+            title={m.invite_previous_day()}
             onclick={() => shiftPreviewDay(-1)}
           ><Icon name="nav-backward" size={14} /></button>
           <span class="font-medium text-surface-700 dark:text-surface-200 min-w-[120px] text-center">
@@ -1132,14 +1111,14 @@
           <button
             type="button"
             class="w-7 h-7 rounded-lg flex items-center justify-center text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
-            aria-label="Next day"
-            title="Next day"
+            aria-label={m.invite_next_day()}
+            title={m.invite_next_day()}
             onclick={() => shiftPreviewDay(1)}
           ><Icon name="nav-forward" size={14} /></button>
         </div>
 
         {#if previewLoading && !previewLoaded}
-          <p class="text-xs text-surface-500 italic">Loading…</p>
+          <p class="text-xs text-surface-500 italic">{m.shell_loading()}</p>
         {:else if previewError}
           <p class="text-xs text-error-500">{previewError}</p>
         {:else}
@@ -1184,15 +1163,15 @@
                       <div
                         class="absolute rounded-sm text-[10px] overflow-hidden pointer-events-auto"
                         style="left: 36px; right: 4px; top: {g.top}px; height: {g.height}px; {existingEventStyle(colour, partstat)}"
-                        title={`${ev.summary || '(no title)'} — ${range}${cal ? ` · ${cal.display_name}` : ''}${partstat && partstat !== 'ACCEPTED' ? ` (${partstat.toLowerCase()})` : ''}`}
+                        title={`${ev.summary || m.event_untitled()} — ${range}${cal ? ` · ${cal.display_name}` : ''}${partstat && partstat !== 'ACCEPTED' ? ` (${partstatLabel(partstat)})` : ''}`}
                       >
                         {#if showInline}
-                          <div class="truncate font-medium leading-tight pr-10">{ev.summary || '(no title)'}</div>
+                          <div class="truncate font-medium leading-tight pr-10">{ev.summary || m.event_untitled()}</div>
                           <span
                             class="absolute top-0.5 right-1 text-[9px] font-mono tabular-nums leading-none text-surface-500 dark:text-surface-400"
                           >{range}</span>
                         {:else}
-                          <div class="truncate leading-tight">{ev.summary || '(no title)'}</div>
+                          <div class="truncate leading-tight">{ev.summary || m.event_untitled()}</div>
                         {/if}
                       </div>
                     {/if}
@@ -1223,8 +1202,8 @@
                        through behind the dashed outline. -->
                 {#if proposedGeom}
                   {@const tooltip = proposedExistsInCalendar
-                    ? `${invite.summary || '(untitled)'} — from this invite (already on your calendar, ${respondedAs ? respondedAs.toLowerCase() : 'accepted'})`
-                    : `${invite.summary || '(untitled)'} — proposed`}
+                    ? m.invite_tooltip_in_calendar({ title: invite.summary || m.event_untitled(), answer: partstatLabel(respondedAs ?? 'ACCEPTED') })
+                    : m.invite_tooltip_proposed({ title: invite.summary || m.event_untitled() })}
                   {@const showInlineProp = proposedGeom.height >= 28}
                   {#if proposedExistsInCalendar}
                     {@const c = proposedCalendarColor ?? '#2bb0ed'}
@@ -1243,12 +1222,12 @@
                       title={tooltip}
                     >
                       {#if showInlineProp}
-                        <div class="truncate leading-tight pr-10">{invite.summary || '(untitled)'}</div>
+                        <div class="truncate leading-tight pr-10">{invite.summary || m.event_untitled()}</div>
                         <span
                           class="absolute top-0.5 right-1 text-[9px] font-mono tabular-nums leading-none text-surface-500 dark:text-surface-400"
                         >{proposedRangeLabel}</span>
                       {:else}
-                        <div class="truncate leading-tight">{invite.summary || '(untitled)'}</div>
+                        <div class="truncate leading-tight">{invite.summary || m.event_untitled()}</div>
                       {/if}
                       <!-- Invite badge — primary-tinted, sits at
                            the bottom-right so it doesn't clash
@@ -1256,8 +1235,8 @@
                            still surfaces on short ones. -->
                       <span
                         class="absolute bottom-0 right-0 text-[8px] uppercase tracking-wider font-bold px-1 py-px rounded-tl bg-primary-500 text-white leading-none"
-                        title="Matches this invite"
-                      >invite</span>
+                        title={m.invite_matches()}
+                      >{m.invite_badge()}</span>
                     </div>
                   {:else}
                     <!-- Not-on-calendar branch: dashed primary
@@ -1269,12 +1248,12 @@
                       title={tooltip}
                     >
                       {#if showInlineProp}
-                        <div class="truncate leading-tight px-1 pr-10">{invite.summary || '(untitled)'}</div>
+                        <div class="truncate leading-tight px-1 pr-10">{invite.summary || m.event_untitled()}</div>
                         <span
                           class="absolute top-0.5 right-1 text-[9px] font-mono tabular-nums leading-none text-surface-500 dark:text-surface-400"
                         >{proposedRangeLabel}</span>
                       {:else}
-                        <div class="truncate leading-tight px-1">{invite.summary || '(untitled)'}</div>
+                        <div class="truncate leading-tight px-1">{invite.summary || m.event_untitled()}</div>
                       {/if}
                     </div>
                   {/if}
@@ -1282,7 +1261,7 @@
 
                 {#if previewEvents.length === 0 && previewLoaded && !proposedGeom}
                   <div class="absolute inset-0 flex items-center justify-center text-[11px] text-surface-400 italic">
-                    Nothing on this day
+                    {m.invite_nothing_on_day()}
                   </div>
                 {/if}
               </div>

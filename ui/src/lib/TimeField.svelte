@@ -169,6 +169,7 @@
       id={popoverId}
       class="absolute z-50 mt-1 popover-opaque rounded-xl p-2 flex gap-1"
       role="dialog"
+      data-picker
       aria-label={m.time_field_pick()}
     >
       <!-- Hours column.  Fixed width so the two columns stay

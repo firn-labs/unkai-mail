@@ -22,6 +22,7 @@
     type CalendarSummaryPopout,
     type EventEditorDraftPopout,
   } from './standaloneEventEditorWindow'
+  import { m } from '../paraglide/messages'
   import { applyTheme, installSystemModeListener } from './theme'
 
 
@@ -68,7 +69,7 @@
 
       const stashed = await takeEventEditorPopoutPayload()
       if (!stashed) {
-        loadError = 'No popout state found for this event editor window.'
+        loadError = m.event_editor_window_no_state()
         return
       }
       calendars = stashed.calendars
@@ -131,6 +132,6 @@
   <div
     class="h-screen w-screen flex items-center justify-center text-sm text-surface-500 bg-surface-50 dark:bg-surface-900"
   >
-    {closing ? 'Saving…' : 'Loading…'}
+    {closing ? m.event_editor_window_saving() : m.shell_loading()}
   </div>
 {/if}

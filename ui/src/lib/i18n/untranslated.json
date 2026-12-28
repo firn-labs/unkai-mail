@@ -1,20 +1,15 @@
 {
   "lib/AccountSettings.svelte": 175,
   "lib/AccountSetup.svelte": 5,
-  "lib/CalendarInviteCard.svelte": 43,
-  "lib/CalendarView.svelte": 64,
   "lib/ContactsView.svelte": 95,
   "lib/CreateTalkRoomModal.svelte": 10,
   "lib/EncryptionSettings.svelte": 2,
-  "lib/EventEditor.svelte": 59,
   "lib/FilesView.svelte": 14,
   "lib/NextcloudConnect.svelte": 2,
   "lib/NextcloudSettings.svelte": 22,
   "lib/SecuritySettings.svelte": 48,
   "lib/SmimeSettings.svelte": 2,
-  "lib/StandaloneEventEditor.svelte": 3,
   "lib/inviteHtml.ts": 14,
-  "lib/standaloneEventEditorWindow.ts": 1,
   "lib/theme.ts": 44,
   "lib/webauthnPrf.ts": 13
 }

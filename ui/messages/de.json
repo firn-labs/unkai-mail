@@ -1980,5 +1980,242 @@
   ],
   "nc_share_password_label": "Passwort (optional)",
   "nc_share_password_placeholder": "Leer lassen für kein Passwort",
-  "nc_share_submit": "Teilen"
+  "nc_share_submit": "Teilen",
+  "partstat_none": "Keine Antwort",
+  "partstat_accepted": "Zugesagt",
+  "partstat_tentative": "Vorläufig zugesagt",
+  "partstat_declined": "Abgesagt",
+  "partstat_delegated": "Weitergegeben",
+  "partstat_response": "Antwort: {answer}",
+  "event_untitled": "(ohne Titel)",
+  "event_you": "Sie",
+  "event_join": "An Besprechung teilnehmen",
+  "event_join_title": "An Besprechung teilnehmen ({url})",
+  "invite_cancelled": "Abgesagt",
+  "invite_attendees": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Teilnehmer",
+        "plural=other": "{count} Teilnehmer"
+      }
+    }
+  ],
+  "invite_attendees_heading": "Teilnehmer ({count})",
+  "invite_add_to": "Hinzufügen zu",
+  "invite_accept": "Zusagen",
+  "invite_tentative": "Vorläufig zusagen",
+  "invite_decline": "Absagen",
+  "invite_sending": "Wird gesendet…",
+  "invite_your_answer": "Ihre Antwort:",
+  "invite_current_answer": "Ihre aktuelle Antwort",
+  "invite_change_answer_title": "Antwort ändern zu „{answer}“",
+  "invite_change_answer": "Ändern: {answer}",
+  "invite_pick_calendar": "Wählen Sie einen Kalender aus, bevor Sie antworten.",
+  "invite_answer_failed": "Die Antwort konnte nicht gespeichert werden",
+  "invite_organizer_cancelled": "Diese Besprechung wurde von der organisierenden Person abgesagt.",
+  "invite_removed": "✓ Aus Ihrem Kalender entfernt",
+  "invite_not_in_calendar": "Nicht in Ihrem Kalender — nichts zu entfernen.",
+  "invite_removing": "Wird entfernt…",
+  "invite_remove": "Aus meinem Kalender entfernen",
+  "invite_remove_failed": "Der abgesagte Termin konnte nicht entfernt werden",
+  "invite_details_show": "Mehr anzeigen",
+  "invite_details_hide": "Details ausblenden",
+  "invite_your_day": "Ihr Tag",
+  "invite_previous_day": "Vorheriger Tag",
+  "invite_next_day": "Nächster Tag",
+  "invite_preview_failed": "Die Kalendervorschau konnte nicht geladen werden",
+  "invite_nothing_on_day": "Keine Termine an diesem Tag",
+  "invite_matches": "Gehört zu dieser Einladung",
+  "invite_badge": "Einladung",
+  "invite_tooltip_in_calendar": "{title} — aus dieser Einladung (schon in Ihrem Kalender, {answer})",
+  "invite_tooltip_proposed": "{title} — Vorschlag",
+  "duration_minutes": "{minutes} Min.",
+  "duration_hours": "{hours} Std.",
+  "duration_hours_minutes": "{hours} Std. {minutes} Min.",
+  "calendar_view_title": "Kalender",
+  "calendar_view_loading": "Kalender werden geladen…",
+  "calendar_view_empty_html": "Noch keine Kalender geladen. Öffnen Sie <strong>Einstellungen → Nextcloud → Kalender</strong> und klicken Sie auf <strong>Jetzt synchronisieren</strong>, um sie von Ihrem Nextcloud-Konto zu holen.",
+  "calendar_view_no_account": "Verbinden Sie zuerst ein Nextcloud-Konto, um Kalender zu synchronisieren.",
+  "calendar_view_load_failed": "Die Kalender konnten nicht geladen werden",
+  "calendar_view_sync_failed": "Synchronisierung fehlgeschlagen für {account}",
+  "calendar_view_sync_errors": "Einige Kalender konnten nicht synchronisiert werden:",
+  "calendar_view_calendars": "Kalender",
+  "calendar_view_hide_events": "Termine ausblenden",
+  "calendar_view_show_events": "Termine anzeigen",
+  "calendar_view_all_hidden": "Alle Kalender sind ausgeblendet. In den Einstellungen können Sie sie wieder einblenden.",
+  "calendar_view_none": "Noch keine Kalender. Mit dem + oben fügen Sie einen hinzu.",
+  "calendar_view_previous_week": "Vorherige Woche",
+  "calendar_view_today": "Zu heute springen",
+  "calendar_view_next_week": "Nächste Woche",
+  "calendar_view_all_day": "Ganztägig",
+  "calendar_view_more": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "+{count} weiterer",
+        "plural=other": "+{count} weitere"
+      }
+    }
+  ],
+  "calendar_view_online": "Online",
+  "calendar_new_title": "Neuer Kalender",
+  "calendar_new_account": "Nextcloud-Konto",
+  "calendar_new_name": "Name",
+  "calendar_new_name_placeholder": "Arbeit, Familie, …",
+  "calendar_new_create": "Erstellen",
+  "calendar_new_creating": "Wird erstellt…",
+  "calendar_new_failed": "Der Kalender konnte nicht erstellt werden",
+  "calendar_cancel": "Abbrechen",
+  "calendar_menu_rename": "Umbenennen",
+  "calendar_menu_color": "Farbe ändern…",
+  "calendar_menu_delete": "Löschen…",
+  "calendar_rename_failed": "Der Kalender konnte nicht umbenannt werden",
+  "calendar_visibility_failed": "Die Sichtbarkeit des Kalenders konnte nicht geändert werden",
+  "calendar_color": "Farbe",
+  "calendar_color_swatch": "Farbe {color}",
+  "calendar_color_title": "Farbe ändern",
+  "calendar_color_for": "Für {name}",
+  "calendar_color_custom": "Eigene Farbe:",
+  "calendar_color_save": "Speichern",
+  "calendar_color_saving": "Wird gespeichert…",
+  "calendar_color_failed": "Die Farbe konnte nicht geändert werden",
+  "calendar_delete_title": "Kalender löschen?",
+  "calendar_delete_body": "„{name}“ und alle Termine darin löschen? Das lässt sich nicht rückgängig machen.",
+  "calendar_delete_submit": "Löschen",
+  "calendar_delete_busy": "Wird gelöscht…",
+  "calendar_delete_failed": "Der Kalender konnte nicht gelöscht werden",
+  "event_editor_title_placeholder": "Titel des Termins",
+  "event_editor_title_label": "Titel",
+  "event_editor_calendar": "Kalender",
+  "event_editor_calendar_placeholder": "Kalender auswählen",
+  "event_editor_calendar_unknown": "(unbekannt)",
+  "event_editor_your_response": "Ihre Antwort",
+  "event_editor_show_as": "Anzeigen als (beschäftigt / frei)",
+  "event_editor_busy": "Beschäftigt",
+  "event_editor_free": "Frei",
+  "event_editor_reminder": "Erinnerung",
+  "event_editor_reminder_none": "Keine Erinnerung",
+  "event_editor_reminder_minutes": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Minute vorher",
+        "plural=other": "{count} Minuten vorher"
+      }
+    }
+  ],
+  "event_editor_reminder_hours": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Stunde vorher",
+        "plural=other": "{count} Stunden vorher"
+      }
+    }
+  ],
+  "event_editor_reminder_days": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Tag vorher",
+        "plural=other": "{count} Tage vorher"
+      }
+    }
+  ],
+  "event_editor_reminder_weeks": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Woche vorher",
+        "plural=other": "{count} Wochen vorher"
+      }
+    }
+  ],
+  "event_editor_reminder_custom": "Benutzerdefiniert (vom Server übernommen)",
+  "event_editor_all_day": "Ganztägiger Termin",
+  "event_editor_start": "Beginn",
+  "event_editor_start_date": "Startdatum",
+  "event_editor_start_time": "Startzeit",
+  "event_editor_end": "Ende",
+  "event_editor_end_date": "Enddatum",
+  "event_editor_end_time": "Endzeit",
+  "event_editor_join_title": "Die Talk-Besprechung im Browser öffnen",
+  "event_editor_talk_create": "Talk-Besprechung",
+  "event_editor_talk_create_title": "Einen Nextcloud-Talk-Raum erstellen und dessen Link verwenden",
+  "event_editor_talk_creating": "Wird erstellt…",
+  "event_editor_talk_pick_calendar": "Wählen Sie einen Kalender aus, bevor Sie einen Talk-Raum erstellen.",
+  "event_editor_talk_failed": "Der Talk-Raum konnte nicht erstellt werden: {error}",
+  "event_editor_title_required": "Geben Sie einen Titel ein",
+  "event_editor_calendar_required": "Wählen Sie einen Kalender aus",
+  "event_editor_end_before_start": "Das Ende muss nach dem Beginn liegen",
+  "event_editor_save_failed": "Der Termin konnte nicht gespeichert werden",
+  "event_editor_delete_confirm": "„{title}“ löschen?",
+  "event_editor_delete_failed": "Der Termin konnte nicht gelöscht werden",
+  "event_editor_list_members": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Mitglied",
+        "plural=other": "{count} Mitglieder"
+      }
+    }
+  ],
+  "event_editor_hosts_placeholder": "Gastgeber",
+  "event_editor_required_placeholder": "Erforderliche Teilnehmer",
+  "event_editor_optional_placeholder": "Optionale Teilnehmer",
+  "event_editor_hosts": "Gastgeber",
+  "event_editor_required": "Erforderlich",
+  "event_editor_optional": "Optional",
+  "event_editor_internal": "intern",
+  "event_editor_internal_title": "Nextcloud-Konto auf diesem Server",
+  "event_editor_organizer": "Organisation",
+  "event_editor_organizer_title": "Sie organisieren diesen Termin",
+  "event_editor_attendee_remove": "Entfernen",
+  "event_editor_attendee_remove_label": "{email} entfernen",
+  "event_editor_window_title": "Neuer Termin — Unkai Mail",
+  "event_editor_window_no_state": "Für dieses Fenster gibt es keinen Termin.",
+  "event_editor_window_saving": "Wird gespeichert…"
 }

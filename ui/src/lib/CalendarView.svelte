@@ -38,6 +38,7 @@
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import Select from './Select.svelte'
   import { resizableSidebar } from './resizableSidebar'
@@ -357,7 +358,7 @@
       calendarRenameValue = ''
       await refreshCalendars()
     } catch (e) {
-      calendarOpError = formatError(e) || 'Failed to rename calendar'
+      calendarOpError = formatError(e) || m.calendar_rename_failed()
     } finally {
       calendarOpBusy = false
     }
@@ -381,7 +382,7 @@
       colorPicker = null
       await refreshCalendars()
     } catch (e) {
-      calendarOpError = formatError(e) || 'Failed to change color'
+      calendarOpError = formatError(e) || m.calendar_color_failed()
     } finally {
       calendarOpBusy = false
     }
@@ -402,7 +403,7 @@
       newCalendarForm = null
       await refreshCalendars()
     } catch (e) {
-      calendarOpError = formatError(e) || 'Failed to create calendar'
+      calendarOpError = formatError(e) || m.calendar_new_failed()
     } finally {
       calendarOpBusy = false
     }
@@ -417,7 +418,7 @@
       deleteCalendarConfirm = null
       await refreshCalendars()
     } catch (e) {
-      calendarOpError = formatError(e) || 'Failed to delete calendar'
+      calendarOpError = formatError(e) || m.calendar_delete_failed()
     } finally {
       calendarOpBusy = false
     }
@@ -434,7 +435,7 @@
       // Rollback on failure.
       const i = calendars.findIndex((cal) => cal.id === c.id)
       if (i !== -1) calendars[i] = { ...calendars[i], muted: !newMuted }
-      calendarOpError = formatError(e) || 'Failed to update calendar visibility'
+      calendarOpError = formatError(e) || m.calendar_visibility_failed()
     }
   }
 
@@ -546,7 +547,7 @@
     try {
       accounts = await api.nextcloud.getNextcloudAccounts()
       if (accounts.length === 0) {
-        error = 'Connect a Nextcloud account first to sync calendars.'
+        error = m.calendar_view_no_account()
         loading = false
         return
       }
@@ -568,7 +569,7 @@
       const end = addDays(now, INITIAL_FUTURE_DAYS)
       await reloadFromCache(start, end)
     } catch (e) {
-      error = formatError(e) || 'Failed to load calendars'
+      error = formatError(e) || m.calendar_view_load_failed()
     } finally {
       loading = false
     }
@@ -650,10 +651,10 @@
   function displayLocation(ev: CalendarEvent): string | null {
     const loc = (ev.location ?? '').trim()
     if (loc) {
-      if (/^https?:\/\//i.test(loc)) return 'Online'
+      if (/^https?:\/\//i.test(loc)) return m.calendar_view_online()
       return loc
     }
-    if (extractMeetingUrl(ev)) return 'Online'
+    if (extractMeetingUrl(ev)) return m.calendar_view_online()
     return null
   }
 
@@ -709,7 +710,7 @@
           }
         } catch (e) {
           console.warn('sync_nextcloud_calendars failed for', a.id, e)
-          syncErrors.push(formatError(e) || `Sync failed for ${a.id}`)
+          syncErrors.push(formatError(e) || m.calendar_view_sync_failed({ account: a.display_name || a.username }))
         }
       }
       // Re-query the same window — fresh events from the sync appear
@@ -782,25 +783,12 @@
   function weekRangeLabel(): string {
     const first = weekDays[0]
     const last = weekDays[6]
-    const sameMonth = first.getMonth() === last.getMonth()
-    const sameYear = first.getFullYear() === last.getFullYear()
-    const fmtFull = (d: Date) =>
-      d.toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      })
-    const fmtShort = (d: Date) =>
-      d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-    const fmtDayOnly = (d: Date) =>
-      d.toLocaleDateString(undefined, { day: 'numeric' })
-    if (sameYear && sameMonth) {
-      return `${fmtShort(first)} – ${fmtDayOnly(last)}, ${first.getFullYear()}`
-    }
-    if (sameYear) {
-      return `${fmtShort(first)} – ${fmtShort(last)}, ${first.getFullYear()}`
-    }
-    return `${fmtFull(first)} – ${fmtFull(last)}`
+    // Leaves out what both days share, in the order of the language.
+    return new Intl.DateTimeFormat(getLocale(), {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }).formatRange(first, last)
   }
 
   function isToday(d: Date): boolean {
@@ -1150,7 +1138,7 @@
     class="flex items-center px-6 py-3 border-b glass-panel"
   >
     <div class="min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">Calendar</h2>
+      <h2 class="text-xl font-semibold truncate">{m.calendar_view_title()}</h2>
       <div class="flex items-center gap-2 shrink-0">
       <!-- Icon-only header actions matching the canonical shape
            used by SharesView / TalkView / FilesView.  "New event"
@@ -1189,14 +1177,12 @@
 
   <!-- Body -->
   {#if loading}
-    <p class="px-6 py-4 text-sm text-surface-500">Loading calendars…</p>
+    <p class="px-6 py-4 text-sm text-surface-500">{m.calendar_view_loading()}</p>
   {:else if error}
     <p class="px-6 py-4 text-sm text-error-500">{error}</p>
   {:else if calendars.length === 0}
     <p class="px-6 py-4 text-sm text-surface-500">
-      No calendars cached yet. Open
-      <strong>Settings → Nextcloud → Calendars</strong> and click
-      <strong>Sync now</strong> to pull them from your Nextcloud account.
+      {@html m.calendar_view_empty_html()}
     </p>
   {:else}
     <div class="flex flex-1 min-h-0">
@@ -1219,12 +1205,12 @@
              inline — filled means visible, outlined means hidden. -->
         <div class="flex items-center justify-between mb-2 px-1">
           <span class="text-xs font-semibold uppercase tracking-wider text-surface-500">
-            Calendars
+            {m.calendar_view_calendars()}
           </span>
           <button
             class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10 disabled:opacity-50"
-            title="New calendar"
-            aria-label="New calendar"
+            title={m.calendar_new_title()}
+            aria-label={m.calendar_new_title()}
             disabled={calendarOpBusy || accounts.length === 0}
             onclick={() => {
               calendarContextMenu = null
@@ -1286,8 +1272,8 @@
                     style={c.muted
                       ? `background-color: transparent; border-color: ${c.color ?? '#2bb0ed'};`
                       : `background-color: ${c.color ?? '#2bb0ed'}; border-color: ${c.color ?? '#2bb0ed'};`}
-                    title={c.muted ? 'Show events' : 'Hide events'}
-                    aria-label={c.muted ? 'Show events' : 'Hide events'}
+                    title={c.muted ? m.calendar_view_show_events() : m.calendar_view_hide_events()}
+                    aria-label={c.muted ? m.calendar_view_show_events() : m.calendar_view_hide_events()}
                     onclick={(e) => { e.stopPropagation(); void toggleCalendarMuted(c) }}
                   ></button>
                   <span
@@ -1303,11 +1289,11 @@
           {/each}
           {#if sidebarCalendars.length === 0 && calendars.length > 0}
             <li class="px-2 py-1 text-xs text-surface-500">
-              All calendars are hidden. Toggle visibility in Settings.
+              {m.calendar_view_all_hidden()}
             </li>
           {:else if calendars.length === 0}
             <li class="px-2 py-1 text-xs text-surface-500">
-              No calendars yet. Add one with the + button above.
+              {m.calendar_view_none()}
             </li>
           {/if}
         </ul>
@@ -1332,24 +1318,24 @@
           <button
             class="p-1.5 rounded-lg text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
             onclick={prevWeek}
-            aria-label="Previous week"
-            title="Previous week"
+            aria-label={m.calendar_view_previous_week()}
+            title={m.calendar_view_previous_week()}
           >
             <Icon name="nav-backward" size={18} />
           </button>
           <button
             class="p-1.5 rounded-lg text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
             onclick={goToToday}
-            aria-label="Jump to today"
-            title="Jump to today"
+            aria-label={m.calendar_view_today()}
+            title={m.calendar_view_today()}
           >
             <Icon name="today" size={18} />
           </button>
           <button
             class="p-1.5 rounded-lg text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
             onclick={nextWeek}
-            aria-label="Next week"
-            title="Next week"
+            aria-label={m.calendar_view_next_week()}
+            title={m.calendar_view_next_week()}
           >
             <Icon name="nav-forward" size={18} />
           </button>
@@ -1379,7 +1365,7 @@
                   class:text-surface-500={!past}
                   class:text-surface-400={past}
                 >
-                  {b.date.toLocaleDateString(undefined, { weekday: 'short' })}
+                  {b.date.toLocaleDateString(getLocale(), { weekday: 'short' })}
                 </div>
                 <!--
                   Today's date number sits inside a red circle, the
@@ -1395,7 +1381,7 @@
                   {#if today}
                     <span
                       class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-red-500 text-white text-base font-semibold"
-                      aria-label="Today"
+                      aria-label={m.date_field_today()}
                     >
                       {b.date.getDate()}
                     </span>
@@ -1415,15 +1401,15 @@
                         type="button"
                         class="ev-block ev-allday text-[11px] truncate rounded-sm px-1.5 text-left {userTentative(ev) ? 'ev-tentative' : ''} {userDeclined(ev) ? 'ev-declined' : ''}"
                         style="--ev-color: {eventColor(ev)}; height: {ALL_DAY_ROW_HEIGHT_PX}px; line-height: {ALL_DAY_ROW_HEIGHT_PX}px;"
-                        title={`${ev.summary || '(no title)'} — All-day${ev.location ? ` @ ${ev.location}` : ''}`}
+                        title={`${ev.summary || m.event_untitled()} — ${m.calendar_view_all_day()}${ev.location ? ` @ ${ev.location}` : ''}`}
                         onclick={() => openEditor(ev)}
                       >
-                        {ev.summary || '(no title)'}
+                        {ev.summary || m.event_untitled()}
                       </button>
                     {/each}
                     {#if allDayOverflow(b.allDay) > 0}
                       <div class="text-[10px] text-surface-500">
-                        +{allDayOverflow(b.allDay)} more
+                        {m.calendar_view_more({ count: allDayOverflow(b.allDay) })}
                       </div>
                     {/if}
                   </div>
@@ -1562,7 +1548,7 @@
                     data-event-id={p.event.id}
                     class="ev-block ev-timed absolute rounded-lg text-[11px] overflow-hidden px-1.5 py-1 cursor-pointer leading-tight flex flex-col {compactCentered ? 'justify-center' : 'justify-start'} {userTentative(p.event) ? 'ev-tentative' : ''} {userDeclined(p.event) ? 'ev-declined' : ''}"
                     style="--ev-color: {eventColor(p.event)}; top: {p.topPx}px; height: {p.heightPx}px; left: calc({(p.lane / p.laneCount) * 100}% + 2px); width: calc({(1 / p.laneCount) * 100}% - 4px);"
-                    title={`${p.event.summary || '(no title)'} — ${fmtTime(p.event.start)}–${fmtTime(p.event.end)}${p.event.location ? ` @ ${p.event.location}` : ''}`}
+                    title={`${p.event.summary || m.event_untitled()} — ${fmtTime(p.event.start)}–${fmtTime(p.event.end)}${p.event.location ? ` @ ${p.event.location}` : ''}`}
                     role="button"
                     tabindex="0"
                     onkeydown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEditor(p.event) } }}
@@ -1571,7 +1557,7 @@
                       class="font-medium wrap-break-word"
                       style="display: -webkit-box; -webkit-line-clamp: {titleLineCap}; -webkit-box-orient: vertical; overflow: hidden;"
                     >
-                      {p.event.summary || '(no title)'}
+                      {p.event.summary || m.event_untitled()}
                     </div>
                     {#if showTime}
                       <div class="opacity-90 truncate">
@@ -1641,8 +1627,8 @@
                       <button
                         type="button"
                         class="absolute bottom-1 right-1 w-6 h-6 rounded-lg flex items-center justify-center bg-primary-500 text-white shadow hover:bg-primary-600 z-10"
-                        title={`Join meeting (${meetingUrl})`}
-                        aria-label="Join meeting"
+                        title={m.event_join_title({ url: meetingUrl })}
+                        aria-label={m.event_join()}
                         onmousedown={(ev) => ev.stopPropagation()}
                         onclick={(ev) => {
                           ev.stopPropagation()
@@ -1678,7 +1664,7 @@
           <div
             class="mx-6 my-2 p-3 rounded-lg border border-error-200 dark:border-error-700 bg-error-50 dark:bg-error-950 text-xs text-error-700 dark:text-error-200 shrink-0"
           >
-            <p class="font-semibold mb-1">Some calendars failed to sync:</p>
+            <p class="font-semibold mb-1">{m.calendar_view_sync_errors()}</p>
             <ul class="list-disc list-inside space-y-0.5">
               {#each syncErrors as msg}
                 <li>{msg}</li>
@@ -1733,7 +1719,7 @@
         renamingCalendarId = c.id
         calendarRenameValue = c.display_name
       }}
-    >Rename</button>
+    >{m.calendar_menu_rename()}</button>
     <button
       class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={calendarOpBusy}
@@ -1742,7 +1728,7 @@
         calendarContextMenu = null
         colorPicker = { calendar: c, color: c.color ?? COLOR_PRESETS[0] }
       }}
-    >Change color…</button>
+    >{m.calendar_menu_color()}</button>
     <button
       class="w-full text-left px-3 py-1.5 hover:bg-error-500/10 text-error-600 dark:text-error-400 disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={calendarOpBusy}
@@ -1751,7 +1737,7 @@
         calendarContextMenu = null
         deleteCalendarConfirm = c
       }}
-    >Delete…</button>
+    >{m.calendar_menu_delete()}</button>
   </div>
 {/if}
 
@@ -1766,18 +1752,18 @@
     onmousedown={(e) => { if (e.target === e.currentTarget) newCalendarForm = null }}
   >
     <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-3">New calendar</h3>
+      <h3 class="text-base font-semibold mb-3">{m.calendar_new_title()}</h3>
 
       <!-- Account picker: only meaningful with more than one
            connected NC account.  Hidden when there's a single
            account (the form's `ncId` is already pre-seeded with
            it on open). -->
       {#if accounts.length > 1}
-        <label class="block text-xs text-surface-500 mb-1" for="new-cal-account">Nextcloud account</label>
+        <label class="block text-xs text-surface-500 mb-1" for="new-cal-account">{m.calendar_new_account()}</label>
         <div class="mb-3">
           <Select
             id="new-cal-account"
-            ariaLabel="Nextcloud account"
+            ariaLabel={m.calendar_new_account()}
             bind:value={newCalendarForm.ncId}
             disabled={calendarOpBusy}
             options={accounts.map((a) => ({
@@ -1788,13 +1774,13 @@
         </div>
       {/if}
 
-      <label class="block text-xs text-surface-500 mb-1" for="new-cal-name">Name</label>
+      <label class="block text-xs text-surface-500 mb-1" for="new-cal-name">{m.calendar_new_name()}</label>
       <!-- svelte-ignore a11y_autofocus -->
       <input
         id="new-cal-name"
         type="text"
         class="input w-full text-sm px-2 py-1.5 rounded-lg mb-3"
-        placeholder="Work, Family, …"
+        placeholder={m.calendar_new_name_placeholder()}
         bind:value={newCalendarForm.displayName}
         disabled={calendarOpBusy}
         autofocus
@@ -1811,7 +1797,7 @@
            web offers, and `MKCALENDAR` accepts any hex anyway if a
            user wants a custom tone (there's a native color input
            in the "Change color" flow for that). -->
-      <div class="text-xs text-surface-500 mb-1">Color</div>
+      <div class="text-xs text-surface-500 mb-1">{m.calendar_color()}</div>
       <div class="flex flex-wrap gap-1.5 mb-4">
         {#each COLOR_PRESETS as swatch (swatch)}
           <button
@@ -1822,7 +1808,7 @@
                      : 'hover:ring-2 hover:ring-offset-2 hover:ring-offset-surface-50 dark:hover:ring-offset-surface-900 hover:ring-primary-500/40'}"
             style="background-color: {swatch};"
             title={swatch}
-            aria-label="Color {swatch}"
+            aria-label={m.calendar_color_swatch({ color: swatch })}
             onclick={() => { newCalendarForm!.color = swatch }}
           ></button>
         {/each}
@@ -1837,12 +1823,12 @@
           class="btn preset-outlined-surface-500"
           disabled={calendarOpBusy}
           onclick={() => (newCalendarForm = null)}
-        >Cancel</button>
+        >{m.calendar_cancel()}</button>
         <button
           class="btn preset-filled-primary-500"
           disabled={calendarOpBusy || !newCalendarForm.displayName.trim()}
           onclick={() => void commitNewCalendar()}
-        >{calendarOpBusy ? 'Creating…' : 'Create'}</button>
+        >{calendarOpBusy ? m.calendar_new_creating() : m.calendar_new_create()}</button>
       </div>
     </div>
   </div>
@@ -1859,9 +1845,9 @@
     onmousedown={(e) => { if (e.target === e.currentTarget) colorPicker = null }}
   >
     <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">Change color</h3>
+      <h3 class="text-base font-semibold mb-1">{m.calendar_color_title()}</h3>
       <p class="text-xs text-surface-500 mb-4">
-        For <span class="font-medium text-surface-700 dark:text-surface-300">{colorPicker.calendar.display_name}</span>
+        {m.calendar_color_for({ name: colorPicker.calendar.display_name })}
       </p>
 
       <div class="flex flex-wrap gap-1.5 mb-4">
@@ -1874,14 +1860,14 @@
                      : 'hover:ring-2 hover:ring-offset-2 hover:ring-offset-surface-50 dark:hover:ring-offset-surface-900 hover:ring-primary-500/40'}"
             style="background-color: {swatch};"
             title={swatch}
-            aria-label="Color {swatch}"
+            aria-label={m.calendar_color_swatch({ color: swatch })}
             onclick={() => { colorPicker!.color = swatch }}
           ></button>
         {/each}
       </div>
 
       <div class="flex items-center gap-2 mb-4">
-        <label class="text-xs text-surface-500 shrink-0" for="color-picker-custom">Custom:</label>
+        <label class="text-xs text-surface-500 shrink-0" for="color-picker-custom">{m.calendar_color_custom()}</label>
         <input
           id="color-picker-custom"
           type="color"
@@ -1901,12 +1887,12 @@
           class="btn preset-outlined-surface-500"
           disabled={calendarOpBusy}
           onclick={() => (colorPicker = null)}
-        >Cancel</button>
+        >{m.calendar_cancel()}</button>
         <button
           class="btn preset-filled-primary-500"
           disabled={calendarOpBusy}
           onclick={() => void commitColorChange()}
-        >{calendarOpBusy ? 'Saving…' : 'Save'}</button>
+        >{calendarOpBusy ? m.calendar_color_saving() : m.calendar_color_save()}</button>
       </div>
     </div>
   </div>
@@ -1924,10 +1910,9 @@
     onmousedown={(e) => { if (e.target === e.currentTarget) deleteCalendarConfirm = null }}
   >
     <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-2">Delete calendar?</h3>
+      <h3 class="text-base font-semibold mb-2">{m.calendar_delete_title()}</h3>
       <p class="text-sm text-surface-700 dark:text-surface-300 mb-4">
-        Delete <span class="font-medium">{deleteCalendarConfirm.display_name}</span> and every event in it?
-        This can't be undone.
+        {m.calendar_delete_body({ name: deleteCalendarConfirm.display_name })}
       </p>
       {#if calendarOpError}
         <p class="text-xs text-error-500 mb-3 wrap-break-word">{calendarOpError}</p>
@@ -1937,12 +1922,12 @@
           class="btn preset-outlined-surface-500"
           disabled={calendarOpBusy}
           onclick={() => (deleteCalendarConfirm = null)}
-        >Cancel</button>
+        >{m.calendar_cancel()}</button>
         <button
           class="btn preset-filled-error-500"
           disabled={calendarOpBusy}
           onclick={() => void confirmCalendarDelete()}
-        >{calendarOpBusy ? 'Deleting…' : 'Delete'}</button>
+        >{calendarOpBusy ? m.calendar_delete_busy() : m.calendar_delete_submit()}</button>
       </div>
     </div>
   </div>
