@@ -50,6 +50,7 @@
   import { linkAt } from './links'
   import { splitAddress, splitAddressList } from './fromHeader'
   import { m } from '../paraglide/messages'
+  import { partstatLabel } from './partstat'
 
   // ── Types (kept local; these mirror the Rust models) ──────────
   interface EventAttendee {
@@ -333,13 +334,14 @@
   // listbox or labelled dialog while open; if any of those exist,
   // their own Escape handler should close just the popover, so
   // we bail out and let them handle it instead of dismissing the
-  // whole editor.
+  // whole editor.  Listens in the capture phase: a popover that
+  // handles the key first is already gone when we look for it.
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || scopeQuestion) return
+      if (e.key !== 'Escape' || scopeQuestion || plannerOpen) return
       if (
         document.querySelector(
-          '[role="listbox"], [role="dialog"][aria-label="Pick a date"]',
+          '[role="listbox"], [data-picker]',
         )
       ) {
         return
@@ -347,8 +349,8 @@
       e.preventDefault()
       cancel()
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
   })
 
   /** The user cancelled: a Talk room made in this editor belongs to
@@ -725,6 +727,11 @@
   type Suggestion =
     | { kind: 'contact'; contact: Contact; email: ContactEmail }
     | { kind: 'list'; list: MailingListSuggestion }
+  const listSource = {
+    category: m.address_autocomplete_source_category,
+    team: m.address_autocomplete_source_team,
+    manual: m.address_autocomplete_source_manual,
+  }
   let activeSuggestionRole = $state<Role | null>(null)
   let dropdownSuggestions = $state<Suggestion[]>([])
   let activeIndex = $state(0)
@@ -955,7 +962,7 @@
    *  own email at a glance.  Otherwise prefer the CN, falling
    *  back to the bare email. */
   function chipLabel(a: EventAttendee): string {
-    if (userIdentities.has(a.email.toLowerCase())) return 'You'
+    if (userIdentities.has(a.email.toLowerCase())) return m.event_you()
     if (a.common_name && a.common_name.trim() && a.common_name !== a.email) {
       return a.common_name
     }
@@ -1259,7 +1266,7 @@
     error = ''
     const cal = calendars.find((c) => c.id === calendarId)
     if (!cal) {
-      error = 'Pick a calendar before creating a Talk room.'
+      error = m.event_editor_talk_pick_calendar()
       return
     }
     const ncId = cal.nextcloud_account_id
@@ -1309,7 +1316,7 @@
           : room.web_url
       }
     } catch (e) {
-      error = `Failed to create Talk room: ${formatError(e) || e}`
+      error = m.event_editor_talk_failed({ error: formatError(e) || String(e) })
     } finally {
       creatingTalkRoom = false
     }
@@ -1361,17 +1368,17 @@
   async function save() {
     error = ''
     if (!summary.trim()) {
-      error = 'Title is required'
+      error = m.event_editor_title_required()
       return
     }
     if (!calendarId) {
-      error = 'Pick a calendar'
+      error = m.event_editor_calendar_required()
       return
     }
     const input = buildInput()
     // Reject inverted ranges before bothering the backend.
     if (new Date(input.end).getTime() <= new Date(input.start).getTime()) {
-      error = 'End must be after start'
+      error = m.event_editor_end_before_start()
       return
     }
     saving = true
@@ -1483,7 +1490,7 @@
           : undefined
       onclose(invites)
     } catch (e) {
-      error = formatError(e) || 'Failed to save event'
+      error = formatError(e) || m.event_editor_save_failed()
     } finally {
       saving = false
     }
@@ -1517,7 +1524,7 @@
       const picked = await askScope('delete')
       if (!picked) return
       scope = picked
-    } else if (!confirm(`Delete "${event.summary || '(no title)'}"?`)) {
+    } else if (!confirm(m.event_editor_delete_confirm({ title: event.summary || m.event_untitled() }))) {
       return
     }
     deleting = true
@@ -1533,7 +1540,7 @@
       onsaved()
       onclose()
     } catch (e) {
-      error = formatError(e) || 'Failed to delete event'
+      error = formatError(e) || m.event_editor_delete_failed()
     } finally {
       deleting = false
     }
@@ -1541,7 +1548,7 @@
 
   function currentCalendarLabel(): string {
     const c = calendars.find((c) => c.id === calendarId)
-    if (!c) return '(unknown)'
+    if (!c) return m.event_editor_calendar_unknown()
     return c.display_name
   }
 
@@ -1604,7 +1611,7 @@
     if (e.target !== e.currentTarget) return
     if (
       document.querySelector(
-        '[role="listbox"], [role="dialog"][aria-label="Pick a date"]',
+        '[role="listbox"], [data-picker]',
       )
     ) {
       return
@@ -1662,17 +1669,17 @@
           id="event-summary"
           class="input flex-1 px-3 py-2 text-sm rounded-lg"
           bind:value={summary}
-          placeholder="Title of the event"
-          aria-label="Title"
+          placeholder={m.event_editor_title_placeholder()}
+          aria-label={m.event_editor_title_label()}
         />
         {#if mode === 'create'}
           <div class="w-60">
             <Select
               id="event-calendar"
-              ariaLabel="Calendar"
+              ariaLabel={m.event_editor_calendar()}
               bind:value={calendarId}
               options={writableCalendars.map((c) => ({ value: c.id, label: c.display_name }))}
-              placeholder="Select calendar"
+              placeholder={m.event_editor_calendar_placeholder()}
             />
           </div>
         {:else}
@@ -1691,13 +1698,13 @@
           <div class="w-44">
             <Select
               id="event-rsvp"
-              ariaLabel="Your response (RSVP)"
+              ariaLabel={m.event_editor_your_response()}
               value={(myAttendee.status ?? 'NEEDS-ACTION').toUpperCase()}
               options={[
-                { value: 'NEEDS-ACTION', label: 'No response', iconName: 'help', iconColorClass: 'text-surface-500' },
-                { value: 'ACCEPTED', label: 'Accepted', iconName: 'rsvp-accept', iconColorClass: 'text-success-500' },
-                { value: 'TENTATIVE', label: 'Tentative', iconName: 'rsvp-tentative', iconColorClass: 'text-warning-500' },
-                { value: 'DECLINED', label: 'Declined', iconName: 'rsvp-decline', iconColorClass: 'text-error-500' },
+                { value: 'NEEDS-ACTION', label: partstatLabel('NEEDS-ACTION'), iconName: 'help', iconColorClass: 'text-surface-500' },
+                { value: 'ACCEPTED', label: partstatLabel('ACCEPTED'), iconName: 'rsvp-accept', iconColorClass: 'text-success-500' },
+                { value: 'TENTATIVE', label: partstatLabel('TENTATIVE'), iconName: 'rsvp-tentative', iconColorClass: 'text-warning-500' },
+                { value: 'DECLINED', label: partstatLabel('DECLINED'), iconName: 'rsvp-decline', iconColorClass: 'text-error-500' },
               ]}
               onchange={(v) => {
                 const target = myAttendee
@@ -1713,33 +1720,33 @@
         <div class="w-44">
           <Select
             id="event-transp"
-            ariaLabel="Show as (busy / free)"
+            ariaLabel={m.event_editor_show_as()}
             bind:value={transparency}
             options={[
-              { value: 'OPAQUE', label: 'Busy' },
-              { value: 'TRANSPARENT', label: 'Free' },
+              { value: 'OPAQUE', label: m.event_editor_busy() },
+              { value: 'TRANSPARENT', label: m.event_editor_free() },
             ]}
           />
         </div>
         <div class="flex-1">
           <Select
             id="event-reminder"
-            ariaLabel="Reminder"
+            ariaLabel={m.event_editor_reminder()}
             bind:value={reminderChoice}
             options={[
-              { value: 'none', label: 'No reminder' },
-              { value: '0', label: 'At event start' },
-              { value: '5', label: '5 minutes before' },
-              { value: '10', label: '10 minutes before' },
-              { value: '15', label: '15 minutes before' },
-              { value: '30', label: '30 minutes before' },
-              { value: '45', label: '45 minutes before' },
-              { value: '60', label: '1 hour before' },
-              { value: '120', label: '2 hours before' },
-              { value: '1440', label: '1 day before' },
-              { value: '10080', label: '1 week before' },
+              { value: 'none', label: m.event_editor_reminder_none() },
+              { value: '0', label: m.reminder_at_start() },
+              { value: '5', label: m.event_editor_reminder_minutes({ count: 5 }) },
+              { value: '10', label: m.event_editor_reminder_minutes({ count: 10 }) },
+              { value: '15', label: m.event_editor_reminder_minutes({ count: 15 }) },
+              { value: '30', label: m.event_editor_reminder_minutes({ count: 30 }) },
+              { value: '45', label: m.event_editor_reminder_minutes({ count: 45 }) },
+              { value: '60', label: m.event_editor_reminder_hours({ count: 1 }) },
+              { value: '120', label: m.event_editor_reminder_hours({ count: 2 }) },
+              { value: '1440', label: m.event_editor_reminder_days({ count: 1 }) },
+              { value: '10080', label: m.event_editor_reminder_weeks({ count: 1 }) },
               ...(reminderChoice === 'custom'
-                ? [{ value: 'custom' as const, label: 'Custom (preserved from server)' }]
+                ? [{ value: 'custom' as const, label: m.event_editor_reminder_custom() }]
                 : []),
             ]}
           />
@@ -1752,10 +1759,10 @@
       <div class="flex items-center gap-2 text-xs text-surface-600 dark:text-surface-300">
         <Toggle
           bind:checked={allDay}
-          label="All-day event"
+          label={m.event_editor_all_day()}
           onchange={() => onToggleAllDay()}
         />
-        All-day event
+        {m.event_editor_all_day()}
       </div>
 
       <!-- Symmetric Start ↔ End row.  Two equal columns, each
@@ -1769,12 +1776,12 @@
            for. -->
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <span class="text-xs text-surface-500 mb-1 block">Start</span>
+          <span class="text-xs text-surface-500 mb-1 block">{m.event_editor_start()}</span>
           <div class="flex items-center gap-2">
             <div class="flex-1 min-w-0">
               <DateField
                 id="event-start-date"
-                ariaLabel="Start date"
+                ariaLabel={m.event_editor_start_date()}
                 bind:value={startDate}
               />
             </div>
@@ -1782,7 +1789,7 @@
               <div class="w-28">
                 <TimeField
                   id="event-start-time"
-                  ariaLabel="Start time"
+                  ariaLabel={m.event_editor_start_time()}
                   bind:value={startTime}
                 />
               </div>
@@ -1790,12 +1797,12 @@
           </div>
         </div>
         <div>
-          <span class="text-xs text-surface-500 mb-1 block">End</span>
+          <span class="text-xs text-surface-500 mb-1 block">{m.event_editor_end()}</span>
           <div class="flex items-center gap-2">
             <div class="flex-1 min-w-0">
               <DateField
                 id="event-end-date"
-                ariaLabel="End date"
+                ariaLabel={m.event_editor_end_date()}
                 bind:value={endDate}
               />
             </div>
@@ -1803,7 +1810,7 @@
               <div class="w-28">
                 <TimeField
                   id="event-end-time"
-                  ariaLabel="End time"
+                  ariaLabel={m.event_editor_end_time()}
                   bind:value={endTime}
                 />
               </div>
@@ -1841,26 +1848,26 @@
           <button
             type="button"
             class="btn btn-sm preset-filled-primary-500 whitespace-nowrap"
-            title="Open the Talk meeting in your browser"
+            title={m.event_editor_join_title()}
             onclick={() =>
               void api.system.openUrl({ url: joinMeetingUrl }).catch((err) =>
                 console.warn('open_url failed for Talk meeting', err),
               )}
           >
-            <Icon name="open-link" size={14} class="inline-block align-text-bottom mr-1.5" />Join meeting
+            <Icon name="open-link" size={14} class="inline-block align-text-bottom mr-1.5" />{m.event_join()}
           </button>
         {:else}
           <button
             type="button"
             class="btn btn-sm preset-outlined-primary-500 whitespace-nowrap"
             disabled={creatingTalkRoom || !calendarId}
-            title="Create a Nextcloud Talk room and use its link"
+            title={m.event_editor_talk_create_title()}
             onclick={() => void addTalkLink()}
           >
             {#if creatingTalkRoom}
-              Creating…
+              {m.event_editor_talk_creating()}
             {:else}
-              <Icon name="meetings" size={14} class="inline-block align-text-bottom mr-1.5" />Talk meeting
+              <Icon name="meetings" size={14} class="inline-block align-text-bottom mr-1.5" />{m.event_editor_talk_create()}
             {/if}
           </button>
         {/if}
@@ -2093,7 +2100,7 @@
                     <div class="flex-1 min-w-0">
                       <p class="font-medium truncate">{list.name}</p>
                       <p class="text-xs text-surface-500 truncate">
-                        {memberCount} member{memberCount === 1 ? '' : 's'} · {list.source}
+                        {m.event_editor_list_members({ count: memberCount })} · {listSource[list.source]()}
                       </p>
                     </div>
                   {/if}
@@ -2149,8 +2156,8 @@
                     {#if showRsvpBadge}
                       <span
                         class="absolute bottom-0 -right-2 w-4 h-4 rounded-full bg-surface-50 dark:bg-surface-900 ring-1 ring-surface-200 dark:ring-surface-700 flex items-center justify-center leading-none {rsvpColor}"
-                        title={`Response: ${partstat.toLowerCase()}`}
-                        aria-label={`Response: ${partstat.toLowerCase()}`}
+                        title={m.partstat_response({ answer: partstatLabel(partstat) })}
+                        aria-label={m.partstat_response({ answer: partstatLabel(partstat) })}
                       >
                         <Icon name={rsvpName} size={10} class="block" />
                       </span>
@@ -2162,8 +2169,8 @@
                       {#if isInternal(a.email)}
                         <span
                           class="text-[9px] uppercase tracking-wide font-semibold px-1 py-px rounded-sm bg-primary-500/20 text-primary-700 dark:text-primary-300 leading-tight shrink-0"
-                          title="Nextcloud user on this server"
-                        >internal</span>
+                          title={m.event_editor_internal_title()}
+                        >{m.event_editor_internal()}</span>
                       {/if}
                     </span>
                     {#if isOrganizerSelf}
@@ -2176,8 +2183,8 @@
                            "accepted" guest.  All other CHAIRs
                            (co-hosts) keep their response status
                            via the avatar-overlay badge above. -->
-                      <span class="text-[10px] uppercase tracking-wide text-primary-600 dark:text-primary-300 leading-tight" title="You are the organizer">
-                        organizer
+                      <span class="text-[10px] uppercase tracking-wide text-primary-600 dark:text-primary-300 leading-tight" title={m.event_editor_organizer_title()}>
+                        {m.event_editor_organizer()}
                       </span>
                     {:else if c && c.organization}
                       <span class="text-[11px] text-surface-500 leading-tight truncate max-w-[220px]">{c.organization}</span>
@@ -2186,8 +2193,8 @@
                   <button
                     type="button"
                     class="text-surface-500 hover:text-error-500 ml-1 text-base leading-none"
-                    title="Remove"
-                    aria-label={`Remove ${a.email}`}
+                    title={m.event_editor_attendee_remove()}
+                    aria-label={m.event_editor_attendee_remove_label({ email: a.email })}
                     onclick={() => removeAttendee(role, a.email)}
                   >×</button>
                 </span>
@@ -2199,9 +2206,9 @@
 
       <!-- Three input rows, one per role.  Order matches the
            mockup: Hosts (CHAIR) → Required → Optional. -->
-      {@render attendeeInput('CHAIR', 'Hosts attendees')}
-      {@render attendeeInput('REQ-PARTICIPANT', 'Required attendees')}
-      {@render attendeeInput('OPT-PARTICIPANT', 'Optional attendees')}
+      {@render attendeeInput('CHAIR', m.event_editor_hosts_placeholder())}
+      {@render attendeeInput('REQ-PARTICIPANT', m.event_editor_required_placeholder())}
+      {@render attendeeInput('OPT-PARTICIPANT', m.event_editor_optional_placeholder())}
 
       <!-- "Find time" trigger (#137).  Disabled until at least
            one attendee has been added — without anyone to query,
@@ -2225,9 +2232,9 @@
            Each header is faint until there's content under it,
            and `chipList` short-circuits empty buckets so the
            card collapses cleanly for unattended events. -->
-      {@render chipList('Hosts', 'CHAIR', chairAttendees)}
-      {@render chipList('Required', 'REQ-PARTICIPANT', requiredAttendees)}
-      {@render chipList('Optional', 'OPT-PARTICIPANT', optionalAttendees)}
+      {@render chipList(m.event_editor_hosts(), 'CHAIR', chairAttendees)}
+      {@render chipList(m.event_editor_required(), 'REQ-PARTICIPANT', requiredAttendees)}
+      {@render chipList(m.event_editor_optional(), 'OPT-PARTICIPANT', optionalAttendees)}
 
       {#if error}
         <p class="text-sm text-error-500">{error}</p>
@@ -2322,7 +2329,7 @@
   {@const { action, answer } = scopeQuestion}
   <SeriesScopeDialog
     {action}
-    title={event?.summary || '(no title)'}
+    title={event?.summary || m.event_untitled()}
     onpick={answer}
     oncancel={() => answer(null)}
   />

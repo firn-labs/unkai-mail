@@ -272,6 +272,7 @@
     <div
       class="absolute z-50 mt-1 w-[280px] popover-opaque rounded-xl p-3"
       role="dialog"
+      data-picker
       aria-label={m.date_field_pick()}
     >
       <!-- Header: prev | month / year label(s) | next.  The

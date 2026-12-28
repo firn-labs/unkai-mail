@@ -1980,5 +1980,242 @@
   ],
   "nc_share_password_label": "Password (optional)",
   "nc_share_password_placeholder": "Leave blank for no password",
-  "nc_share_submit": "Share"
+  "nc_share_submit": "Share",
+  "partstat_none": "No response",
+  "partstat_accepted": "Accepted",
+  "partstat_tentative": "Tentative",
+  "partstat_declined": "Declined",
+  "partstat_delegated": "Delegated",
+  "partstat_response": "Response: {answer}",
+  "event_untitled": "(no title)",
+  "event_you": "You",
+  "event_join": "Join meeting",
+  "event_join_title": "Join meeting ({url})",
+  "invite_cancelled": "Cancelled",
+  "invite_attendees": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} attendee",
+        "plural=other": "{count} attendees"
+      }
+    }
+  ],
+  "invite_attendees_heading": "Attendees ({count})",
+  "invite_add_to": "Add to",
+  "invite_accept": "Accept",
+  "invite_tentative": "Tentative",
+  "invite_decline": "Decline",
+  "invite_sending": "Sending…",
+  "invite_your_answer": "You replied:",
+  "invite_current_answer": "Your current response",
+  "invite_change_answer_title": "Change response to {answer}",
+  "invite_change_answer": "Change to {answer}",
+  "invite_pick_calendar": "Pick a calendar before responding.",
+  "invite_answer_failed": "Failed to record RSVP",
+  "invite_organizer_cancelled": "The organiser cancelled this meeting.",
+  "invite_removed": "✓ Removed from your calendar",
+  "invite_not_in_calendar": "Not in your calendar — nothing to remove.",
+  "invite_removing": "Removing…",
+  "invite_remove": "Remove from my calendar",
+  "invite_remove_failed": "Failed to remove the cancelled event",
+  "invite_details_show": "More info",
+  "invite_details_hide": "Hide details",
+  "invite_your_day": "Your day",
+  "invite_previous_day": "Previous day",
+  "invite_next_day": "Next day",
+  "invite_preview_failed": "Failed to load calendar preview",
+  "invite_nothing_on_day": "Nothing on this day",
+  "invite_matches": "Matches this invite",
+  "invite_badge": "invite",
+  "invite_tooltip_in_calendar": "{title} — from this invite (already on your calendar, {answer})",
+  "invite_tooltip_proposed": "{title} — proposed",
+  "duration_minutes": "{minutes}m",
+  "duration_hours": "{hours}h",
+  "duration_hours_minutes": "{hours}h {minutes}m",
+  "calendar_view_title": "Calendar",
+  "calendar_view_loading": "Loading calendars…",
+  "calendar_view_empty_html": "No calendars cached yet. Open <strong>Settings → Nextcloud → Calendars</strong> and click <strong>Sync now</strong> to pull them from your Nextcloud account.",
+  "calendar_view_no_account": "Connect a Nextcloud account first to sync calendars.",
+  "calendar_view_load_failed": "Failed to load calendars",
+  "calendar_view_sync_failed": "Sync failed for {account}",
+  "calendar_view_sync_errors": "Some calendars failed to sync:",
+  "calendar_view_calendars": "Calendars",
+  "calendar_view_hide_events": "Hide events",
+  "calendar_view_show_events": "Show events",
+  "calendar_view_all_hidden": "All calendars are hidden. Toggle visibility in Settings.",
+  "calendar_view_none": "No calendars yet. Add one with the + button above.",
+  "calendar_view_previous_week": "Previous week",
+  "calendar_view_today": "Jump to today",
+  "calendar_view_next_week": "Next week",
+  "calendar_view_all_day": "All-day",
+  "calendar_view_more": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "+{count} more",
+        "plural=other": "+{count} more"
+      }
+    }
+  ],
+  "calendar_view_online": "Online",
+  "calendar_new_title": "New calendar",
+  "calendar_new_account": "Nextcloud account",
+  "calendar_new_name": "Name",
+  "calendar_new_name_placeholder": "Work, Family, …",
+  "calendar_new_create": "Create",
+  "calendar_new_creating": "Creating…",
+  "calendar_new_failed": "Failed to create calendar",
+  "calendar_cancel": "Cancel",
+  "calendar_menu_rename": "Rename",
+  "calendar_menu_color": "Change color…",
+  "calendar_menu_delete": "Delete…",
+  "calendar_rename_failed": "Failed to rename calendar",
+  "calendar_visibility_failed": "Failed to update calendar visibility",
+  "calendar_color": "Color",
+  "calendar_color_swatch": "Color {color}",
+  "calendar_color_title": "Change color",
+  "calendar_color_for": "For {name}",
+  "calendar_color_custom": "Custom:",
+  "calendar_color_save": "Save",
+  "calendar_color_saving": "Saving…",
+  "calendar_color_failed": "Failed to change color",
+  "calendar_delete_title": "Delete calendar?",
+  "calendar_delete_body": "Delete \"{name}\" and every event in it? This can't be undone.",
+  "calendar_delete_submit": "Delete",
+  "calendar_delete_busy": "Deleting…",
+  "calendar_delete_failed": "Failed to delete calendar",
+  "event_editor_title_placeholder": "Title of the event",
+  "event_editor_title_label": "Title",
+  "event_editor_calendar": "Calendar",
+  "event_editor_calendar_placeholder": "Select calendar",
+  "event_editor_calendar_unknown": "(unknown)",
+  "event_editor_your_response": "Your response (RSVP)",
+  "event_editor_show_as": "Show as (busy / free)",
+  "event_editor_busy": "Busy",
+  "event_editor_free": "Free",
+  "event_editor_reminder": "Reminder",
+  "event_editor_reminder_none": "No reminder",
+  "event_editor_reminder_minutes": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} minute before",
+        "plural=other": "{count} minutes before"
+      }
+    }
+  ],
+  "event_editor_reminder_hours": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} hour before",
+        "plural=other": "{count} hours before"
+      }
+    }
+  ],
+  "event_editor_reminder_days": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} day before",
+        "plural=other": "{count} days before"
+      }
+    }
+  ],
+  "event_editor_reminder_weeks": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} week before",
+        "plural=other": "{count} weeks before"
+      }
+    }
+  ],
+  "event_editor_reminder_custom": "Custom (preserved from server)",
+  "event_editor_all_day": "All-day event",
+  "event_editor_start": "Start",
+  "event_editor_start_date": "Start date",
+  "event_editor_start_time": "Start time",
+  "event_editor_end": "End",
+  "event_editor_end_date": "End date",
+  "event_editor_end_time": "End time",
+  "event_editor_join_title": "Open the Talk meeting in your browser",
+  "event_editor_talk_create": "Talk meeting",
+  "event_editor_talk_create_title": "Create a Nextcloud Talk room and use its link",
+  "event_editor_talk_creating": "Creating…",
+  "event_editor_talk_pick_calendar": "Pick a calendar before creating a Talk room.",
+  "event_editor_talk_failed": "Failed to create Talk room: {error}",
+  "event_editor_title_required": "Title is required",
+  "event_editor_calendar_required": "Pick a calendar",
+  "event_editor_end_before_start": "End must be after start",
+  "event_editor_save_failed": "Failed to save event",
+  "event_editor_delete_confirm": "Delete \"{title}\"?",
+  "event_editor_delete_failed": "Failed to delete event",
+  "event_editor_list_members": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} member",
+        "plural=other": "{count} members"
+      }
+    }
+  ],
+  "event_editor_hosts_placeholder": "Hosts attendees",
+  "event_editor_required_placeholder": "Required attendees",
+  "event_editor_optional_placeholder": "Optional attendees",
+  "event_editor_hosts": "Hosts",
+  "event_editor_required": "Required",
+  "event_editor_optional": "Optional",
+  "event_editor_internal": "internal",
+  "event_editor_internal_title": "Nextcloud user on this server",
+  "event_editor_organizer": "organizer",
+  "event_editor_organizer_title": "You are the organizer",
+  "event_editor_attendee_remove": "Remove",
+  "event_editor_attendee_remove_label": "Remove {email}",
+  "event_editor_window_title": "New event — Unkai Mail",
+  "event_editor_window_no_state": "No popout state found for this event editor window.",
+  "event_editor_window_saving": "Saving…"
 }
