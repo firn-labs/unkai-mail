@@ -197,7 +197,7 @@
               data: bytes,
             } satisfies Attachment
           } catch (e) {
-            setStatus(p, { kind: 'failed', message: formatError(e) || 'Failed' })
+            setStatus(p, { kind: 'failed', message: formatError(e) || m.nextcloud_file_picker_failed() })
             throw e
           }
         }),
@@ -205,7 +205,7 @@
       onpicked(results)
       onclose()
     } catch (e) {
-      error = formatError(e) || 'Failed to download file(s)'
+      error = formatError(e) || m.nextcloud_file_picker_download_failed()
     } finally {
       downloading = false
     }
@@ -306,11 +306,11 @@
               {#if status.kind === 'failed'}
                 <span class="shrink-0 text-error-500 truncate max-w-[180px]" title={status.message}>{status.message}</span>
               {:else if status.kind === 'done'}
-                <span class="shrink-0 text-success-500">Done</span>
+                <span class="shrink-0 text-success-500">{m.nextcloud_file_picker_done()}</span>
               {:else if status.kind === 'downloading'}
-                <span class="shrink-0 text-primary-500">Downloading…</span>
+                <span class="shrink-0 text-primary-500">{m.files_view_send_attachment_downloading()}</span>
               {:else}
-                <span class="shrink-0 text-surface-500">Queued</span>
+                <span class="shrink-0 text-surface-500">{m.nextcloud_file_picker_queued()}</span>
               {/if}
             </div>
             <!-- Per-file progress bar (#160).  IPC `download_nextcloud_file`
@@ -338,16 +338,15 @@
     <footer class="px-5 py-3 border-t border-surface-200 dark:border-surface-700 flex items-center gap-2">
       <span class="text-xs text-surface-500">
         {#if pickFolderMode}
-          Saving to <span class="font-mono">{currentPath}</span>
+          {m.nextcloud_file_picker_saving_to({ path: currentPath })}
         {:else if selected.size === 0}
-          Nothing selected
+          {m.nextcloud_file_picker_none_selected()}
         {:else if selectedFolderCount === 0}
-          {selectedFileCount} file{selectedFileCount === 1 ? '' : 's'} selected
+          {m.nextcloud_file_picker_files_selected({ count: selectedFileCount })}
         {:else if selectedFileCount === 0}
-          {selectedFolderCount} folder{selectedFolderCount === 1 ? '' : 's'} selected
+          {m.nextcloud_file_picker_folders_selected({ count: selectedFolderCount })}
         {:else}
-          {selectedFileCount} file{selectedFileCount === 1 ? '' : 's'},
-          {selectedFolderCount} folder{selectedFolderCount === 1 ? '' : 's'} selected
+          {m.nextcloud_file_picker_both_selected({ files: selectedFileCount, folders: selectedFolderCount })}
         {/if}
       </span>
       <div class="flex-1"></div>
@@ -371,12 +370,12 @@
             class="btn preset-outlined-primary-500"
             disabled={selected.size === 0 || sharing || downloading}
             onclick={shareSelected}
-            title="Insert public download links into the email body"
+            title={m.nextcloud_file_picker_share_title()}
           >
             {#if sharing}
-              Sharing…
+              {m.files_view_send_link_sharing()}
             {:else}
-              <Icon name="share-links" size={14} class="inline-block align-text-bottom mr-1.5" />Share as link
+              <Icon name="share-links" size={14} class="inline-block align-text-bottom mr-1.5" />{m.nextcloud_file_picker_share()}
             {/if}
           </button>
         {/if}
@@ -385,13 +384,13 @@
           disabled={selectedFileCount === 0 || downloading || sharing}
           onclick={attachSelected}
           title={selectedFileCount === 0 && selectedFolderCount > 0
-            ? 'Folders can be shared as a link, but not attached as bytes'
-            : 'Download selected files and attach them to the email'}
+            ? m.files_view_send_attachment_folders_only_title()
+            : m.nextcloud_file_picker_attach_title()}
         >
           {#if downloading}
-            Downloading…
+            {m.files_view_send_attachment_downloading()}
           {:else}
-            <Icon name="attachment" size={14} class="inline-block align-text-bottom mr-1.5" />Attach
+            <Icon name="attachment" size={14} class="inline-block align-text-bottom mr-1.5" />{m.nextcloud_file_picker_attach()}
           {/if}
         </button>
       {/if}

@@ -14,6 +14,7 @@
    */
 
   import * as api from './api'
+  import { m } from '../paraglide/messages'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import Compose, { type ComposeInitial } from './Compose.svelte'
   import { takeComposePopoutPayload } from './standaloneComposeWindow'
@@ -57,7 +58,7 @@
         accounts = await api.accounts.getAccounts()
       } catch (e) {
         console.warn('get_accounts failed', e)
-        loadError = 'Could not load mail accounts.'
+        loadError = m.compose_window_accounts_failed()
         return
       }
 
@@ -71,7 +72,7 @@
       } else if (accounts.length > 0) {
         payload = { accountId: accounts[0].id, initial: {} }
       } else {
-        loadError = 'No popout state found and no accounts configured.'
+        loadError = m.compose_window_no_state()
       }
     })()
 
@@ -106,7 +107,7 @@
     />
   {:else}
     <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
-      Loading…
+      {m.shell_loading()}
     </div>
   {/if}
 </div>

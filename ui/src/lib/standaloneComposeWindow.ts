@@ -9,6 +9,7 @@
  */
 
 import type { ComposeInitial } from './Compose.svelte'
+import { m } from '../paraglide/messages'
 import { openPopout, takePopoutPayload } from './standalonePopoutWindow'
 
 /** What we hand to the standalone window. Same shape as
@@ -31,7 +32,7 @@ export async function openComposeInStandaloneWindow(
     view: 'compose',
     payload,
     window: {
-      title: payload.initial.subject || 'Compose — Unkai Mail',
+      title: payload.initial.subject || m.compose_window_title(),
       width: 800,
       height: 700,
       minWidth: 500,

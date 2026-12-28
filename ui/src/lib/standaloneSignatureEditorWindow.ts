@@ -15,6 +15,7 @@
  * signal the main window uses to re-enable its inline editor.
  */
 
+import { m } from '../paraglide/messages'
 import { openPopout, takePopoutPayload } from './standalonePopoutWindow'
 
 /** What we hand to the standalone window. */
@@ -40,7 +41,7 @@ export async function openSignatureEditorInStandaloneWindow(
     view: 'signature-editor',
     payload,
     window: {
-      title: `Signature — ${payload.accountLabel}`,
+      title: m.signature_window_title({ account: payload.accountLabel }),
       width: 900,
       height: 700,
       minWidth: 500,

@@ -635,13 +635,13 @@
   let composeExtraTabs = $derived<ExtraTab[]>([
     {
       id: 'attach',
-      label: 'Attach',
+      label: m.compose_tab_attach(),
       iconName: 'attachment',
       content: attachTabContent,
     },
     {
       id: 'meetings',
-      label: 'Meetings',
+      label: m.compose_tab_meetings(),
       iconName: 'meetings',
       content: meetingsTabContent,
     },
@@ -651,7 +651,7 @@
     // crowding the Send actions row.
     {
       id: 'encryption',
-      label: 'Encryption',
+      label: m.compose_tab_encryption(),
       iconName: 'encrypted',
       content: encryptionTabContent,
     },
@@ -660,7 +660,7 @@
     // than crowding the Send actions row.
     {
       id: 'options',
-      label: 'Options',
+      label: m.compose_tab_options(),
       iconName: 'settings',
       content: optionsTabContent,
     },
@@ -1408,14 +1408,14 @@
         await api.nextcloud.getNextcloudAccounts()
       ).filter(isNextcloudSource)
       if (accounts.length === 0) {
-        error = 'Connect a Nextcloud account first (Settings → Nextcloud).'
+        error = m.mail_to_nextcloud_no_account()
         return null
       }
       ncAccountId = accounts[0].id
       ncHasForms = accounts[0].capabilities?.forms === true
       return ncAccountId
     } catch (e) {
-      error = formatError(e) || 'Failed to load Nextcloud accounts'
+      error = formatError(e) || m.shares_view_load_accounts_error()
       return null
     }
   }
@@ -1546,12 +1546,12 @@
     try {
       cals = await api.calendar.getCachedCalendars({ ncId })
     } catch (e) {
-      error = formatError(e) || 'Failed to load calendars'
+      error = m.mail_to_event_calendars_failed({ error: formatError(e) })
       return
     }
     const visible = cals.filter((c) => !c.hidden)
     if (visible.length === 0) {
-      error = 'No writable calendars found on your Nextcloud account.'
+      error = m.mail_to_event_no_calendars()
       return
     }
     let initialCalendarId = visible[0].id
@@ -1765,7 +1765,7 @@
       createdFormId = null
       onclose()
     } catch (e: any) {
-      error = (formatError(e) || 'Failed to save draft').replace(/^Crypto:\s*/i, '')
+      error = (formatError(e) || m.compose_draft_failed()).replace(/^Crypto:\s*/i, '')
     } finally {
       sending = false
     }
@@ -2121,7 +2121,7 @@
       )
     } catch (e: any) {
       console.warn('preview attachment failed', e)
-      error = formatError(e) || 'Failed to open attachment'
+      error = formatError(e) || m.mail_view_attachment_open_failed()
     }
   }
 
@@ -2188,7 +2188,7 @@
     error = ''
     const toList = splitAddressList(to)
     if (toList.length === 0) {
-      error = 'At least one recipient is required.'
+      error = m.compose_no_recipient()
       sending = false
       return
     }
@@ -2332,7 +2332,7 @@
         // for us; only `send_email` itself rethrows in standalone
         // mode (the Talk-participants / staged-event / expunge
         // legs are best-effort and swallow their own errors).
-        error = formatError(e) || 'Failed to send'
+        error = formatError(e) || m.compose_send_failed()
         sending = false
         // Nothing was sent, so all of this still belongs to the mail.
         const kept = snap.reopenable.carriedOver
@@ -2447,7 +2447,7 @@
       // handler is a no-op for non-edit flows.
       onsentenqueued?.(newOutboxId)
     } catch (e: any) {
-      const msg = formatError(e) || 'Failed to send'
+      const msg = formatError(e) || m.compose_send_failed()
       console.warn('send_email failed', e)
       // #304: in a popped-out Compose the modal is still on screen
       // (we await this pipeline inline before closing).  Rethrow
@@ -2755,7 +2755,7 @@
 {#snippet composeBody()}
     <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
-        <h2 class="text-base font-semibold whitespace-nowrap">New message</h2>
+        <h2 class="text-base font-semibold whitespace-nowrap">{m.compose_title()}</h2>
         <!-- #57 / #341 / #338 — crypto-mode indicator promoted out of
              the ribbon so the user sees the state from anywhere in the
              window, not just from the send-actions row.  Encrypt
@@ -2790,8 +2790,8 @@
           <button
             class="btn btn-sm preset-outlined-surface-500 text-xs inline-flex items-center gap-1.5"
             onclick={() => void popoutCompose()}
-            title="Open this draft in a separate window"
-          ><Icon name="full-screen" size={14} /> Pop out</button>
+            title={m.compose_popout_title()}
+          ><Icon name="full-screen" size={14} /> {m.compose_popout()}</button>
         {/if}
         {#if !inStandaloneWindow && onminimize}
           <!-- Minimise this draft into the shrunken-composes bar
@@ -2826,7 +2826,7 @@
            more than one account, otherwise collapsed to a static label
            so single-account users see no extra chrome. -->
       <div class="flex items-center gap-2">
-        <label class="text-xs w-14 text-on-glass-muted" for="compose-from">From</label>
+        <label class="text-xs w-14 text-on-glass-muted" for="compose-from">{m.mail_header_from()}</label>
         {#if accounts.length > 1}
           <Select
             id="compose-from"
@@ -2845,30 +2845,30 @@
       </div>
 
       <div class="flex items-center gap-2">
-        <label class="text-xs w-14 text-on-glass-muted" for="compose-to">To</label>
+        <label class="text-xs w-14 text-on-glass-muted" for="compose-to">{m.mail_header_to()}</label>
         <AddressAutocomplete
           id="compose-to"
           bind:value={to}
-          placeholder="alice@example.com, bob@example.com"
+          placeholder={m.compose_to_placeholder()}
         />
         {#if !showCcBcc}
-          <button class="text-xs text-primary-500 hover:underline" onclick={() => (showCcBcc = true)}>Cc/Bcc</button>
+          <button class="text-xs text-primary-500 hover:underline" onclick={() => (showCcBcc = true)}>{m.compose_show_cc_bcc()}</button>
         {/if}
       </div>
 
       {#if showCcBcc}
         <div class="flex items-center gap-2">
-          <label class="text-xs w-14 text-on-glass-muted" for="compose-cc">Cc</label>
+          <label class="text-xs w-14 text-on-glass-muted" for="compose-cc">{m.mail_header_cc()}</label>
           <AddressAutocomplete id="compose-cc" bind:value={cc} />
         </div>
         <div class="flex items-center gap-2">
-          <label class="text-xs w-14 text-on-glass-muted" for="compose-bcc">Bcc</label>
+          <label class="text-xs w-14 text-on-glass-muted" for="compose-bcc">{m.mail_header_bcc()}</label>
           <AddressAutocomplete id="compose-bcc" bind:value={bcc} />
         </div>
       {/if}
 
       <div class="flex items-center gap-2">
-        <label class="text-xs w-14 text-on-glass-muted" for="compose-subject">Subject</label>
+        <label class="text-xs w-14 text-on-glass-muted" for="compose-subject">{m.mail_header_subject()}</label>
         <input id="compose-subject" class="input flex-1 px-3 py-2 text-sm rounded-lg" bind:value={subject} />
       </div>
 
@@ -2964,7 +2964,7 @@
                 type="button"
                 class="inline-flex items-center gap-2 cursor-pointer text-left"
                 onclick={() => void previewAttachment(att)}
-                title="Preview {att.filename}"
+                title={m.compose_attachment_preview({ name: att.filename })}
               >
                 <AttachmentThumb
                   bytes={att.data}
@@ -3009,19 +3009,19 @@
      `.rt-btn` styling the editor's panels use so each Compose tab
      reads as visually indistinguishable from a built-in. -->
 {#snippet attachTabContent()}
-  <label class="rt-btn cursor-pointer" title="Attach a file from your computer">
+  <label class="rt-btn cursor-pointer" title={m.compose_attach_title()}>
     <span class="rt-btn-icon"><Icon name="attachment" size={20} /></span>
-    <span class="rt-btn-label">Attach</span>
+    <span class="rt-btn-label">{m.compose_attach()}</span>
     <input type="file" multiple class="hidden" onchange={onPickFiles} />
   </label>
   <button
     type="button"
     class="rt-btn"
-    title="Attach a file or link from Nextcloud"
+    title={m.compose_nextcloud_title()}
     onclick={() => (showNcPicker = true)}
   >
     <span class="rt-btn-icon"><Icon name="cloud" size={20} /></span>
-    <span class="rt-btn-label">NC Files</span>
+    <span class="rt-btn-label">{m.compose_nextcloud()}</span>
   </button>
   <!-- #572 — Nextcloud Forms: mint a form + public link, drop the
        invite card into the body, and open the Forms editor in an
@@ -3044,7 +3044,7 @@
   <button
     type="button"
     class="rt-btn"
-    title="Create a Nextcloud Talk room with the current recipients"
+    title={m.compose_talk_title()}
     onclick={openTalkModal}
   >
     <span class="rt-btn-icon"><Icon name="meetings" size={20} /></span>
@@ -3061,12 +3061,12 @@
   <button
     type="button"
     class="rt-btn"
-    title="Create a calendar event with the current recipients (saved on send)"
+    title={m.compose_event_title()}
     disabled={!!stagedEvent}
     onclick={() => void openEventEditor()}
   >
     <span class="rt-btn-icon"><Icon name="calendar" size={20} /></span>
-    <span class="rt-btn-label">Event</span>
+    <span class="rt-btn-label">{m.compose_event()}</span>
   </button>
 {/snippet}
 
@@ -3124,11 +3124,11 @@
     type="button"
     class="ctb"
     disabled={sending}
-    title="Save the current draft to the Drafts folder"
+    title={m.compose_save_title()}
     onclick={saveDraft}
   >
     <span class="ctb-icon"><Icon name="save-draft" size={20} /></span>
-    <span class="ctb-label">Save</span>
+    <span class="ctb-label">{m.compose_save()}</span>
   </button>
   <!-- #57 — the Encrypted indicator pill lives next to the
        "New Message" title in the header (see Compose's modal
@@ -3143,7 +3143,7 @@
       : m.compose_send_tooltip()}
     onclick={send}
   >
-    <span>{sending ? 'Sending…' : 'Send'}</span>
+    <span>{sending ? m.compose_sending() : m.compose_send()}</span>
     <Icon name="sent" size={18} />
   </button>
 {/snippet}

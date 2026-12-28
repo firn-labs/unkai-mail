@@ -47,6 +47,7 @@
   import EmojiPicker from './EmojiPicker.svelte'
   import FileTypeIcon from './FileTypeIcon.svelte'
   import Icon from './Icon.svelte'
+  import { m } from '../paraglide/messages'
   import { thumbUrlSync } from './AttachmentThumb.svelte'
   import * as api from './api'
 
@@ -221,7 +222,7 @@
     showRemoteImages = false,
     foreignContent = false,
     content = '',
-    placeholder = 'Write your message\u2026',
+    placeholder = m.editor_placeholder(),
     onchange,
     onready,
     onrequestncimage,
@@ -924,6 +925,7 @@
             {
               ...HTMLAttributes,
               href: `cid:${cid}`,
+              // i18n-ignore: part of the mail, the recipient reads it
               title: `Attached file: ${label}`,
               'data-label': label,
               'data-cid': cid,
@@ -1240,7 +1242,7 @@
       onrequestncimage()
       return
     }
-    const url = window.prompt('Image URL')
+    const url = window.prompt(m.editor_image_url())
     if (url) {
       cmd().setImage({ src: url }).run()
     }
@@ -1255,18 +1257,18 @@
   // means the recipient's client renders something reasonable
   // even when their OS doesn't have the exact face installed.
   const CURATED_FONTS: Array<{ label: string; css: string }> = [
-    { label: 'Default', css: '' },
+    { label: m.editor_font_default(), css: '' },
     {
-      label: 'Sans-serif',
+      label: m.editor_font_sans(),
       css: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     },
-    { label: 'Serif', css: 'Georgia, "Times New Roman", Times, serif' },
+    { label: m.editor_font_serif(), css: 'Georgia, "Times New Roman", Times, serif' },
     {
-      label: 'Monospace',
+      label: m.editor_font_mono(),
       css: '"SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
     },
-    { label: 'Arial', css: 'Arial, Helvetica, sans-serif' },
-    { label: 'Times', css: '"Times New Roman", Times, serif' },
+    { label: 'Arial', css: 'Arial, Helvetica, sans-serif' }, // i18n-ignore: name of a font
+    { label: 'Times', css: '"Times New Roman", Times, serif' }, // i18n-ignore: name of a font
   ]
   /** OS-installed font families discovered via the
    *  `list_system_fonts` Tauri command (#142).  Loaded once on
@@ -1363,14 +1365,14 @@
       cursor. Falls back to the generic "Font" when the cursor sits in
       text carrying a family we don't have a pretty label for. */
   function currentFontLabel(): string {
-    if (!$editor) return 'Font'
+    if (!$editor) return m.editor_font()
     const css = ($editor.getAttributes('textStyle')?.fontFamily as string | undefined) ?? ''
-    if (!css) return 'Default'
+    if (!css) return m.editor_font_default()
     const curated = CURATED_FONTS.find((f) => f.css === css)
     if (curated) return curated.label
     const sys = systemFonts.find((f) => familyToCss(f) === css)
     if (sys) return sys
-    return 'Font'
+    return m.editor_font()
   }
 
   function setFont(css: string) {
@@ -1978,7 +1980,7 @@
           class="rt-tab"
           class:rt-tab-active={activeTab === 'format'}
           onclick={() => (activeTab = 'format')}
-        >Format</button>
+        >{m.editor_tab_format()}</button>
         <button
           type="button"
           role="tab"
@@ -1986,7 +1988,7 @@
           class="rt-tab"
           class:rt-tab-active={activeTab === 'insert'}
           onclick={() => (activeTab = 'insert')}
-        >Insert</button>
+        >{m.editor_tab_insert()}</button>
         <button
           type="button"
           role="tab"
@@ -1994,7 +1996,7 @@
           class="rt-tab"
           class:rt-tab-active={activeTab === 'layout'}
           onclick={() => (activeTab = 'layout')}
-        >Layout</button>
+        >{m.editor_tab_layout()}</button>
         {#each extraTabs as t (t.id)}
           <button
             type="button"
@@ -2014,8 +2016,8 @@
            survives a narrow window; `border-l` plus a tiny inset
            separates it from the scrolling tabs visually. -->
       <div class="shrink-0 flex items-center gap-1 px-1 border-l border-surface-200 dark:border-surface-700">
-        <button class="tb" title="Undo (Ctrl+Z)" aria-label="Undo" onclick={() => doUndo()}><Icon name="undo" size={18} /></button>
-        <button class="tb" title="Redo (Ctrl+Y)" aria-label="Redo" onclick={() => doRedo()}><Icon name="redo" size={18} /></button>
+        <button class="tb" title={m.editor_undo_title()} aria-label={m.editor_undo()} onclick={() => doUndo()}><Icon name="undo" size={18} /></button>
+        <button class="tb" title={m.editor_redo_title()} aria-label={m.editor_redo()} onclick={() => doRedo()}><Icon name="redo" size={18} /></button>
         {#if actionsTrailing}
           {#if !actionsTrailingCompact}
             <span class="w-px h-5 bg-surface-300 dark:bg-surface-600 mx-1"></span>
@@ -2040,7 +2042,7 @@
           <button
             type="button"
             class="rt-btn rt-btn-wide"
-            title="Font family"
+            title={m.editor_font_title()}
             onclick={(e) => {
               if (!showFontPicker) fontPickerPos = anchorPopover(e)
               showFontPicker = !showFontPicker
@@ -2063,7 +2065,7 @@
                 <input
                   type="search"
                   class="input w-full text-sm px-2 py-1 rounded-lg"
-                  placeholder="Search fonts ({systemFonts.length} system)"
+                  placeholder={m.editor_font_search({ count: systemFonts.length })}
                   bind:value={fontPickerQuery}
                 />
               </div>
@@ -2080,7 +2082,7 @@
               >
                 {#if fontWindow.total === 0}
                   <p class="px-3 py-2 text-xs text-surface-500 italic">
-                    No fonts match "{fontPickerQuery}".
+                    {m.editor_font_none({ query: fontPickerQuery })}
                   </p>
                 {:else}
                   <div style="position: relative; height: {fontWindow.total * FONT_ROW_H}px;">
@@ -2109,34 +2111,34 @@
         <span class="rt-divider"></span>
 
         <!-- Text style -->
-        <button class="rt-btn {active('bold')}" title="Bold (Ctrl+B)" onclick={() => $editor?.chain().focus().toggleBold().run()}>
+        <button class="rt-btn {active('bold')}" title={m.editor_bold_title()} onclick={() => $editor?.chain().focus().toggleBold().run()}>
           <span class="rt-btn-icon"><strong>B</strong></span>
-          <span class="rt-btn-label">Bold</span>
+          <span class="rt-btn-label">{m.editor_bold()}</span>
         </button>
-        <button class="rt-btn {active('italic')}" title="Italic (Ctrl+I)" onclick={() => $editor?.chain().focus().toggleItalic().run()}>
+        <button class="rt-btn {active('italic')}" title={m.editor_italic_title()} onclick={() => $editor?.chain().focus().toggleItalic().run()}>
           <span class="rt-btn-icon"><em>I</em></span>
-          <span class="rt-btn-label">Italic</span>
+          <span class="rt-btn-label">{m.editor_italic()}</span>
         </button>
-        <button class="rt-btn {active('underline')}" title="Underline (Ctrl+U)" onclick={() => $editor?.chain().focus().toggleUnderline().run()}>
+        <button class="rt-btn {active('underline')}" title={m.editor_underline_title()} onclick={() => $editor?.chain().focus().toggleUnderline().run()}>
           <span class="rt-btn-icon"><u>U</u></span>
-          <span class="rt-btn-label">Underline</span>
+          <span class="rt-btn-label">{m.editor_underline()}</span>
         </button>
-        <button class="rt-btn {active('strike')}" title="Strikethrough" onclick={() => $editor?.chain().focus().toggleStrike().run()}>
+        <button class="rt-btn {active('strike')}" title={m.editor_strike_title()} onclick={() => $editor?.chain().focus().toggleStrike().run()}>
           <span class="rt-btn-icon"><s>S</s></span>
-          <span class="rt-btn-label">Strike</span>
+          <span class="rt-btn-label">{m.editor_strike()}</span>
         </button>
 
         <span class="rt-divider"></span>
 
         <!-- Colors -->
-        <label class="rt-btn cursor-pointer" title="Text color">
+        <label class="rt-btn cursor-pointer" title={m.editor_color_title()}>
           <span class="rt-btn-icon"><Icon name="text-color" size={20} /></span>
-          <span class="rt-btn-label">Color</span>
+          <span class="rt-btn-label">{m.editor_color()}</span>
           <input type="color" class="w-0 h-0 opacity-0 absolute" onchange={setColor} />
         </label>
-        <label class="rt-btn cursor-pointer" title="Highlight color">
+        <label class="rt-btn cursor-pointer" title={m.editor_highlight_title()}>
           <span class="rt-btn-icon"><Icon name="highlight-text" size={20} /></span>
-          <span class="rt-btn-label">Highlight</span>
+          <span class="rt-btn-label">{m.editor_highlight()}</span>
           <input type="color" value="#fde68a" class="w-0 h-0 opacity-0 absolute" onchange={setHighlight} />
         </label>
 
@@ -2144,9 +2146,9 @@
 
         <!-- Clear formatting — strips marks AND collapses to plain
              paragraph (the standard "Clear all formatting" action). -->
-        <button class="rt-btn" title="Clear all formatting" onclick={clearFormatting}>
+        <button class="rt-btn" title={m.editor_clear_title()} onclick={clearFormatting}>
           <span class="rt-btn-icon"><Icon name="clear" size={20} /></span>
-          <span class="rt-btn-label">Clear</span>
+          <span class="rt-btn-label">{m.editor_clear()}</span>
         </button>
       {:else if activeTab === 'insert'}
         <!-- #317 — the click opens an inline popover, not
@@ -2155,11 +2157,11 @@
         <div class="inline-block">
           <button
             class="rt-btn {active('link')}"
-            title="Insert link"
+            title={m.editor_link_title()}
             onclick={openLinkPopover}
           >
             <span class="rt-btn-icon"><Icon name="open-link" size={20} /></span>
-            <span class="rt-btn-label">Link</span>
+            <span class="rt-btn-label">{m.editor_link()}</span>
           </button>
           {#if showLinkPopover}
             <!-- Pointer + key handlers exist only to shield the popover
@@ -2168,7 +2170,7 @@
                  aria-label gives the wrapper accurate ARIA semantics. -->
             <div
               role="dialog"
-              aria-label="Insert link"
+              aria-label={m.editor_link_title()}
               tabindex="-1"
               class="fixed z-60 popover-opaque rounded-xl p-2 flex items-center gap-2"
               style="left: {Math.min(linkPopoverPos.x, layoutViewport().width - 320)}px; top: {linkPopoverPos.y}px; width: 304px;"
@@ -2196,29 +2198,29 @@
                 type="button"
                 class="text-xs px-2 py-1 rounded-lg bg-primary-500 text-white hover:bg-primary-600"
                 onclick={commitLink}
-              >Apply</button>
+              >{m.editor_link_apply()}</button>
               {#if linkPopoverHasExisting}
                 <button
                   type="button"
                   class="text-xs px-2 py-1 rounded-lg text-error-500 hover:bg-primary-500/10"
-                  title="Remove link"
+                  title={m.editor_link_remove_title()}
                   onclick={removeLink}
-                >Remove</button>
+                >{m.editor_link_remove()}</button>
               {/if}
             </div>
           {/if}
         </div>
-        <button class="rt-btn" title="Insert image from local file" onclick={() => addImageFromFile()}>
+        <button class="rt-btn" title={m.editor_image_title()} onclick={() => addImageFromFile()}>
           <span class="rt-btn-icon"><Icon name="insert-image" size={20} /></span>
-          <span class="rt-btn-label">Image</span>
+          <span class="rt-btn-label">{m.editor_image()}</span>
         </button>
         <button
           class="rt-btn"
-          title={onrequestncimage ? 'Insert image from Nextcloud' : 'Insert image from URL'}
+          title={onrequestncimage ? m.editor_image_nextcloud_title() : m.editor_image_web_title()}
           onclick={() => addImageFromNcOrUrl()}
         >
           <span class="rt-btn-icon"><Icon name={onrequestncimage ? 'cloud' : 'open-link'} size={20} /></span>
-          <span class="rt-btn-label">{onrequestncimage ? 'NC image' : 'From URL'}</span>
+          <span class="rt-btn-label">{onrequestncimage ? m.editor_image_nextcloud() : m.editor_image_web()}</span>
         </button>
 
         <span class="rt-divider"></span>
@@ -2227,14 +2229,14 @@
         <div class="inline-block" bind:this={tablePickerAnchor}>
           <button
             class="rt-btn"
-            title="Insert table at cursor"
+            title={m.editor_table_title()}
             onclick={(e) => {
               if (!showTablePicker) tablePickerPos = anchorPopover(e)
               openTablePicker()
             }}
           >
             <span class="rt-btn-icon"><Icon name="table" size={20} /></span>
-            <span class="rt-btn-label">Table</span>
+            <span class="rt-btn-label">{m.editor_table()}</span>
           </button>
           {#if showTablePicker}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2245,14 +2247,14 @@
               onkeydown={(e) => e.key === 'Escape' && (showTablePicker = false)}
             >
               <div class="text-xs text-surface-500 mb-1 text-center">
-                {tableHoverRows > 0 ? `${tableHoverRows} × ${tableHoverCols}` : 'Pick size'}
+                {tableHoverRows > 0 ? `${tableHoverRows} × ${tableHoverCols}` : m.editor_table_size()}
               </div>
               <div class="grid gap-0.5" style="grid-template-columns: repeat({TABLE_GRID}, 1fr)">
                 {#each { length: TABLE_GRID } as _, r}
                   {#each { length: TABLE_GRID } as _, c}
                     <button
                       type="button"
-                      aria-label="{r + 1} × {c + 1} table"
+                      aria-label={m.editor_table_cell({ rows: r + 1, columns: c + 1 })}
                       class="w-4 h-4 border rounded-sm cursor-pointer transition-colors
                         {r < tableHoverRows && c < tableHoverCols
                           ? 'bg-primary-500/40 border-primary-500'
@@ -2268,9 +2270,9 @@
           {/if}
         </div>
 
-        <button class="rt-btn" title="Horizontal rule" onclick={() => cmd().setHorizontalRule().run()}>
+        <button class="rt-btn" title={m.editor_rule_title()} onclick={() => cmd().setHorizontalRule().run()}>
           <span class="rt-btn-icon">―</span>
-          <span class="rt-btn-label">HR</span>
+          <span class="rt-btn-label">{m.editor_rule()}</span>
         </button>
 
         <span class="rt-divider"></span>
@@ -2280,14 +2282,14 @@
         <div class="inline-block">
           <button
             class="rt-btn"
-            title="Insert emoji"
+            title={m.editor_emoji_title()}
             onclick={(e) => {
               if (!showEmojiPicker) emojiPickerPos = anchorPopover(e)
               showEmojiPicker = !showEmojiPicker
             }}
           >
             <span class="rt-btn-icon"><Icon name="emoji" size={20} /></span>
-            <span class="rt-btn-label">Emoji</span>
+            <span class="rt-btn-label">{m.editor_emoji()}</span>
           </button>
           {#if showEmojiPicker}
             <div
@@ -2315,95 +2317,95 @@
              inline `style="background-color: …"` for cross-client
              email compatibility. -->
         {@const tblOn = tableActive()}
-        <button class="rt-btn" title="Add row above" disabled={!tblOn} onclick={tblAddRowAbove}>
+        <button class="rt-btn" title={m.editor_row_above_title()} disabled={!tblOn} onclick={tblAddRowAbove}>
           <span class="rt-btn-icon"><Icon name="insert-row-above" size={20} /></span>
-          <span class="rt-btn-label">Row above</span>
+          <span class="rt-btn-label">{m.editor_row_above()}</span>
         </button>
-        <button class="rt-btn" title="Add row below" disabled={!tblOn} onclick={tblAddRowBelow}>
+        <button class="rt-btn" title={m.editor_row_below_title()} disabled={!tblOn} onclick={tblAddRowBelow}>
           <span class="rt-btn-icon"><Icon name="insert-row-below" size={20} /></span>
-          <span class="rt-btn-label">Row below</span>
+          <span class="rt-btn-label">{m.editor_row_below()}</span>
         </button>
-        <button class="rt-btn" title="Add column left" disabled={!tblOn} onclick={tblAddColLeft}>
+        <button class="rt-btn" title={m.editor_column_left_title()} disabled={!tblOn} onclick={tblAddColLeft}>
           <span class="rt-btn-icon"><Icon name="insert-column-left" size={20} /></span>
-          <span class="rt-btn-label">Col left</span>
+          <span class="rt-btn-label">{m.editor_column_left()}</span>
         </button>
-        <button class="rt-btn" title="Add column right" disabled={!tblOn} onclick={tblAddColRight}>
+        <button class="rt-btn" title={m.editor_column_right_title()} disabled={!tblOn} onclick={tblAddColRight}>
           <span class="rt-btn-icon"><Icon name="insert-column-right" size={20} /></span>
-          <span class="rt-btn-label">Col right</span>
+          <span class="rt-btn-label">{m.editor_column_right()}</span>
         </button>
-        <button class="rt-btn" title="Delete current row" disabled={!tblOn} onclick={tblDeleteRow}>
+        <button class="rt-btn" title={m.editor_row_delete_title()} disabled={!tblOn} onclick={tblDeleteRow}>
           <span class="rt-btn-icon"><Icon name="delete-row" size={20} /></span>
-          <span class="rt-btn-label">Del row</span>
+          <span class="rt-btn-label">{m.editor_row_delete()}</span>
         </button>
-        <button class="rt-btn" title="Delete current column" disabled={!tblOn} onclick={tblDeleteCol}>
+        <button class="rt-btn" title={m.editor_column_delete_title()} disabled={!tblOn} onclick={tblDeleteCol}>
           <span class="rt-btn-icon"><Icon name="delete-column" size={20} /></span>
-          <span class="rt-btn-label">Del col</span>
+          <span class="rt-btn-label">{m.editor_column_delete()}</span>
         </button>
-        <label class="rt-btn cursor-pointer" title="Cell background colour" class:opacity-50={!tblOn}>
+        <label class="rt-btn cursor-pointer" title={m.editor_cell_color_title()} class:opacity-50={!tblOn}>
           <span class="rt-btn-icon"><Icon name="highlight-text" size={20} /></span>
-          <span class="rt-btn-label">Cell colour</span>
+          <span class="rt-btn-label">{m.editor_cell_color()}</span>
           <input type="color" class="w-0 h-0 opacity-0 absolute" disabled={!tblOn} onchange={tblSetCellColor} />
         </label>
-        <button class="rt-btn" title="Clear cell background colour" disabled={!tblOn} onclick={tblClearCellColor}>
+        <button class="rt-btn" title={m.editor_cell_clear_title()} disabled={!tblOn} onclick={tblClearCellColor}>
           <span class="rt-btn-icon"><Icon name="clear" size={20} /></span>
-          <span class="rt-btn-label">Clear fill</span>
+          <span class="rt-btn-label">{m.editor_cell_clear()}</span>
         </button>
-        <button class="rt-btn" title="Delete entire table" disabled={!tblOn} onclick={tblDelete}>
+        <button class="rt-btn" title={m.editor_table_delete_title()} disabled={!tblOn} onclick={tblDelete}>
           <span class="rt-btn-icon"><Icon name="trash" size={20} /></span>
-          <span class="rt-btn-label">Del table</span>
+          <span class="rt-btn-label">{m.editor_table_delete()}</span>
         </button>
       {:else if activeTab === 'layout'}
         <!-- Headings -->
-        <button class="rt-btn {active('heading', { level: 1 })}" title="Heading 1" onclick={() => toggleHeading(1)}>
+        <button class="rt-btn {active('heading', { level: 1 })}" title={m.editor_heading({ level: 1 })} onclick={() => toggleHeading(1)}>
           <span class="rt-btn-icon">H₁</span>
-          <span class="rt-btn-label">Heading 1</span>
+          <span class="rt-btn-label">{m.editor_heading({ level: 1 })}</span>
         </button>
-        <button class="rt-btn {active('heading', { level: 2 })}" title="Heading 2" onclick={() => toggleHeading(2)}>
+        <button class="rt-btn {active('heading', { level: 2 })}" title={m.editor_heading({ level: 2 })} onclick={() => toggleHeading(2)}>
           <span class="rt-btn-icon">H₂</span>
-          <span class="rt-btn-label">Heading 2</span>
+          <span class="rt-btn-label">{m.editor_heading({ level: 2 })}</span>
         </button>
-        <button class="rt-btn {active('heading', { level: 3 })}" title="Heading 3" onclick={() => toggleHeading(3)}>
+        <button class="rt-btn {active('heading', { level: 3 })}" title={m.editor_heading({ level: 3 })} onclick={() => toggleHeading(3)}>
           <span class="rt-btn-icon">H₃</span>
-          <span class="rt-btn-label">Heading 3</span>
+          <span class="rt-btn-label">{m.editor_heading({ level: 3 })}</span>
         </button>
 
         <span class="rt-divider"></span>
 
         <!-- Lists -->
-        <button class="rt-btn {active('bulletList')}" title="Bullet list" onclick={() => $editor?.chain().focus().toggleBulletList().run()}>
+        <button class="rt-btn {active('bulletList')}" title={m.editor_bullets_title()} onclick={() => $editor?.chain().focus().toggleBulletList().run()}>
           <span class="rt-btn-icon"><Icon name="bullet-list" size={20} /></span>
-          <span class="rt-btn-label">Bullets</span>
+          <span class="rt-btn-label">{m.editor_bullets()}</span>
         </button>
-        <button class="rt-btn {active('orderedList')}" title="Numbered list" onclick={() => $editor?.chain().focus().toggleOrderedList().run()}>
+        <button class="rt-btn {active('orderedList')}" title={m.editor_numbered_title()} onclick={() => $editor?.chain().focus().toggleOrderedList().run()}>
           <span class="rt-btn-icon"><Icon name="numbered-list" size={20} /></span>
-          <span class="rt-btn-label">Numbered</span>
+          <span class="rt-btn-label">{m.editor_numbered()}</span>
         </button>
 
         <span class="rt-divider"></span>
 
         <!-- Alignment -->
-        <button class="rt-btn {activeAttrs({ textAlign: 'left' })}" title="Align left" onclick={() => $editor?.chain().focus().setTextAlign('left').run()}>
+        <button class="rt-btn {activeAttrs({ textAlign: 'left' })}" title={m.editor_left_title()} onclick={() => $editor?.chain().focus().setTextAlign('left').run()}>
           <span class="rt-btn-icon"><Icon name="align-left" size={20} /></span>
-          <span class="rt-btn-label">Left</span>
+          <span class="rt-btn-label">{m.editor_left()}</span>
         </button>
-        <button class="rt-btn {activeAttrs({ textAlign: 'center' })}" title="Align center" onclick={() => $editor?.chain().focus().setTextAlign('center').run()}>
+        <button class="rt-btn {activeAttrs({ textAlign: 'center' })}" title={m.editor_center_title()} onclick={() => $editor?.chain().focus().setTextAlign('center').run()}>
           <span class="rt-btn-icon"><Icon name="align-center" size={20} /></span>
-          <span class="rt-btn-label">Center</span>
+          <span class="rt-btn-label">{m.editor_center()}</span>
         </button>
-        <button class="rt-btn {activeAttrs({ textAlign: 'right' })}" title="Align right" onclick={() => $editor?.chain().focus().setTextAlign('right').run()}>
+        <button class="rt-btn {activeAttrs({ textAlign: 'right' })}" title={m.editor_right_title()} onclick={() => $editor?.chain().focus().setTextAlign('right').run()}>
           <span class="rt-btn-icon"><Icon name="align-right" size={20} /></span>
-          <span class="rt-btn-label">Right</span>
+          <span class="rt-btn-label">{m.editor_right()}</span>
         </button>
-        <button class="rt-btn {activeAttrs({ textAlign: 'justify' })}" title="Justify" onclick={() => $editor?.chain().focus().setTextAlign('justify').run()}>
+        <button class="rt-btn {activeAttrs({ textAlign: 'justify' })}" title={m.editor_justify()} onclick={() => $editor?.chain().focus().setTextAlign('justify').run()}>
           <span class="rt-btn-icon"><Icon name="justify" size={20} /></span>
-          <span class="rt-btn-label">Justify</span>
+          <span class="rt-btn-label">{m.editor_justify()}</span>
         </button>
 
         <span class="rt-divider"></span>
 
-        <button class="rt-btn {active('blockquote')}" title="Blockquote" onclick={() => cmd().toggleBlockquote().run()}>
+        <button class="rt-btn {active('blockquote')}" title={m.editor_quote_title()} onclick={() => cmd().toggleBlockquote().run()}>
           <span class="rt-btn-icon"><Icon name="quote" size={20} /></span>
-          <span class="rt-btn-label">Quote</span>
+          <span class="rt-btn-label">{m.editor_quote()}</span>
         </button>
       {:else}
         {#each extraTabs as t (t.id)}
@@ -2441,7 +2443,7 @@
     role="listbox"
   >
     {#if mentionPicker.items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500">No matching contacts</li>
+      <li class="px-3 py-2 text-xs text-surface-500">{m.editor_no_contacts()}</li>
     {:else}
       {#each mentionPicker.items as c, i (c.id)}
         <li
@@ -2506,7 +2508,7 @@
     role="listbox"
   >
     {#if attachmentPicker.items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500">No attachments to reference</li>
+      <li class="px-3 py-2 text-xs text-surface-500">{m.editor_no_attachments()}</li>
     {:else}
       {#each attachmentPicker.items as a, i (a.content_id)}
         {@const thumb = thumbUrlSync({

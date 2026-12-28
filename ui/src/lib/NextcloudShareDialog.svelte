@@ -167,7 +167,7 @@
       )
       onresolve(results)
     } catch (e) {
-      error = formatError(e) || 'Failed to create share link(s)'
+      error = formatError(e) || m.nc_share_failed()
     } finally {
       sharing = false
     }
@@ -186,23 +186,19 @@
     }}
   >
     <div class="glass-float rounded-2xl w-[28rem] max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">Password-protect link?</h3>
+      <h3 class="text-base font-semibold mb-1">{m.nc_share_title()}</h3>
       <p class="text-xs text-surface-500 mb-3">
-        {paths.length === 1
-          ? 'Anyone with the link can open the file.'
-          : `Anyone with each link can open ${paths.length} files.`}
-        Setting a password gates the recipient behind it; leave it empty
-        to share without one.
+        {m.nc_share_body({ count: paths.length })}
       </p>
 
       <label class="block text-xs text-surface-500 mb-1" for="nc-share-dialog-pw">
-        Password (optional)
+        {m.nc_share_password_label()}
       </label>
       <PasswordInput
         id="nc-share-dialog-pw"
         class="mb-3"
         inputClass="text-sm px-2 py-1.5 rounded-lg"
-        placeholder="Leave blank for no password"
+        placeholder={m.nc_share_password_placeholder()}
         bind:value={password}
         disabled={sharing}
         autofocus
@@ -223,7 +219,7 @@
            single document) practically only use 1 / 3; the upload
            variants ride along for folder shares. -->
       <label class="block text-xs text-surface-500 mb-1" for="nc-share-dialog-perms">
-        Permissions
+        {m.shares_edit_perm_label()}
       </label>
       <Select
         id="nc-share-dialog-perms"
@@ -279,14 +275,14 @@
           disabled={sharing}
           onclick={oncancel}
         >
-          Cancel
+          {m.nextcloud_file_picker_cancel()}
         </button>
         <button
           class="btn preset-filled-primary-500 shrink-0 whitespace-nowrap"
           disabled={sharing}
           onclick={() => void commitShare()}
         >
-          {#if sharing}Sharing…{:else}Share{/if}
+          {sharing ? m.files_view_send_link_sharing() : m.nc_share_submit()}
         </button>
       </div>
     </div>

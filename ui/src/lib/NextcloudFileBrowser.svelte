@@ -180,7 +180,7 @@
         await loadFolder('/')
       }
     } catch (e) {
-      error = formatError(e) || 'Failed to load Nextcloud accounts'
+      error = formatError(e) || m.shares_view_load_accounts_error()
     }
   }
 
@@ -226,7 +226,7 @@
       // The user may be in another folder or account by now.
       if (mine === lastLoad) entries = list
     } catch (e) {
-      if (mine === lastLoad) error = formatError(e) || 'Failed to list folder'
+      if (mine === lastLoad) error = formatError(e) || m.nextcloud_files_list_failed()
     } finally {
       if (mine === lastLoad) loading = false
     }
@@ -236,7 +236,7 @@
   // tree.
   let breadcrumbs = $derived.by(() => {
     const segs = currentPath.split('/').filter(Boolean)
-    const out = [{ label: 'Home', path: '/' }]
+    const out: { label: string; path: string }[] = [{ label: m.nextcloud_files_home(), path: '/' }]
     let acc = ''
     for (const s of segs) {
       acc += '/' + s
@@ -332,14 +332,14 @@
   async function confirmCreateFolder() {
     const trimmed = newFolderName.trim()
     if (!trimmed) {
-      error = 'Folder name is required.'
+      error = m.nextcloud_files_name_required()
       return
     }
     // Names with path separators would silently change which folder
     // the create lands in — block here rather than let the server
     // return a confusing 409.
     if (trimmed.includes('/') || trimmed.includes('\\')) {
-      error = "Folder name can't contain '/' or '\\'."
+      error = m.nextcloud_files_name_invalid()
       return
     }
     creatingFolderInFlight = true
@@ -362,7 +362,7 @@
       next.add(folderPath)
       selected = next
     } catch (e) {
-      error = formatError(e) || 'Failed to create folder'
+      error = formatError(e) || m.sidebar_folder_create_failed()
     } finally {
       creatingFolderInFlight = false
     }
@@ -371,19 +371,18 @@
 
 {#if accounts.length === 0}
   <div class="p-6 text-sm text-surface-500">
-    No Nextcloud account connected. Add one under
-    <strong>Settings → Nextcloud</strong> first.
+    {@html m.shares_view_no_account_html()}
   </div>
 {:else}
   {#if accounts.length > 1}
     <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-      <label for="nc-files-account" class="text-xs text-surface-500">Account</label>
+      <label for="nc-files-account" class="text-xs text-surface-500">{m.shares_view_account_label()}</label>
       <Select
         id="nc-files-account"
         size="sm"
         class="w-72 max-w-full"
         value={accountId}
-        placeholder="Choose an account"
+        placeholder={m.shares_view_account_placeholder()}
         options={accounts.map((a) => ({
           value: a.id,
           label: `${a.display_name ?? a.username} (${a.server_url})`,
@@ -408,8 +407,8 @@
         <button
           class="text-primary-500 hover:bg-primary-500/10 rounded-lg p-1 inline-flex items-center justify-center"
           onclick={startCreateFolder}
-          title="Create a new folder in this directory"
-          aria-label="New folder"
+          title={m.files_view_new_folder_title()}
+          aria-label={m.files_view_new_folder()}
         ><Icon name="add-folder" size={16} /></button>
       {/if}
     </nav>
@@ -420,13 +419,13 @@
         doesn't squeeze the breadcrumbs off-screen on narrow widths.
       -->
       <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <label for="nc-new-folder" class="text-xs text-surface-500">New folder name</label>
+        <label for="nc-new-folder" class="text-xs text-surface-500">{m.nextcloud_files_new_name()}</label>
         <input
           id="nc-new-folder"
           class="input flex-1 px-3 py-1.5 text-sm rounded-lg"
           bind:this={newFolderInput}
           bind:value={newFolderName}
-          placeholder="My folder"
+          placeholder={m.nextcloud_files_new_placeholder()}
           onkeydown={(e) => {
             if (e.key === 'Enter') confirmCreateFolder()
             else if (e.key === 'Escape') cancelCreateFolder()
@@ -457,9 +456,9 @@
 
     <div class="flex-1 overflow-y-auto">
       {#if loading}
-        <div class="p-6 text-sm text-surface-500">Loading…</div>
+        <div class="p-6 text-sm text-surface-500">{m.shell_loading()}</div>
       {:else if entries.length === 0}
-        <div class="p-6 text-sm text-surface-500">This folder is empty.</div>
+        <div class="p-6 text-sm text-surface-500">{m.nextcloud_files_empty()}</div>
       {:else if visibleEntries.length === 0}
         <!-- Folder has files but the filter narrowed everything to
              zero — distinct empty state so the user understands
@@ -506,7 +505,7 @@
                     type="button"
                     role="checkbox"
                     aria-checked={isChecked}
-                    aria-label={isChecked ? `Deselect ${entry.name}` : `Select ${entry.name}`}
+                    aria-label={isChecked ? m.nextcloud_files_deselect({ name: entry.name }) : m.nextcloud_files_select({ name: entry.name })}
                     class="w-4 h-4 shrink-0 rounded-full border-2 transition-colors {isChecked
                       ? 'bg-primary-500 border-surface-400 dark:border-surface-500'
                       : 'border-surface-400 dark:border-surface-500 hover:border-surface-600 dark:hover:border-surface-300'}"
