@@ -39,7 +39,7 @@ use crate::calendar::{
     CreatedEvent, EventSpec, cache_created_event, create_event_impl, rollback_created_event,
     validate_writable_calendar,
 };
-use crate::invite_html::{MeetingInviteCard, format_range, meeting_invite_html};
+use crate::invite_html::{Language, MeetingInviteCard, format_range, meeting_invite_html};
 use crate::mail::{append_draft, build_draft_outgoing};
 use crate::nc::{account_has_feature, load_nc_accounts, nc_session};
 use crate::registry::{NextcloudFeature, ToolAccess, ToolContext, ToolDescriptor, ToolRegistry};
@@ -97,7 +97,12 @@ pub(crate) fn register_meeting_tools(registry: &mut ToolRegistry) {
                 },
                 "subject": {
                     "type": "string",
-                    "description": "Subject of the draft email. Defaults to 'Invitation: <summary>'."
+                    "description": "Subject of the draft email. Defaults to 'Invitation: <summary>' in the language of the card."
+                },
+                "language": {
+                    "type": "string",
+                    "enum": Language::ALL.map(Language::code),
+                    "description": "Language of the invite-card email: its labels, date and default subject. Pick the one the attendees read. Defaults to the language the user has set for Unkai Mail, otherwise English."
                 }
             }
         })),
@@ -237,6 +242,7 @@ struct LiveSteps<'a> {
     summary: String,
     description: Option<String>,
     location: Option<String>,
+    language: Language,
     start: chrono::DateTime<chrono::Utc>,
     end: chrono::DateTime<chrono::Utc>,
     attendees: Vec<String>,
@@ -254,6 +260,7 @@ impl LiveSteps<'_> {
             location: self.location.clone(),
             description: self.description.clone(),
             talk_url: room.map(|r| r.web_url.clone()),
+            language: self.language,
         }
     }
 
@@ -263,13 +270,15 @@ impl LiveSteps<'_> {
         let when = format_range(
             &self.start.with_timezone(&chrono::Local),
             &self.end.with_timezone(&chrono::Local),
+            self.language,
         );
-        let mut lines = vec![self.summary.clone(), format!("When: {when}")];
+        let line = |label, value: &str| format!("{}: {value}", self.language.text(label));
+        let mut lines = vec![self.summary.clone(), line("when", &when)];
         if let Some(location) = self.location.as_deref().filter(|l| !l.trim().is_empty()) {
-            lines.push(format!("Where: {}", location.trim()));
+            lines.push(line("where", location.trim()));
         }
         if let Some(room) = room {
-            lines.push(format!("Talk room: {}", room.web_url));
+            lines.push(line("talk_room", &room.web_url));
         }
         if let Some(description) = self.description.as_deref().filter(|d| !d.trim().is_empty()) {
             lines.push(String::new());
@@ -359,6 +368,24 @@ impl MeetingSteps for LiveSteps<'_> {
 
 // ── Handler ─────────────────────────────────────────────────────
 
+/// The language asked for, or else the one the user picked for the app.
+/// If the app follows the system, only the webview knows which one that
+/// is, so the card is in English.
+async fn card_language(
+    ctx: &ToolContext,
+    args: &Option<JsonObject>,
+) -> Result<Language, ErrorData> {
+    if let Some(code) = optional_str(args, "language")? {
+        return Language::from_code(&code).ok_or_else(|| {
+            let known = Language::ALL.map(Language::code).join(", ");
+            invalid(format!("parameter 'language' must be one of: {known}"))
+        });
+    }
+    let settings = ctx.settings.read().await;
+    let picked = (!settings.ui_locale_auto).then_some(settings.ui_locale.as_str());
+    Ok(picked.and_then(Language::from_code).unwrap_or(Language::En))
+}
+
 async fn create_meeting_invite(
     ctx: ToolContext,
     args: Option<JsonObject>,
@@ -373,8 +400,12 @@ async fn create_meeting_invite(
     let location = optional_str(&args, "location")?;
     let include_talk_room = optional_bool(&args, "include_talk_room")?.unwrap_or(false);
     let room_name = optional_str(&args, "talk_room_name")?.unwrap_or_else(|| summary.clone());
-    let subject =
-        optional_str(&args, "subject")?.unwrap_or_else(|| format!("Invitation: {summary}"));
+    let language = card_language(&ctx, &args).await?;
+    let subject = optional_str(&args, "subject")?.unwrap_or_else(|| {
+        language
+            .text("meeting_subject")
+            .replace("{title}", &summary)
+    });
 
     if end <= start {
         return Err(invalid("end must be after start"));
@@ -414,6 +445,7 @@ async fn create_meeting_invite(
         summary,
         description,
         location,
+        language,
         start,
         end,
         attendees,
@@ -704,6 +736,23 @@ mod precheck_tests {
             .await
             .expect_err("unknown mail account should error");
         assert!(err.message.contains("unknown account_id"));
+    }
+
+    #[tokio::test]
+    async fn the_card_language_is_asked_for_or_the_one_of_the_app() {
+        let ctx = test_context();
+        let args = |value: serde_json::Value| value.as_object().cloned();
+        let german = args(json!({"language": "de"}));
+        assert_eq!(card_language(&ctx, &german).await.unwrap(), Language::De);
+        assert_eq!(card_language(&ctx, &None).await.unwrap(), Language::En);
+        {
+            let mut settings = ctx.settings.write().await;
+            settings.ui_locale = "de".into();
+            settings.ui_locale_auto = false;
+        }
+        assert_eq!(card_language(&ctx, &None).await.unwrap(), Language::De);
+        let unknown = args(json!({"language": "xx"}));
+        assert!(card_language(&ctx, &unknown).await.is_err());
     }
 
     #[tokio::test]

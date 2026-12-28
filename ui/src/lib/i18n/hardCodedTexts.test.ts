@@ -1,44 +1,24 @@
 /**
  * Every text the user sees comes from `messages/*.json` (#190, #701).
  * This test fails on new texts that are written into the code.
- *
- * `untranslated.json` lists the files that still have such texts, and
- * how many.  The numbers only ever go down: no new entries.
  */
 
 import { describe, expect, test } from 'vitest'
 import { findHardCodedTexts } from './findHardCodedTexts'
-import untranslated from './untranslated.json'
 
 const sources = import.meta.glob(
   ['/src/**/*.svelte', '/src/**/*.ts', '!/src/**/*.test.ts', '!/src/paraglide/**', '!/src/lib/i18n/**'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>
 
-const known: Record<string, number> = untranslated
-
 describe('hard-coded texts', () => {
   test('all texts are in messages/*.json', () => {
     const problems: string[] = []
     for (const [path, source] of Object.entries(sources)) {
       const file = path.replace('/src/', '')
-      const texts = findHardCodedTexts(file, source)
-      const allowed = known[file] ?? 0
-      if (texts.length > allowed) {
-        problems.push(
-          `${file}: ${texts.length - allowed} new hard-coded text(s). Put them into messages/en.json and de.json. All ${texts.length} in this file:`,
-          ...texts.map((t) => `  src/${file}:${t.line}  ${t.text}`),
-        )
-      } else if (texts.length < allowed) {
-        problems.push(
-          texts.length === 0
-            ? `${file} is translated: remove it from untranslated.json`
-            : `${file} has fewer hard-coded texts: change ${allowed} to ${texts.length} in untranslated.json`,
-        )
-      }
+      for (const t of findHardCodedTexts(file, source)) problems.push(`src/${file}:${t.line}  ${t.text}`)
     }
-    for (const file of Object.keys(known))
-      if (!(`/src/${file}` in sources)) problems.push(`${file} is gone: remove it from untranslated.json`)
+    // Put them into messages/en.json and de.json.
     expect(problems.join('\n')).toBe('')
   })
 })

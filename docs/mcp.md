@@ -169,7 +169,7 @@ tools are neither advertised nor callable.
 | `rsvp_event` | Calendar | **Write** | **Off** | Calendar | ⚠️ Accept/decline/tentative on an invite; the **organiser is notified by email** (iMIP reply). |
 | `list_talk_rooms` | Talk | Read | On | Talk | Lists your Nextcloud Talk conversations with join links. |
 | `create_talk_room` | Talk | **Write** | **Off** | Talk | ⚠️ Participants without a Nextcloud account are added as guests and **immediately emailed an invite link** by the server. |
-| `create_meeting_invite` | Calendar | **Write** | **Off** | Calendar (Talk optional) | Composite: optional Talk room + calendar event + a styled invite-card **draft**. ⚠️ The event's **iMIP invitations are emailed to attendees immediately**; only the invite-card email stays a draft. Failed steps are rolled back (a rolled-back event triggers iMIP cancellation notices). |
+| `create_meeting_invite` | Calendar | **Write** | **Off** | Calendar (Talk optional) | Composite: optional Talk room + calendar event + a styled invite-card **draft**, in English or German (`language`). ⚠️ The event's **iMIP invitations are emailed to attendees immediately**; only the invite-card email stays a draft. Failed steps are rolled back (a rolled-back event triggers iMIP cancellation notices). |
 
 **Encrypted content policy.** Independent of the per-tool toggles,
 *Settings → AI* has an "expose decrypted content" switch (default

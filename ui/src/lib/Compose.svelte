@@ -24,9 +24,10 @@
   import { formatError } from './errors'
   import { openExternalPopout } from './standalonePopoutWindow'
   import {
-    meetingInviteHtml,
-    talkInviteHtml,
-    formInviteHtml,
+    inviteCardHtml,
+    isInviteCard,
+    translateInviteSubject,
+    type InviteCard,
     type MeetingInvite,
   } from './inviteHtml'
   import RichTextEditor, {
@@ -45,6 +46,8 @@
   import { openAttachment } from './attachmentOpen'
   import { mentionsAttachment } from './attachmentMentions'
   import { m } from '../paraglide/messages'
+  import { getLocale, locales, type Locale } from '../paraglide/runtime'
+  import { LOCALE_LABELS } from './i18n/localeLabels'
   import CreateTalkRoomModal, { type TalkRoom } from './CreateTalkRoomModal.svelte'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import { openComposeInStandaloneWindow } from './standaloneComposeWindow'
@@ -221,6 +224,9 @@
     pendingTalkParticipants?: string[]
     createdTalkLink?: { name: string; url: string } | null
     createdFormId?: number | null
+    /** The cards in the body, so that their language can still change. */
+    inviteCards?: InviteCard[]
+    cardLanguage?: Locale
     createdShares?: ShareLink[]
     /** Goes into the calendar once the mail is sent. */
     stagedEvent?: StagedMeetingEvent | null
@@ -546,6 +552,35 @@
   })
   // svelte-ignore state_referenced_locally
   const carriedOver = initial?.carriedOver
+
+  // ── Language of the invitation cards (#701) ─────────────────
+  // The recipient reads them, and only the sender knows the language of
+  // the recipient.  It starts with the one of the app.
+  // svelte-ignore state_referenced_locally
+  let cardLanguage = $state<Locale>(carriedOver?.cardLanguage ?? getLocale())
+  /** What the cards in the body were made from.  A card the user deleted
+      stays in here, as undo can bring it back. */
+  // svelte-ignore state_referenced_locally
+  let inviteCards = $state<InviteCard[]>(carriedOver?.inviteCards ?? [])
+
+  /** The HTML of a new card for the body. */
+  function newCard(card: InviteCard): string {
+    inviteCards.push(card)
+    return inviteCardHtml(card, cardLanguage)
+  }
+
+  function changeCardLanguage(language: Locale) {
+    cardLanguage = language
+    editorApi?.replaceBlocks(
+      inviteCards.map((card) => card.kind),
+      (html) => {
+        const card = inviteCards.find((card) => isInviteCard(html, card))
+        return card ? inviteCardHtml(card, language) : null
+      },
+    )
+    for (const card of inviteCards) subject = translateInviteSubject(subject, card, language)
+  }
+
   // svelte-ignore state_referenced_locally
   let attachments = $state<Attachment[]>(initial?.attachments ?? [])
   /** Promise of the currently-in-flight `persistDraftToImap` call,
@@ -738,6 +773,9 @@
   // onchange callback.
   // svelte-ignore state_referenced_locally
   let bodyHtml = $state(initialBodyHtml())
+  const hasInviteCard = $derived(
+    inviteCards.some((card) => bodyHtml.includes(`data-unkai-block="${card.kind}"`)),
+  )
 
   // ── Attachment-mention warning (#250) ────────────────────────
   // When the user writes "attachment" / "Anhang" / "anbei" /
@@ -885,9 +923,9 @@
     // typing space.  Reply / "Respond with meeting" flows
     // depend on the meeting card landing above the signature
     // (the signature is the bottom of the user's content).
-    if (initial?.meetingInvite) lead += meetingInviteHtml(initial.meetingInvite)
-    if (initial?.talkLink) lead += talkInviteHtml(initial.talkLink)
-    if (initial?.formLink) lead += formInviteHtml(initial.formLink)
+    if (initial?.meetingInvite) lead += newCard({ kind: 'meeting-invite', invite: initial.meetingInvite })
+    if (initial?.talkLink) lead += newCard({ kind: 'talk-invite', invite: initial.talkLink })
+    if (initial?.formLink) lead += newCard({ kind: 'form-invite', invite: initial.formLink })
     if (initial?.nextcloudLinks && initial.nextcloudLinks.length > 0) {
       const items = initial.nextcloudLinks
         .map((l) => `<p>🔗 <a href="${escapeAttribute(l.url)}">${escapeHtml(l.filename)}</a></p>`)
@@ -1481,7 +1519,7 @@
       if (!subject.trim() && row.title.trim()) subject = row.title
       if (row.public_url) {
         editorApi?.insertAboveSignature(
-          formInviteHtml({ title, url: row.public_url }),
+          newCard({ kind: 'form-invite', invite: { title, url: row.public_url } }),
         )
       }
       showFormModal = false
@@ -1602,7 +1640,7 @@
       const isUrl = /^https?:\/\//i.test((saved.location ?? '').trim())
       if (isUrl) {
         createdTalkLink = {
-          name: saved.summary || '(meeting)',
+          name: saved.summary || m.event_editor_talk_room_default(),
           url: saved.location!.trim(),
         }
       }
@@ -1636,7 +1674,7 @@
     // of the signoff region; new cards stack above any existing
     // ones so a later insert isn't buried below a previously
     // dropped block (#320 + follow-up).
-    editorApi?.insertAboveSignature(meetingInviteHtml(invite))
+    editorApi?.insertAboveSignature(newCard({ kind: 'meeting-invite', invite }))
   }
 
   /** Combined To + Cc list as bare/RFC-formatted address strings,
@@ -1654,7 +1692,7 @@
       Backspace deletes the whole thing if the user changes
       their mind. */
   function injectTalkBlock(link: { name: string; url: string }) {
-    editorApi?.insertAboveSignature(talkInviteHtml(link))
+    editorApi?.insertAboveSignature(newCard({ kind: 'talk-invite', invite: link }))
   }
 
   function onTalkRoomCreated(room: TalkRoom, participants: string[]) {
@@ -1689,60 +1727,10 @@
     mergeIntoRecipients(participants)
     // Talk button is a "share this room now" gesture so the body
     // block goes in immediately.  The Add-Event auto-create path
-    // bypasses this callback (uses `createTalkRoomSilently`) so its
+    // bypasses this callback so its
     // block can be deferred until the event is saved.
     injectTalkBlock(createdTalkLink)
   }
-
-  /**
-   * Create a Talk room without going through CreateTalkRoomModal —
-   * used by the Add-Event path so the auto-created room's URL is
-   * available to prefill the event's URL field. The body block is
-   * **not** injected here; that happens after the event is saved
-   * (per the user-facing "after the event is saved, add the talk
-   * link to the mail body" semantics).
-   */
-  async function createTalkRoomSilently() {
-    const id = ncAccountId
-    if (!id) return
-    const seen = new Set<string>()
-    const dedupd: { kind: 'email'; value: string }[] = []
-    for (const r of recipients()) {
-      const addr = bareAddress(r)
-      if (!addr) continue
-      const k = addr.toLowerCase()
-      if (seen.has(k)) continue
-      seen.add(k)
-      dedupd.push({ kind: 'email', value: addr })
-    }
-    const room = await api.talk.createTalkRoom({
-      ncId: id,
-      // Talk requires a non-empty name. Fall back to a generic label
-      // when the user hasn't set a subject yet — they can rename in
-      // Nextcloud later.
-      roomName: subject.trim() || '(meeting)',
-      // #86: defer participant invites until Send.  The room is
-      // minted empty here; the recipient list rides along in
-      // `pendingTalkParticipants` so `send()` can flush the lot once
-      // the mail actually goes out.
-      participants: [],
-      // #124: mint as public so externals can join via the link in
-      // the body.  The send-time sync downgrades to private once we
-      // confirm every recipient is an internal NC user (mirrors
-      // EventEditor's policy — same UX in both surfaces).
-      roomType: 3,
-    })
-    createdTalkLink = { name: room.display_name, url: room.web_url }
-    talkRoomToken = room.token
-    talkRoomIsPublic = true
-    for (const p of dedupd) {
-      const k = p.value.toLowerCase()
-      if (!talkRoomParticipants.has(k) && !pendingTalkParticipants.some((x) => bareAddress(x).toLowerCase() === k)) {
-        pendingTalkParticipants = [...pendingTalkParticipants, p.value]
-      }
-    }
-  }
-
 
   /** Persist the current compose state to the account's IMAP Drafts
       folder via `save_draft` on the backend. The draft lands in the
@@ -2159,6 +2147,8 @@
         pendingTalkParticipants: [...pendingTalkParticipants],
         createdTalkLink: $state.snapshot(createdTalkLink),
         createdFormId,
+        inviteCards: $state.snapshot(inviteCards),
+        cardLanguage,
         createdShares: $state.snapshot(createdShares),
         stagedEvent: $state.snapshot(stagedEvent),
       },
@@ -2871,6 +2861,27 @@
         <label class="text-xs w-14 text-on-glass-muted" for="compose-subject">{m.mail_header_subject()}</label>
         <input id="compose-subject" class="input flex-1 px-3 py-2 text-sm rounded-lg" bind:value={subject} />
       </div>
+
+      {#if hasInviteCard}
+        <div class="flex items-center gap-2" role="group" aria-label={m.compose_card_language()}>
+          <span class="text-xs text-on-glass-muted">{m.compose_card_language()}</span>
+          <div class="inline-flex rounded-lg border border-surface-300 dark:border-surface-600 overflow-hidden text-xs">
+            {#each locales as language (language)}
+              <button
+                type="button"
+                class="px-2.5 py-1 transition-colors {cardLanguage === language
+                  ? 'bg-primary-500 text-white'
+                  : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
+                aria-pressed={cardLanguage === language}
+                title={LOCALE_LABELS[language]}
+                aria-label={LOCALE_LABELS[language]}
+                disabled={sending}
+                onclick={() => changeCardLanguage(language)}
+              >{language.toUpperCase()}</button>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       <!-- `flex-1 min-h-0` makes this the stretchy slot in the body
            column; the editor inside uses `h-full` to fill it.
