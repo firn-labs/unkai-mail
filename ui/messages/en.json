@@ -1777,5 +1777,208 @@
   "mail_to_task_failed": "Failed to create task: {error}",
   "mail_to_note_saved": "Saved to Notes",
   "mail_to_note_saved_title": "Saved \"{title}\" to Nextcloud Notes.",
-  "mail_to_note_failed": "Failed to save note: {error}"
+  "mail_to_note_failed": "Failed to save note: {error}",
+  "editor_placeholder": "Write your message…",
+  "editor_image_url": "Image URL",
+  "editor_font_default": "Default",
+  "editor_font_sans": "Sans-serif",
+  "editor_font_serif": "Serif",
+  "editor_font_mono": "Monospace",
+  "editor_font": "Font",
+  "editor_tab_format": "Format",
+  "editor_tab_insert": "Insert",
+  "editor_tab_layout": "Layout",
+  "editor_undo": "Undo",
+  "editor_undo_title": "Undo (Ctrl+Z)",
+  "editor_redo": "Redo",
+  "editor_redo_title": "Redo (Ctrl+Y)",
+  "editor_font_title": "Font family",
+  "editor_font_search": "Search fonts ({count} system)",
+  "editor_font_none": "No fonts match \"{query}\".",
+  "editor_bold": "Bold",
+  "editor_bold_title": "Bold (Ctrl+B)",
+  "editor_italic": "Italic",
+  "editor_italic_title": "Italic (Ctrl+I)",
+  "editor_underline": "Underline",
+  "editor_underline_title": "Underline (Ctrl+U)",
+  "editor_strike": "Strike",
+  "editor_strike_title": "Strikethrough",
+  "editor_color": "Color",
+  "editor_color_title": "Text color",
+  "editor_highlight": "Highlight",
+  "editor_highlight_title": "Highlight color",
+  "editor_clear": "Clear",
+  "editor_clear_title": "Clear all formatting",
+  "editor_image": "Image",
+  "editor_image_title": "Insert image from local file",
+  "editor_table": "Table",
+  "editor_table_title": "Insert table at cursor",
+  "editor_rule": "HR",
+  "editor_rule_title": "Horizontal rule",
+  "editor_emoji": "Emoji",
+  "editor_emoji_title": "Insert emoji",
+  "editor_row_above": "Row above",
+  "editor_row_above_title": "Add row above",
+  "editor_row_below": "Row below",
+  "editor_row_below_title": "Add row below",
+  "editor_column_left": "Col left",
+  "editor_column_left_title": "Add column left",
+  "editor_column_right": "Col right",
+  "editor_column_right_title": "Add column right",
+  "editor_row_delete": "Del row",
+  "editor_row_delete_title": "Delete current row",
+  "editor_column_delete": "Del col",
+  "editor_column_delete_title": "Delete current column",
+  "editor_cell_color": "Cell colour",
+  "editor_cell_color_title": "Cell background colour",
+  "editor_cell_clear": "Clear fill",
+  "editor_cell_clear_title": "Clear cell background colour",
+  "editor_table_delete": "Del table",
+  "editor_table_delete_title": "Delete entire table",
+  "editor_bullets": "Bullets",
+  "editor_bullets_title": "Bullet list",
+  "editor_numbered": "Numbered",
+  "editor_numbered_title": "Numbered list",
+  "editor_left": "Left",
+  "editor_left_title": "Align left",
+  "editor_center": "Center",
+  "editor_center_title": "Align center",
+  "editor_right": "Right",
+  "editor_right_title": "Align right",
+  "editor_quote": "Quote",
+  "editor_quote_title": "Blockquote",
+  "editor_justify": "Justify",
+  "editor_heading": "Heading {level}",
+  "editor_link": "Link",
+  "editor_link_title": "Insert link",
+  "editor_link_apply": "Apply",
+  "editor_link_remove": "Remove",
+  "editor_link_remove_title": "Remove link",
+  "editor_image_nextcloud": "NC image",
+  "editor_image_nextcloud_title": "Insert image from Nextcloud",
+  "editor_image_web": "From URL",
+  "editor_image_web_title": "Insert image from URL",
+  "editor_table_size": "Pick size",
+  "editor_table_cell": "{rows} × {columns} table",
+  "editor_no_contacts": "No matching contacts",
+  "editor_no_attachments": "No attachments to reference",
+  "compose_tab_attach": "Attach",
+  "compose_tab_meetings": "Meetings",
+  "compose_tab_encryption": "Encryption",
+  "compose_tab_options": "Options",
+  "compose_draft_failed": "Failed to save draft",
+  "compose_no_recipient": "At least one recipient is required.",
+  "compose_send_failed": "Failed to send",
+  "compose_title": "New message",
+  "compose_popout": "Pop out",
+  "compose_popout_title": "Open this draft in a separate window",
+  "compose_to_placeholder": "alice@example.com, bob@example.com",
+  "compose_show_cc_bcc": "Cc/Bcc",
+  "mail_header_bcc": "Bcc",
+  "mail_header_subject": "Subject",
+  "compose_attachment_preview": "Preview {name}",
+  "compose_attach": "Attach",
+  "compose_attach_title": "Attach a file from your computer",
+  "compose_nextcloud": "NC Files",
+  "compose_nextcloud_title": "Attach a file or link from Nextcloud",
+  "compose_talk_title": "Create a Nextcloud Talk room with the current recipients",
+  "compose_event": "Event",
+  "compose_event_title": "Create a calendar event with the current recipients (saved on send)",
+  "compose_save": "Save",
+  "compose_save_title": "Save the current draft to the Drafts folder",
+  "compose_send": "Send",
+  "compose_sending": "Sending…",
+  "compose_window_title": "Compose — Unkai Mail",
+  "compose_window_accounts_failed": "Could not load mail accounts.",
+  "compose_window_no_state": "No popout state found and no accounts configured.",
+  "signature_window_title": "Signature — {account}",
+  "nextcloud_files_list_failed": "Failed to list folder",
+  "nextcloud_files_home": "Home",
+  "nextcloud_files_name_required": "Folder name is required.",
+  "nextcloud_files_name_invalid": "Folder name can't contain '/' or '\\'.",
+  "nextcloud_files_new_name": "New folder name",
+  "nextcloud_files_new_placeholder": "My folder",
+  "nextcloud_files_empty": "This folder is empty.",
+  "nextcloud_files_select": "Select {name}",
+  "nextcloud_files_deselect": "Deselect {name}",
+  "nextcloud_file_picker_failed": "Failed",
+  "nextcloud_file_picker_download_failed": "Failed to download the files",
+  "nextcloud_file_picker_done": "Done",
+  "nextcloud_file_picker_queued": "Queued",
+  "nextcloud_file_picker_saving_to": "Saving to {path}",
+  "nextcloud_file_picker_none_selected": "Nothing selected",
+  "nextcloud_file_picker_files_selected": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} file selected",
+        "plural=other": "{count} files selected"
+      }
+    }
+  ],
+  "nextcloud_file_picker_folders_selected": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} folder selected",
+        "plural=other": "{count} folders selected"
+      }
+    }
+  ],
+  "nextcloud_file_picker_both_selected": [
+    {
+      "declarations": [
+        "input files",
+        "input folders",
+        "local filePlural = files: plural",
+        "local folderPlural = folders: plural"
+      ],
+      "selectors": [
+        "filePlural",
+        "folderPlural"
+      ],
+      "match": {
+        "filePlural=one, folderPlural=one": "{files} file, {folders} folder selected",
+        "filePlural=one, folderPlural=other": "{files} file, {folders} folders selected",
+        "filePlural=other, folderPlural=one": "{files} files, {folders} folder selected",
+        "filePlural=other, folderPlural=other": "{files} files, {folders} folders selected"
+      }
+    }
+  ],
+  "nextcloud_file_picker_share": "Share as link",
+  "nextcloud_file_picker_share_title": "Insert public download links into the email body",
+  "nextcloud_file_picker_attach": "Attach",
+  "nextcloud_file_picker_attach_title": "Download selected files and attach them to the email",
+  "nc_share_failed": "Failed to create the share links",
+  "nc_share_title": "Password-protect link?",
+  "nc_share_body": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Anyone with the link can open the file. Setting a password gates the recipient behind it; leave it empty to share without one.",
+        "plural=other": "Anyone with each link can open {count} files. Setting a password gates the recipient behind it; leave it empty to share without one."
+      }
+    }
+  ],
+  "nc_share_password_label": "Password (optional)",
+  "nc_share_password_placeholder": "Leave blank for no password",
+  "nc_share_submit": "Share"
 }
