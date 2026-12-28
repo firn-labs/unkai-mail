@@ -1,7 +1,6 @@
 {
   "lib/AccountSettings.svelte": 175,
   "lib/AccountSetup.svelte": 5,
-  "lib/ContactsView.svelte": 95,
   "lib/CreateTalkRoomModal.svelte": 10,
   "lib/EncryptionSettings.svelte": 2,
   "lib/FilesView.svelte": 14,

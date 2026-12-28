@@ -447,15 +447,13 @@
 
   // ── Contact Group (CATEGORIES) CRUD ────────────────────────
   async function createCategory() {
-    const name = prompt('New Contact Group — name?')?.trim()
+    const name = prompt(m.contact_groups_new_prompt())?.trim()
     if (!name) return
     if (contacts.length === 0) {
-      formError = 'Add at least one contact before creating a Contact Group — a tag with no contacts vanishes on the next sync.'
+      formError = m.contact_groups_new_no_contacts()
       return
     }
-    const seedRaw = prompt(
-      `Seed members — paste contact emails separated by commas (or leave blank to add later via drag-drop).`,
-    )
+    const seedRaw = prompt(m.contact_groups_new_members_prompt())
     if (seedRaw === null) return
     const seedEmails = new Set(
       seedRaw
@@ -469,7 +467,7 @@
     if (seedIds.length === 0) {
       // No matching contacts — the category would vanish.
       // Bail with a hint rather than silently doing nothing.
-      formError = 'None of the pasted emails matched a cached contact — Contact Group not created.'
+      formError = m.contact_groups_new_no_match()
       return
     }
     for (const id of seedIds) {
@@ -483,24 +481,24 @@
     selectedScope = `category:${name}`
   }
   async function renameCategory(name: string) {
-    const next = prompt('Rename Contact Group', name)?.trim()
+    const next = prompt(m.contact_groups_rename_prompt(), name)?.trim()
     if (!next || next === name) return
     try {
       await api.contacts.renameContactCategory({ old: name, new: next })
       await reloadContacts()
       if (selectedScope === `category:${name}`) selectedScope = `category:${next}`
     } catch (e) {
-      formError = formatError(e) || 'Failed to rename Contact Group'
+      formError = formatError(e) || m.contact_groups_rename_failed()
     }
   }
   async function deleteCategory(name: string) {
-    if (!confirm(`Remove the "${name}" tag from every contact carrying it? Contacts themselves are kept.`)) return
+    if (!confirm(m.contact_groups_delete_confirm({ name }))) return
     try {
       await api.contacts.deleteContactCategory({ name })
       await reloadContacts()
       if (selectedScope === `category:${name}`) selectedScope = 'all'
     } catch (e) {
-      formError = formatError(e) || 'Failed to delete Contact Group'
+      formError = formatError(e) || m.contact_groups_delete_failed()
     }
   }
   async function toggleCategoryAsList(name: string, currentlyOn: boolean) {
@@ -518,7 +516,7 @@
         m.id === `cat:${name}` ? { ...m, hiddenFromAutocomplete: currentlyOn } : m,
       )
     } catch (e) {
-      formError = formatError(e) || 'Failed to toggle "Use as mailing list"'
+      formError = formatError(e) || m.mailing_lists_hide_failed()
     }
   }
   async function addContactIdToCategory(contactId: string, name: string) {
@@ -526,7 +524,7 @@
       await api.contacts.addContactToCategory({ contactId, category: name })
       await reloadContacts()
     } catch (e) {
-      formError = formatError(e) || 'Failed to tag contact'
+      formError = formatError(e) || m.contact_groups_add_failed()
     }
   }
 
@@ -545,7 +543,7 @@
     const name = newListForm.name.trim()
     if (!name) return
     if (accounts.length === 0) {
-      newListError = 'No Nextcloud account is connected.'
+      newListError = m.mailing_lists_new_no_account()
       return
     }
     newListBusy = true
@@ -557,14 +555,14 @@
         books = await api.contacts.listNextcloudAddressbooks({ ncId })
         addressbooksByAccount[ncId] = books
       } catch (e) {
-        newListError = formatError(e) || 'Failed to list addressbooks'
+        newListError = formatError(e) || m.mailing_lists_addressbooks_failed()
         newListBusy = false
         return
       }
     }
     const book = books[0]
     if (!book) {
-      newListError = 'No addressbook available.'
+      newListError = m.mailing_lists_new_no_addressbook()
       newListBusy = false
       return
     }
@@ -598,13 +596,13 @@
       }
       newListForm = null
     } catch (e) {
-      newListError = formatError(e) || 'Failed to create mailing list'
+      newListError = formatError(e) || m.mailing_lists_new_failed()
     } finally {
       newListBusy = false
     }
   }
   async function deleteManualMailingList(id: string, name: string) {
-    if (!confirm(`Delete mailing list "${name}"? Members are not affected.`)) return
+    if (!confirm(m.mailing_lists_delete_confirm({ name }))) return
     // Manual rows use `list:<vcard-uid>` ids; the underlying
     // group_id (composite contact id) is `nc::uid`.  Strip the
     // prefix to get back to the contact-handle id.
@@ -613,7 +611,7 @@
       await api.contacts.deleteContactGroup({ groupId })
       mailingLists = mailingLists.filter((m) => m.id !== id)
     } catch (e) {
-      formError = formatError(e) || 'Failed to delete mailing list'
+      formError = formatError(e) || m.mailing_lists_delete_failed()
     }
   }
   /** Add a contact to the currently-selected mailing list.
@@ -638,7 +636,7 @@
       try {
         await changeMembers(ml, (group) => {
           if (group.nextcloudAccountId !== target.nextcloud_account_id) {
-            throw new Error('A list can only hold contacts of its own account')
+            throw new Error(m.mailing_lists_member_other_account())
           }
           return [...new Set([...group.memberUids, bareUidOfContact(target.id)])]
         })
@@ -647,7 +645,7 @@
         mailingLists = mailingLists.map((m) =>
           m.id === ml.id ? { ...m, members: m.members.filter((mm) => mm !== memberView) } : m,
         )
-        formError = formatError(e) || 'Failed to add member'
+        formError = formatError(e) || m.mailing_lists_member_add_failed()
       }
     } else if (ml.source === 'category') {
       mailingLists = mailingLists.map((m) =>
@@ -664,7 +662,7 @@
         await api.contacts.addContactToCategory({ contactId, category: ml.name })
       } catch (e) {
         await reloadContacts()
-        formError = formatError(e) || 'Failed to tag contact'
+        formError = formatError(e) || m.contact_groups_add_failed()
       }
     }
   }
@@ -695,7 +693,7 @@
         mailingLists = mailingLists.map((m) =>
           m.id === ml.id ? { ...m, members: before } : m,
         )
-        formError = formatError(e) || 'Failed to remove member'
+        formError = formatError(e) || m.mailing_lists_member_remove_failed()
       }
     } else if (ml.source === 'category') {
       const target = contacts.find(
@@ -721,7 +719,7 @@
         })
       } catch (e) {
         await reloadContacts()
-        formError = formatError(e) || 'Failed to untag contact'
+        formError = formatError(e) || m.contact_groups_remove_failed()
       }
     }
   }
@@ -734,7 +732,7 @@
     const groupId = ml.id.replace(/^list:/, '')
     const groups: ContactGroup[] = await api.contacts.listContactGroups()
     const group = groups.find((g) => g.id === groupId)
-    if (!group) throw new Error('The list is gone')
+    if (!group) throw new Error(m.mailing_lists_gone())
     await api.contacts.updateContactGroup({
       groupId,
       displayName: null,
@@ -761,7 +759,7 @@
         m.id === id ? { ...m, hiddenFromAutocomplete: !currently } : m,
       )
     } catch (e) {
-      formError = formatError(e) || 'Failed to toggle hide flag'
+      formError = formatError(e) || m.mailing_lists_hide_failed()
     }
   }
 
@@ -789,7 +787,7 @@
         )
       }
     } catch (e) {
-      formError = formatError(e) || 'Failed to rename mailing list'
+      formError = formatError(e) || m.mailing_lists_rename_failed()
     }
   }
 
@@ -812,7 +810,7 @@
         m.id === ml.id ? { ...m, emoji } : m,
       )
     } catch (e) {
-      formError = formatError(e) || 'Failed to set emoji'
+      formError = formatError(e) || m.mailing_lists_emoji_failed()
     }
   }
 
@@ -851,7 +849,7 @@
     try {
       accounts = await api.nextcloud.getNextcloudAccounts()
       if (accounts.length === 0) {
-        error = 'Connect a Nextcloud account first to sync contacts.'
+        error = m.contacts_view_no_account()
         loading = false
         return
       }
@@ -861,7 +859,7 @@
       formAccountId = accounts[0].id
       void loadAddressbooksFor(formAccountId)
     } catch (e) {
-      error = formatError(e) || 'Failed to load contacts'
+      error = formatError(e) || m.contacts_view_load_failed()
     } finally {
       loading = false
     }
@@ -1563,7 +1561,7 @@
     formError = ''
     const input = buildInput()
     if (!input.display_name) {
-      formError = 'Please enter a name.'
+      formError = m.contact_form_name_required()
       return
     }
 
@@ -1571,7 +1569,7 @@
     try {
       if (selectedId === 'new') {
         if (!formAccountId || !formAddressbookUrl || !formAddressbookName) {
-          formError = 'Pick a Nextcloud account and addressbook first.'
+          formError = m.contact_form_addressbook_required()
           return
         }
         const created = await api.contacts.createContact({
@@ -1601,7 +1599,7 @@
         void pushKeysToCryptoCache(updated)
       }
     } catch (e) {
-      formError = formatError(e) || 'Failed to save contact'
+      formError = formatError(e) || m.contact_form_save_failed()
     } finally {
       saving = false
     }
@@ -1617,7 +1615,7 @@
       selectedId = null
       deleteConfirm = false
     } catch (e) {
-      formError = formatError(e) || 'Failed to delete contact'
+      formError = formatError(e) || m.contact_view_delete_failed()
     } finally {
       saving = false
     }
@@ -1699,14 +1697,14 @@
           ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
           : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
         onclick={() => selectTab('contacts')}
-      >Contacts</button>
+      >{m.contacts_view_tab_contacts()}</button>
       <button
         type="button"
         class="flex-1 px-2 py-2 text-sm rounded-lg transition-colors {activeTab === 'lists'
           ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
           : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
         onclick={() => selectTab('lists')}
-      >Lists</button>
+      >{m.contacts_view_tab_lists()}</button>
     </div>
     {#if activeTab === 'contacts'}
     <div class="flex-1 overflow-y-auto px-2 py-3 space-y-1">
@@ -1718,7 +1716,7 @@
         onclick={() => (selectedScope = 'all')}
       >
         <span class="w-6 flex items-center justify-center"><Icon name="meetings" size={16} /></span>
-        <span class="flex-1 truncate">All contacts</span>
+        <span class="flex-1 truncate">{m.contacts_view_all()}</span>
         <span class="text-xs text-surface-500">{contacts.length}</span>
       </button>
 
@@ -1728,7 +1726,7 @@
            addressbook path, so we approximate by NC account). -->
       {#if allAddressbooks.length > 0}
         <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">
-          Addressbooks
+          {m.contacts_view_addressbooks()}
         </div>
         {#each allAddressbooks as b (`${b.ncId}::${b.name}`)}
           {@const sel = selectedScope === bookScope(b.ncId, b.name)}
@@ -1750,11 +1748,11 @@
            it; right-click opens rename / delete; the swatch
            toggles "Use as mailing list". -->
       <div class="px-3 pt-3 pb-1 flex items-center justify-between">
-        <span class="text-[10px] uppercase tracking-wider text-surface-500">Contact Groups</span>
+        <span class="text-[10px] uppercase tracking-wider text-surface-500">{m.contact_groups_title()}</span>
         <button
           class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10"
-          title="New Contact Group"
-          aria-label="New Contact Group"
+          title={m.contact_groups_new()}
+          aria-label={m.contact_groups_new()}
           onclick={() => void createCategory()}
         >+</button>
       </div>
@@ -1816,8 +1814,8 @@
                the aside's own viewport position. -->
           <button
             class="w-5 h-5 rounded-sm shrink-0 text-surface-500 hover:bg-surface-300 dark:hover:bg-surface-600 leading-none"
-            title="More actions"
-            aria-label="Contact Group actions"
+            title={m.contacts_view_more_actions()}
+            aria-label={m.contact_groups_actions()}
             onclick={(e) => {
               e.stopPropagation()
               const r = anchorRect(e.currentTarget as HTMLElement)
@@ -1874,8 +1872,8 @@
                  autocomplete, outlined = suppressed. -->
             <button
               class="w-3 h-3 rounded-sm shrink-0 border border-primary-500 transition-colors cursor-pointer {hidden ? 'bg-transparent' : 'bg-primary-500'}"
-              title={hidden ? 'Show in autocomplete' : 'Hide from autocomplete'}
-              aria-label={hidden ? 'Show in autocomplete' : 'Hide from autocomplete'}
+              title={hidden ? m.mailing_lists_show() : m.mailing_lists_hide()}
+              aria-label={hidden ? m.mailing_lists_show() : m.mailing_lists_hide()}
               onclick={(e) => {
                 e.stopPropagation()
                 if (ml.source === 'category') {
@@ -1919,8 +1917,8 @@
             {#if ml.source !== 'team'}
               <button
                 class="w-5 h-5 rounded-sm text-surface-500 hover:bg-surface-300 dark:hover:bg-surface-600 leading-none shrink-0"
-                title="More actions"
-                aria-label="Mailing list actions"
+                title={m.contacts_view_more_actions()}
+                aria-label={m.mailing_lists_actions()}
                 onclick={(e) => {
                   e.stopPropagation()
                   const r = anchorRect(e.currentTarget as HTMLElement)
@@ -1942,39 +1940,37 @@
            gets its own `+` so creating one feels symmetric with
            the Contact Groups section in the Contacts tab. -->
       <div class="px-3 pt-1 pb-1 flex items-center justify-between">
-        <span class="text-[10px] uppercase tracking-wider text-surface-500">Mailing lists</span>
+        <span class="text-[10px] uppercase tracking-wider text-surface-500">{m.mailing_lists_title()}</span>
         <button
           class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10"
-          title="New mailing list"
-          aria-label="New mailing list"
+          title={m.mailing_lists_new()}
+          aria-label={m.mailing_lists_new()}
           onclick={() => openNewMailingListForm()}
         >+</button>
       </div>
       {#each filteredMailingLists.manual as ml (ml.id)}
         {@render listRow(ml, 'email-envelope', 'bg-success-500/20 text-success-600 dark:text-success-300', 'manual')}
       {/each}
-      {#if filteredMailingLists.manual.length === 0}
+      {#if filteredMailingLists.manual.length === 0 && mailingLists.length > 0}
         <p class="px-3 py-2 text-xs text-surface-500 italic">
-          None yet. Click <span class="font-semibold">+</span> to create one.
+          {@html m.mailing_lists_none_manual_html()}
         </p>
       {/if}
       {#if filteredMailingLists.category.length > 0}
-        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">Contact Groups</div>
+        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">{m.contact_groups_title()}</div>
         {#each filteredMailingLists.category as ml (ml.id)}
           {@render listRow(ml, 'group', 'bg-primary-500/20 text-primary-600 dark:text-primary-300', 'category')}
         {/each}
       {/if}
       {#if filteredMailingLists.team.length > 0}
-        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">Teams</div>
+        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">{m.mailing_lists_teams()}</div>
         {#each filteredMailingLists.team as ml (ml.id)}
           {@render listRow(ml, 'team', 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-200', 'team')}
         {/each}
       {/if}
       {#if mailingLists.length === 0}
         <p class="px-3 py-2 text-xs text-surface-500 italic">
-          No mailing lists yet. Click <span class="font-semibold">+ New mailing list</span> for
-          a manual one, or tag contacts with a Contact Group and pick
-          "Use as mailing list" from its three-dot menu.
+          {@html m.mailing_lists_none_html()}
         </p>
       {/if}
     </div>
@@ -1998,7 +1994,7 @@
 
     <div class="flex-1 overflow-y-auto pb-3">
       {#if loading}
-        <p class="px-3 py-2 text-xs text-surface-500">Loading contacts…</p>
+        <p class="px-3 py-2 text-xs text-surface-500">{m.contacts_view_loading()}</p>
       {:else if error}
         <p class="px-3 py-2 text-xs text-error-500">{error}</p>
       {:else if contacts.length === 0}
@@ -2006,7 +2002,7 @@
           {m.contacts_view_empty()}
         </p>
       {:else if filteredContacts.length === 0}
-        <p class="px-3 py-2 text-xs text-surface-500">No matches for “{query}”.</p>
+        <p class="px-3 py-2 text-xs text-surface-500">{m.contacts_view_no_matches({ query })}</p>
       {:else}
         {#each filteredContacts as c (c.id)}
           <button
@@ -2033,7 +2029,7 @@
               size={32}
             />
             <span class="flex flex-col min-w-0 text-left">
-              <span class="truncate">{c.display_name || '(no name)'}</span>
+              <span class="truncate">{c.display_name || m.contact_form_no_name()}</span>
               {#if c.email.length > 0}
                 <span class="text-xs text-surface-500 truncate normal-case">{c.email[0].value}</span>
               {/if}
@@ -2050,7 +2046,7 @@
          from the sidebar's three-dot menus. -->
     {#if !selectedList}
       <div class="flex-1 flex items-center justify-center text-surface-500 text-sm p-6 text-center">
-        Pick a mailing list on the left to see its members.
+        {m.mailing_lists_pick_hint()}
       </div>
     {:else}
       {@const ml = selectedList}
@@ -2116,8 +2112,8 @@
             {#if pickableContacts.length === 0}
               <p class="px-3 py-2 text-xs text-surface-500 italic">
                 {pickerQuery.trim()
-                  ? `No matches for "${pickerQuery}".`
-                  : 'Every contact is already in this list.'}
+                  ? m.contacts_view_no_matches({ query: pickerQuery })
+                  : m.mailing_lists_all_added()}
               </p>
             {/if}
             {#each pickableContacts as c (c.id)}
@@ -2132,24 +2128,24 @@
                   size={28}
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="font-medium truncate">{c.display_name || '(no name)'}</p>
+                  <p class="font-medium truncate">{c.display_name || m.contact_form_no_name()}</p>
                   {#if c.email.length > 0}
                     <p class="text-xs text-surface-500 truncate normal-case">{c.email[0].value}</p>
                   {/if}
                 </div>
-                <span class="text-xs text-primary-500">+ Add</span>
+                <span class="text-xs text-primary-500">{m.mailing_lists_member_add()}</span>
               </button>
             {/each}
           {:else}
             {#if filteredMembers.length === 0}
               <p class="px-3 py-2 text-xs text-surface-500 italic">
                 {memberQuery.trim()
-                  ? `No matches for "${memberQuery}".`
-                  : 'No members yet.'}
+                  ? m.contacts_view_no_matches({ query: memberQuery })
+                  : m.mailing_lists_no_members()}
               </p>
             {/if}
-            {#each filteredMembers as m, i (`${m.email}::${i}`)}
-              {@const linkedContact = m.email ? contactsStore.byEmail.get(m.email.toLowerCase()) : undefined}
+            {#each filteredMembers as member, i (`${member.email}::${i}`)}
+              {@const linkedContact = member.email ? contactsStore.byEmail.get(member.email.toLowerCase()) : undefined}
               {@const memberPhoto = linkedContact ? contactPhotoSrc(linkedContact) : null}
               {@const isOpenable = !!linkedContact}
               <!-- Members that resolve to an in-cache contact open
@@ -2182,24 +2178,24 @@
               >
                 <Avatar
                   photo={memberPhoto}
-                  displayName={m.displayName || m.email || '?'}
-                  seed={m.email || m.displayName}
+                  displayName={member.displayName || member.email || '?'}
+                  seed={member.email || member.displayName}
                   size={28}
                 />
                 <div class="flex-1 min-w-0">
-                  <p class="font-medium truncate">{m.displayName || m.email || '(unnamed)'}</p>
+                  <p class="font-medium truncate">{member.displayName || member.email || m.contact_form_no_name()}</p>
                   <p class="text-xs text-surface-500 truncate">
-                    {m.email || '(no email)'}
+                    {member.email || m.mailing_lists_member_no_email()}
                   </p>
                 </div>
-                {#if editable && m.email}
+                {#if editable && member.email}
                   <button
                     class="opacity-0 group-hover:opacity-100 transition-opacity w-7 h-7 rounded-lg text-surface-500 hover:bg-error-500/15 hover:text-error-500 leading-none shrink-0"
-                    title="Remove from list"
-                    aria-label="Remove from list"
+                    title={m.mailing_lists_member_remove()}
+                    aria-label={m.mailing_lists_member_remove()}
                     onclick={(e) => {
                       e.stopPropagation()
-                      void removeContactFromSelectedList(m.email)
+                      void removeContactFromSelectedList(member.email)
                     }}
                   >×</button>
                 {/if}
@@ -2258,17 +2254,17 @@
               aria-label={m.contact_view_button_edit()}
             ><Icon name="compose" size={14} /></button>
             {#if deleteConfirm}
-              <span class="text-xs text-surface-500">Really delete?</span>
+              <span class="text-xs text-surface-500">{m.contact_view_delete_question()}</span>
               <button
                 class="btn btn-sm preset-filled-error-500"
                 onclick={deleteSelected}
                 disabled={saving}
-              >Confirm</button>
+              >{m.contact_view_delete_confirm()}</button>
               <button
                 class="btn btn-sm preset-tonal"
                 onclick={() => (deleteConfirm = false)}
                 disabled={saving}
-              >Keep</button>
+              >{m.contact_view_delete_keep()}</button>
             {:else}
               <button
                 class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
@@ -2520,21 +2516,21 @@
             <div class="grid grid-cols-2 gap-3">
               <label class="label">
                 <span>{m.contact_form_label_prefix()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formPrefix} placeholder="Dr." />
+                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formPrefix} placeholder={m.contact_form_placeholder_prefix()} />
               </label>
               <label class="label">
                 <span>{m.contact_form_label_suffix()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formSuffix} placeholder="Jr." />
+                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formSuffix} placeholder={m.contact_form_placeholder_suffix()} />
               </label>
             </div>
             <div class="grid grid-cols-2 gap-3">
               <label class="label">
                 <span>{m.contact_form_label_given_name()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formGiven} placeholder="Jane" />
+                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formGiven} placeholder={m.contact_form_placeholder_given_name()} />
               </label>
               <label class="label">
                 <span>{m.contact_form_label_family_name()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formFamily} placeholder="Doe" />
+                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formFamily} placeholder={m.contact_form_placeholder_family_name()} />
               </label>
             </div>
             <label class="label">
@@ -2543,11 +2539,11 @@
             </label>
             <label class="label">
               <span>{m.contact_form_label_display_name()} <span class="text-surface-500">({m.contact_form_hint_display_name_auto()})</span></span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formName} placeholder="Jane Doe" />
+              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formName} placeholder={m.contact_form_placeholder_display_name()} />
             </label>
             <label class="label">
               <span>{m.contact_form_label_nickname()}</span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formNickname} placeholder="JD" />
+              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formNickname} placeholder={m.contact_form_placeholder_nickname()} />
             </label>
             <div class="grid grid-cols-2 gap-3">
               <label class="label">
@@ -2676,16 +2672,16 @@
             <div class="grid grid-cols-2 gap-3">
               <label class="label">
                 <span>{m.contact_form_label_organization()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formOrg} placeholder="Example Corp" />
+                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formOrg} placeholder={m.contact_form_placeholder_organization()} />
               </label>
               <label class="label">
                 <span>{m.contact_form_label_job_title()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formTitle} placeholder="Product Manager" />
+                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formTitle} placeholder={m.contact_form_placeholder_job_title()} />
               </label>
             </div>
             <label class="label">
               <span>{m.contact_form_label_role()} <span class="text-surface-500">({m.contact_form_hint_role()})</span></span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formRole} placeholder="Project Lead" />
+              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formRole} placeholder={m.contact_form_placeholder_role()} />
             </label>
             <div>
               <span class="text-sm font-medium mb-1 block">{m.contact_form_label_categories()}</span>
@@ -2945,7 +2941,7 @@
         {#if selectedId === 'new'}
           <div class="grid grid-cols-2 gap-3">
             <label class="label">
-              <span>Nextcloud account</span>
+              <span>{m.contact_form_label_account()}</span>
               <Select
                 bind:value={formAccountId}
                 options={accounts.map((a) => ({
@@ -2956,7 +2952,7 @@
               />
             </label>
             <label class="label">
-              <span>Addressbook</span>
+              <span>{m.contact_form_label_addressbook()}</span>
               <Select
                 value={formAddressbookUrl}
                 options={(addressbooksByAccount[formAccountId] ?? []).map((b) => ({
@@ -3023,11 +3019,11 @@
     <button
       class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
       onclick={() => { openMenuFor = null; void renameCategory(catMenuName) }}
-    >Rename…</button>
+    >{m.contact_groups_rename_menu()}</button>
     <button
       class="w-full text-left px-3 py-2 hover:bg-error-500/10 text-error-500"
       onclick={() => { openMenuFor = null; void deleteCategory(catMenuName) }}
-    >Delete</button>
+    >{m.contact_groups_delete()}</button>
   </div>
 {/if}
 {#if openMenuFor && openMenuFor.startsWith('ml:')}
@@ -3046,22 +3042,22 @@
       <button
         class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
         onclick={() => { openMenuFor = null; startRenameMailingList(menuList) }}
-      >Rename</button>
+      >{m.mailing_lists_rename()}</button>
       <button
         class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
         onclick={() => openEmojiPickerAtMenu(menuList)}
-      >{menuList.emoji ? 'Change emoji' : 'Set emoji'}</button>
+      >{menuList.emoji ? m.mailing_lists_emoji_change() : m.mailing_lists_emoji_set()}</button>
       {#if menuList.emoji}
         <button
           class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
           onclick={() => { openMenuFor = null; void pickMailingListEmoji(menuList, null) }}
-        >Remove emoji</button>
+        >{m.mailing_lists_emoji_remove()}</button>
       {/if}
       {#if menuList.source === 'manual'}
         <button
           class="w-full text-left px-3 py-2 hover:bg-error-500/10 text-error-500"
           onclick={() => { openMenuFor = null; void deleteManualMailingList(menuList.id, menuList.name) }}
-        >Delete</button>
+        >{m.mailing_lists_delete()}</button>
       {/if}
     </div>
   {/if}
@@ -3097,15 +3093,15 @@
     onmousedown={(e) => { if (e.target === e.currentTarget) newListForm = null }}
   >
     <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-3">New mailing list</h3>
+      <h3 class="text-base font-semibold mb-3">{m.mailing_lists_new()}</h3>
 
-      <label class="block text-xs text-surface-500 mb-1" for="new-ml-name">Name</label>
+      <label class="block text-xs text-surface-500 mb-1" for="new-ml-name">{m.mailing_lists_new_name()}</label>
       <!-- svelte-ignore a11y_autofocus -->
       <input
         id="new-ml-name"
         type="text"
         class="input w-full text-sm px-2 py-1.5 rounded-lg mb-3"
-        placeholder="Family, Team, Newsletter, …"
+        placeholder={m.mailing_lists_new_name_placeholder()}
         bind:value={newListForm.name}
         disabled={newListBusy}
         autofocus
@@ -3120,7 +3116,7 @@
         }}
       />
 
-      <div class="text-xs text-surface-500 mb-1">Emoji (optional)</div>
+      <div class="text-xs text-surface-500 mb-1">{m.mailing_lists_new_emoji()}</div>
       <div class="mb-4">
         <EmojiPicker
           value={newListForm.emoji}
