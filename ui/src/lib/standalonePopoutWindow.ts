@@ -28,6 +28,7 @@
  */
 
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { m } from '../paraglide/messages'
 import * as api from './api'
 import { parseWithBytes, stringifyWithBytes } from './bytes'
 import { parentWindowLabel } from './windowContext'
@@ -105,7 +106,7 @@ export function openExternalPopout(
   url: string,
   options: PopoutWindowOptions,
 ): WebviewWindow {
-  if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(`Not a web address: ${url}`)
+  if (!/^https?:$/.test(new URL(url).protocol)) throw new Error(m.popout_not_web_address({ url }))
   const label = `${labelPrefix}-${crypto.randomUUID().replaceAll('-', '')}`
   return new WebviewWindow(label, { url, ...options })
 }

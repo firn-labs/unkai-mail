@@ -228,7 +228,7 @@
         }
       }
     } catch (e) {
-      const raw = formatError(e) || 'Decrypt failed'
+      const raw = formatError(e) || m.mail_decrypt_failed()
       lastError = raw.replace(/^Crypto:\s*/i, '')
     }
     while (true) {
@@ -282,7 +282,7 @@
           passphrase,
         }
       } catch (e) {
-        const raw = formatError(e) || 'Decrypt failed'
+        const raw = formatError(e) || m.mail_decrypt_failed()
         lastError = raw.replace(/^Crypto:\s*/i, '')
       }
     }

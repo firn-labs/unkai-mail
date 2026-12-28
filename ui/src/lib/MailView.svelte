@@ -370,7 +370,7 @@
       // passphrase") rather than "Crypto: Wrong encryption
       // passphrase".  Log-side errors still carry the prefix via
       // the IPC channel, so debugging info isn't lost.
-      const raw = formatError(e) || 'Decrypt failed'
+      const raw = formatError(e) || m.mail_decrypt_failed()
       if (stillOpen()) decryptError = raw.replace(/^Crypto:\s*/i, '')
     } finally {
       if (stillOpen()) decrypting = false
@@ -429,7 +429,7 @@
    *  without each one having to reproduce the conditional. */
   async function fetchAttachmentBytes(att: EmailAttachment): Promise<Uint8Array<ArrayBuffer>> {
     if (!email || uid == null) {
-      throw new Error('No message open')
+      throw new Error(m.mail_view_none_open())
     }
     if (emailNeedsDecryptedAttachmentFetch(email)) {
       // #341 — let the IPC through with an empty pgpPassphrase
@@ -816,7 +816,7 @@
         error = m.mail_view_message_gone()
         onmessageremoved?.(opened)
       } else if (email == null) {
-        error = formatError(e) || 'Failed to load message'
+        error = formatError(e) || m.mail_view_load_failed()
       } else {
         console.warn('fetch_message failed (showing cached):', e)
       }
@@ -947,7 +947,7 @@
       if (stillOpen() && email) email.mdn_handled = decline ? 'declined' : 'sent'
     } catch (e: any) {
       console.warn('respond_mdn_request failed:', e)
-      if (stillOpen()) mdnError = formatError(e) || 'Failed to send the read receipt'
+      if (stillOpen()) mdnError = formatError(e) || m.mail_view_mdn_failed()
     } finally {
       if (stillOpen()) mdnBusy = false
     }
@@ -1326,7 +1326,7 @@
       // "Version: 1" header part.
       await openAttachment(att, () => fetchAttachmentBytes(att))
     } catch (e) {
-      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to open attachment')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, m.mail_view_attachment_open_failed())
     } finally {
       setBusy(att.part_id, false)
     }
@@ -1419,7 +1419,7 @@
         pgpPassphrase: encrypted ? sessionPassphrase : null,
       })
     } catch (e) {
-      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to download attachment')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, m.mail_view_attachment_download_failed())
     } finally {
       setBusy(att.part_id, false)
     }
@@ -1452,7 +1452,7 @@
         bytes,
       })
     } catch (e) {
-      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to print attachment')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, m.mail_view_attachment_print_failed())
     } finally {
       setBusy(att.part_id, false)
     }
@@ -1516,7 +1516,7 @@
         contentType: att.content_type || null,
       })
     } catch (e) {
-      if (stillOpen()) actionError = formatAttachmentFetchError(e, 'Failed to save to Nextcloud')
+      if (stillOpen()) actionError = formatAttachmentFetchError(e, m.mail_view_attachment_nextcloud_failed())
     } finally {
       setBusy(att.part_id, false)
     }
@@ -1554,7 +1554,7 @@
         destFolder,
       })
     } catch (e) {
-      actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to move' })
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_view_move_failed() })
     }
   }
 
@@ -1583,7 +1583,7 @@
           uids: members,
         })
       } catch (e) {
-        actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to archive' })
+        actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_view_archive_failed() })
       }
       return
     }
@@ -1591,7 +1591,7 @@
     try {
       await api.mail.archiveMessage(removed)
     } catch (e) {
-      actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to archive' })
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_view_archive_failed() })
     }
   }
 
@@ -1606,7 +1606,7 @@
     try {
       await api.mail.deleteMessage(removed)
     } catch (e) {
-      actionError = m.mail_view_remove_failed({ error: formatError(e) || 'Failed to delete' })
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_delete_failed() })
     }
   }
 </script>
@@ -1629,10 +1629,10 @@
   {/if}
   {#if uid == null}
     <div class="flex-1 flex items-center justify-center text-surface-500">
-      Select a message to read.
+      {m.mail_view_empty()}
     </div>
   {:else if loading}
-    <div class="flex-1 flex items-center justify-center text-surface-500">Loading message…</div>
+    <div class="flex-1 flex items-center justify-center text-surface-500">{m.mail_view_loading()}</div>
   {:else if error}
     <div class="p-6 text-sm text-error-500">{error}</div>
   {:else if email}
@@ -1657,7 +1657,7 @@
                 aria-label={m.mail_pinned_title()}
               ><Icon name="pin" size={18} /></span>
             {/if}
-            <span class="min-w-0">{email.subject || '(no subject)'}</span>
+            <span class="min-w-0">{email.subject || m.mail_no_subject()}</span>
           </h2>
           <CryptoChips
             part="chips"
@@ -1735,7 +1735,7 @@
         </div>
       </div>
       <div class="flex items-center gap-2 text-sm text-surface-600 dark:text-surface-400">
-        <span class="font-medium">{email.from || '(unknown sender)'}</span>
+        <span class="font-medium">{email.from || m.mail_unknown_sender()}</span>
       </div>
       <!-- #57 — the "can't decrypt here" banner.  The status chips
            render next to the subject above (#644).  Renders nothing
@@ -1799,12 +1799,12 @@
       {/if}
       {#if email.to.length > 0}
         <div class="text-xs text-surface-500 mt-1">
-          To: {email.to.join(', ')}
+          {m.mail_header_to()}: {email.to.join(', ')}
         </div>
       {/if}
       {#if email.cc.length > 0}
         <div class="text-xs text-surface-500">
-          Cc: {email.cc.join(', ')}
+          {m.mail_header_cc()}: {email.cc.join(', ')}
         </div>
       {/if}
     </div>
@@ -1831,56 +1831,56 @@
         <button
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
           onclick={() => email && uid != null && oneditdraft?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title="Open this draft in Compose to keep editing"
-        ><Icon name="compose" size={16} /> Edit draft</button>
+          title={m.mail_view_edit_draft_title()}
+        ><Icon name="compose" size={16} /> {m.mail_view_edit_draft()}</button>
       {:else}
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
           onclick={() => email && uid != null && onreply?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title="Reply"
-          aria-label="Reply"
+          title={m.mail_view_reply()}
+          aria-label={m.mail_view_reply()}
         ><Icon name="reply" size={16} /></button>
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
           onclick={() => email && uid != null && onreplyall?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title="Reply to everyone"
-          aria-label="Reply to everyone"
+          title={m.mail_view_reply_all()}
+          aria-label={m.mail_view_reply_all()}
         ><Icon name="reply-all" size={16} /></button>
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
           onclick={() => email && uid != null && onforward?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title="Forward"
-          aria-label="Forward"
+          title={m.mail_view_forward()}
+          aria-label={m.mail_view_forward()}
         ><Icon name="forward" size={16} /></button>
         {#if onrespondwithmeeting}
           <button
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
             onclick={() => email && uid != null && onrespondwithmeeting?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-            title="Create a calendar event with a Talk link and the thread's participants as attendees"
-            aria-label="Respond with meeting"
+            title={m.mail_view_meeting_title()}
+            aria-label={m.mail_view_meeting()}
           ><Icon name="respond-with-meeting" size={16} /></button>
         {/if}
         {#if onsavenote}
           <button
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
             onclick={() => email && onsavenote?.(email)}
-            title="Save this email as a Nextcloud note"
-            aria-label="Save as note"
+            title={m.mail_view_note_title()}
+            aria-label={m.mail_view_note()}
           ><Icon name="notes" size={16} /></button>
         {/if}
         {#if oncreatetask}
           <button
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
             onclick={() => email && uid != null && oncreatetask?.({ ...email, uid })}
-            title="Create a Nextcloud task seeded from this email"
-            aria-label="Create task from this email"
+            title={m.mail_view_task_title()}
+            aria-label={m.mail_view_task()}
           ><Icon name="tasks" size={16} /></button>
         {/if}
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
           onclick={toggleRead}
-          title={email.is_read ? 'Mark this message as unread' : 'Mark this message as read'}
-          aria-label={email.is_read ? 'Mark as unread' : 'Mark as read'}
+          title={email.is_read ? m.mail_view_mark_unread_title() : m.mail_view_mark_read_title()}
+          aria-label={email.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
         ><Icon name={email.is_read ? 'unread' : 'read'} size={16} /></button>
         <!-- Flag / pin / priority (#414).  Flag + pin keep their
              icon lit while active so the toolbar doubles as the
@@ -1943,8 +1943,8 @@
         <button
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
           onclick={() => email && uid != null && openMailInStandaloneWindow(email.account_id, email.folder, uid)}
-          title="Open this mail in a separate window"
-          aria-label="Open in window"
+          title={m.mail_view_window_title()}
+          aria-label={m.mail_view_window()}
         ><Icon name="full-screen" size={16} /></button>
       {/if}
       {#if email.body_html}
@@ -1958,9 +1958,9 @@
           class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
           onclick={() => (whiteBackgroundOverride = !effectiveWhiteBackground)}
           title={effectiveWhiteBackground
-            ? "Switch this mail to the app's theme background"
-            : 'Switch this mail to a white background'}
-          aria-label={effectiveWhiteBackground ? 'Use mail theme' : 'White background'}
+            ? m.mail_view_background_theme_title()
+            : m.mail_view_background_white_title()}
+          aria-label={effectiveWhiteBackground ? m.mail_view_background_theme() : m.mail_view_background_white()}
         ><Icon name={effectiveWhiteBackground ? 'design-palette' : 'sun'} size={16} /></button>
       {/if}
       <!-- Move to folder (#89) — single button that opens the
@@ -1970,15 +1970,15 @@
       <button
         class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
         onclick={() => (moveMenuOpen = true)}
-        title="Move this message to a different folder"
-        aria-label="Move to folder"
+        title={m.mail_view_move_title()}
+        aria-label={m.mail_view_move()}
       ><Icon name="move-to-folder" size={16} /></button>
       {#if !archived}
       <button
         class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
         onclick={archiveMessage}
-        title="Move this message to the Archive folder"
-        aria-label="Archive"
+        title={m.mail_view_archive_title()}
+        aria-label={m.mail_view_archive()}
       ><Icon name="archive" size={16} /></button>
       {/if}
       <button
@@ -1986,8 +1986,8 @@
         onclick={deleteMessage}
         title={archived
           ? m.archives_delete_tooltip()
-          : 'Move this message to Trash (permanently deletes if already in Trash or if the account has no Trash folder)'}
-        aria-label="Delete"
+          : m.mail_view_delete_title()}
+        aria-label={m.maillist_action_delete()}
       ><Icon name="trash" size={16} /></button>
     </div>
 
@@ -2013,7 +2013,7 @@
     {#if email.attachments.length > 0}
       <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
         <div class="text-xs font-semibold text-surface-500 mb-2">
-          {email.attachments.length} attachment{email.attachments.length === 1 ? '' : 's'}
+          {m.mail_attachment_count({ count: email.attachments.length })}
         </div>
         <ul class="flex flex-wrap gap-2">
           {#each email.attachments as att (att.part_id)}
@@ -2072,12 +2072,12 @@
                   class="btn btn-sm preset-filled-primary-500 text-xs"
                   disabled={busy}
                   onclick={() => attachmentClicked(att)}
-                  title="Open in Nextcloud Office (Collabora)"
+                  title={m.attachment_open_office_title()}
                 >
                   {#if busy}
                     …
                   {:else}
-                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />Open in Office
+                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />{m.attachment_open_office()}
                   {/if}
                 </button>
               {:else if isPdf}
@@ -2085,12 +2085,12 @@
                   class="btn btn-sm preset-filled-primary-500 text-xs"
                   disabled={busy}
                   onclick={() => attachmentClicked(att)}
-                  title="Open in Nextcloud's built-in PDF viewer"
+                  title={m.attachment_open_pdf_title()}
                 >
                   {#if busy}
                     …
                   {:else}
-                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />Open PDF
+                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />{m.attachment_open_pdf()}
                   {/if}
                 </button>
               {:else if isMarkdown}
@@ -2098,12 +2098,12 @@
                   class="btn btn-sm preset-filled-primary-500 text-xs"
                   disabled={busy}
                   onclick={() => attachmentClicked(att)}
-                  title="Render the markdown in a read-only viewer window"
+                  title={m.attachment_open_markdown_title()}
                 >
                   {#if busy}
                     …
                   {:else}
-                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />Open Markdown
+                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />{m.attachment_open_markdown()}
                   {/if}
                 </button>
               {:else}
@@ -2111,12 +2111,12 @@
                   class="btn btn-sm preset-filled-primary-500 text-xs inline-flex items-center gap-1.5"
                   disabled={busy}
                   onclick={() => attachmentClicked(att)}
-                  title="Open in your default desktop app for this file type"
+                  title={m.attachment_open_title()}
                 >
                   {#if busy}
                     …
                   {:else}
-                    <Icon name="open-on-desktop" size={12} /> Open
+                    <Icon name="open-on-desktop" size={12} /> {m.attachment_open()}
                   {/if}
                 </button>
               {/if}
@@ -2129,9 +2129,9 @@
                 disabled={busy}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                aria-label="More attachment actions"
+                aria-label={m.attachment_more_label()}
                 onclick={() => toggleMenu(att)}
-                title="More actions"
+                title={m.attachment_more()}
               ><Icon name="more" size={14} /></button>
 
               {#if menuOpen}
@@ -2141,7 +2141,7 @@
                 <button
                   type="button"
                   class="fixed inset-0 z-40 cursor-default"
-                  aria-label="Close menu"
+                  aria-label={m.menu_close()}
                   onclick={closeMenu}
                 ></button>
                 <div
@@ -2153,42 +2153,42 @@
                       role="menuitem"
                       class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-1.5"
                       onclick={runAndClose(() => attachmentClicked(att))}
-                    ><Icon name="open-in-browser" size={14} /> Open in Office</button>
+                    ><Icon name="open-in-browser" size={14} /> {m.attachment_open_office()}</button>
                   {:else if isPdf}
                     <button
                       role="menuitem"
                       class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
                       onclick={runAndClose(() => attachmentClicked(att))}
-                    ><Icon name="open-in-browser" size={14} /> Open PDF</button>
+                    ><Icon name="open-in-browser" size={14} /> {m.attachment_open_pdf()}</button>
                   {:else if isMarkdown}
                     <button
                       role="menuitem"
                       class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
                       onclick={runAndClose(() => attachmentClicked(att))}
-                    ><Icon name="open-in-browser" size={14} /> Open Markdown</button>
+                    ><Icon name="open-in-browser" size={14} /> {m.attachment_open_markdown()}</button>
                   {/if}
                   <button
                     role="menuitem"
                     class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
                     onclick={runAndClose(() => printAttachment(att))}
-                    title="Open this attachment in its default desktop app (Ctrl/Cmd-P there to print)"
-                  ><Icon name="open-on-desktop" size={14} /> Open in Desktop App</button>
+                    title={m.attachment_open_desktop_title()}
+                  ><Icon name="open-on-desktop" size={14} /> {m.attachment_open_desktop()}</button>
                   <button
                     role="menuitem"
                     class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
                     onclick={runAndClose(() => downloadAttachment(att))}
-                  ><Icon name="download" size={14} /> Save to disk…</button>
+                  ><Icon name="download" size={14} /> {m.attachment_save_disk()}</button>
                   <button
                     role="menuitem"
                     class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
                     onclick={runAndClose(() => startSaveToNextcloud(att))}
-                  ><Icon name="cloud" size={14} /> Save to Nextcloud…</button>
+                  ><Icon name="cloud" size={14} /> {m.attachment_save_nextcloud()}</button>
                   <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
                   <button
                     role="menuitem"
                     class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
                     onclick={runAndClose(() => copyFilename(att))}
-                  ><Icon name="share-links" size={14} /> Copy filename</button>
+                  ><Icon name="share-links" size={14} /> {m.attachment_copy_name()}</button>
                 </div>
               {/if}
             </li>
@@ -2259,7 +2259,7 @@
              for that specific malformed case. -->
         <pre class="whitespace-pre-wrap font-sans text-sm p-6">{email.body_text}</pre>
       {:else}
-        <p class="text-sm text-surface-500 p-6">(This message has no visible body.)</p>
+        <p class="text-sm text-surface-500 p-6">{m.mail_no_visible_body()}</p>
       {/if}
     </div>
   {/if}

@@ -35,6 +35,7 @@
 // from a Tauri IPC against IMAP).
 
 import * as api from './api'
+import { m } from '../paraglide/messages'
 import { isNextcloudSource } from './ncSources'
 import { openExternalPopout } from './standalonePopoutWindow'
 
@@ -85,19 +86,6 @@ export function isMarkdownAttachment(att: AttachmentLike): boolean {
   return MARKDOWN_EXTENSIONS.has(fileExt(att.filename))
 }
 
-/** Returns the user-facing label for the chip's primary action
- *  button.  Drives both MailView's chip-button text and the
- *  click-target tooltip so the two surfaces stay in sync. */
-export function attachmentPrimaryActionLabel(att: AttachmentLike): {
-  label: string
-  iconName: 'open-in-browser' | 'open-on-desktop'
-} {
-  if (isOfficeAttachment(att)) return { label: 'Open in Office', iconName: 'open-in-browser' }
-  if (isPdfAttachment(att)) return { label: 'Open PDF', iconName: 'open-in-browser' }
-  if (isMarkdownAttachment(att)) return { label: 'Open Markdown', iconName: 'open-in-browser' }
-  return { label: 'Open', iconName: 'open-on-desktop' }
-}
-
 /** Common upload-to-NC + open-in-webview machinery used by the
  *  Office and PDF (and now Markdown-via-NC if we ever put it
  *  there) flows.  Picks the first connected NC; surfaces a
@@ -113,9 +101,7 @@ async function openViaNcViewer(
     await api.nextcloud.getNextcloudAccounts()
   ).filter(isNextcloudSource)
   if (ncAccounts.length === 0) {
-    throw new Error(
-      'Connect a Nextcloud account in Settings to open this file in the embedded viewer.',
-    )
+    throw new Error(m.attachment_viewer_no_account())
   }
   const ncId = ncAccounts[0].id
   const result = await api.system.viewerOpenAttachment({

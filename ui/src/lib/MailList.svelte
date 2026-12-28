@@ -892,8 +892,8 @@
       envelopes = merged
       error =
         succeeded.length === 0
-          ? formatError(failures[0]) || 'Failed to move message'
-          : `Moved ${succeeded.length} of ${moving.length} messages — ${failures.length} group(s) failed.`
+          ? formatError(failures[0]) || m.sidebar_move_failed()
+          : m.sidebar_move_partly_failed({ moved: succeeded.length, total: moving.length })
     }
     multiSelected = new Set()
   }
@@ -1271,7 +1271,7 @@
       }
     } catch (e: any) {
       if (envelopes.length === 0) {
-        error = formatError(e) || 'Failed to load mail'
+        error = formatError(e) || m.mail_load_failed()
       } else {
         console.warn('fetch_envelopes failed (showing cached):', e)
       }
@@ -1445,13 +1445,13 @@
   function answeredIconTitle(env: EmailEnvelope): string {
     switch (env.replied_kind) {
       case 'reply':
-        return 'You replied'
+        return m.maillist_replied()
       case 'reply-all':
-        return 'You replied to all'
+        return m.maillist_replied_all()
       case 'meeting':
-        return 'You responded with a meeting'
+        return m.maillist_replied_meeting()
     }
-    return 'Answered'
+    return m.maillist_answered()
   }
 
   // Render dates compactly: today → time, otherwise short date.
@@ -1543,7 +1543,7 @@
       await api.mail.deleteMessage(mail)
     } catch (err) {
       console.warn('quickDelete failed', err)
-      error = formatError(err) || 'Failed to delete'
+      error = formatError(err) || m.mail_delete_failed()
       if (removed && idx >= 0) {
         envelopes = [...envelopes.slice(0, idx), removed, ...envelopes.slice(idx)]
       }
@@ -1732,7 +1732,7 @@
     onscroll={loadOlderIfNearBottom}
   >
     {#if loading}
-      <div class="p-6 text-center text-sm text-surface-500">Loading…</div>
+      <div class="p-6 text-center text-sm text-surface-500">{m.shell_loading()}</div>
     {:else if error}
       <div class="p-4 text-sm text-error-500">{error}</div>
     {:else if envelopes.length === 0}
@@ -1876,8 +1876,8 @@
             {#if !env.is_read}
               <span
                 class="pointer-events-none absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-primary-500"
-                aria-label="Unread"
-                title="Unread"
+                aria-label={m.search_filter_unread()}
+                title={m.search_filter_unread()}
               ></span>
             {/if}
             <!-- Avatar + text-block wrapper (#305).  `items-start`
@@ -1897,7 +1897,7 @@
               <div class="flex-1 min-w-0">
                 <div class="flex items-start justify-between mb-1 gap-2">
                   <span class="text-sm {!env.is_read ? 'font-semibold' : 'font-normal'} truncate pr-2">
-                    {env.from || '(unknown sender)'}
+                    {env.from || m.mail_unknown_sender()}
                   </span>
                   <!-- Date + crypto pill stacked vertically on the right
                        so the chip can sit *under* the date without
@@ -1984,7 +1984,7 @@
                     </span>
                   {/if}
                   <span class="truncate min-w-0">
-                    {env.subject || '(no subject)'}
+                    {env.subject || m.mail_no_subject()}
                   </span>
                 </p>
                 <!-- Bottom meta row.  Conversation count + chevron
@@ -2014,8 +2014,8 @@
                         type="button"
                         class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary-500/10 text-primary-600 dark:text-primary-400 hover:bg-primary-500/20 transition-colors"
                         title={expandedThreads.has(row.threadKey)
-                          ? 'Collapse conversation'
-                          : 'Show full conversation'}
+                          ? m.maillist_thread_collapse()
+                          : m.maillist_thread_expand()}
                         onclick={(e) => {
                           e.stopPropagation()
                           toggleThread(row.threadKey)

@@ -16,6 +16,7 @@
  *     calendar-reminder popups.
  */
 
+import { m } from '../paraglide/messages'
 import { openPopout, takePopoutPayload } from './standalonePopoutWindow'
 
 /** Same shape as the backend `EventReminderPayload`. */
@@ -56,7 +57,7 @@ export async function openReminderInStandaloneWindow(
     view: 'reminder',
     payload,
     window: {
-      title: payload.summary || 'Unkai Reminder',
+      title: payload.summary || m.reminder_window_title(),
       width: WINDOW_WIDTH,
       height: WINDOW_HEIGHT,
       minWidth: WINDOW_WIDTH,

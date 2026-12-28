@@ -1610,5 +1610,172 @@
   "sync_status_row_never": "Never synced",
   "sync_status_row_last": "Last synced: {time}",
   "sync_status_row_syncing": "Syncing…",
-  "sync_status_row_cached": "{count} cached"
+  "sync_status_row_cached": "{count} cached",
+  "menu_close": "Close menu",
+  "mail_new": "New mail",
+  "mail_new_count": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} new message",
+        "plural=other": "{count} new messages"
+      }
+    }
+  ],
+  "mail_send_failed_title": "Unkai Mail — send failed",
+  "mail_no_account": "No account selected.",
+  "mail_load_failed": "Failed to load mail",
+  "mail_delete_failed": "Failed to delete",
+  "mail_decrypt_failed": "Decrypt failed",
+  "mail_forward_needs_passphrase": "Cannot forward encrypted attachments without the user passphrase",
+  "mail_header_from": "From",
+  "mail_header_to": "To",
+  "mail_header_cc": "Cc",
+  "mail_header_date": "Date",
+  "mail_attachment_count": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} attachment",
+        "plural=other": "{count} attachments"
+      }
+    }
+  ],
+  "mail_no_visible_body": "(This message has no visible body.)",
+  "maillist_replied": "You replied",
+  "maillist_replied_all": "You replied to all",
+  "maillist_replied_meeting": "You responded with a meeting",
+  "maillist_answered": "Answered",
+  "maillist_thread_collapse": "Collapse conversation",
+  "maillist_thread_expand": "Show full conversation",
+  "mail_view_none_open": "No message open",
+  "mail_view_load_failed": "Failed to load message",
+  "mail_view_mdn_failed": "Failed to send the read receipt",
+  "mail_view_attachment_open_failed": "Failed to open attachment",
+  "mail_view_attachment_download_failed": "Failed to download attachment",
+  "mail_view_attachment_print_failed": "Failed to print attachment",
+  "mail_view_attachment_nextcloud_failed": "Failed to save to Nextcloud",
+  "mail_view_move_failed": "Failed to move",
+  "mail_view_archive_failed": "Failed to archive",
+  "mail_view_empty": "Select a message to read.",
+  "mail_view_loading": "Loading message…",
+  "mail_view_edit_draft": "Edit draft",
+  "mail_view_edit_draft_title": "Open this draft in Compose to keep editing",
+  "mail_view_reply": "Reply",
+  "mail_view_reply_all": "Reply to everyone",
+  "mail_view_forward": "Forward",
+  "mail_view_meeting": "Respond with meeting",
+  "mail_view_meeting_title": "Create a calendar event with a Talk link and the thread's participants as attendees",
+  "mail_view_note": "Save as note",
+  "mail_view_note_title": "Save this email as a Nextcloud note",
+  "mail_view_task": "Create task from this email",
+  "mail_view_task_title": "Create a Nextcloud task seeded from this email",
+  "mail_view_mark_unread_title": "Mark this message as unread",
+  "mail_view_mark_read_title": "Mark this message as read",
+  "mail_view_window": "Open in window",
+  "mail_view_window_title": "Open this mail in a separate window",
+  "mail_view_background_theme": "Use mail theme",
+  "mail_view_background_theme_title": "Switch this mail to the app's theme background",
+  "mail_view_background_white": "White background",
+  "mail_view_background_white_title": "Switch this mail to a white background",
+  "mail_view_move": "Move to folder",
+  "mail_view_move_title": "Move this message to a different folder",
+  "mail_view_archive": "Archive",
+  "mail_view_archive_title": "Move this message to the Archive folder",
+  "mail_view_delete_title": "Move this message to Trash (permanently deletes if already in Trash or if the account has no Trash folder)",
+  "attachment_open": "Open",
+  "attachment_open_title": "Open in your default desktop app for this file type",
+  "attachment_open_office": "Open in Office",
+  "attachment_open_office_title": "Open in Nextcloud Office (Collabora)",
+  "attachment_open_pdf": "Open PDF",
+  "attachment_open_pdf_title": "Open in Nextcloud's built-in PDF viewer",
+  "attachment_open_markdown": "Open Markdown",
+  "attachment_open_markdown_title": "Render the markdown in a read-only viewer window",
+  "attachment_more": "More actions",
+  "attachment_more_label": "More attachment actions",
+  "attachment_open_desktop": "Open in Desktop App",
+  "attachment_open_desktop_title": "Open this attachment in its default desktop app (Ctrl/Cmd-P there to print)",
+  "attachment_save_disk": "Save to disk…",
+  "attachment_save_nextcloud": "Save to Nextcloud…",
+  "attachment_copy_name": "Copy filename",
+  "attachment_viewer_no_account": "Connect a Nextcloud account in Settings to open this file in the embedded viewer.",
+  "popout_not_web_address": "Not a web address: {url}",
+  "mail_file_parse_failed": "Could not parse the email file.",
+  "mail_file_open_failed": "Could not open this email file",
+  "mail_file_close": "Close",
+  "reminder_untitled": "Event",
+  "reminder_starts_at": "Starts at {time}",
+  "reminder_now": "now",
+  "reminder_in_minutes": "in {minutes} min",
+  "reminder_in_hours": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "in {count} hour",
+        "plural=other": "in {count} hours"
+      }
+    }
+  ],
+  "reminder_in_hours_minutes": "in {hours}h {minutes}m",
+  "reminder_attendees_more": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{names} +{count} more",
+        "plural=other": "{names} +{count} more"
+      }
+    }
+  ],
+  "reminder_window_title": "Unkai Reminder",
+  "reminder_heading": "Reminder · {when}",
+  "reminder_dismiss": "Dismiss",
+  "reminder_dismiss_label": "Dismiss reminder",
+  "reminder_before": "{minutes} min before",
+  "reminder_at_start": "At event start",
+  "reminder_snooze_label": "Remind me",
+  "reminder_snooze_placeholder": "Remind me…",
+  "reminder_snooze": "Snooze",
+  "reminder_show_event": "Show event",
+  "reminder_join": "Join meeting",
+  "theme_imported": "Imported theme",
+  "outbox_edit_unreadable": "Stored Outbox payload was unreadable: {error}",
+  "mail_to_nextcloud_no_account": "Connect a Nextcloud account first (Settings → Nextcloud).",
+  "mail_to_nextcloud_accounts_failed": "Failed to load Nextcloud accounts: {error}",
+  "mail_to_event_calendars_failed": "Failed to load calendars: {error}",
+  "mail_to_event_no_calendars": "No writable calendars found on your Nextcloud account.",
+  "mail_to_event_failed": "Failed to open meeting editor: {error}",
+  "calendar_file_parse_failed": "Could not parse the calendar file: {error}",
+  "calendar_file_empty": "The calendar file did not contain any events.",
+  "mail_to_task_lists_failed": "Failed to load task lists: {error}",
+  "mail_to_task_no_lists": "No task lists found. Create one in the Nextcloud Tasks app first.",
+  "mail_to_task_added": "Added to {list}",
+  "mail_to_task_created": "Created task \"{title}\" in {list}.",
+  "mail_to_task_failed": "Failed to create task: {error}",
+  "mail_to_note_saved": "Saved to Notes",
+  "mail_to_note_saved_title": "Saved \"{title}\" to Nextcloud Notes.",
+  "mail_to_note_failed": "Failed to save note: {error}"
 }
