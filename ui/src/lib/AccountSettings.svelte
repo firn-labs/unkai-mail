@@ -172,20 +172,20 @@
   // borrows `share-links` since the family has no
   // theme/palette glyph yet.
   const CATEGORIES: CategoryEntry[] = [
-    { id: 'general', label: 'General', icon: 'settings' },
+    { id: 'general', label: m.settings_general_category(), icon: 'settings' },
     // #534 — browser-style profiles: separate storage universes in
     // one install.  `group` reads as "several people / identities"
     // without adding a new SVG to the icon family.  Placed right
     // under General: profiles frame everything below them (every
     // other category's settings live *inside* a profile).
     { id: 'profiles', label: m.settings_profiles_category(), icon: 'group' },
-    { id: 'design', label: 'Design', icon: 'design-palette' },
-    { id: 'mail', label: 'E-Mail', icon: 'email-envelope' },
+    { id: 'design', label: m.settings_design_category(), icon: 'design-palette' },
+    { id: 'mail', label: m.settings_mail_category(), icon: 'email-envelope' },
     // #658 — importing mail files and the archives made from them.
     { id: 'archives', label: m.settings_archives_title(), icon: 'import-mail' },
-    { id: 'calendar', label: 'Calendar', icon: 'calendar' },
+    { id: 'calendar', label: m.rail_calendar(), icon: 'calendar' },
     { id: 'nextcloud', label: 'Nextcloud', icon: 'cloud' },
-    { id: 'security', label: 'Security', icon: 'lock' },
+    { id: 'security', label: m.settings_security_category(), icon: 'lock' },
     // #439 — the local MCP interface for the user's own AI
     // agents (BYO model).  Localized from day one per the lazy
     // paraglide migration rule — it's a brand-new string.
@@ -195,7 +195,7 @@
     // loop) communicates "this is the page where state moves
     // back and forth between machines" better than a generic
     // archive icon.
-    { id: 'backup', label: 'Backup & Sync', icon: 'sync' },
+    { id: 'backup', label: m.settings_backup_category(), icon: 'sync' },
     // #229 — the in-app updater.  `download` (arrow into a tray)
     // reads as "something arrives here"; the rail's update badge
     // deep-links straight to this page.  Last in the nav: like
@@ -377,21 +377,21 @@
   }
   const LOGO_STYLES: LogoStyle[] = [
     // v1 — atmospheric set
-    { id: 'storm',             label: 'Storm',            swatchTone: 'bg-blue-500' },
-    { id: 'dawn',              label: 'Dawn',             swatchTone: 'bg-orange-400' },
-    { id: 'mint',              label: 'Mint',             swatchTone: 'bg-emerald-400' },
-    { id: 'sky',               label: 'Sky',              swatchTone: 'bg-sky-400' },
-    { id: 'twilight',          label: 'Twilight',         swatchTone: 'bg-violet-500' },
-    { id: 'monochrome-black',  label: 'Mono — Black',     swatchTone: 'bg-slate-900' },
-    { id: 'monochrome-white',  label: 'Mono — White',     swatchTone: 'bg-slate-200' },
+    { id: 'storm',             label: m.settings_design_icon_storm(),            swatchTone: 'bg-blue-500' },
+    { id: 'dawn',              label: m.settings_design_icon_dawn(),             swatchTone: 'bg-orange-400' },
+    { id: 'mint',              label: m.settings_design_icon_mint(),             swatchTone: 'bg-emerald-400' },
+    { id: 'sky',               label: m.settings_design_icon_sky(),              swatchTone: 'bg-sky-400' },
+    { id: 'twilight',          label: m.settings_design_icon_twilight(),         swatchTone: 'bg-violet-500' },
+    { id: 'monochrome-black',  label: m.settings_design_icon_monochrome_black(),     swatchTone: 'bg-slate-900' },
+    { id: 'monochrome-white',  label: m.settings_design_icon_monochrome_white(),     swatchTone: 'bg-slate-200' },
     // v2 — elemental set
-    { id: 'copper',            label: 'Copper',           swatchTone: 'bg-orange-700' },
-    { id: 'forest',            label: 'Forest',           swatchTone: 'bg-green-700' },
-    { id: 'midnight',          label: 'Midnight',         swatchTone: 'bg-indigo-900' },
-    { id: 'ocean',             label: 'Ocean',            swatchTone: 'bg-cyan-600' },
-    { id: 'rose',              label: 'Rose',             swatchTone: 'bg-rose-500' },
-    { id: 'slate',             label: 'Slate',            swatchTone: 'bg-slate-500' },
-    { id: 'sunset',            label: 'Sunset',           swatchTone: 'bg-orange-500' },
+    { id: 'copper',            label: m.settings_design_icon_copper(),           swatchTone: 'bg-orange-700' },
+    { id: 'forest',            label: m.settings_design_icon_forest(),           swatchTone: 'bg-green-700' },
+    { id: 'midnight',          label: m.settings_design_icon_midnight(),         swatchTone: 'bg-indigo-900' },
+    { id: 'ocean',             label: m.settings_design_icon_ocean(),            swatchTone: 'bg-cyan-600' },
+    { id: 'rose',              label: m.settings_design_icon_rose(),             swatchTone: 'bg-rose-500' },
+    { id: 'slate',             label: m.settings_design_icon_slate(),            swatchTone: 'bg-slate-500' },
+    { id: 'sunset',            label: m.settings_design_icon_sunset(),           swatchTone: 'bg-orange-500' },
   ]
   let logoSaving = $state(false)
 
@@ -419,7 +419,7 @@
     ...((appSettings.custom_themes ?? []).map((t) => ({
       id: t.id,
       label: t.label,
-      description: t.description ?? 'Imported theme',
+      description: t.description ?? m.theme_imported(),
       custom: true,
     }))),
   ])
@@ -506,10 +506,10 @@
     }
   }
   async function onDownloadClick() {
-    showBackupStatus('busy', 'Saving…')
+    showBackupStatus('busy', m.signature_status_saving())
     try {
       const path = await downloadBundle()
-      if (path) showBackupStatus('done', `Saved to ${path}`)
+      if (path) showBackupStatus('done', m.settings_backup_saved_to({ path }))
       else backupStatus = { kind: 'idle', msg: '' }
     } catch (e: any) {
       showBackupStatus('error', formatError(e))
@@ -518,15 +518,15 @@
   async function onUploadClick() {
     if (
       !confirm(
-        'Importing a settings backup will overwrite your current preferences and merge in any accounts from the file. Continue?',
+        m.settings_backup_import_confirm(),
       )
     )
       return
-    showBackupStatus('busy', 'Importing…')
+    showBackupStatus('busy', m.settings_backup_importing())
     try {
       const path = await uploadBundle()
       if (path) {
-        showBackupStatus('done', 'Imported — reload the window to see every change.')
+        showBackupStatus('done', m.settings_backup_imported())
         await loadAppSettings()
         await loadAccounts()
       } else {
@@ -540,14 +540,14 @@
     if (!syncState.targetNcId) return
     if (
       !confirm(
-        'Replace your local preferences with the latest backup from this Nextcloud? Existing accounts on this machine are kept; the bundle just adds back any that were missing and updates metadata.',
+        m.settings_backup_restore_confirm(),
       )
     )
       return
-    showBackupStatus('busy', 'Downloading from Nextcloud…')
+    showBackupStatus('busy', m.settings_backup_restoring())
     try {
       await ncRestoreBundle(syncState.targetNcId)
-      showBackupStatus('done', 'Restored — reload the window to see every change.')
+      showBackupStatus('done', m.settings_backup_restored())
       await loadAppSettings()
       await loadAccounts()
     } catch (e: any) {
@@ -675,7 +675,7 @@
     try {
       await api.system.openDefaultAppsSettings()
     } catch (e) {
-      alert(`Could not open the default-apps settings page: ${e}`)
+      alert(m.settings_general_file_assoc_failed({ reason: formatError(e) }))
     }
   }
 
@@ -719,7 +719,7 @@
     }
   }
   async function removeCustomTheme(id: string) {
-    if (!confirm('Remove this custom theme? The CSS file in the app data folder will be deleted.')) {
+    if (!confirm(m.settings_design_theme_remove_confirm())) {
       return
     }
     try {
@@ -773,7 +773,7 @@
 
   async function removeAccount(id: string, email: string) {
     // Simple confirmation — in a real app you might use a modal
-    if (!confirm(`Remove account ${email}? This cannot be undone.`)) return
+    if (!confirm(m.account_settings_remove_confirm({ email }))) return
 
     try {
       await api.accounts.removeAccount({ id })
@@ -785,7 +785,7 @@
       // user leaves Settings.
       onaccountschanged?.()
     } catch (e: any) {
-      mutationError = typeof e === 'string' ? e : e?.message ?? 'Failed to remove account'
+      mutationError = formatError(e) || m.account_settings_remove_failed()
     }
   }
 
@@ -828,7 +828,7 @@
       })
       trustPrompt = { account, servers }
     } catch (e: any) {
-      trustError = typeof e === 'string' ? e : e?.message ?? 'Failed to probe server certificate'
+      trustError = formatError(e) || m.account_settings_cert_probe_failed()
     } finally {
       trustBusy = false
     }
@@ -846,7 +846,7 @@
       trustPrompt = null
       await loadAccounts()
     } catch (e: any) {
-      trustError = typeof e === 'string' ? e : e?.message ?? 'Failed to update account'
+      trustError = formatError(e) || m.account_settings_update_failed()
     } finally {
       trustBusy = false
     }
@@ -1148,6 +1148,16 @@
   }
 </script>
 
+{#snippet saveStatus(status: '' | 'saving' | 'saved' | 'error' | undefined)}
+  {#if status === 'saving'}
+    <span class="text-xs text-surface-400">{m.signature_status_saving()}</span>
+  {:else if status === 'saved'}
+    <span class="text-xs text-success-500">{m.signature_status_saved()}</span>
+  {:else if status === 'error'}
+    <span class="text-xs text-error-500">{m.signature_status_error()}</span>
+  {/if}
+{/snippet}
+
 <div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
   <!-- Header bar — shares the integration-view shell vocabulary
        (glass header, h2 semibold, icon-only actions); Settings keeps
@@ -1203,15 +1213,9 @@
          sync / notification behaviour even before adding an account. -->
     <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl mb-6">
       <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold">General</h2>
+        <h2 class="text-base font-semibold">{m.settings_general_category()}</h2>
         <div class="flex items-center gap-2">
-          {#if prefsSaveStatus === 'saving'}
-            <span class="text-xs text-surface-400">Saving…</span>
-          {:else if prefsSaveStatus === 'saved'}
-            <span class="text-xs text-success-500">Saved</span>
-          {:else if prefsSaveStatus === 'error'}
-            <span class="text-xs text-error-500">Save failed</span>
-          {/if}
+          {@render saveStatus(prefsSaveStatus)}
         </div>
       </div>
 
@@ -1219,31 +1223,31 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.minimize_to_tray}
-            label="Minimize to tray when closing the window"
+            label={m.settings_general_minimize_to_tray()}
             onchange={() => scheduleSave()}
           />
-          <span>Minimize to tray when closing the window</span>
+          <span>{m.settings_general_minimize_to_tray()}</span>
         </div>
 
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.start_minimized}
-            label="Start minimized to tray"
+            label={m.settings_general_start_minimized()}
             onchange={() => scheduleSave()}
           />
-          <span>Start minimized to tray</span>
+          <span>{m.settings_general_start_minimized()}</span>
         </div>
 
         <div class="flex items-start gap-3">
           <Toggle
             checked={appSettings.autostart_enabled}
-            label="Launch Unkai when I sign in"
+            label={m.settings_general_autostart()}
             onchange={(v) => void onAutostartToggle(v)}
           />
           <span>
-            Launch Unkai when I sign in
+            {m.settings_general_autostart()}
             <span class="block text-xs text-surface-500">
-              Adds an entry to your OS's autostart list. Combine with "Start minimized to tray" for a quiet boot.
+              {m.settings_general_autostart_hint()}
             </span>
           </span>
         </div>
@@ -1251,10 +1255,10 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.auto_advance_after_remove}
-            label="After delete / archive, open the next message automatically"
+            label={m.settings_general_auto_advance()}
             onchange={() => scheduleSave()}
           />
-          <span>After delete / archive, open the next message automatically</span>
+          <span>{m.settings_general_auto_advance()}</span>
         </div>
 
         <!-- #260 — toggle: when a `mail://` reference inside a
@@ -1509,13 +1513,9 @@
          further down. -->
     <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl mb-6">
       <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold">Mail preferences</h2>
+        <h2 class="text-base font-semibold">{m.settings_mail_title()}</h2>
         <div class="flex items-center gap-2">
-          {#if prefsSaveStatus === 'saving'}
-            <span class="text-xs text-surface-400">Saving…</span>
-          {:else if prefsSaveStatus === 'saved'}
-            <span class="text-xs text-success-500">Saved</span>
-          {/if}
+          {@render saveStatus(prefsSaveStatus)}
           <button
             class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
             disabled={checkNowBusy}
@@ -1558,14 +1558,14 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.background_sync_enabled}
-            label="Run background mail sync"
+            label={m.settings_mail_background_sync()}
             onchange={() => scheduleSave()}
           />
-          <span>Run background mail sync</span>
+          <span>{m.settings_mail_background_sync()}</span>
         </div>
 
         <label class="flex items-center gap-2 pl-12">
-          <span class="text-surface-500">Interval (seconds):</span>
+          <span class="text-surface-500">{m.settings_mail_sync_interval()}</span>
           <input
             type="number"
             min="30"
@@ -1575,16 +1575,16 @@
             bind:value={appSettings.background_sync_interval_secs}
             onchange={scheduleSave}
           />
-          <span class="text-xs text-surface-400">min. 30</span>
+          <span class="text-xs text-surface-400">{m.settings_mail_sync_interval_min()}</span>
         </label>
 
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.notifications_enabled}
-            label="Show desktop notifications for new mail"
+            label={m.settings_mail_notifications()}
             onchange={() => scheduleSave()}
           />
-          <span>Show desktop notifications for new mail</span>
+          <span>{m.settings_mail_notifications()}</span>
         </div>
 
         <!-- #334 — group replies into a single conversation row in
@@ -1643,14 +1643,13 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.auto_load_remote_images}
-            label="Auto-load remote images in HTML mail"
+            label={m.settings_mail_remote_images()}
             onchange={() => scheduleSave()}
           />
           <div>
-            <span>Auto-load remote images in HTML mail</span>
+            <span>{m.settings_mail_remote_images()}</span>
             <p class="text-xs text-surface-400 mt-0.5">
-              Off (default) blocks remote images and shows a "Show images" banner per message — protects against tracking pixels.
-              On loads every image automatically and hides the banner.
+              {m.settings_mail_remote_images_hint()}
             </p>
           </div>
         </div>
@@ -1661,16 +1660,13 @@
              users review what they've trusted and revoke individual
              addresses without having to reset the whole list. -->
         <div class="pt-2">
-          <h3 class="text-sm font-medium mb-1">Trusted senders</h3>
+          <h3 class="text-sm font-medium mb-1">{m.settings_mail_trusted_title()}</h3>
           <p class="text-xs text-surface-400 mb-2">
-            Addresses you've chosen "Always show from" for.  Remote images
-            from these senders load automatically even when the auto-load
-            toggle is off.
+            {m.settings_mail_trusted_hint()}
           </p>
           {#if trustedSenders.length === 0}
             <p class="text-xs text-surface-500 italic">
-              No trusted senders yet.  Open a message with blocked images
-              and use "Always show from [sender]" on the banner to add one.
+              {m.settings_mail_trusted_empty()}
             </p>
           {:else}
             <ul class="divide-y divide-surface-200 dark:divide-surface-700 rounded-lg border border-surface-200 dark:border-surface-700 max-w-xl">
@@ -1679,8 +1675,8 @@
                   <span class="flex-1 min-w-0 truncate text-sm font-mono">{addr}</span>
                   <button
                     class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                    title="Remove trusted sender"
-                    aria-label="Remove trusted sender {addr}"
+                    title={m.settings_mail_trusted_remove()}
+                    aria-label={m.settings_mail_trusted_remove_label({ address: addr })}
                     onclick={() => onRemoveTrustedSender(addr)}
                   ><Icon name="trash" size={14} /></button>
                 </li>
@@ -1698,12 +1694,8 @@
          CalDAV / event-level concerns, not mail-app behaviour. -->
     <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl mb-6">
       <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold">Calendar preferences</h2>
-        {#if prefsSaveStatus === 'saving'}
-          <span class="text-xs text-surface-400">Saving…</span>
-        {:else if prefsSaveStatus === 'saved'}
-          <span class="text-xs text-success-500">Saved</span>
-        {/if}
+        <h2 class="text-base font-semibold">{m.settings_calendar_title()}</h2>
+        {@render saveStatus(prefsSaveStatus)}
       </div>
       <div class="space-y-3 text-sm">
         <!-- Meeting reminders — events that carry a join URL
@@ -1713,15 +1705,13 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.meeting_reminders_enabled}
-            label="Meeting reminders"
+            label={m.settings_calendar_meeting_reminders()}
             onchange={() => scheduleSave()}
           />
           <span>
-            Meeting reminders
+            {m.settings_calendar_meeting_reminders()}
             <span class="block text-xs text-surface-500">
-              Notify me before events that include a meeting URL
-              (Talk, Zoom, Meet, Teams, Jitsi, …).  Lead time
-              follows the event's own reminder.
+              {m.settings_calendar_meeting_reminders_hint()}
             </span>
           </span>
         </div>
@@ -1733,15 +1723,13 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.calendar_reminders_enabled}
-            label="Calendar event reminders"
+            label={m.settings_calendar_event_reminders()}
             onchange={() => scheduleSave()}
           />
           <span>
-            Calendar event reminders
+            {m.settings_calendar_event_reminders()}
             <span class="block text-xs text-surface-500">
-              Notify me before any other calendar event that has
-              a reminder set.  Lead time follows the event's own
-              reminder.
+              {m.settings_calendar_event_reminders_hint()}
             </span>
           </span>
         </div>
@@ -1757,15 +1745,13 @@
         <div class="flex items-start gap-3">
           <Toggle
             bind:checked={appSettings.auto_open_meetings}
-            label="Auto-open meetings at the event start"
+            label={m.settings_calendar_auto_open()}
             onchange={() => scheduleSave()}
           />
           <span>
-            Auto-open meetings at the event start
+            {m.settings_calendar_auto_open()}
             <span class="block text-xs text-surface-500">
-              When a meeting's reminder fires at the event start,
-              open the meeting URL in your browser straight away
-              instead of showing the reminder popup.
+              {m.settings_calendar_auto_open_hint()}
             </span>
           </span>
         </div>
@@ -1777,13 +1763,13 @@
              cached yet. -->
         {#if calendarsForPicker.length > 0}
           <label class="flex items-center gap-2 pt-2">
-            <span class="shrink-0">Default calendar</span>
+            <span class="shrink-0">{m.settings_calendar_default()}</span>
             <Select
               size="sm"
               class="flex-1 max-w-[320px]"
               bind:value={appSettings.default_calendar_id}
               options={[
-                { value: null, label: '(use first available)' },
+                { value: null, label: m.settings_calendar_default_first() },
                 ...calendarsForPicker.map((c) => ({ value: c.id, label: c.display_name })),
               ]}
               onchange={() => scheduleSave()}
@@ -1800,12 +1786,12 @@
          result before navigating away from settings. -->
     <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl mb-6">
       <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold">Appearance</h2>
+        <h2 class="text-base font-semibold">{m.settings_design_title()}</h2>
       </div>
 
       <div class="space-y-4 text-sm">
         <div>
-          <p class="font-medium mb-2">Mode</p>
+          <p class="font-medium mb-2">{m.settings_design_mode()}</p>
           <div class="flex gap-2">
             {#each ['system', 'light', 'dark'] as const as mode}
               <button
@@ -1815,12 +1801,12 @@
                   : 'preset-outlined-surface-500'}"
                 onclick={() => onThemeChange(appSettings.theme_name, mode)}
               >
-                {mode === 'system' ? 'Follow OS' : mode === 'light' ? 'Light' : 'Dark'}
+                {mode === 'system' ? m.settings_design_mode_system() : mode === 'light' ? m.settings_design_mode_light() : m.settings_design_mode_dark()}
               </button>
             {/each}
           </div>
           <p class="text-xs text-surface-400 mt-1">
-            "Follow OS" tracks your system light/dark preference live.
+            {m.settings_design_mode_hint()}
           </p>
         </div>
 
@@ -1832,15 +1818,14 @@
              back to the auto-derived value.  Ctrl+wheel is also
              wired in App.svelte and updates the same setting. -->
         <div>
-          <p class="font-medium mb-1">UI scale</p>
+          <p class="font-medium mb-1">{m.settings_design_scale()}</p>
           <p class="text-xs text-surface-400 mb-2">
-            Resize text, icons, and the rest of the UI uniformly.
-            Tip: Ctrl + scroll over the app also adjusts this.
+            {m.settings_design_scale_hint()}
           </p>
           <label class="flex items-center gap-3 mb-3">
             <Toggle
               bind:checked={appSettings.ui_scale_auto as boolean}
-              label="Auto-scale based on screen size"
+              label={m.settings_design_scale_auto_label()}
               onchange={() => {
                 applyUiScale(
                   effectiveScale(
@@ -1852,14 +1837,14 @@
               }}
             />
             <span class="text-sm">
-              Auto-scale
+              {m.settings_design_scale_auto()}
               <span class="block text-xs text-surface-500">
-                Pick a scale automatically based on the current screen.
+                {m.settings_design_scale_auto_hint()}
               </span>
             </span>
           </label>
           <label class="flex items-center gap-3 text-sm">
-            <span class="shrink-0 w-16">Manual</span>
+            <span class="shrink-0 w-16">{m.settings_design_scale_manual()}</span>
             <input
               type="range"
               class="flex-1"
@@ -1887,7 +1872,7 @@
 
         <div>
           <div class="flex items-center justify-between mb-2">
-            <p class="font-medium">Theme</p>
+            <p class="font-medium">{m.settings_design_theme()}</p>
             <button
               type="button"
               class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
@@ -1915,7 +1900,7 @@
                     <span>{theme.label}</span>
                     {#if theme.custom}
                       <span class="text-[10px] uppercase tracking-wider font-semibold px-1 py-px rounded-sm bg-primary-500/20 text-primary-600 dark:text-primary-300">
-                        custom
+                        {m.settings_design_theme_custom()}
                       </span>
                     {/if}
                   </div>
@@ -1925,8 +1910,8 @@
                   <button
                     type="button"
                     class="absolute top-1 right-1 w-6 h-6 rounded-sm text-xs text-surface-500 hover:bg-error-500/20 hover:text-error-500"
-                    title="Remove custom theme"
-                    aria-label={`Remove ${theme.label}`}
+                    title={m.settings_design_theme_remove()}
+                    aria-label={m.settings_design_theme_remove_label({ name: theme.label })}
                     onclick={(e) => {
                       e.stopPropagation()
                       void removeCustomTheme(theme.id)
@@ -1937,13 +1922,12 @@
             {/each}
           </div>
           <p class="text-xs text-surface-400 mt-2">
-            Imported themes aren't validated — a poorly-tuned palette can hurt readability.
-            Skeleton's theme generator at <span class="font-mono">skeleton.dev</span> exports compatible files.
+            {@html m.settings_design_theme_note_html()}
           </p>
         </div>
 
         <div>
-          <p class="font-medium mb-2">HTML mail background</p>
+          <p class="font-medium mb-2">{m.settings_design_mail_background()}</p>
           <div class="flex flex-wrap gap-2">
             <button
               type="button"
@@ -1954,7 +1938,7 @@
                 appSettings.mail_html_white_background = true
                 scheduleSave()
               }}
-            >Always white</button>
+            >{m.settings_design_mail_background_white()}</button>
             <button
               type="button"
               class="btn btn-sm {!appSettings.mail_html_white_background
@@ -1964,14 +1948,10 @@
                 appSettings.mail_html_white_background = false
                 scheduleSave()
               }}
-            >Use mail's theme</button>
+            >{m.settings_design_mail_background_app()}</button>
           </div>
           <p class="text-xs text-surface-400 mt-1">
-            HTML emails usually assume a white background — "Always white" keeps
-            them readable in dark mode. "Use mail's theme" lets the email render
-            against the app's background, which respects dark-mode-aware emails
-            but can wash out the rest. Each open mail also has its own toggle
-            to override this default.
+            {m.settings_design_mail_background_hint()}
           </p>
         </div>
 
@@ -1983,11 +1963,9 @@
              embedded PNG bytes so each tile previews the actual
              icon, not just a colour swatch. -->
         <div>
-          <p class="font-medium mb-1">App icon</p>
+          <p class="font-medium mb-1">{m.settings_design_icon()}</p>
           <p class="text-xs text-surface-400 mb-2">
-            Affects the tray icon, the window titlebar, and (on Windows) the
-            taskbar entry. The .exe icon shown in Explorer / Finder before
-            launch is fixed at build time and isn't changed by this picker.
+            {m.settings_design_icon_hint()}
           </p>
           <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
             {#each LOGO_STYLES as style (style.id)}
@@ -2000,11 +1978,11 @@
                 disabled={logoSaving}
                 aria-pressed={active}
                 onclick={() => void pickLogoStyle(style.id)}
-                title="Use the {style.label} icon for the tray, window and taskbar"
+                title={m.settings_design_icon_use({ name: style.label })}
               >
                 <img
                   src={api.platform.assetUrl(style.id, 'unkai-logo')}
-                  alt={`${style.label} icon preview`}
+                  alt={m.settings_design_icon_preview({ name: style.label })}
                   class="w-12 h-12 object-contain"
                   loading="lazy"
                 />
@@ -2020,7 +1998,7 @@
 
     {#if activeCategory === 'mail'}
     {#if loading}
-      <p class="text-surface-500 text-center py-8">Loading accounts...</p>
+      <p class="text-surface-500 text-center py-8">{m.account_settings_loading()}</p>
 
     {:else if error}
       <div class="text-sm text-error-500 p-4 bg-error-500/10 rounded-lg mb-4">
@@ -2074,16 +2052,16 @@
                     type="button"
                     class="w-5 h-5 flex items-center justify-center rounded-sm text-surface-500 hover:bg-primary-500/10 disabled:opacity-30"
                     disabled={accountIdx === 0}
-                    title="Move up"
-                    aria-label="Move account up"
+                    title={m.account_settings_move_up()}
+                    aria-label={m.account_settings_move_up_label()}
                     onclick={() => void moveAccount(account, -1)}
                   >▲</button>
                   <button
                     type="button"
                     class="w-5 h-5 flex items-center justify-center rounded-sm text-surface-500 hover:bg-primary-500/10 disabled:opacity-30"
                     disabled={accountIdx === sortedRows.length - 1}
-                    title="Move down"
-                    aria-label="Move account down"
+                    title={m.account_settings_move_down()}
+                    aria-label={m.account_settings_move_down_label()}
                     onclick={() => void moveAccount(account, 1)}
                   >▼</button>
                 </div>
@@ -2091,10 +2069,10 @@
                   <p class="font-semibold">{account.display_name}</p>
                   <p class="text-sm text-surface-500">{account.email}</p>
                   <div class="text-xs text-surface-400 mt-2 space-y-0.5">
-                    <p>IMAP: {account.imap_host}:{account.imap_port}</p>
+                    <p>IMAP: {account.imap_host}:{account.imap_port}</p> <!-- i18n-ignore: names of protocols, also the next line -->
                     <p>SMTP: {account.smtp_host}:{account.smtp_port}</p>
                     {#if account.use_jmap}
-                      <p class="text-primary-500">JMAP enabled</p>
+                      <p class="text-primary-500">{m.account_settings_jmap_enabled()}</p>
                     {/if}
                   </div>
                 </div>
@@ -2102,14 +2080,14 @@
               <div class="flex items-center gap-1">
                 <button
                   class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                  title="Connection settings — edit server hostnames, ports, password, and trust certificates"
-                  aria-label="Connection settings"
+                  title={m.account_settings_connection_title()}
+                  aria-label={m.account_settings_connection()}
                   onclick={() => openServerEdit(account)}
                 ><Icon name="settings" size={16} /></button>
                 <button
                   class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                  title="Remove account"
-                  aria-label="Remove account {account.email}"
+                  title={m.account_settings_remove()}
+                  aria-label={m.account_settings_remove_label({ email: account.email })}
                   onclick={() => removeAccount(account.id, account.email)}
                 ><Icon name="trash" size={16} /></button>
               </div>
@@ -2117,13 +2095,13 @@
 
             <!-- Identity fields: emoji avatar + person name (#115). -->
             <div class="mt-4 pt-4 border-t border-surface-200 dark:border-surface-700 grid grid-cols-[auto_1fr] gap-3 items-center">
-              <label class="text-sm font-medium" for="emoji-{account.id}">Avatar emoji</label>
+              <label class="text-sm font-medium" for="emoji-{account.id}">{m.account_settings_emoji()}</label>
               <div class="relative">
                 <button
                   id="emoji-{account.id}"
                   type="button"
                   class="input text-lg text-center w-16 px-2 py-1 rounded-lg hover:bg-primary-500/10"
-                  aria-label="Account emoji avatar"
+                  aria-label={m.account_settings_emoji_label()}
                   onclick={(e) => {
                     e.stopPropagation()
                     emojiPickerForAccount = emojiPickerForAccount === account.id ? null : account.id
@@ -2148,7 +2126,7 @@
                   </div>
                 {/if}
               </div>
-              <label class="text-sm font-medium" for="person-{account.id}">Sender name</label>
+              <label class="text-sm font-medium" for="person-{account.id}">{m.account_settings_sender_name()}</label>
               <input
                 id="person-{account.id}"
                 type="text"
@@ -2156,23 +2134,17 @@
                 value={account.person_name ?? ''}
                 onchange={(e) => void onPersonNameChange(account, (e.currentTarget as HTMLInputElement).value)}
                 class="input flex-1 text-sm px-3 py-1 rounded-lg"
-                aria-label="Sender display name"
+                aria-label={m.account_settings_sender_name()}
               />
             </div>
             <p class="text-xs text-surface-400 mt-1 ml-1">
-              The sender name appears as <code>"Name" &lt;email&gt;</code> on outgoing mail. Defaults to the account name when empty.
+              {@html m.account_settings_sender_name_hint_html()}
             </p>
 
             <div class="mt-4 pt-4 border-t border-surface-200 dark:border-surface-700">
               <div class="flex items-center justify-between mb-1">
-                <label class="text-sm font-medium" for="sig-{account.id}">Signature</label>
-                {#if sigSaveStatus[account.id] === 'saving'}
-                  <span class="text-xs text-surface-400">{m.signature_status_saving()}</span>
-                {:else if sigSaveStatus[account.id] === 'saved'}
-                  <span class="text-xs text-success-500">{m.signature_status_saved()}</span>
-                {:else if sigSaveStatus[account.id] === 'error'}
-                  <span class="text-xs text-error-500">{m.signature_status_error()}</span>
-                {/if}
+                <label class="text-sm font-medium" for="sig-{account.id}">{m.account_settings_signature()}</label>
+                {@render saveStatus(sigSaveStatus[account.id])}
               </div>
               <!-- #248 — rich-text signature.  Same Tiptap editor
                    the Compose flow uses, just instantiated in a
@@ -2198,7 +2170,7 @@
                 <div class="signature-editor-shell">
                   <RichTextEditor
                     content={account.signature ?? ''}
-                    placeholder="Appended to new messages sent from this account."
+                    placeholder={m.signature_popout_placeholder()}
                     onchange={(html) => onSignatureChange(account, html)}
                     actionsTrailing={signaturePopoutAction}
                     actionsTrailingCompact={true}
@@ -2214,14 +2186,8 @@
                  special-use attributes don't help. -->
             <div class="mt-4 pt-4 border-t border-surface-200 dark:border-surface-700">
               <div class="flex items-center justify-between mb-2">
-                <span class="text-sm font-medium">Folder icons</span>
-                {#if iconSaveStatus[account.id] === 'saving'}
-                  <span class="text-xs text-surface-400">Saving…</span>
-                {:else if iconSaveStatus[account.id] === 'saved'}
-                  <span class="text-xs text-success-500">Saved</span>
-                {:else if iconSaveStatus[account.id] === 'error'}
-                  <span class="text-xs text-error-500">Save failed</span>
-                {/if}
+                <span class="text-sm font-medium">{m.account_settings_folder_icons()}</span>
+                {@render saveStatus(iconSaveStatus[account.id])}
               </div>
 
               {#if (account.folder_icons ?? []).length > 0}
@@ -2229,13 +2195,13 @@
                   {#each account.folder_icons ?? [] as rule, i (`${rule.keyword}:${i}`)}
                     <li class="flex items-center gap-2 text-sm">
                       <span class="text-lg w-6 text-center">{rule.icon}</span>
-                      <span class="text-surface-500">contains</span>
+                      <span class="text-surface-500">{m.account_settings_folder_icons_contains()}</span>
                       <span class="font-mono">{rule.keyword}</span>
                       <button
                         type="button"
                         class="ml-auto text-xs text-error-500 hover:underline"
                         onclick={() => removeIconRule(account, i)}
-                      >Remove</button>
+                      >{m.account_settings_folder_icons_remove()}</button>
                     </li>
                   {/each}
                 </ul>
@@ -2247,7 +2213,7 @@
                     <button
                       type="button"
                       class="input text-lg text-center w-14 px-2 py-1 rounded-lg hover:bg-primary-500/10"
-                      aria-label="Icon"
+                      aria-label={m.account_settings_folder_icons_icon()}
                       onclick={(e) => {
                         e.stopPropagation()
                         iconDraftPickerFor = iconDraftPickerFor === account.id ? null : account.id
@@ -2275,11 +2241,11 @@
                   </div>
                   <input
                     type="text"
-                    placeholder="bank"
+                    placeholder={m.account_settings_folder_icons_placeholder()}
                     bind:value={iconDrafts[account.id].keyword}
                     onkeydown={(e) => e.key === 'Enter' && addIconRule(account)}
                     class="input flex-1 text-sm px-3 py-1 rounded-lg"
-                    aria-label="Folder name keyword"
+                    aria-label={m.account_settings_folder_icons_keyword()}
                   />
                   <button
                     type="button"
@@ -2292,8 +2258,7 @@
                 </div>
               {/if}
               <p class="text-xs text-surface-400 mt-1">
-                Match is case-insensitive against any folder whose
-                name contains the keyword.
+                {m.account_settings_folder_icons_hint()}
               </p>
             </div>
 
@@ -2383,24 +2348,18 @@
                 for first-launch recovery on a new install. -->
       <section class="space-y-6">
         <header>
-          <h2 class="text-xl font-semibold">Backup &amp; Sync</h2>
+          <h2 class="text-xl font-semibold">{m.settings_backup_category()}</h2>
           <p class="text-sm text-surface-500 mt-1 max-w-2xl">
-            Save every preference, account metadata, folder→emoji
-            mapping, signature, theme, and locale to a portable
-            <code>settings.json</code>. Passwords stay in your
-            OS keychain — they're <em>not</em> in the bundle, so
-            restoring on a fresh install will still ask you to
-            re-authenticate each account on first connect.
+            {@html m.settings_backup_intro_html()}
           </p>
         </header>
 
         <!-- Local backup -->
         <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3">
           <div>
-            <h3 class="font-medium leading-tight">Local backup</h3>
+            <h3 class="font-medium leading-tight">{m.settings_backup_local()}</h3>
             <p class="text-xs text-surface-500 leading-snug mt-1">
-              Save the bundle to a path of your choice. Re-import
-              it on this or another machine.
+              {m.settings_backup_local_hint()}
             </p>
           </div>
           <div class="flex flex-wrap gap-2">
@@ -2426,30 +2385,25 @@
         <!-- Nextcloud recovery sync -->
         <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3">
           <div>
-            <h3 class="font-medium leading-tight">Save to Nextcloud</h3>
+            <h3 class="font-medium leading-tight">{m.settings_backup_nc()}</h3>
             <p class="text-xs text-surface-500 leading-snug mt-1">
-              Keep a copy on a connected Nextcloud at
-              <code>/Unkai Mail/settings/settings.json</code>.
-              Pushed automatically on every settings change. If
-              the server is unreachable the push is queued and
-              retried — silently — the next time it's online or
-              the next time a setting changes.
+              {@html m.settings_backup_nc_hint_html()}
               {#if syncState.pending}
                 <br>
                 <span class="text-warning-600 dark:text-warning-400">
-                  A previous push is still pending — will retry shortly.
+                  {m.settings_backup_nc_pending()}
                 </span>
               {/if}
             </p>
           </div>
           {#if ncOptions.length === 0}
             <p class="text-xs text-surface-500 italic">
-              Connect a Nextcloud first under <strong>Nextcloud</strong> to enable this.
+              {@html m.settings_backup_nc_none_html()}
             </p>
           {:else}
             <div class="flex flex-wrap items-center gap-3">
               <label class="text-sm text-surface-700 dark:text-surface-300" for="sync-target">
-                Sync target
+                {m.settings_backup_nc_target()}
               </label>
               <Select
                 id="sync-target"
@@ -2457,7 +2411,7 @@
                 class="w-72 max-w-full"
                 value={syncState.targetNcId ?? ''}
                 options={[
-                  { value: '', label: '— Off —' },
+                  { value: '', label: m.settings_backup_nc_off() },
                   ...ncOptions.map((o) => ({ value: o.id, label: o.label })),
                 ]}
                 onchange={(v) => void onSyncTargetChange(v || null)}
@@ -2511,30 +2465,24 @@
     <div class="glass-float rounded-2xl w-lg max-w-full mx-4 p-6 space-y-5">
       <div class="flex items-start justify-between gap-3">
         <div>
-          <h3 class="text-base font-semibold">Connection settings</h3>
+          <h3 class="text-base font-semibold">{m.account_settings_connection()}</h3>
           <p class="text-xs text-surface-500 mt-0.5">{acc.email}</p>
         </div>
         <div class="flex items-center gap-3">
-          {#if sStatus === 'saving'}
-            <span class="text-xs text-surface-400">Saving…</span>
-          {:else if sStatus === 'saved'}
-            <span class="text-xs text-success-500">Saved</span>
-          {:else if sStatus === 'error'}
-            <span class="text-xs text-error-500">Save failed</span>
-          {/if}
+          {@render saveStatus(sStatus)}
           <button
             type="button"
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center gap-1.5"
             disabled={trustBusy}
-            title="Fetch the current TLS certificates of the mail servers and add them to this account's trust list. Use after a server cert renewal if connections start failing with 'invalid peer certificate / UnknownIssuer'."
+            title={m.account_settings_cert_fetch_title()}
             onclick={() => void startRetrust(acc)}
-          ><Icon name="lock" size={16} /> {trustBusy ? '…' : 'Trust server cert'}</button>
+          ><Icon name="lock" size={16} /> {trustBusy ? '…' : m.account_settings_cert_fetch()}</button>
         </div>
       </div>
 
       <div class="grid grid-cols-[1fr_6rem] gap-3">
         <label class="block">
-          <span class="text-xs text-surface-500">IMAP host</span>
+          <span class="text-xs text-surface-500">{m.account_setup_imap_server_label()}</span>
           <input
             type="text"
             bind:value={draft.imap_host}
@@ -2542,7 +2490,7 @@
           />
         </label>
         <label class="block">
-          <span class="text-xs text-surface-500">Port</span>
+          <span class="text-xs text-surface-500">{m.account_setup_port_label()}</span>
           <input
             type="number"
             bind:value={draft.imap_port}
@@ -2550,7 +2498,7 @@
           />
         </label>
         <label class="block">
-          <span class="text-xs text-surface-500">SMTP host</span>
+          <span class="text-xs text-surface-500">{m.account_setup_smtp_server_label()}</span>
           <input
             type="text"
             bind:value={draft.smtp_host}
@@ -2558,7 +2506,7 @@
           />
         </label>
         <label class="block">
-          <span class="text-xs text-surface-500">Port</span>
+          <span class="text-xs text-surface-500">{m.account_setup_port_label()}</span>
           <input
             type="number"
             bind:value={draft.smtp_port}
@@ -2566,16 +2514,16 @@
           />
         </label>
         <label class="block col-span-2">
-          <span class="text-xs text-surface-500">Password</span>
+          <span class="text-xs text-surface-500">{m.account_setup_password_label()}</span>
           <PasswordInput
             autocomplete="new-password"
-            placeholder="Leave empty to keep current password"
+            placeholder={m.account_settings_password_placeholder()}
             bind:value={passwordDrafts[acc.id]}
             class="mt-1"
             inputClass="text-sm px-3 py-2 rounded-lg"
           />
           <span class="block text-xs text-surface-400 mt-1">
-            When set, replaces the password stored in your OS keychain. Takes effect on the next IMAP/SMTP connection.
+            {m.account_settings_password_hint()}
           </span>
         </label>
       </div>
@@ -2585,13 +2533,13 @@
           type="button"
           class="btn preset-outlined-surface-500"
           onclick={closeServerEdit}
-        >Close</button>
+        >{m.account_settings_close()}</button>
         <button
           type="button"
           class="btn preset-filled-primary-500"
           disabled={sStatus === 'saving'}
           onclick={() => void saveConnectionSettings(acc)}
-        >Save</button>
+        >{m.account_settings_save()}</button>
       </div>
     </div>
   </div>
@@ -2606,24 +2554,21 @@
     onmousedown={(e) => { if (e.target === e.currentTarget && !trustBusy) cancelRetrust() }}
   >
     <div class="glass-float rounded-2xl w-md max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">Trust this server certificate?</h3>
+      <h3 class="text-base font-semibold mb-1">{m.account_settings_cert_title()}</h3>
+      <p class="text-xs font-medium text-surface-700 dark:text-surface-300 mb-1">{trustPrompt.account.email}</p>
       <p class="text-xs text-surface-500 mb-3">
-        For <span class="font-medium text-surface-700 dark:text-surface-300">{trustPrompt.account.email}</span>.
-        Compare the SHA-256 against what your server admin (or Nextcloud's
-        <em>Personal → Security</em> page) shows before clicking Trust.
+        {m.account_settings_cert_explainer()}
       </p>
 
       {#each trustPrompt.servers as server}
         <div class="text-xs text-surface-500 mb-1">
-          <span class="font-mono">{server.host}</span>: SHA-256 fingerprint{server.chain.length === 1 ? '' : 's'}
-          ({server.chain.length === 1
-            ? 'leaf'
-            : `leaf + ${server.chain.length - 1} intermediate${server.chain.length === 2 ? '' : 's'}`})
+          <span class="font-mono">{server.host}</span> ·
+          {m.account_setup_cert_fingerprint({ count: server.chain.length - 1 })}
         </div>
         <ul class="font-mono text-xs wrap-break-word p-2 rounded-lg bg-surface-100 dark:bg-surface-800 mb-3 space-y-1">
           {#each server.chain as entry, i (entry.sha256)}
             <li>
-              <span class="text-surface-500">{i === 0 ? 'leaf:' : `int${i}:`}</span>
+              <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
               {entry.sha256}
             </li>
           {/each}
@@ -2639,12 +2584,12 @@
           class="btn preset-outlined-surface-500"
           disabled={trustBusy}
           onclick={cancelRetrust}
-        >Cancel</button>
+        >{m.account_setup_cert_button_cancel()}</button>
         <button
           class="btn preset-filled-primary-500"
           disabled={trustBusy}
           onclick={() => void commitRetrust()}
-        >{trustBusy ? 'Trusting…' : 'Trust'}</button>
+        >{trustBusy ? m.account_settings_cert_trusting() : m.account_settings_cert_trust()}</button>
       </div>
     </div>
   </div>
@@ -2659,7 +2604,7 @@
     <button
       class="ml-2 underline"
       onclick={() => (trustError = '')}
-    >Dismiss</button>
+    >{m.account_settings_dismiss()}</button>
   </div>
 {/if}
 

@@ -1,5 +1,4 @@
 {
-  "lib/AccountSettings.svelte": 175,
   "lib/AccountSetup.svelte": 5,
   "lib/CreateTalkRoomModal.svelte": 10,
   "lib/EncryptionSettings.svelte": 2,
@@ -9,6 +8,5 @@
   "lib/SecuritySettings.svelte": 48,
   "lib/SmimeSettings.svelte": 2,
   "lib/inviteHtml.ts": 14,
-  "lib/theme.ts": 44,
   "lib/webauthnPrf.ts": 13
 }

@@ -24,6 +24,7 @@
  */
 
 import * as api from './api'
+import { m } from '../paraglide/messages'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
@@ -44,36 +45,49 @@ export interface ThemeOption {
   custom?: boolean
 }
 
+/** The stock themes and what the picker says about them. */
+const STOCK_DESCRIPTIONS: Record<string, () => string> = {
+  cerberus: m.theme_description_cerberus,
+  modern: m.theme_description_modern,
+  pine: m.theme_description_pine,
+  rose: m.theme_description_rose,
+  vintage: m.theme_description_vintage,
+  catppuccin: m.theme_description_catppuccin,
+  concord: m.theme_description_concord,
+  crimson: m.theme_description_crimson,
+  fennec: m.theme_description_fennec,
+  hamlindigo: m.theme_description_hamlindigo,
+  legacy: m.theme_description_legacy,
+  mint: m.theme_description_mint,
+  mona: m.theme_description_mona,
+  nosh: m.theme_description_nosh,
+  nouveau: m.theme_description_nouveau,
+  reign: m.theme_description_reign,
+  rocket: m.theme_description_rocket,
+  sahara: m.theme_description_sahara,
+  seafoam: m.theme_description_seafoam,
+  terminus: m.theme_description_terminus,
+  vox: m.theme_description_vox,
+  wintry: m.theme_description_wintry,
+}
+
 /**
  * Stock Skeleton themes available in every build (#132 tier 1).
  * Adding more is two steps:
  *   1. Add an `@import` for the theme in `app.css`.
- *   2. Add an entry here.
+ *   2. Add its description above.
+ *
+ * The label is the theme's own name, the same in every language.  The
+ * description is a getter, so it is read in the current language and not
+ * in the one that was set when this module loaded.
  */
-export const STOCK_THEMES: ThemeOption[] = [
-  { id: 'cerberus', label: 'Cerberus', description: 'Bold default with warm accents' },
-  { id: 'modern', label: 'Modern', description: 'Clean, neutral, business-like' },
-  { id: 'pine', label: 'Pine', description: 'Calm forest greens' },
-  { id: 'rose', label: 'Rose', description: 'Soft pink, warm and friendly' },
-  { id: 'vintage', label: 'Vintage', description: 'Warm sepia, retro feel' },
-  { id: 'catppuccin', label: 'Catppuccin', description: 'Pastel cosy palette' },
-  { id: 'concord', label: 'Concord', description: 'Cool blues, strong contrast' },
-  { id: 'crimson', label: 'Crimson', description: 'Deep reds, dramatic' },
-  { id: 'fennec', label: 'Fennec', description: 'Sandy desert tones' },
-  { id: 'hamlindigo', label: 'Hamlindigo', description: 'Indigo + teal high-contrast' },
-  { id: 'legacy', label: 'Legacy', description: 'Subdued classic Skeleton 2 palette' },
-  { id: 'mint', label: 'Mint', description: 'Fresh green / teal blend' },
-  { id: 'mona', label: 'Mona', description: 'Muted plum + sage' },
-  { id: 'nosh', label: 'Nosh', description: 'Earthy reds and yellows' },
-  { id: 'nouveau', label: 'Nouveau', description: 'Art-nouveau greens and golds' },
-  { id: 'reign', label: 'Reign', description: 'Royal purples and golds' },
-  { id: 'rocket', label: 'Rocket', description: 'Saturated blues, sci-fi feel' },
-  { id: 'sahara', label: 'Sahara', description: 'Warm desert oranges' },
-  { id: 'seafoam', label: 'Seafoam', description: 'Soft aquas, breezy' },
-  { id: 'terminus', label: 'Terminus', description: 'Stark monochrome terminal vibes' },
-  { id: 'vox', label: 'Vox', description: 'Dark + electric accents' },
-  { id: 'wintry', label: 'Wintry', description: 'Cool icy whites and blues' },
-]
+export const STOCK_THEMES: ThemeOption[] = Object.entries(STOCK_DESCRIPTIONS).map(([id, describe]) => ({
+  id,
+  label: id[0].toUpperCase() + id.slice(1),
+  get description() {
+    return describe()
+  },
+}))
 
 /** Live list of imported themes — refreshed by App.svelte after
  *  every `import_custom_theme` / `remove_custom_theme` IPC.  Empty in
