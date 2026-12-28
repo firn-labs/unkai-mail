@@ -207,7 +207,7 @@
     class="input w-full px-3 py-2 text-sm rounded-lg"
     {value}
     {placeholder}
-    aria-label={placeholder || 'Location'}
+    aria-label={placeholder || m.location_field_label()}
     aria-autocomplete="list"
     aria-expanded={open}
     autocomplete="off"

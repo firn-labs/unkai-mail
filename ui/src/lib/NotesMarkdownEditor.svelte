@@ -89,7 +89,7 @@
     value = $bindable(''),
     onchange,
     showPreview = false,
-    placeholder = 'Start writing — markdown is preserved on the server.',
+    placeholder = m.notes_editor_placeholder(),
     accountId = null,
     onopenmail,
     noteId = null,

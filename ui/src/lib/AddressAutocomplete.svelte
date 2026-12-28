@@ -35,6 +35,7 @@
   import { formatAddress, lastAddress } from './fromHeader'
   import { onDestroy } from 'svelte'
   import EmailKindChip from './EmailKindChip.svelte'
+  import { m } from '../paraglide/messages'
 
   interface ContactEmail {
     kind: string
@@ -108,6 +109,11 @@
     members: { displayName: string; email: string }[]
     hiddenFromAutocomplete: boolean
     emoji: string | null
+  }
+  const listSource = {
+    category: m.address_autocomplete_source_category,
+    team: m.address_autocomplete_source_team,
+    manual: m.address_autocomplete_source_manual,
   }
   let suggestions = $state<Suggestion[]>([])
   let open = $state(false)
@@ -383,27 +389,27 @@
               </p>
             </div>
           {:else}
-            {@const m = s.list}
-            {@const sendable = m.members.filter((mm) => mm.email).length}
-            {@const pillCls = m.source === 'category'
+            {@const list = s.list}
+            {@const sendable = list.members.filter((mm) => mm.email).length}
+            {@const pillCls = list.source === 'category'
               ? 'bg-primary-500/20 text-primary-600 dark:text-primary-300'
-              : m.source === 'team'
+              : list.source === 'team'
                 ? 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-200'
                 : 'bg-success-500/20 text-success-600 dark:text-success-300'}
-            {@const icon = m.emoji || (m.source === 'category' ? '🏷️' : m.source === 'team' ? '⚡' : '📨')}
+            {@const icon = list.emoji || (list.source === 'category' ? '🏷️' : list.source === 'team' ? '⚡' : '📨')}
             <div class="w-8 h-8 rounded-full bg-primary-500/20 text-primary-600 dark:text-primary-300
                         flex items-center justify-center text-base font-semibold flex-shrink-0">
               {icon}
             </div>
             <div class="flex-1 min-w-0">
               <p class="font-medium truncate flex items-center gap-2">
-                <span class="truncate">{m.name}</span>
+                <span class="truncate">{list.name}</span>
                 <span class="text-[10px] uppercase tracking-wider font-semibold px-1 py-px rounded-sm {pillCls}">
-                  {m.source}
+                  {listSource[list.source]()}
                 </span>
               </p>
               <p class="text-xs text-surface-500 truncate">
-                {sendable} member{sendable === 1 ? '' : 's'} with email
+                {m.address_autocomplete_list_members({ count: sendable })}
               </p>
             </div>
           {/if}

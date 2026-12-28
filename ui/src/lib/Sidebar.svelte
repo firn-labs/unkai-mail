@@ -268,8 +268,8 @@
       if (failures.length > 0) {
         error =
           succeeded.length === 0
-            ? formatError(failures[0]) || 'Failed to move message'
-            : `Moved ${succeeded.length} of ${total} messages — ${failures.length} group(s) failed.`
+            ? formatError(failures[0]) || m.sidebar_move_failed()
+            : m.sidebar_move_partly_failed({ moved: succeeded.length, total })
         onmovesfailed?.()
       }
     })()
@@ -351,7 +351,7 @@
       onaccountschanged?.()
       closeIconPicker()
     } catch (e) {
-      folderOpError = formatError(e) || 'Failed to set folder icon'
+      folderOpError = formatError(e) || m.sidebar_folder_icon_failed()
     } finally {
       folderOpBusy = false
     }
@@ -446,7 +446,7 @@
       renameValue = ''
       await refreshAfterFolderOp(accountId)
     } catch (e) {
-      folderOpError = formatError(e) || 'Failed to rename folder'
+      folderOpError = formatError(e) || m.sidebar_folder_rename_failed()
     } finally {
       folderOpBusy = false
     }
@@ -481,7 +481,7 @@
       newFolderInput = null
       await refreshAfterFolderOp(accountId)
     } catch (e) {
-      folderOpError = formatError(e) || 'Failed to create folder'
+      folderOpError = formatError(e) || m.sidebar_folder_create_failed()
     } finally {
       folderOpBusy = false
     }
@@ -512,7 +512,7 @@
       deleteConfirm = null
       await refreshAfterFolderOp(accountId)
     } catch (e) {
-      folderOpError = formatError(e) || 'Failed to delete folder'
+      folderOpError = formatError(e) || m.sidebar_folder_delete_failed()
     } finally {
       folderOpBusy = false
     }
@@ -571,7 +571,7 @@
    *  the folder's own delimiter when we have it. For the INBOX
    *  case the display name is already a single token. */
   function displayNameFromPath(name: string): string {
-    if (name.toUpperCase() === 'INBOX') return 'Inbox'
+    if (name.toUpperCase() === 'INBOX') return m.folder_name_inbox()
     const f = folders.find((x) => x.name === name)
     const delim = f?.delimiter ?? '/'
     const parts = name.split(delim)
@@ -713,7 +713,7 @@
     } catch (e) {
       if (fetchId !== latestFolderFetch) return
       if (folders.length === 0) {
-        error = formatError(e) || 'Failed to load folders'
+        error = formatError(e) || m.folders_load_failed()
       } else {
         console.warn('fetch_folders failed (showing cached):', e)
       }
@@ -748,7 +748,8 @@
   // Short display name: strip the hierarchy prefix so "INBOX/Work" shows
   // as "Work". INBOX itself keeps its name but title-cased.
   function displayName(f: Folder): string {
-    if (f.name.toUpperCase() === 'INBOX') return 'Inbox'
+    if (f.name.toUpperCase() === 'INBOX') return m.folder_name_inbox()
+    if (f.name === OUTBOX_FOLDER) return m.folder_name_outbox()
     const delim = f.delimiter ?? '/'
     const parts = f.name.split(delim)
     return parts[parts.length - 1] || f.name
@@ -919,8 +920,8 @@
                  {contextMenu?.folder.name === folder.name
                    ? 'opacity-100'
                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}"
-          title="More actions"
-          aria-label="Folder actions"
+          title={m.sidebar_folder_actions()}
+          aria-label={m.sidebar_folder_actions()}
           onclick={(e) => {
             e.stopPropagation()
             const r = anchorRect(e.currentTarget as HTMLElement)
@@ -946,8 +947,8 @@
         type="text"
         class="input flex-1 text-sm px-2 py-1 rounded-lg"
         placeholder={draft.parent
-          ? `New subfolder in ${displayNameFromPath(draft.parent)}`
-          : 'New folder'}
+          ? m.sidebar_new_subfolder_placeholder({ folder: displayNameFromPath(draft.parent) })
+          : m.sidebar_new_folder()}
         bind:value={draft.value}
         disabled={folderOpBusy}
         {@attach (node: HTMLInputElement) => node.focus()}
@@ -978,12 +979,12 @@
         class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider truncate"
         title={archiveName}
       >
-        {archiveName ?? 'Folders'}
+        {archiveName ?? m.sidebar_folders_title()}
       </span>
       <button
         class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50"
-        title="New folder"
-        aria-label="New folder"
+        title={m.sidebar_new_folder()}
+        aria-label={m.sidebar_new_folder()}
         disabled={folderOpBusy}
         onclick={() => {
           renamingFolder = null
@@ -1144,11 +1145,11 @@
         <span class="flex-1 text-left truncate">{m.sidebar_unified_trash_label()}</span>
       </button>
     {:else if loading}
-      <p class="px-3 py-2 text-xs text-surface-500">Loading folders…</p>
+      <p class="px-3 py-2 text-xs text-surface-500">{m.folders_loading()}</p>
     {:else if error}
       <p class="px-3 py-2 text-xs text-error-500">{error}</p>
     {:else if folders.length === 0}
-      <p class="px-3 py-2 text-xs text-surface-500">No folders.</p>
+      <p class="px-3 py-2 text-xs text-surface-500">{m.folders_empty()}</p>
     {:else}
       {#each folderRows.standard as row (row.folder.name)}
         {@render folderRow(row.folder, row.depth)}
@@ -1201,7 +1202,7 @@
       }}
     >
       <Icon name="add-folder" size={16} />
-      <span>New subfolder</span>
+      <span>{m.sidebar_new_subfolder()}</span>
     </button>
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
@@ -1213,7 +1214,7 @@
       }}
     >
       <Icon name="emoji" size={16} />
-      <span>Change icon…</span>
+      <span>{m.sidebar_menu_change_icon()}</span>
     </button>
     <!-- #483: whole-folder read toggle. Hidden for the synthetic
          local-only Outbox — its rows have no `\Seen` flag to set —
@@ -1235,7 +1236,7 @@
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-primary-500/10 transition-colors duration-150 ease-out disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy || stdFolder}
-      title={stdFolder ? "Standard folders can't be renamed" : ''}
+      title={stdFolder ? m.sidebar_menu_rename_standard() : ''}
       onclick={() => {
         const f = contextMenu!.folder
         contextMenu = null
@@ -1244,7 +1245,7 @@
       }}
     >
       <Icon name="compose" size={16} />
-      <span>Rename</span>
+      <span>{m.sidebar_menu_rename()}</span>
     </button>
     <!-- #483: bulk-empty the spam folder. Only offered on the
          account's Junk mailbox — it's the one folder where "throw
@@ -1266,7 +1267,7 @@
     <button
       class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-error-500/10 transition-colors duration-150 ease-out text-error-600 dark:text-error-400 disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={folderOpBusy || stdFolder}
-      title={stdFolder ? "Standard folders can't be deleted" : ''}
+      title={stdFolder ? m.sidebar_menu_delete_standard() : ''}
       onclick={() => {
         const f = contextMenu!.folder
         contextMenu = null
@@ -1274,7 +1275,7 @@
       }}
     >
       <Icon name="delete-folder" size={16} />
-      <span>Delete</span>
+      <span>{m.sidebar_menu_delete()}</span>
     </button>
   </div>
 {/if}
@@ -1293,13 +1294,12 @@
     onmousedown={(e) => { if (e.target === e.currentTarget) cancelDelete() }}
   >
     <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-2">Delete folder?</h3>
+      <h3 class="text-base font-semibold mb-2">{m.sidebar_delete_folder_title()}</h3>
       <p class="text-sm text-surface-700 dark:text-surface-300 mb-4">
         {#if archived}
           {m.archives_delete_folder({ folder: displayName(deleteConfirm.folder) })}
         {:else}
-          Delete <span class="font-medium">{displayName(deleteConfirm.folder)}</span>?
-          This can't be undone.
+          {m.sidebar_delete_folder_body({ folder: displayName(deleteConfirm.folder) })}
         {/if}
       </p>
       {#if folderOpError}
@@ -1310,12 +1310,12 @@
           class="btn preset-outlined-surface-500"
           disabled={folderOpBusy}
           onclick={cancelDelete}
-        >Cancel</button>
+        >{m.sidebar_delete_folder_cancel()}</button>
         <button
           class="btn preset-filled-error-500"
           disabled={folderOpBusy}
           onclick={() => void confirmDelete()}
-        >{folderOpBusy ? 'Deleting…' : 'Delete'}</button>
+        >{folderOpBusy ? m.sidebar_delete_folder_confirming() : m.sidebar_delete_folder_confirm()}</button>
       </div>
     </div>
   </div>
@@ -1370,9 +1370,9 @@
     onmousedown={(e) => { if (e.target === e.currentTarget) closeIconPicker() }}
   >
     <div class="glass-float rounded-2xl max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">Choose an icon</h3>
+      <h3 class="text-base font-semibold mb-1">{m.sidebar_icon_picker_title()}</h3>
       <p class="text-xs text-surface-500 mb-4">
-        For <span class="font-medium text-surface-700 dark:text-surface-300">{displayName(iconPicker.folder)}</span>
+        {m.sidebar_icon_picker_folder({ folder: displayName(iconPicker.folder) })}
       </p>
 
       <EmojiPicker
@@ -1391,7 +1391,7 @@
           class="btn preset-outlined-surface-500"
           disabled={folderOpBusy}
           onclick={closeIconPicker}
-        >Cancel</button>
+        >{m.sidebar_icon_picker_cancel()}</button>
       </div>
     </div>
   </div>

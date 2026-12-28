@@ -16,6 +16,7 @@
 
 import * as api from './api'
 import type { Account } from './api'
+import { m } from '../paraglide/messages'
 
 class AccountsStore {
   /** All configured accounts, in backend (insertion) order — the
@@ -47,7 +48,7 @@ class AccountsStore {
     try {
       this.list = await api.accounts.getAccounts()
     } catch (e: any) {
-      this.error = typeof e === 'string' ? e : (e?.message ?? 'Failed to load accounts')
+      this.error = typeof e === 'string' ? e : (e?.message ?? m.accounts_list_failed())
       throw e
     } finally {
       this.loading = false
@@ -67,7 +68,7 @@ let last: Promise<unknown> = Promise.resolve()
 export function changeAccount(id: string, change: Partial<Account>): Promise<void> {
   const saved = last.then(async () => {
     const now = (await api.accounts.getAccounts()).find((a) => a.id === id)
-    if (!now) throw new Error('the account is gone')
+    if (!now) throw new Error(m.accounts_gone())
     await api.accounts.updateAccount({ account: { ...now, ...change } })
     const shown = accountsStore.list.find((a) => a.id === id)
     if (shown) Object.assign(shown, change)

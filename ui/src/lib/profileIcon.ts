@@ -203,6 +203,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
     // doesn't" failure.  Harmless for the data: URI glyphs.
     img.crossOrigin = 'anonymous'
     img.onload = () => resolve(img)
+    // i18n-ignore: only for the log
     img.onerror = () => reject(new Error(`image failed to load: ${src}`))
     img.src = src
   })

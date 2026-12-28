@@ -70,7 +70,7 @@
       try {
         folders = await api.mail.getCachedFolders({ accountId })
       } catch (e) {
-        error = formatError(e) || 'Failed to load folders'
+        error = formatError(e) || m.folders_load_failed()
       } finally {
         loading = false
       }
@@ -81,7 +81,7 @@
   const account = $derived(accounts.find((a) => a.id === accountId))
 
   function displayName(f: Folder): string {
-    if (f.name.toUpperCase() === 'INBOX') return 'Inbox'
+    if (f.name.toUpperCase() === 'INBOX') return m.folder_name_inbox()
     const delim = f.delimiter ?? '/'
     const parts = f.name.split(delim)
     return parts[parts.length - 1] || f.name
@@ -126,7 +126,7 @@
   class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
   role="dialog"
   aria-modal="true"
-  aria-label="Move message to folder"
+  aria-label={m.move_folder_picker_label()}
   tabindex="-1"
   onclick={(e) => {
     if (e.target === e.currentTarget) onclose()
@@ -146,19 +146,19 @@
       <input
         type="text"
         class="input w-full text-sm px-2 py-1 rounded-lg"
-        placeholder="Filter folders…"
+        placeholder={m.move_folder_picker_filter()}
         bind:value={filterText}
       />
     </div>
 
     <div class="flex-1 overflow-y-auto px-2 py-2">
       {#if loading}
-        <p class="px-3 py-2 text-xs text-surface-500">Loading folders…</p>
+        <p class="px-3 py-2 text-xs text-surface-500">{m.folders_loading()}</p>
       {:else if error}
         <p class="px-3 py-2 text-sm text-error-500">{error}</p>
       {:else if visibleFolders.length === 0}
         <p class="px-3 py-2 text-xs text-surface-500">
-          {filterText ? 'No folders match.' : 'No folders.'}
+          {filterText ? m.move_folder_picker_no_match() : m.folders_empty()}
         </p>
       {:else}
         {#each visibleFolders as f (f.name)}
@@ -176,9 +176,9 @@
             disabled={isCurrent || !usable}
             onclick={() => onPickFolder(f.name)}
             title={isCurrent
-              ? 'Already in this folder'
+              ? m.move_folder_picker_already_here()
               : usable
-                ? `Move to ${f.name}`
+                ? m.move_folder_picker_move_to({ folder: displayName(f) })
                 : m.folder_only_subfolders()}
           >
             {#if glyph.kind === 'icon'}
@@ -188,7 +188,7 @@
             {/if}
             <span class="flex-1 truncate">{displayName(f)}</span>
             {#if isCurrent}
-              <span class="text-[10px] text-surface-500 uppercase tracking-wider">Current</span>
+              <span class="text-[10px] text-surface-500 uppercase tracking-wider">{m.move_folder_picker_current()}</span>
             {/if}
           </button>
         {/each}

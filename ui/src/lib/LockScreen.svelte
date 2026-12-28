@@ -90,7 +90,7 @@
       passphraseValue = ''
       onunlock()
     } catch (e) {
-      error = formatError(e) || 'Unlock failed'
+      error = formatError(e) || m.lock_screen_unlock_failed()
       void refreshAttempts()
     } finally {
       busy = false
@@ -114,7 +114,7 @@
       })
       onunlock()
     } catch (e) {
-      error = formatError(e) || 'Unlock failed'
+      error = formatError(e) || m.lock_screen_unlock_failed()
       void refreshAttempts()
     } finally {
       busy = false

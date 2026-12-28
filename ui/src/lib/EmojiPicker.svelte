@@ -16,6 +16,7 @@
 
   import 'emoji-picker-element'
   import { onDestroy } from 'svelte'
+  import { m } from '../paraglide/messages'
 
   interface Props {
     /** Currently chosen emoji.  Not visually surfaced inside the
@@ -95,7 +96,7 @@
         onclick={() => onpick(null)}
         disabled={value === null}
       >
-        ∅ No emoji
+        ∅ {m.emoji_picker_none()}
       </button>
     </div>
   {/if}

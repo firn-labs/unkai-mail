@@ -59,6 +59,7 @@
    * state.
    */
   import Icon from './Icon.svelte'
+  import { m } from '../paraglide/messages'
   import { layoutViewport, visualToLayoutRatio } from './coords'
   import { onMount, tick } from 'svelte'
 
@@ -215,9 +216,9 @@
     role="listbox"
   >
     {#if loading && items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500 italic">Searching…</li>
+      <li class="px-3 py-2 text-xs text-surface-500 italic">{m.notes_mention_searching()}</li>
     {:else if items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500">No matches</li>
+      <li class="px-3 py-2 text-xs text-surface-500">{m.notes_mention_no_matches()}</li>
     {:else}
       {#each items as item, i (item.id)}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -273,7 +274,7 @@
             </div>
             <div class="flex-1 min-w-0">
               <p class="truncate {item.isRead ? 'font-normal' : 'font-semibold'}">
-                {item.subject || '(no subject)'}
+                {item.subject || m.mail_no_subject()}
               </p>
               <p class="text-xs text-surface-500 truncate">
                 {item.from} · {formatMailDate(item.date)}

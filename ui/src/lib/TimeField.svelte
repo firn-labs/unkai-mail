@@ -19,6 +19,7 @@
    */
 
   import { onMount, tick } from 'svelte'
+  import { m } from '../paraglide/messages'
 
   let {
     value = $bindable(''),
@@ -132,7 +133,7 @@
     type="text"
     inputmode="numeric"
     pattern="[0-9]{'{1,2}'}:[0-9]{'{2}'}"
-    placeholder="HH:MM"
+    placeholder={m.time_field_placeholder()}
     aria-label={ariaLabel}
     role="combobox"
     aria-haspopup="dialog"
@@ -168,20 +169,20 @@
       id={popoverId}
       class="absolute z-50 mt-1 popover-opaque rounded-xl p-2 flex gap-1"
       role="dialog"
-      aria-label="Pick a time"
+      aria-label={m.time_field_pick()}
     >
       <!-- Hours column.  Fixed width so the two columns stay
            visually balanced; `min-w-0` on the lists keeps a long
            hover state from stretching the popover. -->
       <div class="flex flex-col items-stretch">
         <div class="text-[10px] uppercase tracking-wide text-surface-500 text-center pb-1">
-          Hours
+          {m.time_field_hours()}
         </div>
         <ul
           bind:this={hourListEl}
           class="w-16 max-h-56 overflow-y-auto rounded-lg"
           role="listbox"
-          aria-label="Hours"
+          aria-label={m.time_field_hours()}
         >
           {#each HOURS as h (h)}
             <li
@@ -203,28 +204,28 @@
       </div>
       <div class="flex flex-col items-stretch">
         <div class="text-[10px] uppercase tracking-wide text-surface-500 text-center pb-1">
-          Min
+          {m.time_field_minutes_short()}
         </div>
         <ul
           bind:this={minuteListEl}
           class="w-16 max-h-56 overflow-y-auto rounded-lg"
           role="listbox"
-          aria-label="Minutes"
+          aria-label={m.time_field_minutes()}
         >
-          {#each MINUTES as m (m)}
+          {#each MINUTES as minute (minute)}
             <li
               role="option"
-              aria-selected={!isUnset && m === selectedM}
-              data-slot={m}
-              class="px-3 py-1 text-sm text-center cursor-pointer rounded-sm {!isUnset && m === selectedM
+              aria-selected={!isUnset && minute === selectedM}
+              data-slot={minute}
+              class="px-3 py-1 text-sm text-center cursor-pointer rounded-sm {!isUnset && minute === selectedM
                 ? 'bg-primary-500 text-white'
                 : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
               onmousedown={(e) => {
                 e.preventDefault()
-                pickMinute(m)
+                pickMinute(minute)
               }}
             >
-              {m}
+              {minute}
             </li>
           {/each}
         </ul>
