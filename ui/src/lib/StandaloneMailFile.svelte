@@ -30,6 +30,7 @@
   import Icon from './Icon.svelte'
   import { applyTheme, installSystemModeListener } from './theme'
   import { formatError } from './errors'
+  import { m } from '../paraglide/messages'
   import {
     applyInlineImages,
     buildInlineImageUrls,
@@ -88,7 +89,7 @@
         showImages = isSenderTrusted(parsed.from)
         email = parsed
       } catch (e) {
-        loadError = formatError(e) || 'Could not parse the email file.'
+        loadError = formatError(e) || m.mail_file_parse_failed()
       } finally {
         loading = false
       }
@@ -173,37 +174,37 @@
 <div class="h-screen flex flex-col bg-surface-50 dark:bg-surface-900 text-surface-900 dark:text-surface-100">
   {#if loading}
     <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
-      Loading…
+      {m.shell_loading()}
     </div>
   {:else if loadError}
     <div class="flex-1 flex items-center justify-center px-6">
       <div class="max-w-md text-center space-y-2">
         <div class="text-error-500"><Icon name="warning" size={32} /></div>
-        <div class="text-base font-semibold">Could not open this email file</div>
+        <div class="text-base font-semibold">{m.mail_file_open_failed()}</div>
         <div class="text-sm text-surface-500 wrap-break-word">{loadError}</div>
         <button type="button" class="btn btn-sm preset-outlined-surface-500 mt-3" onclick={closeWindow}>
-          Close
+          {m.mail_file_close()}
         </button>
       </div>
     </div>
   {:else if email}
     <header class="px-6 pt-5 pb-4 border-b border-surface-300/60 dark:border-surface-700/60">
       <h1 class="text-lg font-semibold leading-snug wrap-break-word">
-        {email.subject || '(no subject)'}
+        {email.subject || m.mail_no_subject()}
       </h1>
       <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt class="text-surface-500">From</dt>
-        <dd class="wrap-break-word">{email.from || '(unknown sender)'}</dd>
+        <dt class="text-surface-500">{m.mail_header_from()}</dt>
+        <dd class="wrap-break-word">{email.from || m.mail_unknown_sender()}</dd>
         {#if email.to.length > 0}
-          <dt class="text-surface-500">To</dt>
+          <dt class="text-surface-500">{m.mail_header_to()}</dt>
           <dd class="wrap-break-word">{email.to.join(', ')}</dd>
         {/if}
         {#if email.cc.length > 0}
-          <dt class="text-surface-500">Cc</dt>
+          <dt class="text-surface-500">{m.mail_header_cc()}</dt>
           <dd class="wrap-break-word">{email.cc.join(', ')}</dd>
         {/if}
         {#if email.date}
-          <dt class="text-surface-500">Date</dt>
+          <dt class="text-surface-500">{m.mail_header_date()}</dt>
           <dd>{formatFullDate(email.date)}</dd>
         {/if}
       </dl>
@@ -211,7 +212,7 @@
         <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-surface-500">
           <span class="flex items-center gap-1">
             <Icon name="attachment" size={12} />
-            {email.attachments.length} attachment{email.attachments.length === 1 ? '' : 's'}
+            {m.mail_attachment_count({ count: email.attachments.length })}
           </span>
           {#each email.attachments as a}
             <span class="px-2 py-0.5 rounded-full bg-surface-200 dark:bg-surface-800 wrap-break-word">
@@ -240,7 +241,7 @@
         <pre class="px-6 py-4 text-sm whitespace-pre-wrap wrap-break-word font-mono">{email.body_text}</pre>
       {:else}
         <div class="px-6 py-4 text-sm text-surface-500 italic">
-          (This message has no displayable body.)
+          {m.mail_no_visible_body()}
         </div>
       {/if}
     </section>

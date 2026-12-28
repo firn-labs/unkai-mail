@@ -60,6 +60,7 @@
   import { profileStore } from './lib/profileStore.svelte'
   import CalendarView from './lib/CalendarView.svelte'
   import { openReminderInStandaloneWindow } from './lib/reminderPopupWindow'
+  import { formatAttendees, formatLeadTime, formatReminderClock } from './lib/reminderText'
   import { openMailFileInStandaloneWindow } from './lib/standaloneMailFileWindow'
   import OutboxList, { type OutboxRowDto } from './lib/OutboxList.svelte'
   import OutboxView from './lib/OutboxView.svelte'
@@ -886,28 +887,6 @@
     }
   }
 
-  /** Format "in 5 min" / "in 1 hour" / "now" given a positive
-   *  lead-time in minutes — wording the body of a Talk reminder
-   *  toast so the user knows how soon to drop into the call. */
-  function formatLeadTime(min: number): string {
-    if (min <= 0) return 'now'
-    if (min < 60) return `in ${min} min`
-    const hours = Math.floor(min / 60)
-    const remainder = min % 60
-    if (remainder === 0) return `in ${hours} hour${hours === 1 ? '' : 's'}`
-    return `in ${hours}h ${remainder}m`
-  }
-
-  /** First-three-attendees + "+N more" tail for the OS toast
-   *  body.  Linux libnotify wraps badly past three lines, so
-   *  the OS surface gets the short version; the popout
-   *  reminder window renders the same shape with more room. */
-  function formatAttendees(list: string[]): string {
-    if (list.length === 0) return ''
-    const first = list.slice(0, 3).join(', ')
-    return list.length > 3 ? `${first} +${list.length - 3} more` : first
-  }
-
   /** Event id the user clicked "Show event" for — passed
    *  through to CalendarView so it opens that event's editor.
    *  CalendarView clears it via `oneventfocused`.  Set by the
@@ -931,12 +910,10 @@
     // buttons; the OS toast is a quick at-a-glance.
     if (shouldNotify()) {
       const lead = formatLeadTime(payload.minutesBefore)
-      const startLocal = new Date(payload.start).toLocaleTimeString(undefined, {
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-      const title = `📅 ${payload.summary || 'Event'} — ${lead}`
-      const bodyLines: string[] = [`Starts at ${startLocal}`]
+      const title = `📅 ${payload.summary || m.reminder_untitled()} — ${lead}`
+      const bodyLines: string[] = [
+        m.reminder_starts_at({ time: formatReminderClock(payload.start) }),
+      ]
       if (payload.location) bodyLines.push(`📍 ${payload.location}`)
       if (payload.attendees.length > 0)
         bodyLines.push(`👥 ${formatAttendees(payload.attendees)}`)
@@ -987,7 +964,7 @@
     recentBurst.push(now)
 
     if (recentBurst.length <= 3) {
-      void fireToast(payload.from || 'New mail', payload.subject || '(no subject)', {
+      void fireToast(payload.from || m.mail_new(), payload.subject || m.mail_no_subject(), {
         accountId: payload.account_id,
         folder: payload.folder,
         uid: payload.uid,
@@ -1000,7 +977,7 @@
     if (pendingSummaryTimer) clearTimeout(pendingSummaryTimer)
     const count = recentBurst.length
     pendingSummaryTimer = setTimeout(() => {
-      void fireToast('Unkai Mail', `${count} new messages`)
+      void fireToast('Unkai Mail', m.mail_new_count({ count }))
       pendingSummaryTimer = null
     }, 600)
   }
@@ -1047,7 +1024,7 @@
       const options: ThemeOption[] = list.map((t) => ({
         id: t.id,
         label: t.label,
-        description: t.description ?? 'Imported theme',
+        description: t.description ?? m.theme_imported(),
         custom: true,
       }))
       setCustomThemes(options)
@@ -2234,7 +2211,7 @@
     try {
       outgoing = JSON.parse(row.outgoingJson)
     } catch (e) {
-      alert(`Stored Outbox payload was unreadable: ${e}`)
+      alert(m.outbox_edit_unreadable({ error: formatError(e) }))
       return
     }
     let answered = null
@@ -2311,7 +2288,7 @@
     if (notificationsGranted) {
       try {
         api.platform.showNotification({
-          title: 'Unkai Mail — send failed',
+          title: m.mail_send_failed_title(),
           body: payload.errorMessage,
           icon: notificationIconPath || undefined,
         })
@@ -2412,10 +2389,12 @@
   }
 
   function replySubject(s: string): string {
+    // i18n-ignore: the prefix that every mail program understands
     return /^re:/i.test(s) ? s : `Re: ${s}`
   }
 
   function forwardSubject(s: string): string {
+    // i18n-ignore: the prefix that every mail program understands
     return /^fwd?:/i.test(s) ? s : `Fwd: ${s}`
   }
 
@@ -2695,7 +2674,7 @@
       // through to the manual prompt with the error pinned above
       // the input so the user can recover by typing a fresh
       // value.
-      const raw = formatError(e) || 'Decrypt failed'
+      const raw = formatError(e) || m.mail_decrypt_failed()
       lastError = raw.replace(/^Crypto:\s*/i, '')
     }
     while (true) {
@@ -2757,7 +2736,7 @@
         // around — the next iteration re-mounts the prompt with
         // `error` populated so the user can retry without losing
         // their place.
-        const raw = formatError(e) || 'Decrypt failed'
+        const raw = formatError(e) || m.mail_decrypt_failed()
         lastError = raw.replace(/^Crypto:\s*/i, '')
       }
     }
@@ -2921,7 +2900,7 @@
     if (useDecrypted && passphrase == null) {
       return Promise.reject(
         new Error(
-          'Cannot forward encrypted attachments without the user passphrase',
+          m.mail_forward_needs_passphrase(),
         ),
       )
     }
@@ -3096,8 +3075,10 @@
       stack "Re: Re: Re:" on a long reply chain. */
   function meetingSubject(subject: string): string {
     const s = subject.trim()
+    // i18n-ignore: the attendees read it, not the user
     if (!s) return 'Re: Meeting'
     if (/^(re|aw|sv)\s*:/i.test(s)) return s
+    // i18n-ignore: the prefix that every mail program understands
     return `Re: ${s}`
   }
 
@@ -3152,10 +3133,10 @@
   async function firstNextcloudId(): Promise<string | null> {
     try {
       const account = (await api.nextcloud.getNextcloudAccounts()).find(isNextcloudSource)
-      if (!account) alert('Connect a Nextcloud account first (Settings → Nextcloud).')
+      if (!account) alert(m.mail_to_nextcloud_no_account())
       return account?.id ?? null
     } catch (e) {
-      alert(`Failed to load Nextcloud accounts: ${formatError(e)}`)
+      alert(m.mail_to_nextcloud_accounts_failed({ error: formatError(e) }))
       return null
     }
   }
@@ -3173,11 +3154,11 @@
         (c) => !c.hidden && !c.read_only,
       )
     } catch (e) {
-      alert(`Failed to load calendars: ${formatError(e)}`)
+      alert(m.mail_to_event_calendars_failed({ error: formatError(e) }))
       return null
     }
     if (calendars.length === 0) {
-      alert('No writable calendars found on your Nextcloud account.')
+      alert(m.mail_to_event_no_calendars())
       return null
     }
     const preferred = await api.settings
@@ -3249,7 +3230,7 @@
         },
       }
     } catch (e) {
-      alert(`Failed to open meeting editor: ${e}`)
+      alert(m.mail_to_event_failed({ error: formatError(e) }))
       return null
     }
   }
@@ -3512,11 +3493,11 @@
     try {
       events = await api.calendar.parseIcsFile({ path })
     } catch (e) {
-      alert(`Could not parse the calendar file: ${e}`)
+      alert(m.calendar_file_parse_failed({ error: formatError(e) }))
       return
     }
     if (events.length === 0) {
-      alert('The calendar file did not contain any events.')
+      alert(m.calendar_file_empty())
       return
     }
     const ev = events[0]
@@ -3590,13 +3571,11 @@
         lists = await api.tasks.syncNextcloudTaskLists({ ncId })
       }
     } catch (e) {
-      alert(`Failed to load task lists: ${e}`)
+      alert(m.mail_to_task_lists_failed({ error: formatError(e) }))
       return
     }
     if (lists.length === 0) {
-      alert(
-        'No task lists found.  Create one in the Nextcloud Tasks app first.',
-      )
+      alert(m.mail_to_task_no_lists())
       return
     }
     const targetListId = lists[0].id
@@ -3612,14 +3591,14 @@
         subject: mail.subject || '',
         from: mail.from || '',
       })
-      const summary = mail.subject || '(no subject)'
+      const summary = mail.subject || m.mail_no_subject()
       if (notificationsGranted) {
-        fireToast(`Added to ${targetListLabel}`, summary)
+        fireToast(m.mail_to_task_added({ list: targetListLabel }), summary)
       } else {
-        alert(`Created task "${summary}" in ${targetListLabel}.`)
+        alert(m.mail_to_task_created({ title: summary, list: targetListLabel }))
       }
     } catch (e) {
-      alert(`Failed to create task: ${e}`)
+      alert(m.mail_to_task_failed({ error: formatError(e) }))
     }
   }
 
@@ -3630,10 +3609,10 @@
     if (!ncId) return
 
     const headerLines = [
-      `**From:** ${mail.from}`,
-      mail.to.length ? `**To:** ${mail.to.join(', ')}` : null,
-      mail.cc.length ? `**Cc:** ${mail.cc.join(', ')}` : null,
-      `**Date:** ${new Date(mail.date).toLocaleString()}`,
+      `**${m.mail_header_from()}:** ${mail.from}`,
+      mail.to.length ? `**${m.mail_header_to()}:** ${mail.to.join(', ')}` : null,
+      mail.cc.length ? `**${m.mail_header_cc()}:** ${mail.cc.join(', ')}` : null,
+      `**${m.mail_header_date()}:** ${new Date(mail.date).toLocaleString()}`,
     ].filter(Boolean)
 
     let body = (mail.body_text ?? '').trim()
@@ -3645,7 +3624,7 @@
     }
 
     const content = `${headerLines.join('  \n')}\n\n---\n\n${body}`
-    const title = mail.subject || '(no subject)'
+    const title = mail.subject || m.mail_no_subject()
 
     try {
       await api.notes.createNextcloudNote({
@@ -3658,12 +3637,12 @@
       // when permission's been granted; otherwise fall back to a
       // plain alert so the user knows the save took.
       if (notificationsGranted) {
-        fireToast('Saved to Notes', title)
+        fireToast(m.mail_to_note_saved(), title)
       } else {
-        alert(`Saved "${title}" to Nextcloud Notes.`)
+        alert(m.mail_to_note_saved_title({ title }))
       }
     } catch (e) {
-      alert(`Failed to save note: ${e}`)
+      alert(m.mail_to_note_failed({ error: formatError(e) }))
     }
   }
 </script>
@@ -3743,7 +3722,7 @@
     {#key viewEpoch}
     {#if !activeAccountId || !mailAccountId}
       <div class="flex-1 flex items-center justify-center bg-surface-50 dark:bg-surface-900">
-        <p class="text-surface-500">No account selected.</p>
+        <p class="text-surface-500">{m.mail_no_account()}</p>
       </div>
     {:else if currentView === 'settings'}
       <div class="flex-1 min-w-0 overflow-auto">
@@ -4198,7 +4177,7 @@
   <button
     type="button"
     class="fixed inset-0 z-40 cursor-default"
-    aria-label="Close menu"
+    aria-label={m.menu_close()}
     onclick={closeAppContextMenu}
     onkeydown={(e) => e.key === 'Escape' && closeAppContextMenu()}
   ></button>
@@ -4216,7 +4195,7 @@
       onclick={refreshFromContextMenu}
     >
       <Icon name="sync" size={16} />
-      <span>Refresh</span>
+      <span>{m.files_view_refresh()}</span>
     </button>
   </div>
 {/if}

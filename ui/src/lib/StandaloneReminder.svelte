@@ -30,6 +30,8 @@
     takeReminderPopoutPayload,
     type EventReminderPayload,
   } from './reminderPopupWindow'
+  import { formatAttendees, formatLeadTime, formatReminderClock } from './reminderText'
+  import { m } from '../paraglide/messages'
 
   let reminder = $state<EventReminderPayload | null>(null)
   let snoozeChoice = $state<SnoozeChoice>('')
@@ -79,42 +81,15 @@
   }
 
   const SNOOZE_LABELS: { value: SnoozeChoice; label: string }[] = [
-    { value: 'before-15', label: '15 min before' },
-    { value: 'before-10', label: '10 min before' },
-    { value: 'before-5', label: '5 min before' },
-    { value: 'at-start', label: 'At event start' },
+    { value: 'before-15', label: m.reminder_before({ minutes: 15 }) },
+    { value: 'before-10', label: m.reminder_before({ minutes: 10 }) },
+    { value: 'before-5', label: m.reminder_before({ minutes: 5 }) },
+    { value: 'at-start', label: m.reminder_at_start() },
   ]
   const snoozeOptions = $derived.by(() => {
     const start = reminder?.start
     return start ? SNOOZE_LABELS.filter((o) => isSnoozeOptionAvailable(o.value, start)) : []
   })
-
-  /** "now" / "in 5 min" / "in 1h 30m" — same wording the OS
-   *  toast body uses, repeated on the popup so the user
-   *  doesn't have to re-read the toast. */
-  function formatLeadTime(min: number): string {
-    if (min <= 0) return 'now'
-    if (min < 60) return `in ${min} min`
-    const hours = Math.floor(min / 60)
-    const remainder = min % 60
-    if (remainder === 0) return `in ${hours} hour${hours === 1 ? '' : 's'}`
-    return `in ${hours}h ${remainder}m`
-  }
-
-  /** "14:00" in the user's local zone. */
-  function formatLocalTime(iso: string): string {
-    return new Date(iso).toLocaleTimeString(undefined, {
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
-
-  /** First three attendees + "+N more" tail. */
-  function formatAttendees(list: string[]): string {
-    if (list.length === 0) return ''
-    const first = list.slice(0, 3).join(', ')
-    return list.length > 3 ? `${first} +${list.length - 3} more` : first
-  }
 
   async function closeSelf() {
     const { getCurrentWebviewWindow } = await import(
@@ -231,7 +206,7 @@
 <svelte:window onkeydown={onReminderKeydown} />
 
 <svelte:head>
-  <title>{reminder?.summary || 'Unkai Reminder'}</title>
+  <title>{reminder?.summary || m.reminder_window_title()}</title>
 </svelte:head>
 
 <!--
@@ -242,7 +217,7 @@
 <div class="h-screen w-screen flex flex-col bg-surface-50 dark:bg-surface-900 text-surface-900 dark:text-surface-100 overflow-hidden">
   {#if !reminder}
     <div class="h-full w-full flex items-center justify-center text-sm text-surface-500">
-      Loading…
+      {m.shell_loading()}
     </div>
   {:else}
     <!-- Drag region + close X.  Without window decorations we
@@ -268,15 +243,15 @@
           draggable="false"
         />
         <span class="text-xs uppercase tracking-wide text-surface-500 truncate">
-          Reminder · {formatLeadTime(reminder.minutesBefore)}
+          {m.reminder_heading({ when: formatLeadTime(reminder.minutesBefore) })}
         </span>
       </div>
       <button
         type="button"
         class="p-1 rounded-lg text-surface-500 hover:text-surface-900 hover:bg-surface-200 dark:hover:text-surface-100 dark:hover:bg-surface-700 transition-colors"
         onclick={dismiss}
-        aria-label="Dismiss reminder"
-        title="Dismiss"
+        aria-label={m.reminder_dismiss_label()}
+        title={m.reminder_dismiss()}
       >
         <Icon name="close" size={14} />
       </button>
@@ -293,7 +268,7 @@
     <div class="flex-1 overflow-auto px-3 py-4 flex flex-col gap-3">
       <!-- Title row. -->
       <h1 class="text-base font-semibold leading-snug wrap-break-word">
-        {reminder.summary || 'Event'}
+        {reminder.summary || m.reminder_untitled()}
       </h1>
 
       <!-- Time-slot row.  Always present.
@@ -312,7 +287,7 @@
       <div class="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
         <span class="text-surface-500 shrink-0"><Icon name="time" size={14} /></span>
         <span class="font-mono min-w-0">
-          {formatLocalTime(reminder.start)}–{formatLocalTime(reminder.end)}
+          {formatReminderClock(reminder.start)}–{formatReminderClock(reminder.end)}
         </span>
       </div>
 
@@ -344,8 +319,8 @@
         <Select
           size="sm"
           class="flex-1"
-          ariaLabel="Remind me"
-          placeholder="Remind me…"
+          ariaLabel={m.reminder_snooze_label()}
+          placeholder={m.reminder_snooze_placeholder()}
           bind:value={snoozeChoice}
           options={snoozeOptions}
         />
@@ -355,7 +330,7 @@
           disabled={!snoozeChoice}
           onclick={snooze}
         >
-          Snooze
+          {m.reminder_snooze()}
         </button>
       </div>
     </div>
@@ -368,7 +343,7 @@
         onclick={showEvent}
       >
         <Icon name="open-on-desktop" size={14} />
-        Show event
+        {m.reminder_show_event()}
       </button>
       {#if reminder.meetingUrl}
         <button
@@ -377,7 +352,7 @@
           onclick={joinMeeting}
         >
           <Icon name="open-link" size={14} />
-          Join meeting
+          {m.reminder_join()}
         </button>
       {/if}
     </div>

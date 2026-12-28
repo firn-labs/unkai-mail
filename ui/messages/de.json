@@ -278,7 +278,7 @@
   "mail_view_mdn_decline": "Nicht senden",
   "mail_view_receipt_read": "Gelesen {date}",
   "mail_view_receipt_requested": "Bestätigung angefordert",
-  "mail_view_receipt_requested_title": "Du hast eine Lesebestätigung angefordert — bisher keine Antwort. Empfänger können die Anfrage ablehnen, daher kommt womöglich nie eine.",
+  "mail_view_receipt_requested_title": "Sie haben eine Lesebestätigung angefordert — bisher keine Antwort. Empfänger können die Anfrage ablehnen, daher kommt womöglich nie eine.",
   "mail_view_receipt_received": "Bestätigung erhalten",
   "settings_mail_mdn_label": "Lesebestätigungen",
   "settings_mail_mdn_ask": "Jedes Mal fragen",
@@ -599,7 +599,7 @@
   "encryption_import_cancel": "Abbrechen",
   "error_unsafe_file": "„{name}“ könnte ein Programm starten und wird deshalb nicht geöffnet. Wenn Sie dem Absender vertrauen, speichern Sie die Datei und öffnen Sie sie selbst.",
   "mail_view_attachment_decrypt_required": "Bitte geben Sie Ihre Passphrase erneut über die Schaltfläche Entschlüsseln unten ein, um diesen Anhang zu öffnen.",
-  "mail_view_cannot_decrypt_banner": "Diese Nachricht ist verschlüsselt. Der Server liefert die Rohbytes nicht aus, daher kann sie hier nicht entschlüsselt werden – öffne sie über IMAP oder einen Desktop-PGP-Client.",
+  "mail_view_cannot_decrypt_banner": "Diese Nachricht ist verschlüsselt. Der Server liefert die Rohbytes nicht aus, daher kann sie hier nicht entschlüsselt werden – öffnen Sie sie über IMAP oder einen Desktop-PGP-Client.",
   "mail_view_chip_decrypted": "Entschlüsselt",
   "mail_view_decrypt_hint": "Diese Nachricht ist verschlüsselt. Geben Sie die Passphrase Ihres Schlüssels ein, um sie zu lesen.",
   "mail_view_decrypt_hint_archive": "Diese Nachricht ist verschlüsselt. Geben Sie die Passphrase Ihres Schlüssels ein, um sie zu lesen. Unkai probiert die OpenPGP-Schlüssel und S/MIME-Zertifikate aller Ihrer Konten.",
@@ -613,7 +613,7 @@
   "mail_view_chip_signed_invalid": "Signatur ungültig",
   "mail_view_chip_signed_unknown": "Signiert (Unterzeichner unbekannt)",
   "mail_view_chip_signed_untrusted": "Signiert (Aussteller nicht vertrauenswürdig)",
-  "mail_view_chip_signed_untrusted_tooltip": "Die Signatur ist gültig, aber das Signaturzertifikat wurde nicht von einer vertrauenswürdigen Stelle ausgestellt und ist keines, das du gespeichert hast.",
+  "mail_view_chip_signed_untrusted_tooltip": "Die Signatur ist gültig, aber das Signaturzertifikat wurde nicht von einer vertrauenswürdigen Stelle ausgestellt und ist keines, das Sie gespeichert haben.",
   "mail_view_chip_signed_expired": "Signiert (Zertifikat abgelaufen)",
   "mail_view_chip_signed_expired_tooltip": "Die Signatur ist gültig, aber das Signaturzertifikat liegt außerhalb seines Gültigkeitszeitraums.",
   "mail_view_chip_signed_mismatch": "Von jemand anderem signiert",
@@ -1190,7 +1190,7 @@
   "account_settings_check_mail_now_button": "Jetzt E-Mails abrufen",
   "account_settings_link_check_refresh_button": "Jetzt aktualisieren",
   "mail_view_links_unchecked": "Links nicht geprüft",
-  "mail_view_links_unchecked_detail": "Die Linkprüfung ist nicht verfügbar: Die lokale URLhaus-Liste fehlt oder ist veraltet. Unter Einstellungen → E-Mail kannst du sie einrichten.",
+  "mail_view_links_unchecked_detail": "Die Linkprüfung ist nicht verfügbar: Die lokale URLhaus-Liste fehlt oder ist veraltet. Unter Einstellungen → E-Mail können Sie sie einrichten.",
   "link_check_toggle": "Links mit URLhaus prüfen",
   "link_check_description": "Vergleicht die Links in empfangenen E-Mails mit URLhaus, der Liste schädlicher URLs von abuse.ch. Unsichere Links werden rot markiert und erst nach einer Rückfrage geöffnet. Deine Links werden auf diesem Computer geprüft und nirgendwohin gesendet; nur die Liste wird einmal pro Stunde heruntergeladen.",
   "link_check_about_link": "Über URLhaus",
@@ -1455,7 +1455,7 @@
   "link_unsafe_cancel": "Abbrechen",
   "link_unsafe_delete_mail": "E-Mail löschen",
   "link_unsafe_open": "Link trotzdem öffnen",
-  "mail_view_remove_failed": "Die Nachricht, die du gerade verschoben oder gelöscht hast, ist noch da. ({error})",
+  "mail_view_remove_failed": "Die Nachricht, die Sie gerade verschoben oder gelöscht haben, ist noch da. ({error})",
   "mail_view_error_dismiss": "Schließen",
   "note_images_blocked": "Die Bilder in dieser Notiz wurden nicht geladen, weil ihr Server sonst erfährt, dass du sie geöffnet hast.",
   "mail_link_unknown_account": "Dieser Link führt zu einer Mail eines Kontos, das hier nicht eingerichtet ist.",
@@ -1610,5 +1610,172 @@
   "sync_status_row_never": "Noch nie synchronisiert",
   "sync_status_row_last": "Zuletzt synchronisiert: {time}",
   "sync_status_row_syncing": "Wird synchronisiert…",
-  "sync_status_row_cached": "{count} zwischengespeichert"
+  "sync_status_row_cached": "{count} zwischengespeichert",
+  "menu_close": "Menü schließen",
+  "mail_new": "Neue E-Mail",
+  "mail_new_count": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} neue Nachricht",
+        "plural=other": "{count} neue Nachrichten"
+      }
+    }
+  ],
+  "mail_send_failed_title": "Unkai Mail — Senden fehlgeschlagen",
+  "mail_no_account": "Kein Konto ausgewählt.",
+  "mail_load_failed": "E-Mails konnten nicht geladen werden",
+  "mail_delete_failed": "Löschen fehlgeschlagen",
+  "mail_decrypt_failed": "Entschlüsseln fehlgeschlagen",
+  "mail_forward_needs_passphrase": "Verschlüsselte Anhänge können ohne Ihre Passphrase nicht weitergeleitet werden",
+  "mail_header_from": "Von",
+  "mail_header_to": "An",
+  "mail_header_cc": "Cc",
+  "mail_header_date": "Datum",
+  "mail_attachment_count": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{count} Anhang",
+        "plural=other": "{count} Anhänge"
+      }
+    }
+  ],
+  "mail_no_visible_body": "(Diese Nachricht hat keinen sichtbaren Inhalt.)",
+  "maillist_replied": "Sie haben geantwortet",
+  "maillist_replied_all": "Sie haben allen geantwortet",
+  "maillist_replied_meeting": "Sie haben mit einer Besprechung geantwortet",
+  "maillist_answered": "Beantwortet",
+  "maillist_thread_collapse": "Unterhaltung einklappen",
+  "maillist_thread_expand": "Ganze Unterhaltung anzeigen",
+  "mail_view_none_open": "Keine Nachricht geöffnet",
+  "mail_view_load_failed": "Nachricht konnte nicht geladen werden",
+  "mail_view_mdn_failed": "Lesebestätigung konnte nicht gesendet werden",
+  "mail_view_attachment_open_failed": "Anhang konnte nicht geöffnet werden",
+  "mail_view_attachment_download_failed": "Anhang konnte nicht heruntergeladen werden",
+  "mail_view_attachment_print_failed": "Anhang konnte nicht gedruckt werden",
+  "mail_view_attachment_nextcloud_failed": "Speichern in Nextcloud fehlgeschlagen",
+  "mail_view_move_failed": "Verschieben fehlgeschlagen",
+  "mail_view_archive_failed": "Archivieren fehlgeschlagen",
+  "mail_view_empty": "Wählen Sie eine Nachricht aus, um sie zu lesen.",
+  "mail_view_loading": "Nachricht wird geladen…",
+  "mail_view_edit_draft": "Entwurf bearbeiten",
+  "mail_view_edit_draft_title": "Diesen Entwurf zum Weiterbearbeiten öffnen",
+  "mail_view_reply": "Antworten",
+  "mail_view_reply_all": "Allen antworten",
+  "mail_view_forward": "Weiterleiten",
+  "mail_view_meeting": "Mit Besprechung antworten",
+  "mail_view_meeting_title": "Termin mit Talk-Link erstellen und die Beteiligten der Unterhaltung einladen",
+  "mail_view_note": "Als Notiz speichern",
+  "mail_view_note_title": "Diese E-Mail als Nextcloud-Notiz speichern",
+  "mail_view_task": "Aufgabe aus dieser E-Mail erstellen",
+  "mail_view_task_title": "Nextcloud-Aufgabe aus dieser E-Mail erstellen",
+  "mail_view_mark_unread_title": "Diese Nachricht als ungelesen markieren",
+  "mail_view_mark_read_title": "Diese Nachricht als gelesen markieren",
+  "mail_view_window": "In Fenster öffnen",
+  "mail_view_window_title": "Diese E-Mail in einem eigenen Fenster öffnen",
+  "mail_view_background_theme": "Hintergrund des Designs",
+  "mail_view_background_theme_title": "Diese E-Mail auf dem Hintergrund des App-Designs anzeigen",
+  "mail_view_background_white": "Weißer Hintergrund",
+  "mail_view_background_white_title": "Diese E-Mail auf weißem Hintergrund anzeigen",
+  "mail_view_move": "In Ordner verschieben",
+  "mail_view_move_title": "Diese Nachricht in einen anderen Ordner verschieben",
+  "mail_view_archive": "Archivieren",
+  "mail_view_archive_title": "Diese Nachricht in den Archivordner verschieben",
+  "mail_view_delete_title": "Diese Nachricht in den Papierkorb verschieben (löscht sie endgültig, wenn sie schon im Papierkorb liegt oder das Konto keinen hat)",
+  "attachment_open": "Öffnen",
+  "attachment_open_title": "Mit dem Standardprogramm für diesen Dateityp öffnen",
+  "attachment_open_office": "In Office öffnen",
+  "attachment_open_office_title": "In Nextcloud Office (Collabora) öffnen",
+  "attachment_open_pdf": "PDF öffnen",
+  "attachment_open_pdf_title": "Im PDF-Betrachter von Nextcloud öffnen",
+  "attachment_open_markdown": "Markdown öffnen",
+  "attachment_open_markdown_title": "Markdown formatiert in einem Fenster ohne Bearbeitung anzeigen",
+  "attachment_more": "Weitere Aktionen",
+  "attachment_more_label": "Weitere Aktionen für den Anhang",
+  "attachment_open_desktop": "In Desktop-App öffnen",
+  "attachment_open_desktop_title": "Diesen Anhang mit seinem Standardprogramm öffnen (dort mit Strg/Cmd-P drucken)",
+  "attachment_save_disk": "Auf Datenträger speichern…",
+  "attachment_save_nextcloud": "In Nextcloud speichern…",
+  "attachment_copy_name": "Dateinamen kopieren",
+  "attachment_viewer_no_account": "Verbinden Sie in den Einstellungen ein Nextcloud-Konto, um diese Datei im integrierten Betrachter zu öffnen.",
+  "popout_not_web_address": "Keine Webadresse: {url}",
+  "mail_file_parse_failed": "Die E-Mail-Datei konnte nicht gelesen werden.",
+  "mail_file_open_failed": "Diese E-Mail-Datei konnte nicht geöffnet werden",
+  "mail_file_close": "Schließen",
+  "reminder_untitled": "Termin",
+  "reminder_starts_at": "Beginnt um {time}",
+  "reminder_now": "jetzt",
+  "reminder_in_minutes": "in {minutes} Min.",
+  "reminder_in_hours": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "in {count} Stunde",
+        "plural=other": "in {count} Stunden"
+      }
+    }
+  ],
+  "reminder_in_hours_minutes": "in {hours} Std. {minutes} Min.",
+  "reminder_attendees_more": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "{names} und {count} weitere Person",
+        "plural=other": "{names} und {count} weitere Personen"
+      }
+    }
+  ],
+  "reminder_window_title": "Unkai-Erinnerung",
+  "reminder_heading": "Erinnerung · {when}",
+  "reminder_dismiss": "Schließen",
+  "reminder_dismiss_label": "Erinnerung schließen",
+  "reminder_before": "{minutes} Min. vorher",
+  "reminder_at_start": "Zu Beginn des Termins",
+  "reminder_snooze_label": "Erinnern",
+  "reminder_snooze_placeholder": "Erinnern…",
+  "reminder_snooze": "Später erinnern",
+  "reminder_show_event": "Termin anzeigen",
+  "reminder_join": "Teilnehmen",
+  "theme_imported": "Importiertes Design",
+  "outbox_edit_unreadable": "Die Nachricht im Postausgang konnte nicht gelesen werden: {error}",
+  "mail_to_nextcloud_no_account": "Verbinden Sie zuerst ein Nextcloud-Konto (Einstellungen → Nextcloud).",
+  "mail_to_nextcloud_accounts_failed": "Nextcloud-Konten konnten nicht geladen werden: {error}",
+  "mail_to_event_calendars_failed": "Kalender konnten nicht geladen werden: {error}",
+  "mail_to_event_no_calendars": "In Ihrem Nextcloud-Konto gibt es keinen Kalender, in den Sie schreiben können.",
+  "mail_to_event_failed": "Der Termineditor konnte nicht geöffnet werden: {error}",
+  "calendar_file_parse_failed": "Die Kalenderdatei konnte nicht gelesen werden: {error}",
+  "calendar_file_empty": "Die Kalenderdatei enthält keine Termine.",
+  "mail_to_task_lists_failed": "Aufgabenlisten konnten nicht geladen werden: {error}",
+  "mail_to_task_no_lists": "Keine Aufgabenlisten gefunden. Erstellen Sie zuerst eine in der Nextcloud-App „Aufgaben“.",
+  "mail_to_task_added": "Zu {list} hinzugefügt",
+  "mail_to_task_created": "Aufgabe „{title}“ in {list} erstellt.",
+  "mail_to_task_failed": "Aufgabe konnte nicht erstellt werden: {error}",
+  "mail_to_note_saved": "In Notizen gespeichert",
+  "mail_to_note_saved_title": "„{title}“ in Nextcloud Notizen gespeichert.",
+  "mail_to_note_failed": "Notiz konnte nicht gespeichert werden: {error}"
 }
