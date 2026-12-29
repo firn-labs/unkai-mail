@@ -204,3 +204,40 @@ pub(crate) fn open_memory_pool() -> Result<SqlitePool, CacheError> {
         .build(manager)
         .map_err(|e| CacheError::Open(format!("build memory pool: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The key and page format must survive an update of SQLCipher or
+    /// OpenSSL, or every user loses the cache.  The file was written by
+    /// SQLCipher 4.20 with OpenSSL 3.6.3.
+    #[test]
+    fn a_database_from_an_older_openssl_still_opens() {
+        let dir = std::env::temp_dir().join(format!("unkai-pool-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cache.db");
+        std::fs::write(&path, include_bytes!("../../testdata/openssl-3.6.db")).unwrap();
+
+        let key = "0123456789abcdef".repeat(4);
+        assert!(check_key(&path, &"0".repeat(64)).is_err());
+        let pool = open_sized_pool(&path, key, 1, 1).unwrap();
+        let conn = pool.get().unwrap();
+        let subject = |id: i64| -> String {
+            conn.query_row("SELECT subject FROM mail WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(subject(1), "written by OpenSSL 3.6");
+        conn.execute("INSERT INTO mail (subject) VALUES ('new')", [])
+            .unwrap();
+        assert_eq!(subject(2), "new");
+        // Lists the pages whose checksum is wrong.
+        let mut check = conn.prepare("PRAGMA cipher_integrity_check").unwrap();
+        assert!(check.query([]).unwrap().next().unwrap().is_none());
+
+        drop(check);
+        drop(conn);
+        drop(pool);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -176,6 +176,10 @@ font-kit = "0.14"
 # its own OpenSSL too — necessary on Windows where there is no
 # system OpenSSL.  Worst case is two static copies in the final
 # binary, which is acceptable for now.
+#
+# The OpenSSL version itself is `openssl-src` in Cargo.lock.  We stay
+# on 400.0.x (OpenSSL 4.0) until there is a 400.1.x with OpenSSL 4.1.1
+# or later: 400.1.0 lacks the security fixes that 4.0.4 has.
 openssl = { version = "0.10", features = ["vendored"] }
 # CSPRNG passed to rpgp for session-key generation when
 # encrypting.  Version pinned to whatever the current `pgp`
