@@ -23,6 +23,8 @@
    */
 
   import * as api from './api'
+  import DownloadList from './DownloadList.svelte'
+  import { NextcloudDownloads } from './nextcloudDownloads.svelte'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import NextcloudFileBrowser, {
@@ -35,12 +37,6 @@
   import SearchInput from './SearchInput.svelte'
   import type { ComposeInitial } from './Compose.svelte'
   import { m } from '../paraglide/messages'
-
-  interface Attachment {
-    filename: string
-    content_type: string
-    data: Uint8Array<ArrayBuffer>
-  }
 
   interface Props {
     /** Open Compose with the given prefill (attachments / share links).
@@ -55,6 +51,8 @@
   let accountId = $state('')
   let currentPath = $state('/')
   let selected = $state<Set<string>>(new Set())
+  /** The folders in `selected`. */
+  let selectedDirs = $state<Set<string>>(new Set())
   let entries = $state<FileEntry[]>([])
   let accounts = $state<NextcloudAccount[]>([])
   let error = $state('')
@@ -91,7 +89,7 @@
     }
   }
 
-  let attaching = $state(false)
+  const downloads = new NextcloudDownloads()
   // Snapshot of the selection at the moment "New mail with link" was
   // clicked.  The shared `NextcloudShareDialog` owns the form state
   // (password / permissions / expiry); we just hand off paths +
@@ -105,77 +103,21 @@
   // footer buttons + the Esc handler.
   let sharing = $derived(shareTarget !== null)
 
-  let selectedFileCount = $derived.by(() => {
-    let n = 0
-    for (const e of entries) if (!e.is_dir && selected.has(e.path)) n++
-    return n
-  })
-  let selectedFolderCount = $derived(selected.size - selectedFileCount)
-
-  function basename(path: string): string {
-    return path.split('/').filter(Boolean).pop() ?? path
-  }
-
-  /** Per-file download status surfaced as a progress strip while
-   *  `sendAsAttachment` runs (#160).  Same shape as the one in
-   *  NextcloudFilePicker — keys are NC paths, values cycle
-   *  pending → downloading → done | failed. */
-  type DownloadStatus =
-    | { kind: 'pending' }
-    | { kind: 'downloading' }
-    | { kind: 'done' }
-    | { kind: 'failed'; message: string }
-  let downloadStatus = $state<Map<string, DownloadStatus>>(new Map())
-  function setDownloadStatus(path: string, status: DownloadStatus) {
-    const next = new Map(downloadStatus)
-    next.set(path, status)
-    downloadStatus = next
-  }
+  // From the selection, not from the open folder: the user can pick files
+  // in several folders.
+  let selectedFolderCount = $derived(selectedDirs.size)
+  let selectedFileCount = $derived(selected.size - selectedDirs.size)
 
   /** Download every selected file (folders are skipped — Nextcloud has
       no zip-folder endpoint) and open Compose with them pre-attached. */
   async function sendAsAttachment() {
-    const filePaths = entries
-      .filter((e) => !e.is_dir && selected.has(e.path))
-      .map((e) => e.path)
+    const filePaths = [...selected].filter((p) => !selectedDirs.has(p))
     if (filePaths.length === 0) return
-    attaching = true
     error = ''
-    const seeded = new Map<string, DownloadStatus>()
-    for (const p of filePaths) seeded.set(p, { kind: 'pending' })
-    downloadStatus = seeded
     try {
-      // Same parallelisation rationale as the picker: each invoke is
-      // an independent task, so this scales with file count rather
-      // than serialising.
-      const attachments = await Promise.all(
-        filePaths.map(async (p) => {
-          setDownloadStatus(p, { kind: 'downloading' })
-          try {
-            const bytes = await api.nextcloud.downloadNextcloudFile({
-              ncId: accountId,
-              path: p,
-            })
-            const ct =
-              entries.find((e) => e.path === p)?.content_type ??
-              'application/octet-stream'
-            setDownloadStatus(p, { kind: 'done' })
-            return {
-              filename: basename(p),
-              content_type: ct,
-              data: bytes,
-            } satisfies Attachment
-          } catch (e) {
-            setDownloadStatus(p, { kind: 'failed', message: formatError(e) || m.nextcloud_file_picker_failed() })
-            throw e
-          }
-        }),
-      )
-      oncompose({ attachments })
+      oncompose({ attachments: await downloads.run(accountId, filePaths, entries) })
     } catch (e) {
       error = formatError(e) || m.nextcloud_file_picker_download_failed()
-    } finally {
-      attaching = false
     }
   }
 
@@ -184,12 +126,9 @@
       expiry before any link is minted. */
   function sendAsLink() {
     if (selected.size === 0) return
-    const hasFolders =
-      entries.some((e) => e.is_dir && selected.has(e.path)) ||
-      selectedFolderCount > 0
     shareTarget = {
       paths: Array.from(selected),
-      hasFolders,
+      hasFolders: selectedDirs.size > 0,
     }
     error = ''
   }
@@ -270,6 +209,7 @@
       bind:accountId
       bind:currentPath
       bind:selected
+      bind:selectedDirs
       bind:entries
       bind:accounts
       bind:error
@@ -285,59 +225,7 @@
       </p>
     {/if}
 
-    {#if downloadStatus.size > 0 && (attaching || [...downloadStatus.values()].some((s) => s.kind === 'failed'))}
-      <!-- Per-file download status strip (#160).  Mirrors the
-           NextcloudFilePicker progress UI so the user sees exactly
-           which file is being fetched and which (if any) errored. -->
-      <!-- Strip ordering (#160): completed rows pile up at the top,
-           the active download sits at the bottom, pending rows
-           below it.  No scrollbar — the strip grows to fit. -->
-      <div class="px-5 py-2 border-t border-surface-200 dark:border-surface-700 space-y-1.5">
-        {#each [...downloadStatus].sort((a, b) => {
-          const rank = (k: DownloadStatus['kind']) =>
-            k === 'done' || k === 'failed' ? 0 : k === 'downloading' ? 1 : 2
-          return rank(a[1].kind) - rank(b[1].kind)
-        }) as [path, status] (path)}
-          <div class="text-xs">
-            <div class="flex items-center gap-2">
-              <span class="shrink-0 w-4 h-4 flex items-center justify-center">
-                {#if status.kind === 'pending'}
-                  <span class="w-2 h-2 rounded-full bg-surface-400"></span>
-                {:else if status.kind === 'downloading'}
-                  <span class="text-primary-500"><Icon name="loading" size={14} /></span>
-                {:else if status.kind === 'done'}
-                  <span class="text-success-500"><Icon name="success" size={14} /></span>
-                {:else}
-                  <span class="text-error-500"><Icon name="error" size={14} /></span>
-                {/if}
-              </span>
-              <span class="flex-1 truncate text-surface-700 dark:text-surface-300">{basename(path)}</span>
-              {#if status.kind === 'failed'}
-                <span class="shrink-0 text-error-500 truncate max-w-[180px]" title={status.message}>{status.message}</span>
-              {:else if status.kind === 'done'}
-                <span class="shrink-0 text-success-500">{m.nextcloud_file_picker_done()}</span>
-              {:else if status.kind === 'downloading'}
-                <span class="shrink-0 text-primary-500">{m.files_view_send_attachment_downloading()}</span>
-              {:else}
-                <span class="shrink-0 text-surface-500">{m.nextcloud_file_picker_queued()}</span>
-              {/if}
-            </div>
-            <!-- Indeterminate per-file bar (#160).  Same component
-                 styling as `NextcloudFilePicker` — see the comment
-                 there for why we don't drive a real percentage. -->
-            <div class="mt-1 ml-6 h-1 rounded-full overflow-hidden bg-surface-200 dark:bg-surface-700 relative">
-              {#if status.kind === 'downloading'}
-                <span class="nc-indeterminate absolute inset-y-0 left-0 w-1/3 bg-primary-500 rounded-full"></span>
-              {:else if status.kind === 'done'}
-                <span class="absolute inset-0 bg-success-500"></span>
-              {:else if status.kind === 'failed'}
-                <span class="absolute inset-0 bg-error-500"></span>
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
+    <DownloadList {downloads} />
 
     <!-- Action footer. Both buttons are bulk-aware: select N items and
          the resulting Compose window carries all N attachments / links
@@ -368,7 +256,7 @@
              in flight. -->
         <button
           class="btn btn-sm preset-outlined-primary-500 inline-flex items-center gap-1.5"
-          disabled={selected.size === 0 || sharing || attaching}
+          disabled={selected.size === 0 || sharing || downloads.busy}
           onclick={sendAsLink}
           title={m.files_view_send_link_title()}
         >
@@ -377,14 +265,14 @@
         </button>
         <button
           class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
-          disabled={selectedFileCount === 0 || attaching || sharing}
+          disabled={selectedFileCount === 0 || downloads.busy || sharing}
           onclick={sendAsAttachment}
           title={selectedFileCount === 0 && selectedFolderCount > 0
             ? m.files_view_send_attachment_folders_only_title()
             : m.files_view_send_attachment_title()}
         >
-          <Icon name={attaching ? 'loading' : 'attachment'} size={14} />
-          {attaching ? m.files_view_send_attachment_downloading() : m.files_view_send_attachment()}
+          <Icon name={downloads.busy ? 'loading' : 'attachment'} size={14} />
+          {downloads.busy ? m.files_view_send_attachment_downloading() : m.files_view_send_attachment()}
         </button>
       </footer>
     {/if}
@@ -404,20 +292,3 @@
   onresolve={onShareResolved}
   oncancel={() => (shareTarget = null)}
 />
-
-<style>
-  /* Indeterminate per-file progress head (#160).  Animates
-     `transform` rather than `left` so the bar keeps ticking
-     while the main thread is busy structured-cloning each
-     file's bytes when its IPC resolves — `left` is layout-
-     driven and stalls the moment the main thread blocks,
-     `transform` runs on the GPU compositor. */
-  @keyframes nc-indeterminate {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(400%); }
-  }
-  .nc-indeterminate {
-    animation: nc-indeterminate 1.2s linear infinite;
-    will-change: transform;
-  }
-</style>

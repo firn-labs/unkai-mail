@@ -2255,13 +2255,13 @@
 
             <!-- End-to-end mail encryption (#57). -->
             <EncryptionSettings
-              account={{ id: account.id, email: account.email }}
+              account={{ id: account.id }}
               oncrypto_changed={() => { void loadAccounts() }}
             />
 
             <!-- S/MIME (X.509) mail encryption (#338). -->
             <SmimeSettings
-              account={{ id: account.id, email: account.email }}
+              account={{ id: account.id }}
               oncrypto_changed={() => { void loadAccounts() }}
             />
           </div>

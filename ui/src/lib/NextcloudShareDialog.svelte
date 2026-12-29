@@ -41,6 +41,7 @@
 
 <script lang="ts">
   import * as api from './api'
+  import { basename } from './names'
   import DateField from './DateField.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import { formatError } from './errors'
@@ -130,10 +131,6 @@
     d.setDate(d.getDate() + 7)
     const pad = (n: number) => String(n).padStart(2, '0')
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  }
-
-  function basename(path: string): string {
-    return path.split('/').filter(Boolean).pop() ?? path
   }
 
   async function commitShare() {
