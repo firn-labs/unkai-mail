@@ -53,15 +53,15 @@ describe('cssLoadsRemote', () => {
 })
 
 describe('showsRemoteContent', () => {
-  test('an encrypted mail needs a valid signature', () => {
+  test('an encrypted mail never loads anything unasked', () => {
     const unasked = (mail: Parameters<typeof showsRemoteContent>[0]) =>
       showsRemoteContent(mail, { asked: false, allowed: true })
     expect(unasked({})).toBe(true)
-    expect(unasked({ protection: 'signed', signature_status: 'invalid' })).toBe(true)
+    expect(unasked({ protection: 'signed' })).toBe(true)
     expect(unasked({ protection: 'encrypted' })).toBe(false)
-    for (const [status, allowed] of [['valid', true], ['signer-mismatch', false], [null, false]] as const) {
-      expect(unasked({ protection: 'signed-and-encrypted', signature_status: status })).toBe(allowed)
-    }
+    // Also with a valid signature, which says nothing about the quote.
+    const signed = { protection: 'signed-and-encrypted', signature_status: 'valid' }
+    expect(unasked(signed)).toBe(false)
   })
 
   test('the user decides', () => {
