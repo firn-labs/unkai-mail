@@ -1,11 +1,17 @@
-//! Tray icon assets and the base-bitmap state the badge renderer
+//! The tray icon, its menu and assets, and the base-bitmap state the badge renderer
 //! composites onto (#476: split out of `main.rs`).
 //!
 //! Purely desktop chrome — nothing here is reachable from
 //! `unkai-commands`, which reaches the tray through
 //! [`UiNotifier`](unkai_commands::UiNotifier) instead.
 
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{App, Emitter, Manager};
 use unkai_core::UnkaiError;
+
+use crate::registry::ProfileRegistry;
+use crate::{farewell, windows};
 
 /// Raw RGBA of the *current* tray base icon — i.e. the icon the
 /// badge renderer overlays the unread count onto.  Wrapped in a
@@ -87,4 +93,124 @@ pub fn decode_logo_png(bytes: &[u8]) -> Result<TrayBaseIconBitmap, UnkaiError> {
         width: img.width(),
         height: img.height(),
     })
+}
+
+/// Put the tray icon and its menu in place, and the logo of the user on
+/// the main window.  Runs in `setup`, which has the `App` it needs.
+pub fn build(app: &mut App, logo_style: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let menu = Menu::with_items(
+        &handle,
+        &[
+            &MenuItem::with_id(&handle, "open", "Open Unkai", true, None::<&str>)?,
+            &MenuItem::with_id(&handle, "check", "Check Mail Now", true, None::<&str>)?,
+            &MenuItem::with_id(&handle, "compose", "Compose", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(&handle)?,
+            &MenuItem::with_id(&handle, "quit", "Quit Unkai", true, None::<&str>)?,
+        ],
+    )?;
+
+    // Falls back to "storm" if decoding fails for any reason — keeps
+    // the tray from coming up blank on a malformed settings file.
+    let style_bytes = logo_bytes_for(logo_style);
+    let initial_bitmap = decode_logo_png(style_bytes).unwrap_or_else(|e| {
+        tracing::warn!(
+            "logo style '{logo_style}' failed to decode ({e}); \
+                     falling back to storm"
+        );
+        decode_logo_png(logo_assets::STORM).expect("storm logo PNG must always decode")
+    });
+
+    // Reflect the chosen style on the main window — the
+    // titlebar icon and (on Windows) the taskbar entry both
+    // pick up `set_icon`.
+    if let Some(win) = app.get_webview_window("main")
+        && let Ok(img) = tauri::image::Image::from_bytes(style_bytes)
+        && let Err(e) = win.set_icon(img)
+    {
+        tracing::warn!("failed to apply window icon at boot: {e}");
+    }
+
+    // Tauri's `Image::from_bytes` decodes into owned RGBA
+    // (`Image<'static>`), which is what `TrayIconBuilder`
+    // wants.  Using `from_bytes` again here (instead of
+    // `Image::new(&initial_bitmap.rgba, ...)`) sidesteps a
+    // borrow-vs-move conflict where we want to *also*
+    // hand `initial_bitmap` to the managed-state stash.
+    let tray_icon = tauri::image::Image::from_bytes(style_bytes)
+        .map_err(|e| UnkaiError::Other(format!("decode tray icon: {e}")))?;
+
+    // Stash the base RGBA in managed state so the badge
+    // renderer (and `set_logo_style`) can re-composite
+    // without re-reading the PNG on every unread-count
+    // change or style swap.
+    app.manage(TrayBaseIcon(std::sync::Mutex::new(initial_bitmap)));
+
+    let tray_builder = TrayIconBuilder::with_id("unkai-main");
+    #[cfg(target_os = "linux")]
+    let tray_builder = match crate::flatpak::tray_icon_dir() {
+        Some(dir) => tray_builder.temp_dir_path(dir),
+        None => tray_builder,
+    };
+    let _tray = tray_builder
+        .icon(tray_icon)
+        .tooltip("Unkai Mail")
+        .menu(&menu)
+        // Windows: without this, left-click auto-pops the menu
+        // and our click-handler never fires. We want left-click
+        // to show the window, right-click to show the menu.
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => {
+                // #535: raises the most recently focused
+                // profile window (the tray is shared
+                // chrome with no profile of its own).
+                if let Err(e) = windows::show_primary_window(app) {
+                    tracing::warn!("tray open failed: {e}");
+                }
+            }
+            "check" => {
+                // The tray is shared chrome — "Check Mail
+                // Now" fans out across every open profile.
+                for h in app.state::<ProfileRegistry>().handles() {
+                    let ctx = h.ctx.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = unkai_commands::mail::check_mail_now_inner(&ctx).await {
+                            tracing::warn!("tray check_mail_now failed: {e}");
+                        }
+                    });
+                }
+            }
+            "compose" => match windows::show_primary_window(app) {
+                // Target the raised window — a broadcast
+                // would open a compose in every profile's
+                // shell (#535).  A freshly created window
+                // has no listeners yet; the user still
+                // lands in the shell and can compose from
+                // there.
+                Ok(raised) if !raised.created => {
+                    if let Err(e) = app.emit_to(raised.window.label(), "open-compose", ()) {
+                        tracing::warn!("failed to emit open-compose: {e}");
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("tray compose open failed: {e}"),
+            },
+            "quit" => farewell::quit(app),
+            other => tracing::debug!("unknown tray menu id: {other}"),
+        })
+        .on_tray_icon_event(|tray, event| {
+            // Single left-click (button up) opens the window.
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+                && let Err(e) = windows::show_primary_window(tray.app_handle())
+            {
+                tracing::warn!("tray left-click show failed: {e}");
+            }
+        })
+        .build(app)?;
+    Ok(())
 }

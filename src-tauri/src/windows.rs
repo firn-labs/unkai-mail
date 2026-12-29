@@ -38,7 +38,7 @@ pub fn raise(win: &WebviewWindow) {
     let _ = win.show();
     let _ = win.unminimize();
     let _ = win.set_focus();
-    crate::rebuild_decoration_input_region(win);
+    rebuild_decoration_input_region(win);
 }
 
 /// The profile's currently live primary window, if it has one.
@@ -158,7 +158,7 @@ pub fn create_profile_window(
             let _ = win.show();
             // #470 — the `visible: false` → `show()` transition is
             // where the Linux titlebar loses its buttons.
-            crate::rebuild_decoration_input_region(&win);
+            rebuild_decoration_input_region(&win);
         }
     }
     Ok(win)
@@ -431,4 +431,192 @@ pub fn persist_last_used(paths: ProfilePaths, profile_id: String) {
             tracing::warn!("could not update profile last-used bookkeeping: {e}");
         }
     });
+}
+
+/// Tells Windows that this process should attribute its toast
+/// notifications to a specific AUMID instead of inheriting the
+/// launching process's (which surfaces as "PowerShell" / "cmd" /
+/// "Git Bash" depending on how the dev binary was started).
+///
+/// The string MUST match the AUMID baked into the installer's
+/// Start-Menu shortcut for the toast's display name + icon to
+/// resolve correctly in installed builds; we use the same bundle
+/// identifier (`com.unkai.mail`) the Tauri config sets so the two
+/// stay in lockstep.
+#[cfg(windows)]
+pub fn set_app_user_model_id() {
+    // `::windows` = the windows-rs crate — the leading `::`
+    // disambiguates from our own `crate::windows` module (#535).
+    use ::windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    use ::windows::core::HSTRING;
+
+    let aumid = HSTRING::from("com.unkai.mail");
+    // SAFETY: the function takes a PCWSTR derived from a live
+    // HSTRING; the call has no preconditions beyond a valid
+    // null-terminated wide string, which `HSTRING` guarantees.
+    if let Err(e) =
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { SetCurrentProcessExplicitAppUserModelID(&aumid) }
+    {
+        tracing::warn!("SetCurrentProcessExplicitAppUserModelID failed: {e}");
+    }
+}
+
+/// #470 — rebuild the GTK client-side decoration so its buttons
+/// accept clicks again.
+///
+/// On Wayland GTK draws our titlebar itself (GTK3 doesn't implement
+/// `xdg-decoration`, so KWin can't decorate us), which makes the
+/// minimise / maximise / close buttons part of the app's own surface.
+/// A window created with `visible: false` and shown later never gets
+/// that decoration wired up properly: the titlebar swallows every
+/// click while the page inside stays perfectly interactive. Reported
+/// on Kubuntu/KWin, and the same shape as upstream
+/// tauri-apps/tauri#11856.
+///
+/// Toggling resizability re-runs GTK's `update_window_buttons()`,
+/// which rebuilds the button box and restores input. Measured against
+/// a no-op control on the reporter's machine: without this the buttons
+/// are dead on every launch, with it they work immediately.
+///
+/// Two details are load-bearing:
+///   * **Main thread.** GTK is not thread-safe; called from the async
+///     runtime the toolkit calls silently do nothing.
+///   * **One step per main-loop iteration.** Setting the flag off and
+///     on back-to-back is coalesced into a no-op, so the steps are
+///     spread across glib idle callbacks — the same shape tao uses for
+///     its own maximize (`util::WindowMaximizeProcess`).
+///
+/// Skipped for maximised and fullscreen windows: those states arrive
+/// via a compositor configure, which rebuilds the decoration anyway,
+/// and dropping resizability underneath them risks disturbing their
+/// geometry.
+#[cfg(target_os = "linux")]
+pub fn rebuild_decoration_input_region(win: &WebviewWindow) {
+    if win.is_maximized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        // Let the map settle first; repairing a window that is still
+        // being mapped just gets folded into the map itself.
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        let marshalled = win.clone().run_on_main_thread(move || {
+            use gtk::prelude::*;
+            let Ok(gtk_win) = win.gtk_window() else {
+                tracing::warn!("#470: gtk_window() unavailable, skipping decoration repair");
+                return;
+            };
+            // Restore whatever the window was actually set to rather
+            // than assuming resizable — a fixed-size window must not
+            // silently become resizable.
+            let was_resizable = gtk_win.is_resizable();
+            let step = std::cell::Cell::new(0u8);
+            gtk::glib::idle_add_local_full(gtk::glib::Priority::DEFAULT_IDLE, move || {
+                match step.get() {
+                    0 => {
+                        gtk_win.set_resizable(!was_resizable);
+                        step.set(1);
+                        gtk::glib::ControlFlow::Continue
+                    }
+                    _ => {
+                        gtk_win.set_resizable(was_resizable);
+                        gtk::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+        if let Err(e) = marshalled {
+            tracing::warn!("#470: could not reach the main thread for decoration repair: {e}");
+        }
+    });
+}
+
+/// No-op off Linux: Windows and macOS draw our titlebar in the
+/// compositor, so its buttons can't be affected by anything we do.
+#[cfg(not(target_os = "linux"))]
+pub fn rebuild_decoration_input_region(_win: &WebviewWindow) {}
+
+/// Window lifecycle ↔ profile registry (#533/#535).  One
+/// handler for every window — primary or popout — so none
+/// of this logic is re-installed per window:
+///
+///   * Destroyed → drop the label→profile mapping (labels
+///     are reusable, and switch-in-place remaps them).
+///     Closing a profile's LAST window deliberately keeps
+///     its runtime context and background loops running —
+///     sync continues and the tray keeps the aggregate
+///     badge.  Reminders become plain toasts then (see
+///     `notifier.rs`); new-mail toasts pause, because the
+///     frontend raises them (#535).  Only
+///     `delete_profile` and app exit tear contexts down.
+///   * CloseRequested on the static "main" window →
+///     minimize to tray when the window's *current* profile
+///     says so.  Resolved through the registry at event
+///     time, never a captured settings Arc — a
+///     switch-in-place must flip the behaviour with the
+///     profile.  `profile-*` windows always destroy on
+///     close (see the arm below for why).
+///   * CloseRequested on any primary window that really closes →
+///     its page saves its work first (see `farewell.rs`).
+///   * Focused on a primary window → bookmark it as the
+///     window tray clicks / second launches / deep links
+///     raise, and keep the profile `last_used` order fresh.
+pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    let Some(reg) = window.app_handle().try_state::<ProfileRegistry>() else {
+        return;
+    };
+    match event {
+        tauri::WindowEvent::Destroyed => {
+            reg.unmap_window(window.label());
+            window
+                .state::<crate::handoff::Handoffs>()
+                .take(window.label());
+        }
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            // Minimize-to-tray applies to the static
+            // "main" window ONLY.  A hidden `profile-*`
+            // window would keep its label→profile mapping
+            // forever (Destroyed never fires), which makes
+            // its profile permanently undeletable — the
+            // refusal says "close its window first" about
+            // a window the user already closed.  Closing a
+            // profile-* window destroys it; the profile's
+            // context keeps syncing and the tray raises or
+            // re-creates a window on demand.
+            if window.label() == "main"
+                && let Ok(h) = reg.handle_for_label(window.label())
+            {
+                // `blocking_read` is safe here: window
+                // events fire off the async runtime.
+                let should_hide = h.ctx.settings.blocking_read().minimize_to_tray;
+                if should_hide {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
+            }
+            if is_primary_label(window.label()) {
+                api.prevent_close();
+                let window = window.clone();
+                tauri::async_runtime::spawn(async move {
+                    if crate::farewell::save_window(window.app_handle(), window.label()).await
+                        && let Err(e) = window.destroy()
+                    {
+                        tracing::warn!("window '{}' stays open: {e}", window.label());
+                    }
+                });
+            }
+        }
+        tauri::WindowEvent::Focused(true) if is_primary_label(window.label()) => {
+            let profile_id = reg.profile_for_label(window.label());
+            // Persist `last_used` only when the focused
+            // PROFILE changed — not on every focus flip
+            // between windows of the same profile.
+            if reg.note_focused(window.label(), &profile_id) {
+                persist_last_used(reg.paths().clone(), profile_id);
+            }
+        }
+        _ => {}
+    }
 }
