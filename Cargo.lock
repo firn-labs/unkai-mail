@@ -7436,7 +7436,9 @@ dependencies = [
 name = "unkai-crypto"
 version = "0.7.2"
 dependencies = [
+ "foreign-types 0.3.2",
  "openssl",
+ "openssl-sys",
  "pgp",
  "rand 0.8.8",
  "rustls-pki-types",
