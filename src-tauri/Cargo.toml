@@ -22,7 +22,7 @@ unkai-discovery.workspace = true
 # commands; the crate itself stays keychain- and Tauri-free.
 unkai-mcp.workspace = true
 # The transport-agnostic application layer (#476) — every command
-# body and background loop.  main.rs holds only thin shims over it.
+# body and background loop.  `src/commands/` holds only thin shims over it.
 unkai-commands.workspace = true
 # OpenPGP primitives for the receive (decrypt+verify) and send
 # (encrypt+sign) bridges, the vCard KEY auto-import flow, and the
@@ -113,7 +113,7 @@ gtk = "0.19"
 # Windows-only: needed to register an explicit AppUserModelID so toast
 # notifications attribute to "Unkai Mail" instead of falling back to
 # the launching process (PowerShell / cmd / Git Bash) — see
-# `set_app_user_model_id` in `main.rs`.  The property-system /
+# `set_app_user_model_id` in `windows.rs`.  The property-system /
 # structured-storage features serve the per-window AUMID assignment
 # behind the profile taskbar identity (#536) — see
 # `windows::set_window_app_user_model_id`.

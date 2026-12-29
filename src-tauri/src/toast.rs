@@ -9,7 +9,7 @@ use tauri::Manager;
 use unkai_core::UnkaiError;
 
 #[cfg(any(target_os = "linux", windows))]
-use crate::NotificationIconPath;
+use crate::notification_icon::NotificationIconPath;
 
 /// The message a notification is about.  Also the payload of the
 /// `notification-clicked` event.  The profile says whose window opens it
