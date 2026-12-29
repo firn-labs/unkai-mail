@@ -504,8 +504,8 @@
       <div class="flex-1 overflow-y-auto">
         <ul class="divide-y divide-surface-200 dark:divide-surface-800">
           {#each filteredShares as row (row.id)}
-            {@const folder = dirname(row.path)}
-            {@const isFolder = row.item_type === 'folder'}
+            {const folder = $derived(dirname(row.path))}
+            {const isFolder = $derived(row.item_type === 'folder')}
             <li class="px-5 py-3 flex items-center gap-3 hover:bg-primary-500/10">
               <span class="flex-shrink-0 text-surface-600 dark:text-surface-300">
                 {#if isFolder}

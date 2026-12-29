@@ -1741,7 +1741,7 @@
       </div>
     {:else}
       {#each renderRows as row, i (`${row.env.account_id}:${row.env.uid}:${row.isSibling ? 's' : 'h'}`)}
-        {@const env = row.env}
+        {const env = $derived(row.env)}
         <!-- Pinned-section chrome (#414 follow-up): a small label
              above the pinned block and a tinted divider where it
              ends, so the boundary between "kept on top" and the
@@ -1754,24 +1754,24 @@
         {:else if !row.pinnedSection && i > 0 && renderRows[i - 1].pinnedSection}
           <div class="border-b-2 border-primary-500/30" aria-hidden="true"></div>
         {/if}
-        {@const selected = isSameMessage(selectedMail, refOf(env))}
-        {@const multi = multiSelected.has(envKey(env))}
+        {const selected = $derived(isSameMessage(selectedMail, refOf(env)))}
+        {const multi = $derived(multiSelected.has(envKey(env)))}
         <!-- Sender avatar lookup (#305).  `env.from` is the raw
              RFC 5322 header, so we parse out the email first and
              try to resolve it against the shared contact cache.
              A hit gives us a photo; a miss falls back to coloured
              initials seeded off the email/name so threads from
              one person carry a stable hue. -->
-        {@const parsedFrom = parseFromHeader(env.from)}
-        {@const senderContact = parsedFrom.email
+        {const parsedFrom = $derived(parseFromHeader(env.from))}
+        {const senderContact = $derived(parsedFrom.email
           ? contactsStore.byEmail.get(parsedFrom.email.toLowerCase())
-          : undefined}
-        {@const senderPhoto = contactPhotoSrc(senderContact)}
-        {@const senderInitialName = senderContact?.display_name
+          : undefined)}
+        {const senderPhoto = $derived(contactPhotoSrc(senderContact))}
+        {const senderInitialName = $derived(senderContact?.display_name
           || parsedFrom.name
           || senderLabel(parsedFrom)
-          || '?'}
-        {@const senderSeed = parsedFrom.email || parsedFrom.name || env.from}
+          || '?')}
+        {const senderSeed = $derived(parsedFrom.email || parsedFrom.name || env.from)}
         <!-- Unread visual treatment: a 3px themed accent strip on the
              leading edge plus a subtle primary tint on the row.  The
              border is always present (transparent when read) so rows
@@ -2177,12 +2177,12 @@
          right-clicking the head row.
        The two coexist because move is the only action where
        whole-thread expansion is the natural expectation. -->
-  {@const ctxGroup = affectedEnvelopes(contextMenu.env)}
-  {@const ctxGroupForMove = affectedEnvelopes(contextMenu.env, {
+  {const ctxGroup = $derived(affectedEnvelopes(contextMenu.env))}
+  {const ctxGroupForMove = $derived(affectedEnvelopes(contextMenu.env, {
     expandThread: true,
-  })}
-  {@const groupSize = ctxGroup.length}
-  {@const moveGroupSize = ctxGroupForMove.length}
+  }))}
+  {const groupSize = $derived(ctxGroup.length)}
+  {const moveGroupSize = $derived(ctxGroupForMove.length)}
   <!-- Right-click menu. Stop propagation so a click *inside* the menu
        doesn't reach the window-level dismiss listener and close it
        before the action handler runs. `role="menu"` keeps screen
@@ -2313,8 +2313,8 @@
           { value: 'normal' as const, label: m.mail_priority_normal() },
           { value: 'low' as const, label: m.mail_priority_low() },
         ] as opt (opt.value)}
-          {@const active =
-            (effectivePriority(contextMenu.env) ?? 'normal') === opt.value}
+          {const active =
+            $derived((effectivePriority(contextMenu.env) ?? 'normal') === opt.value)}
           <button
             type="button"
             class="px-2 py-0.5 text-xs {active
@@ -2427,7 +2427,7 @@
 {/if}
 
 {#if movingGroup && movingGroup.length > 0}
-  {@const head = movingGroup[0]!}
+  {const head = $derived(movingGroup[0]!)}
   <MoveFolderPicker
     accountId={unified && head.account_id ? head.account_id : accountId}
     currentFolder={head.folder || folder}

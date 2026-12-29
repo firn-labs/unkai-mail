@@ -873,7 +873,7 @@
          integration views. -->
     <aside
       class="shrink-0 border-r glass-panel flex flex-col text-sm"
-      use:resizableSidebar={{ key: 'notes.navSidebar', defaultWidth: 224, min: 160, max: 480 }}
+      {@attach resizableSidebar({ key: 'notes.navSidebar', defaultWidth: 224, min: 160, max: 480 })}
     >
       <div class="flex-1 min-h-0 overflow-y-auto py-2">
         <!-- Virtuals -->
@@ -919,10 +919,10 @@
              5-level deep Joplin layout looks the same as the
              flat NC categories. -->
         {#snippet folder(node: FolderNode, depth: number)}
-          {@const isCollapsed = collapsedFolders.has(node.path)}
-          {@const hasChildren = node.children.length > 0}
-          {@const isSelected = selectionMatches(selection, { kind: 'category', path: node.path })}
-          {@const menuOpen = folderMenu?.path === node.path}
+          {const isCollapsed = $derived(collapsedFolders.has(node.path))}
+          {const hasChildren = $derived(node.children.length > 0)}
+          {const isSelected = $derived(selectionMatches(selection, { kind: 'category', path: node.path }))}
+          {const menuOpen = $derived(folderMenu?.path === node.path)}
           <div
             class="notes-side-row group {isSelected ? 'is-active' : ''} {dragOverFolder === node.path ? 'is-drop-target' : ''}"
             style="padding-left: {0.5 + depth * 0.75}rem"
@@ -1036,7 +1036,7 @@
          NC account is connected; refresh is always there. -->
     <div
       class="shrink-0 border-r border-surface-200 dark:border-surface-700 flex flex-col"
-      use:resizableSidebar={{ key: 'notes.listColumn', defaultWidth: 288, min: 220, max: 600 }}
+      {@attach resizableSidebar({ key: 'notes.listColumn', defaultWidth: 288, min: 220, max: 600 })}
     >
       <!-- Search bar — uses the shared `SearchInput` so the
            magnifier / clear-X chrome stays in sync with every
@@ -1163,7 +1163,7 @@
             {m.notes_view_editor_empty()}
           </div>
         {:else}
-          {@const open = notes.find((n) => n.id === selectedId)}
+          {const open = $derived(notes.find((n) => n.id === selectedId))}
           {#if open}
             <div class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
               <input
@@ -1244,7 +1244,7 @@
      and a scrollable folder list.  An "Uncategorized" entry sits
      at the top so the user can clear a category in one click. -->
 {#if movingNote}
-  {@const currentCat = movingNote.category}
+  {const currentCat = $derived(movingNote.category)}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
   <div
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
@@ -1296,17 +1296,17 @@
             <span class="flex-1">{m.notes_view_uncategorized()}</span>
           </button>
 
-          {@const filteredPaths = (() => {
+          {const filteredPaths = $derived((() => {
             const q = moveFilter.trim().toLowerCase()
             return q
               ? allFolderPaths.filter((p) => p.toLowerCase().includes(q))
               : allFolderPaths
-          })()}
+          })())}
 
           {#if filteredPaths.length > 0}
             <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
             {#each filteredPaths as path (path)}
-              {@const isCurrent = path === currentCat}
+              {const isCurrent = $derived(path === currentCat)}
               <button
                 class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
                   {isCurrent

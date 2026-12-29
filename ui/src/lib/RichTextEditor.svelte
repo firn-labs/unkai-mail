@@ -1991,24 +1991,21 @@
           type="button"
           role="tab"
           aria-selected={activeTab === 'format'}
-          class="rt-tab"
-          class:rt-tab-active={activeTab === 'format'}
+          class={['rt-tab', activeTab === 'format' && 'rt-tab-active']}
           onclick={() => (activeTab = 'format')}
         >{m.editor_tab_format()}</button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'insert'}
-          class="rt-tab"
-          class:rt-tab-active={activeTab === 'insert'}
+          class={['rt-tab', activeTab === 'insert' && 'rt-tab-active']}
           onclick={() => (activeTab = 'insert')}
         >{m.editor_tab_insert()}</button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'layout'}
-          class="rt-tab"
-          class:rt-tab-active={activeTab === 'layout'}
+          class={['rt-tab', activeTab === 'layout' && 'rt-tab-active']}
           onclick={() => (activeTab = 'layout')}
         >{m.editor_tab_layout()}</button>
         {#each extraTabs as t (t.id)}
@@ -2016,8 +2013,7 @@
             type="button"
             role="tab"
             aria-selected={activeTab === t.id}
-            class="rt-tab"
-            class:rt-tab-active={activeTab === t.id}
+            class={['rt-tab', activeTab === t.id && 'rt-tab-active']}
             onclick={() => (activeTab = t.id)}
           >
             {#if t.iconName}<span class="mr-1 inline-flex"><Icon name={t.iconName} size={14} /></span>{:else if t.icon}<span class="mr-1">{t.icon}</span>{/if}{t.label}
@@ -2330,7 +2326,7 @@
              cell (TableCell extension above) which renders as
              inline `style="background-color: …"` for cross-client
              email compatibility. -->
-        {@const tblOn = tableActive()}
+        {const tblOn = $derived(tableActive())}
         <button class="rt-btn" title={m.editor_row_above_title()} disabled={!tblOn} onclick={tblAddRowAbove}>
           <span class="rt-btn-icon"><Icon name="insert-row-above" size={20} /></span>
           <span class="rt-btn-label">{m.editor_row_above()}</span>
@@ -2355,7 +2351,7 @@
           <span class="rt-btn-icon"><Icon name="delete-column" size={20} /></span>
           <span class="rt-btn-label">{m.editor_column_delete()}</span>
         </button>
-        <label class="rt-btn cursor-pointer" title={m.editor_cell_color_title()} class:opacity-50={!tblOn}>
+        <label class={['rt-btn cursor-pointer', !tblOn && 'opacity-50']} title={m.editor_cell_color_title()}>
           <span class="rt-btn-icon"><Icon name="highlight-text" size={20} /></span>
           <span class="rt-btn-label">{m.editor_cell_color()}</span>
           <input type="color" class="w-0 h-0 opacity-0 absolute" disabled={!tblOn} onchange={tblSetCellColor} />
@@ -2525,7 +2521,7 @@
       <li class="px-3 py-2 text-xs text-surface-500">{m.editor_no_attachments()}</li>
     {:else}
       {#each attachmentPicker.items as a, i (a.content_id)}
-        {@const thumb = thumbUrlSync({
+        {const thumb = $derived(thumbUrlSync({
           // Key by content_id (stable string) — not by the
           // bytes ref, which gets wrapped in a $state proxy
           // by the time it reaches us and would miss the
@@ -2534,7 +2530,7 @@
           bytes: a.data ?? null,
           contentType: a.content_type ?? null,
           filename: a.filename,
-        })}
+        }))}
         <li
           role="option"
           aria-selected={i === attachmentPicker.selectedIndex}

@@ -1,7 +1,5 @@
 <script lang="ts">
-  export let size: number | string = 20;
-  let className = '';
-  export { className as class };
+  let { size = 20, class: className = '' }: { size?: number | string; class?: string } = $props();
 </script>
 
 <!--

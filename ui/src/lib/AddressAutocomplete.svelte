@@ -365,8 +365,8 @@
           onmouseenter={() => (activeIndex = i)}
         >
           {#if s.kind === 'contact'}
-            {@const c = s.contact}
-            {@const url = photoUrl(c)}
+            {const c = $derived(s.contact)}
+            {const url = $derived(photoUrl(c))}
             {#if url}
               <img
                 src={url}
@@ -389,14 +389,14 @@
               </p>
             </div>
           {:else}
-            {@const list = s.list}
-            {@const sendable = list.members.filter((mm) => mm.email).length}
-            {@const pillCls = list.source === 'category'
+            {const list = $derived(s.list)}
+            {const sendable = $derived(list.members.filter((mm) => mm.email).length)}
+            {const pillCls = $derived(list.source === 'category'
               ? 'bg-primary-500/20 text-primary-600 dark:text-primary-300'
               : list.source === 'team'
                 ? 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-200'
-                : 'bg-success-500/20 text-success-600 dark:text-success-300'}
-            {@const icon = list.emoji || (list.source === 'category' ? '🏷️' : list.source === 'team' ? '⚡' : '📨')}
+                : 'bg-success-500/20 text-success-600 dark:text-success-300')}
+            {const icon = $derived(list.emoji || (list.source === 'category' ? '🏷️' : list.source === 'team' ? '⚡' : '📨'))}
             <div class="w-8 h-8 rounded-full bg-primary-500/20 text-primary-600 dark:text-primary-300
                         flex items-center justify-center text-base font-semibold flex-shrink-0">
               {icon}

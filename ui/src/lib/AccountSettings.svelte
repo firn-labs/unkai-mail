@@ -1176,7 +1176,7 @@
     <nav class="w-48 shrink-0 border-r glass-panel overflow-y-auto p-3">
       <ul class="space-y-1">
         {#each CATEGORIES as cat (cat.id)}
-          {@const active = activeCategory === cat.id}
+          {const active = $derived(activeCategory === cat.id)}
           <li>
             <button
               type="button"
@@ -1878,7 +1878,7 @@
           {/if}
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {#each pickerThemes as theme (theme.id)}
-              {@const active = appSettings.theme_name === theme.id}
+              {const active = $derived(appSettings.theme_name === theme.id)}
               <div class="relative">
                 <button
                   type="button"
@@ -1960,7 +1960,7 @@
           </p>
           <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
             {#each LOGO_STYLES as style (style.id)}
-              {@const active = (appSettings.logo_style ?? 'storm') === style.id}
+              {const active = $derived((appSettings.logo_style ?? 'storm') === style.id)}
               <button
                 type="button"
                 class="flex flex-col items-center gap-1 p-2 rounded-lg border transition-colors {active
@@ -2008,12 +2008,12 @@
     {:else}
       <!-- Account list — sorted by `sort_order` (#115) so the
            order in this panel matches the IconRail. -->
-      {@const sortedRows = [...accounts].sort((a, b) => {
+      {const sortedRows = $derived([...accounts].sort((a, b) => {
         const ao = a.sort_order ?? 0
         const bo = b.sort_order ?? 0
         if (ao !== bo) return ao - bo
         return a.id.localeCompare(b.id)
-      })}
+      }))}
       <div class="space-y-4">
         {#each sortedRows as account, accountIdx (account.id)}
           <!-- #314 — popout trigger rendered inside the inline
@@ -2442,9 +2442,9 @@
      fingerprint Nextcloud / Let's Encrypt / their CA prints) before
      trusting it. -->
 {#if serverEditAccount}
-  {@const acc = serverEditAccount}
-  {@const draft = serverDrafts[acc.id]}
-  {@const sStatus = serverSaveStatus[acc.id]}
+  {const acc = $derived(serverEditAccount)}
+  {const draft = $derived(serverDrafts[acc.id])}
+  {const sStatus = $derived(serverSaveStatus[acc.id])}
   <div
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
     role="dialog"

@@ -162,9 +162,9 @@
         </p>
       {:else}
         {#each visibleFolders as f (f.name)}
-          {@const isCurrent = f.name === currentFolder}
-          {@const usable = canHoldMail(f)}
-          {@const glyph = folderGlyph(f.name, roles.get(f.name), account)}
+          {const isCurrent = $derived(f.name === currentFolder)}
+          {const usable = $derived(canHoldMail(f))}
+          {const glyph = $derived(folderGlyph(f.name, roles.get(f.name), account))}
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
               {isCurrent

@@ -338,9 +338,9 @@
              boundaries without breaking flow. -->
         <div class="grid grid-cols-7 gap-0.5">
           {#each grid as d (d.getTime())}
-            {@const inMonth = d.getMonth() === view.getMonth()}
-            {@const isToday = sameDay(d, today)}
-            {@const isSelected = sameDay(d, selected)}
+            {const inMonth = $derived(d.getMonth() === view.getMonth())}
+            {const isToday = $derived(sameDay(d, today))}
+            {const isSelected = $derived(sameDay(d, selected))}
             <button
               type="button"
               class="text-sm h-8 rounded-lg flex items-center justify-center {isSelected
@@ -362,12 +362,12 @@
              so jumping into a different year shows a clean grid. -->
         <div class="grid grid-cols-3 gap-1">
           {#each monthCells as cell (cell.idx)}
-            {@const isToday =
-              cell.idx === today.getMonth() &&
-              view.getFullYear() === today.getFullYear()}
-            {@const isSelected =
-              cell.idx === selected.getMonth() &&
-              view.getFullYear() === selected.getFullYear()}
+            {const isToday =
+              $derived(cell.idx === today.getMonth() &&
+              view.getFullYear() === today.getFullYear())}
+            {const isSelected =
+              $derived(cell.idx === selected.getMonth() &&
+              view.getFullYear() === selected.getFullYear())}
             <button
               type="button"
               class="text-sm h-10 rounded-lg flex items-center justify-center {isSelected
@@ -385,8 +385,8 @@
         <!-- 4×3 year grid spanning the current 12-year block. -->
         <div class="grid grid-cols-3 gap-1">
           {#each yearCells as y (y)}
-            {@const isToday = y === today.getFullYear()}
-            {@const isSelected = y === selected.getFullYear()}
+            {const isToday = $derived(y === today.getFullYear())}
+            {const isSelected = $derived(y === selected.getFullYear())}
             <button
               type="button"
               class="text-sm h-10 rounded-lg flex items-center justify-center {isSelected

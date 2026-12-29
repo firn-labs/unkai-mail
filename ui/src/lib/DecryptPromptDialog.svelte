@@ -8,7 +8,7 @@
 </script>
 
 {#if prompt.question}
-  {@const { kind, from: sender, error, busy } = prompt.question}
+  {const { kind, from: sender, error, busy } = $derived(prompt.question)}
   <div
     class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
     role="dialog"

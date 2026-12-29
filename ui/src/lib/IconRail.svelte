@@ -426,7 +426,7 @@
        has more than one account — for a single-account setup it's
        chrome with no distinct behaviour. -->
   {#if accounts.length > 1}
-    {@const allActive = unified && currentView === 'inbox'}
+    {const allActive = $derived(unified && currentView === 'inbox')}
     <button
       class="relative w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold
              transition-colors
@@ -482,9 +482,9 @@
          calendar / contacts / settings, the avatars stay quiet
          so the rail clearly says "click an account to see its
          mail" rather than "this account is selected." -->
-    {@const active = !unified && !archiveId && accountId === a.id && currentView === 'inbox'}
-    {@const unread = unreadFor(a.id)}
-    {@const name = a.display_name || a.email}
+    {const active = $derived(!unified && !archiveId && accountId === a.id && currentView === 'inbox')}
+    {const unread = $derived(unreadFor(a.id))}
+    {const name = $derived(a.display_name || a.email)}
     <button
       class="relative w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold
              transition-colors
@@ -532,7 +532,7 @@
   {#if archives.length > 0}
     <div class="w-6 h-px my-1 shrink-0 bg-surface-300 dark:bg-surface-600" aria-hidden="true"></div>
     {#each archives as archive (archive.id)}
-      {@const active = archiveId === archive.id && currentView === 'inbox'}
+      {const active = $derived(archiveId === archive.id && currentView === 'inbox')}
       <button
         class="w-9 h-9 shrink-0 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors
                {active
@@ -559,7 +559,7 @@
   {/if}
 
   {#each visibleNav as entry (entry.match)}
-    {@const active = currentView === entry.match}
+    {const active = $derived(currentView === entry.match)}
     <button
       class="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-lg transition-colors duration-150 ease-out relative
              {active
@@ -602,13 +602,13 @@
     <!-- Mail imports in the background (#658).  Stays until the user
          has seen how they went. -->
     {#if importShown}
-      {@const ended = hasEnded(importShown)}
-      {@const problem = hasProblem(importShown)}
-      {@const label = !ended
+      {const ended = $derived(hasEnded(importShown))}
+      {const problem = $derived(hasProblem(importShown))}
+      {const label = $derived(!ended
         ? m.rail_import_running({ percent: percentDone(importShown) })
         : problem
           ? m.mail_import_ended_problem()
-          : m.mail_import_ended_well()}
+          : m.mail_import_ended_well())}
       <button
         class="w-9 h-9 shrink-0 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors duration-150 ease-out hover:bg-primary-500/10
                {!ended ? 'text-primary-500' : problem ? 'text-warning-500' : 'text-success-500'}"

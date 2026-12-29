@@ -1192,7 +1192,7 @@
            so it matches the event blocks 1:1. -->
       <aside
         class="shrink-0 border-r border-surface-200 dark:border-surface-700 bg-surface-100/60 dark:bg-surface-800/40 flex flex-col"
-        use:resizableSidebar={{ key: 'calendar.calendarsSidebar', defaultWidth: 224, min: 160, max: 480 }}
+        {@attach resizableSidebar({ key: 'calendar.calendarsSidebar', defaultWidth: 224, min: 160, max: 480 })}
       >
         <!-- Inner scroll container so the aside-level resize handle
              stays pinned to the right edge instead of scrolling with
@@ -1355,15 +1355,13 @@
           >
             <div></div>
             {#each weekBuckets as b (b.dayKey)}
-              {@const today = isToday(b.date)}
-              {@const past = isPast(b.date)}
+              {const today = $derived(isToday(b.date))}
+              {const past = $derived(isPast(b.date))}
               <div
                 class="px-2 py-2 text-center text-xs font-medium border-l border-surface-200 dark:border-surface-700 flex flex-col gap-1"
               >
                 <div
-                  class="uppercase tracking-wider"
-                  class:text-surface-500={!past}
-                  class:text-surface-400={past}
+                  class={['uppercase tracking-wider', past ? 'text-surface-400' : 'text-surface-500']}
                 >
                   {b.date.toLocaleDateString(getLocale(), { weekday: 'short' })}
                 </div>
@@ -1387,8 +1385,7 @@
                     </span>
                   {:else}
                     <span
-                      class="text-lg font-semibold"
-                      class:text-surface-400={past}
+                      class={['text-lg font-semibold', past && 'text-surface-400']}
                     >
                       {b.date.getDate()}
                     </span>
@@ -1439,12 +1436,13 @@
                  so event blocks can absolutely-position against the
                  24-hour axis without interfering with each other. -->
             {#each weekBuckets as b (b.dayKey)}
-              {@const overlay = dragOverlay(b)}
-              {@const todayCol = isToday(b.date)}
+              {const overlay = $derived(dragOverlay(b))}
+              {const todayCol = $derived(isToday(b.date))}
               <div
-                class="relative border-l border-surface-200 dark:border-surface-700 cursor-crosshair select-none"
-                class:bg-surface-100={isPast(b.date)}
-                class:dark:bg-surface-800={isPast(b.date)}
+                class={[
+                  'relative border-l border-surface-200 dark:border-surface-700 cursor-crosshair select-none',
+                  isPast(b.date) && 'bg-surface-100 dark:bg-surface-800',
+                ]}
                 onmousedown={(ev) => onDayMouseDown(ev, b)}
                 onmousemove={(ev) => onDayMouseMove(ev, b)}
                 onmouseup={(ev) => onDayMouseUp(ev, b)}
@@ -1513,14 +1511,14 @@
                   without overflowing the block.
                 -->
                 {#each b.timed as p (p.event.id)}
-                  {@const titleLineCap = p.heightPx >= 80
+                  {const titleLineCap = $derived(p.heightPx >= 80
                     ? 4
                     : p.heightPx >= 50
                       ? 2
-                      : 1}
-                  {@const locationLabel = displayLocation(p.event)}
-                  {@const meetingUrl = extractMeetingUrl(p.event)}
-                  {@const showJoin = !!meetingUrl && inJoinWindow(p.event)}
+                      : 1)}
+                  {const locationLabel = $derived(displayLocation(p.event))}
+                  {const meetingUrl = $derived(extractMeetingUrl(p.event))}
+                  {const showJoin = $derived(!!meetingUrl && inJoinWindow(p.event))}
                   <!-- Per-row visibility (#236): hide elements
                        that wouldn't fit instead of letting them
                        overflow.  Title always shows (line-
@@ -1538,12 +1536,12 @@
                        sliver shows its title in the middle of
                        the box rather than mashed against the
                        top edge. -->
-                  {@const showTime = p.heightPx >= 32}
-                  {@const showLocationFull = !!locationLabel && p.heightPx >= 50}
-                  {@const showLocationIcon =
-                    !!locationLabel && p.heightPx >= 38 && p.heightPx < 50}
-                  {@const compactCentered =
-                    !showTime || (!!locationLabel && !showLocationFull)}
+                  {const showTime = $derived(p.heightPx >= 32)}
+                  {const showLocationFull = $derived(!!locationLabel && p.heightPx >= 50)}
+                  {const showLocationIcon =
+                    $derived(!!locationLabel && p.heightPx >= 38 && p.heightPx < 50)}
+                  {const compactCentered =
+                    $derived(!showTime || (!!locationLabel && !showLocationFull))}
                   <div
                     data-event-id={p.event.id}
                     class="ev-block ev-timed absolute rounded-lg text-[11px] overflow-hidden px-1.5 py-1 cursor-pointer leading-tight flex flex-col {compactCentered ? 'justify-center' : 'justify-start'} {userTentative(p.event) ? 'ev-tentative' : ''} {userDeclined(p.event) ? 'ev-declined' : ''}"
@@ -1616,7 +1614,7 @@
                         </svg>
                       </div>
                     {/if}
-                    {#if showJoin}
+                    {#if meetingUrl && showJoin}
                       <!-- Join button — only visible during the
                            ±5-minute window around the event's
                            start.  Sits at the bottom-right corner

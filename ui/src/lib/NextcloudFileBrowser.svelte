@@ -468,7 +468,7 @@
       {:else}
         <ul class="divide-y divide-surface-200 dark:divide-surface-800">
           {#each visibleEntries as entry (entry.path)}
-            {@const iconName = iconNameFor(entry)}
+            {const iconName = $derived(iconNameFor(entry))}
             <li>
               <!-- Outer row uses role="button" instead of an actual
                    `<button>` because it nests an inner role="checkbox"
@@ -495,7 +495,7 @@
                   also fire.
                 -->
                 {#if !pickFolderMode}
-                  {@const isChecked = selected.has(entry.path)}
+                  {const isChecked = $derived(selected.has(entry.path))}
                   <!-- Compact circular toggle (#160).  No checkmark
                        glyph — just a filled primary-500 dot when on,
                        outlined surface-400 ring when off.  Matches

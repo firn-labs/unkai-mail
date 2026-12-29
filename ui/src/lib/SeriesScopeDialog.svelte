@@ -25,8 +25,8 @@
     { value: 'all', label: m.series_scope_all() },
   ]
 
-  function focus(node: HTMLInputElement, first: boolean) {
-    if (first) node.focus()
+  function focus(node: HTMLInputElement) {
+    node.focus()
   }
 </script>
 
@@ -73,7 +73,7 @@
               name="{uid}-scope"
               value={choice.value}
               bind:group={scope}
-              use:focus={i === 0}
+              {@attach i === 0 && focus}
             />
             {choice.label}
           </label>

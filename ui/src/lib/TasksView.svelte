@@ -788,7 +788,7 @@
          with navigation like the other integration views. -->
     <aside
       class="shrink-0 border-r glass-panel flex flex-col text-sm"
-      use:resizableSidebar={{ key: 'tasks.navSidebar', defaultWidth: 224, min: 160, max: 480 }}
+      {@attach resizableSidebar({ key: 'tasks.navSidebar', defaultWidth: 224, min: 160, max: 480 })}
     >
       <div class="flex-1 min-h-0 overflow-y-auto py-2">
         <button
@@ -834,7 +834,7 @@
              (same idiom as CalendarView's mute swatch): filled =
              counted in the virtuals, outlined = muted + greyed. -->
         {#each sidebarLists as l (l.id)}
-          {@const isMuted = l.muted === true}
+          {const isMuted = $derived(l.muted === true)}
           <div
             class="tasks-side-row group {selectionMatches(selection, { kind: 'list', listId: l.id }) ? 'is-active' : ''}"
             role="listitem"
@@ -872,7 +872,7 @@
          → task rows. -->
     <div
       class="shrink-0 border-r border-surface-200 dark:border-surface-700 flex flex-col"
-      use:resizableSidebar={{ key: 'tasks.listColumn', defaultWidth: 320, min: 240, max: 600 }}
+      {@attach resizableSidebar({ key: 'tasks.listColumn', defaultWidth: 320, min: 240, max: 600 })}
     >
       <div class="border-b border-surface-200 dark:border-surface-700 p-2">
         <SearchInput bind:value={searchQuery} placeholder={m.tasks_view_search_placeholder()} />
@@ -908,8 +908,8 @@
           </div>
         {:else}
           {#each filteredTasks as t (taskKey(t))}
-            {@const completed = isCompleted(t)}
-            {@const sourceMail = parseMailLink(t.url)}
+            {const completed = $derived(isCompleted(t))}
+            {const sourceMail = $derived(parseMailLink(t.url))}
             <div
               class="relative group border-b border-surface-100 dark:border-surface-800"
               role="listitem"
@@ -1030,9 +1030,9 @@
           {m.tasks_view_editor_empty()}
         </div>
       {:else}
-        {@const open = tasks.find((t) => taskKey(t) === selectedKey)}
+        {const open = $derived(tasks.find((t) => taskKey(t) === selectedKey))}
         {#if open}
-          {@const sourceMail = parseMailLink(open.url)}
+          {const sourceMail = $derived(parseMailLink(open.url))}
           <div class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
             <input
               class="input flex-1 text-base font-semibold px-3 py-2 rounded-lg"

@@ -350,8 +350,8 @@
         <div class="max-w-80" role="list">
           <span class="text-xs text-surface-500 block mb-1">{m.profiles_startup_fixed_label()}</span>
           {#each profiles as p (p.id)}
-            {@const pinned = fixedProfileIds.includes(p.id)}
-            {@const lastPinned = pinned && fixedProfileIds.length === 1}
+            {const pinned = $derived(fixedProfileIds.includes(p.id))}
+            {const lastPinned = $derived(pinned && fixedProfileIds.length === 1)}
             <div
               class="flex items-center gap-2 px-2 py-1 rounded-lg transition-colors duration-150 ease-out hover:bg-primary-500/10"
               role="listitem"
@@ -410,7 +410,7 @@
 <!-- Shared row menu — one component behind both the ⋯ button and
      right-click, per the house menu contract. -->
 {#if contextMenu}
-  {@const blocked = deleteBlockedReason(contextMenu.profile)}
+  {const blocked = $derived(deleteBlockedReason(contextMenu.profile))}
   <div
     class="fixed z-60 min-w-44 rounded-xl glass-float py-1 text-sm"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
@@ -542,7 +542,7 @@
        navigation icons … -->
   <div class="flex flex-wrap gap-1 mb-3">
     {#each PRESET_ICONS as name (name)}
-      {@const active = selected.kind === 'named' && selected.value === name}
+      {const active = $derived(selected.kind === 'named' && selected.value === name)}
       <button
         type="button"
         class="w-9 h-9 rounded-lg flex items-center justify-center transition-colors duration-150 ease-out

@@ -1829,7 +1829,7 @@
                 { value: 'normal' as const, label: m.mail_priority_normal() },
                 { value: 'low' as const, label: m.mail_priority_low() },
               ] as opt (opt.value)}
-                {@const active = (effectivePriority() ?? 'normal') === opt.value}
+                {const active = $derived((effectivePriority() ?? 'normal') === opt.value)}
                 <button
                   type="button"
                   class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 {active ? 'text-primary-500 font-medium' : ''}"
@@ -1926,12 +1926,12 @@
         </div>
         <ul class="flex flex-wrap gap-2">
           {#each email.attachments as att (att.part_id)}
-            {@const busy = busyParts.has(att.part_id)}
-            {@const isOffice = isOfficeAttachment(att)}
-            {@const isPdf = isPdfAttachment(att)}
-            {@const isMarkdown = isMarkdownAttachment(att)}
-            {@const menuOpen = openMenuFor === att.part_id}
-            {@const emoji = attachmentEmoji(att)}
+            {const busy = $derived(busyParts.has(att.part_id))}
+            {const isOffice = $derived(isOfficeAttachment(att))}
+            {const isPdf = $derived(isPdfAttachment(att))}
+            {const isMarkdown = $derived(isMarkdownAttachment(att))}
+            {const menuOpen = $derived(openMenuFor === att.part_id)}
+            {const emoji = $derived(attachmentEmoji(att))}
             <li class="relative flex items-center gap-2 pl-3 pr-1 py-1.5 rounded-lg bg-surface-100 dark:bg-surface-800 text-sm">
               {#if emoji}
                 <span class="text-base">{emoji}</span>
@@ -1943,9 +1943,9 @@
                      (typical phone photo); videos cap at 16 MiB
                      (most short clips that actually fit on a
                      mail server). -->
-                {@const isVid = (att.content_type || '').startsWith('video/')}
-                {@const sizeCap = isVid ? 16 * 1024 * 1024 : 4 * 1024 * 1024}
-                {@const tooLarge = att.size != null && att.size > sizeCap}
+                {const isVid = $derived((att.content_type || '').startsWith('video/'))}
+                {const sizeCap = $derived(isVid ? 16 * 1024 * 1024 : 4 * 1024 * 1024)}
+                {const tooLarge = $derived(att.size != null && att.size > sizeCap)}
                 <AttachmentThumb
                   contentType={att.content_type}
                   filename={att.filename}

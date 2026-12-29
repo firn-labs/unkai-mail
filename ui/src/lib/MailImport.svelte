@@ -476,7 +476,7 @@
       <p class="text-sm text-surface-500 mb-4">{m.mail_import_destination_explainer()}</p>
       <div class="space-y-2 mb-4">
         {#each destinations as option (option.value)}
-          {@const disabled = option.value !== 'archive' && accounts.length === 0}
+          {const disabled = $derived(option.value !== 'archive' && accounts.length === 0)}
           <label
             class="flex items-start gap-2 p-3 rounded-lg border transition-colors {disabled
               ? 'opacity-50 cursor-not-allowed'
@@ -620,7 +620,7 @@
       {@render fact(m.mail_import_summary_file(), path.split(/[\\/]/).pop() ?? path)}
       {@render fact(m.mail_import_summary_folders(), count(chosen.size))}
       {#each Object.entries(itemNames) as [kind, label] (kind)}
-        {@const items = chosenItems[kind as MailFileFolder['kind']]}
+        {const items = $derived(chosenItems[kind as MailFileFolder['kind']])}
         {#if items !== undefined}
           {@render fact(label(), count(items))}
         {/if}

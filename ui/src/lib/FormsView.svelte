@@ -318,7 +318,7 @@
       <div class="flex-1 overflow-y-auto">
         <ul class="divide-y divide-surface-200 dark:divide-surface-800">
           {#each filteredForms as row (row.id)}
-            {@const badge = stateBadge(row)}
+            {const badge = $derived(stateBadge(row))}
             <li class="px-5 py-3 flex items-center gap-3 hover:bg-primary-500/10">
               <span class="flex-shrink-0 text-surface-600 dark:text-surface-300">
                 <Icon name="forms" size={20} />

@@ -1,24 +1,24 @@
 // Drag-to-resize for vertical sidebars (#288).
 //
-// Applied as a Svelte action on any element that should function as
+// Applied as a Svelte attachment on any element that should function as
 // a resizable left sidebar:
 //
 //     <aside class="shrink-0 border-r ... flex flex-col"
-//            use:resizableSidebar={{
+//            {@attach resizableSidebar({
 //              key: 'mail.folderSidebar',
 //              defaultWidth: 224,
 //              min: 160,
 //              max: 480,
-//            }}>
+//            })}>
 //
-// The action takes over the element's `width` and `position` inline
+// The attachment takes over the element's `width` and `position` inline
 // styles, appends an absolutely-positioned drag handle on the right
 // edge, and persists the user's chosen width to localStorage under
 // `unkai.resize.<key>`.  On the next mount the saved width is read
 // back and clamped to the current [min, max] bounds.
 //
 // IMPORTANT: don't keep a tailwind `w-*` class on the host element
-// when this action is used — the inline style would still win, but
+// when this attachment is used — the inline style would still win, but
 // removing the class avoids a one-frame flash to the wrong width
 // before mount.  Keep `shrink-0` so the element doesn't get squeezed
 // when its siblings demand space.
@@ -28,6 +28,7 @@
 // don't have to be pixel-precise.  Hover and active states fade the
 // primary-500 accent in, matching the rest of the chrome.
 
+import type { Attachment } from 'svelte/attachments'
 import { anchorRect, visualDeltaToLayout } from './coords'
 import { m } from '../paraglide/messages'
 
@@ -127,10 +128,11 @@ function buildHandle(): HTMLDivElement {
   return handle
 }
 
-export function resizableSidebar(
-  el: HTMLElement,
-  rawOptions: ResizableSidebarOptions,
-): { update(next: ResizableSidebarOptions): void; destroy(): void } {
+export function resizableSidebar(rawOptions: ResizableSidebarOptions): Attachment<HTMLElement> {
+  return (el) => attachHandle(el, rawOptions)
+}
+
+function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () => void {
   const state: State = {
     options: applyDefaults(rawOptions),
     handle: buildHandle(),
@@ -207,16 +209,9 @@ export function resizableSidebar(
 
   state.handle.addEventListener('pointerdown', state.onPointerDown)
 
-  return {
-    update(next: ResizableSidebarOptions) {
-      state.options = applyDefaults(next)
-      // Re-clamp the current width to the (possibly new) bounds.
-      applyWidth(anchorRect(el).width)
-    },
-    destroy() {
-      state.cleanupDrag?.()
-      state.handle.removeEventListener('pointerdown', state.onPointerDown)
-      state.handle.remove()
-    },
+  return () => {
+    state.cleanupDrag?.()
+    state.handle.removeEventListener('pointerdown', state.onPointerDown)
+    state.handle.remove()
   }
 }
