@@ -214,6 +214,8 @@ mod tests {
     /// SQLCipher 4.20 with OpenSSL 3.6.3.
     #[test]
     fn a_database_from_an_older_openssl_still_opens() {
+        // Test-only scratch space, unpredictable and without secrets.
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!("unkai-pool-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cache.db");
