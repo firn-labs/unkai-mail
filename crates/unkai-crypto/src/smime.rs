@@ -1227,4 +1227,48 @@ mod tests {
             "got: {err:?}"
         );
     }
+
+    /// Mail and key files outlive an OpenSSL version, so these stay
+    /// readable.  Most files were written with 3.6.3; the `3des` ones
+    /// have the encryption of older programs, made with the command line
+    /// tool.
+    #[test]
+    fn files_from_older_openssl_versions_stay_readable() {
+        const TEXT: &[u8] = b"written by OpenSSL 3.6";
+        macro_rules! file {
+            ($name:literal) => {
+                &include_bytes!(concat!("../testdata/smime-", $name))[..]
+            };
+        }
+        let rsa = parse_pkcs12(file!("rsa.p12"), "hunter2").unwrap();
+        let old = parse_pkcs12(file!("rsa-3des.p12"), "hunter2").unwrap();
+        let ec = parse_pkcs12(file!("ec.p12"), "hunter2").unwrap();
+        assert_eq!(old.fingerprint(), rsa.fingerprint());
+
+        for (key, mail) in [
+            (&rsa, file!("rsa-cbc.p7m")),
+            (&rsa, file!("rsa-gcm.p7m")),
+            (&old, file!("rsa-3des.p7m")),
+            (&ec, file!("ec-cbc.p7m")),
+            (&ec, file!("ec-gcm.p7m")),
+        ] {
+            assert_eq!(smime_decrypt(mail, key).unwrap(), TEXT);
+        }
+        for (key, signature) in [(&rsa, file!("rsa.p7s")), (&ec, file!("ec.p7s"))] {
+            let status = |text: &[u8]| {
+                let held = key.leaf_certificate();
+                let store = empty_trust_store();
+                smime_verify(text, signature, &[&held], "alex@example.com", &store)
+                    .unwrap()
+                    .status
+            };
+            assert_eq!(status(TEXT), SignatureStatus::Valid);
+            assert_eq!(status(b"changed"), SignatureStatus::Invalid);
+
+            // What this version writes with these keys.
+            let mail = smime_encrypt(TEXT, &[&key.leaf_certificate()]).unwrap();
+            assert_eq!(smime_decrypt(&mail, key).unwrap(), TEXT);
+            assert!(smime_sign(TEXT, key).is_ok());
+        }
+    }
 }
