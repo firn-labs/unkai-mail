@@ -220,8 +220,7 @@
   /** The row whose images the user wants to see. */
   let imagesShownFor = $state<number | null>(null)
 
-  // Our own mail, but the quote in it can track us.  Our signature says
-  // nothing about the quote, so it isn't passed on here.
+  // Our own mail, but the quote in it can track us.
   const cleanBody = $derived(parsed?.body_html ? sanitizeMailHtml(parsed.body_html) : '')
   const isEncrypted = $derived(['pgp', 'smime'].includes(parsed?.encryption_mode ?? ''))
   const rendered = $derived(

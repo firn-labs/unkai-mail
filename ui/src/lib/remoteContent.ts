@@ -17,7 +17,6 @@ import { m } from '../paraglide/messages'
 
 interface Protection {
   protection?: string | null
-  signature_status?: string | null
 }
 
 /**
@@ -25,18 +24,17 @@ interface Protection {
  * wants to see it for this mail, `allowed` if the sender is trusted or the
  * user turned blocking off.
  *
- * The second is not enough if the mail was encrypted, unless a valid signature says who wrote it.
- * Someone who intercepted an encrypted mail can build a new one around it
- * that puts the decrypted text into the address of an image.  Loading
- * that would send them the text.
+ * The second is never enough if the mail was encrypted.  Someone who
+ * intercepted an encrypted mail can build a new one around it that puts
+ * the decrypted text into the address of an image.  Loading that would
+ * send them the text.  A valid signature changes nothing: it says who
+ * wrote the mail, but an honest answer can quote such an image.
  */
 export function showsRemoteContent(
   mail: Protection,
   { asked, allowed }: { asked: boolean; allowed: boolean },
 ): boolean {
-  const mayLoadUnasked =
-    !mail.protection?.includes('encrypted') || mail.signature_status === 'valid'
-  return asked || (allowed && mayLoadUnasked)
+  return asked || (allowed && !mail.protection?.includes('encrypted'))
 }
 
 /** Shown instead of a blocked image. */
