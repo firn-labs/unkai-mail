@@ -554,8 +554,7 @@
 <div class="markdown-editor-shell">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="markdown-editor-source"
-    class:has-preview={showPreview}
+    class={['markdown-editor-source', showPreview && 'has-preview']}
     onkeydowncapture={onEditorKeyDown}
     role="presentation"
   >

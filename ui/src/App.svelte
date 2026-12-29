@@ -3604,7 +3604,7 @@
       <div
         class="flex flex-col shrink-0 border-r border-surface-200 dark:border-surface-700"
         data-tour="mail-list"
-        use:resizableSidebar={{ key: 'mail.listColumn', defaultWidth: 320, min: 240, max: 600 }}
+        {@attach resizableSidebar({ key: 'mail.listColumn', defaultWidth: 320, min: 240, max: 600 })}
       >
         {#if !onOutbox}
           <!-- Hide the search input when the user is sitting on the

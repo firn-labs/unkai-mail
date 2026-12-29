@@ -510,8 +510,8 @@
         </div>
         <div class="grid grid-cols-7 gap-1">
           {#each weekDays as day (day.getTime())}
-            {@const focused = sameDay(day, focusDay)}
-            {@const density = aggregateBusy(day)}
+            {const focused = $derived(sameDay(day, focusDay))}
+            {const density = $derived(aggregateBusy(day))}
             <button
               type="button"
               class="rounded-lg px-2 py-2 text-xs flex flex-col items-center gap-1 transition border {focused
@@ -575,7 +575,7 @@
                  `min-w-[160px]` so a long attendee list still
                  produces a readable grid + horizontal scroll. -->
             {#each availability as av (av.email)}
-              {@const dayPeriods = busyForDay(av.busyPeriods, focusDay)}
+              {const dayPeriods = $derived(busyForDay(av.busyPeriods, focusDay))}
               <div
                 class="flex-1 border-l border-surface-200 dark:border-surface-700"
                 style="min-width: {ATTENDEE_COL_PX}px"
@@ -638,7 +638,7 @@
                        height of one 10 px / leading-tight line
                        plus the 2 px top padding. -->
                   {#each dayPeriods as p, i (i)}
-                    {@const off = periodOffsetPx(p, focusDay)}
+                    {const off = $derived(periodOffsetPx(p, focusDay))}
                     <div
                       class="absolute left-1 right-1 rounded-sm border overflow-hidden {busyClasses(p.kind)}"
                       style="top: {off.top}px; height: {off.height}px"
@@ -667,7 +667,7 @@
                  leaving relocation by clicking adjacent column
                  area as the alternative gesture). -->
             {#if pickedSlotBand()}
-              {@const band = pickedSlotBand()!}
+              {const band = $derived(pickedSlotBand()!)}
               <div
                 class="absolute border-2 border-primary-500 bg-primary-500/10 rounded-sm select-none {dragState?.mode === 'resize-start' || dragState?.mode === 'resize-end'
                   ? 'cursor-ns-resize'

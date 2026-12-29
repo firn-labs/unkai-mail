@@ -50,7 +50,7 @@
 {#if job.state === 'waiting'}
   <Notice icon="time" text={m.mail_import_waiting()} />
 {:else if job.state === 'running'}
-  {@const progress = job.progress}
+  {const progress = $derived(job.progress)}
   <div class="mb-4">
     <div class="h-1.5 rounded-full bg-surface-200 dark:bg-surface-700 overflow-hidden">
       <div
@@ -84,7 +84,7 @@
 {:else if job.state === 'failed'}
   <Notice tone="warning" text={job.error || m.mail_import_failed()} />
 {:else}
-  {@const report = job.report}
+  {const report = $derived(job.report)}
   {#if report.archive}
     <Notice tone="success" text={m.mail_import_done({ mails: count(report.imported) })} />
   {/if}
@@ -101,7 +101,7 @@
     {@render added(report.notes, m.mail_import_notes())}
   {/if}
   {#if report.upload}
-    {@const upload = report.upload}
+    {const upload = $derived(report.upload)}
     {#if upload.complete}
       <Notice tone="success" text={m.mail_import_uploaded({ mails: count(upload.uploaded) })} />
     {:else}

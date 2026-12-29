@@ -961,8 +961,8 @@
     </p>
     <div class="flex flex-wrap items-center gap-2 mt-2">
       {#each (['ACCEPTED', 'TENTATIVE', 'DECLINED'] as Partstat[]) as p}
-        {@const isCurrent = respondedAs === p}
-        {@const g = partstatGlyph(p)}
+        {const isCurrent = $derived(respondedAs === p)}
+        {const g = $derived(partstatGlyph(p))}
         <button
           class="btn btn-sm disabled:opacity-50 inline-flex items-center gap-1.5 {isCurrent
             ? 'border-2 border-primary-500 text-primary-500 bg-transparent hover:bg-primary-500/5 font-semibold'
@@ -1050,10 +1050,10 @@
                lookup so every avatar shows initials. -->
           <div class="flex flex-wrap gap-2">
             {#each invite.attendees as a (a.email)}
-              {@const partstat = effectiveStatus(a).toUpperCase()}
-              {@const showRsvpBadge = partstat && partstat !== 'NEEDS-ACTION'}
-              {@const g = attendeeStatusGlyph(a)}
-              {@const photo = attendeePhotoUrl(a)}
+              {const partstat = $derived(effectiveStatus(a).toUpperCase())}
+              {const showRsvpBadge = $derived(partstat && partstat !== 'NEEDS-ACTION')}
+              {const g = $derived(attendeeStatusGlyph(a))}
+              {const photo = $derived(attendeePhotoUrl(a))}
               <span
                 class="inline-flex items-center gap-3 pl-1 pr-2 py-1 rounded-full text-xs bg-surface-200 dark:bg-surface-700 max-w-full"
                 title={`${a.email} — ${partstatLabel(partstat)}`}
@@ -1122,7 +1122,7 @@
         {:else if previewError}
           <p class="text-xs text-error-500">{previewError}</p>
         {:else}
-          {@const proposedGeom = proposedOnPreviewedDay ? blockGeometry(invite.start, invite.end) : null}
+          {const proposedGeom = $derived(proposedOnPreviewedDay ? blockGeometry(invite.start, invite.end) : null)}
           <div
             bind:this={previewScrollEl}
             class="relative rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-50/60 dark:bg-surface-900/40 overflow-y-auto"
@@ -1153,13 +1153,13 @@
                      the hover tooltip. -->
                 {#each previewEvents as ev (ev.id)}
                   {#if eventUid(ev.id) !== invite.uid}
-                    {@const g = blockGeometry(ev.start, ev.end)}
+                    {const g = $derived(blockGeometry(ev.start, ev.end))}
                     {#if g}
-                      {@const cal = calendarsById.get(eventCalendarId(ev.id))}
-                      {@const colour = cal?.color ?? '#2bb0ed'}
-                      {@const range = `${fmtClock(ev.start)}–${fmtClock(ev.end)}`}
-                      {@const showInline = g.height >= 28}
-                      {@const partstat = userPartstatOn(ev)}
+                      {const cal = $derived(calendarsById.get(eventCalendarId(ev.id)))}
+                      {const colour = $derived(cal?.color ?? '#2bb0ed')}
+                      {const range = $derived(`${fmtClock(ev.start)}–${fmtClock(ev.end)}`)}
+                      {const showInline = $derived(g.height >= 28)}
+                      {const partstat = $derived(userPartstatOn(ev))}
                       <div
                         class="absolute rounded-sm text-[10px] overflow-hidden pointer-events-auto"
                         style="left: 36px; right: 4px; top: {g.top}px; height: {g.height}px; {existingEventStyle(colour, partstat)}"
@@ -1201,12 +1201,12 @@
                        the existing event's coloured strip show
                        through behind the dashed outline. -->
                 {#if proposedGeom}
-                  {@const tooltip = proposedExistsInCalendar
+                  {const tooltip = $derived(proposedExistsInCalendar
                     ? m.invite_tooltip_in_calendar({ title: invite.summary || m.event_untitled(), answer: partstatLabel(respondedAs ?? 'ACCEPTED') })
-                    : m.invite_tooltip_proposed({ title: invite.summary || m.event_untitled() })}
-                  {@const showInlineProp = proposedGeom.height >= 28}
+                    : m.invite_tooltip_proposed({ title: invite.summary || m.event_untitled() }))}
+                  {const showInlineProp = $derived(proposedGeom.height >= 28)}
                   {#if proposedExistsInCalendar}
-                    {@const c = proposedCalendarColor ?? '#2bb0ed'}
+                    {const c = $derived(proposedCalendarColor ?? '#2bb0ed')}
                     <!-- Existing-on-calendar branch: render in
                          the matched calendar's identity colour
                          (transparent fill + bordered + accent

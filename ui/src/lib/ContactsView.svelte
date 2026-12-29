@@ -1681,7 +1681,7 @@
        only the navigation sections collapse. ────────────────── -->
   <aside
     class="shrink-0 border-r glass-panel flex flex-col"
-    use:resizableSidebar={{ key: 'contacts.navSidebar', defaultWidth: 224, min: 160, max: 480 }}
+    {@attach resizableSidebar({ key: 'contacts.navSidebar', defaultWidth: 224, min: 160, max: 480 })}
   >
     <!-- Tab strip.  New contact / Import / Sync moved to the view
          header's action slot (#522) so the sidebar starts with
@@ -1729,7 +1729,7 @@
           {m.contacts_view_addressbooks()}
         </div>
         {#each allAddressbooks as b (`${b.ncId}::${b.name}`)}
-          {@const sel = selectedScope === bookScope(b.ncId, b.name)}
+          {const sel = $derived(selectedScope === bookScope(b.ncId, b.name))}
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors
                    {sel
@@ -1757,8 +1757,8 @@
         >+</button>
       </div>
       {#each categories as c (c.name)}
-        {@const sel = selectedScope === `category:${c.name}`}
-        {@const dragOver = dragHoverCategory === c.name}
+        {const sel = $derived(selectedScope === `category:${c.name}`)}
+        {const dragOver = $derived(dragHoverCategory === c.name)}
         <!-- Container is a div, not a button, so the inline
              "Use as mailing list" swatch can stay a real
              <button> — nested <button> would otherwise trip
@@ -1842,8 +1842,8 @@
          leaving activeTab updated but visually stale. -->
     <div class="flex-1 overflow-y-auto px-2 py-3 space-y-1">
       {#snippet listRow(ml: MailingListView, sourceIconName: IconName, _pillCls: string, _pillText: string)}
-        {@const sel = selectedListId === ml.id}
-        {@const hidden = ml.hiddenFromAutocomplete}
+        {const sel = $derived(selectedListId === ml.id)}
+        {const hidden = $derived(ml.hiddenFromAutocomplete)}
         <div class="relative">
           <div
             role="button"
@@ -1982,7 +1982,7 @@
        above, so this column's job is just the list itself. ─ -->
   <aside
     class="shrink-0 border-r border-surface-200 dark:border-surface-700 flex flex-col"
-    use:resizableSidebar={{ key: 'contacts.listColumn', defaultWidth: 320, min: 240, max: 600 }}
+    {@attach resizableSidebar({ key: 'contacts.listColumn', defaultWidth: 320, min: 240, max: 600 })}
   >
     {#if activeTab === 'contacts'}
     <!-- Search sits directly above the list it filters — same
@@ -2049,16 +2049,16 @@
         {m.mailing_lists_pick_hint()}
       </div>
     {:else}
-      {@const ml = selectedList}
-      {@const editable = ml.source === 'manual' || ml.source === 'category'}
-      {@const memberEmails = new Set(ml.members.map((m) => m.email.toLowerCase()).filter(Boolean))}
-      {@const filteredMembers = memberQuery.trim()
+      {const ml = $derived(selectedList)}
+      {const editable = $derived(ml.source === 'manual' || ml.source === 'category')}
+      {const memberEmails = $derived(new Set(ml.members.map((m) => m.email.toLowerCase()).filter(Boolean)))}
+      {const filteredMembers = $derived(memberQuery.trim()
         ? ml.members.filter((m) =>
             m.displayName.toLowerCase().includes(memberQuery.trim().toLowerCase()) ||
             m.email.toLowerCase().includes(memberQuery.trim().toLowerCase()),
           )
-        : ml.members}
-      {@const pickableContacts = pickerOpen
+        : ml.members)}
+      {const pickableContacts = $derived(pickerOpen
         ? contacts.filter((c) => {
             // Hide contacts already in the list.
             if (c.email.some((e) => memberEmails.has(e.value.toLowerCase()))) return false
@@ -2069,7 +2069,7 @@
               c.email.some((e) => e.value.toLowerCase().includes(q))
             )
           })
-        : []}
+        : [])}
       <div class="flex-1 flex flex-col overflow-hidden">
         <!-- Search row — mirrors the Contacts tab: search directly
              above the list it filters, no list-name heading (the
@@ -2145,9 +2145,9 @@
               </p>
             {/if}
             {#each filteredMembers as member, i (`${member.email}::${i}`)}
-              {@const linkedContact = member.email ? contactsStore.byEmail.get(member.email.toLowerCase()) : undefined}
-              {@const memberPhoto = linkedContact ? contactPhotoSrc(linkedContact) : null}
-              {@const isOpenable = !!linkedContact}
+              {const linkedContact = $derived(member.email ? contactsStore.byEmail.get(member.email.toLowerCase()) : undefined)}
+              {const memberPhoto = $derived(linkedContact ? contactPhotoSrc(linkedContact) : null)}
+              {const isOpenable = $derived(!!linkedContact)}
               <!-- Members that resolve to an in-cache contact open
                    the right pane on click — same affordance as
                    selecting from the Contacts tab.  Members that
@@ -3006,7 +3006,7 @@
      row would be offset by the aside's own viewport position
      instead of landing on the coordinates we measured (#522). -->
 {#if openMenuFor && openMenuFor.startsWith('cat:')}
-  {@const catMenuName = openMenuFor.slice('cat:'.length)}
+  {const catMenuName = $derived(openMenuFor.slice('cat:'.length))}
   <div
     class="z-30 w-56 py-1 glass-float rounded-xl text-sm"
     style="position: fixed; top: {menuTop}px; left: {menuLeft}px;"
@@ -3027,8 +3027,8 @@
   </div>
 {/if}
 {#if openMenuFor && openMenuFor.startsWith('ml:')}
-  {@const menuListId = openMenuFor.slice('ml:'.length)}
-  {@const menuList = mailingLists.find((l) => l.id === menuListId)}
+  {const menuListId = $derived(openMenuFor.slice('ml:'.length))}
+  {const menuList = $derived(mailingLists.find((l) => l.id === menuListId))}
   {#if menuList && menuList.source !== 'team'}
     <div
       class="z-30 w-56 py-1 glass-float rounded-xl text-sm"
@@ -3063,7 +3063,7 @@
   {/if}
 {/if}
 {#if emojiPickerFor}
-  {@const pickerList = mailingLists.find((l) => l.id === emojiPickerFor)}
+  {const pickerList = $derived(mailingLists.find((l) => l.id === emojiPickerFor))}
   {#if pickerList}
     <div
       class="z-40"

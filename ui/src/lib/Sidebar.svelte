@@ -818,7 +818,7 @@
 
 <aside
   class="shrink-0 border-r glass-panel flex flex-col"
-  use:resizableSidebar={{ key: 'mail.folderSidebar', defaultWidth: 224, min: 160, max: 480 }}
+  {@attach resizableSidebar({ key: 'mail.folderSidebar', defaultWidth: 224, min: 160, max: 480 })}
 >
   <!-- Compose CTA: the rule-5 primary shape at btn-sm, labeled because it is
        the mail surface's one top-level action (hence w-full). -->
@@ -846,7 +846,7 @@
            the caret lands in the field the moment the menu's
            "Rename" click settles. Escape bails, Enter commits,
            blur also commits (matches most file managers). -->
-      {@const glyph = folderIcon(folder)}
+      {const glyph = $derived(folderIcon(folder))}
       <div
         class="flex items-center gap-2 pr-3 py-1.5"
         style:padding-left={`${0.75 + depth * 1}rem`}
@@ -871,10 +871,10 @@
         />
       </div>
     {:else}
-      {@const glyph = folderIcon(folder)}
+      {const glyph = $derived(folderIcon(folder))}
       <!-- A name that only holds subfolders keeps its place in the
            tree and its menu, but there is nothing to open. -->
-      {@const usable = canHoldMail(folder)}
+      {const usable = $derived(canHoldMail(folder))}
       <div
         role="button"
         aria-disabled={!usable}
@@ -1183,8 +1183,8 @@
      folder that no longer exists, which breaks `pick_*_folder`
      resolution in save_draft / archive / trash flows. -->
 {#if contextMenu}
-  {@const stdFolder = standardRank(contextMenu.folder) !== -1}
-  {@const outboxRow = !archived && contextMenu.folder.name === OUTBOX_FOLDER}
+  {const stdFolder = $derived(standardRank(contextMenu.folder) !== -1)}
+  {const outboxRow = $derived(!archived && contextMenu.folder.name === OUTBOX_FOLDER)}
   <div
     class="fixed z-60 min-w-44 rounded-xl glass-float py-1 text-sm"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"

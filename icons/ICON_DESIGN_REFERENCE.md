@@ -126,9 +126,7 @@ That's it. No `<title>`, no `<desc>`, no extra attributes. Single trailing newli
 
 ```svelte
 <script lang="ts">
-  export let size: number | string = 20;
-  let className = '';
-  export { className as class };
+  let { size = 20, class: className = '' }: { size?: number | string; class?: string } = $props();
 </script>
 
 <svg
@@ -154,9 +152,7 @@ That's it. No `<title>`, no `<desc>`, no extra attributes. Single trailing newli
 
 ```svelte
 <script lang="ts">
-  export let size: number | string = 20;
-  let className = '';
-  export { className as class };
+  let { size = 20, class: className = '' }: { size?: number | string; class?: string } = $props();
 </script>
 
 <svg

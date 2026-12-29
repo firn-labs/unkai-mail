@@ -32,7 +32,7 @@
    * round-trips through `CalendarEvent.attendees`.
    */
 
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import * as api from './api'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
@@ -230,12 +230,14 @@
    *  empty textarea without an extra click. */
   let editingDescription = $state(false)
   const descriptionSegments = $derived(linkify(description))
-  /** Svelte action: focus the textarea when it mounts because the
+  /** Svelte attachment: focus the textarea when it mounts because the
    *  user clicked the read view — but not on the initial mount of
    *  an empty-description form, where stealing focus from the
    *  title field would be hostile. */
   function focusDescription(node: HTMLTextAreaElement) {
-    if (editingDescription) node.focus()
+    // Untracked: an attachment re-runs when state it reads changes,
+    // and this one must only act on mount.
+    if (untrack(() => editingDescription)) node.focus()
   }
   // svelte-ignore state_referenced_locally
   let location = $state(event?.location ?? draft?.location ?? '')
@@ -1945,7 +1947,7 @@
               placeholder={m.event_editor_description_placeholder()}
               aria-label={m.event_editor_description_placeholder()}
               onblur={() => (editingDescription = false)}
-              use:focusDescription
+              {@attach focusDescription}
             ></textarea>
           </div>
         {/if}
@@ -2067,8 +2069,8 @@
                   onmouseenter={() => (activeIndex = i)}
                 >
                   {#if s.kind === 'contact'}
-                    {@const c = s.contact}
-                    {@const url = photoUrl(c)}
+                    {const c = $derived(s.contact)}
+                    {const url = $derived(photoUrl(c))}
                     {#if url}
                       <img
                         src={url}
@@ -2090,9 +2092,9 @@
                       </p>
                     </div>
                   {:else}
-                    {@const list = s.list}
-                    {@const icon = list.emoji || (list.source === 'team' ? '⚡' : list.source === 'manual' ? '📨' : '🏷️')}
-                    {@const memberCount = list.members.filter((m) => m.email).length}
+                    {const list = $derived(s.list)}
+                    {const icon = $derived(list.emoji || (list.source === 'team' ? '⚡' : list.source === 'manual' ? '📨' : '🏷️'))}
+                    {const memberCount = $derived(list.members.filter((m) => m.email).length)}
                     <div class="w-8 h-8 rounded-full bg-primary-500/15 text-primary-600 dark:text-primary-300 flex items-center justify-center text-base flex-shrink-0">
                       {icon}
                     </div>
@@ -2118,19 +2120,19 @@
             </div>
             <div class="flex flex-wrap gap-2">
               {#each list as a (a.email)}
-                {@const c = contactsByEmail.get(a.email.toLowerCase())}
-                {@const photo = photoUrl(c)}
-                {@const isOrganizerSelf = userIdentities.has(a.email.toLowerCase()) && (a.role ?? '').toUpperCase() === 'CHAIR'}
-                {@const partstat = (a.status ?? '').toUpperCase()}
-                {@const showRsvpBadge = !isOrganizerSelf && partstat && partstat !== 'NEEDS-ACTION'}
-                {@const rsvpName = partstat === 'ACCEPTED' ? 'rsvp-accept'
+                {const c = $derived(contactsByEmail.get(a.email.toLowerCase()))}
+                {const photo = $derived(photoUrl(c))}
+                {const isOrganizerSelf = $derived(userIdentities.has(a.email.toLowerCase()) && (a.role ?? '').toUpperCase() === 'CHAIR')}
+                {const partstat = $derived((a.status ?? '').toUpperCase())}
+                {const showRsvpBadge = $derived(!isOrganizerSelf && partstat && partstat !== 'NEEDS-ACTION')}
+                {const rsvpName = $derived(partstat === 'ACCEPTED' ? 'rsvp-accept'
                   : partstat === 'DECLINED' ? 'rsvp-decline'
                   : partstat === 'TENTATIVE' ? 'rsvp-tentative'
-                  : 'help'}
-                {@const rsvpColor = partstat === 'ACCEPTED' ? 'text-success-500'
+                  : 'help')}
+                {const rsvpColor = $derived(partstat === 'ACCEPTED' ? 'text-success-500'
                   : partstat === 'DECLINED' ? 'text-error-500'
                   : partstat === 'TENTATIVE' ? 'text-warning-500'
-                  : 'text-surface-500'}
+                  : 'text-surface-500')}
                 <span class="inline-flex items-center gap-3 pl-1 pr-2 py-1 rounded-full text-sm bg-surface-200 dark:bg-surface-700 max-w-full">
                   <!-- Avatar + RSVP overlay (#179).  The
                        partstat badge sits at bottom-right of
@@ -2305,7 +2307,7 @@
      user can apply a slot from the planner and see the editor's
      time fields update immediately when the planner closes. -->
 {#if plannerOpen}
-  {@const ncId = calendars.find((c) => c.id === calendarId)?.nextcloud_account_id ?? ''}
+  {const ncId = $derived(calendars.find((c) => c.id === calendarId)?.nextcloud_account_id ?? '')}
   {#if ncId}
     <EventPlanner
       open={plannerOpen}
@@ -2325,7 +2327,7 @@
 {/if}
 
 {#if scopeQuestion}
-  {@const { action, answer } = scopeQuestion}
+  {const { action, answer } = $derived(scopeQuestion)}
   <SeriesScopeDialog
     {action}
     title={event?.summary || m.event_untitled()}

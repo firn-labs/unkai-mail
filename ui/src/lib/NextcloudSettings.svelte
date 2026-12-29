@@ -538,7 +538,7 @@
     {#if accounts.length > 0}
       <div class="space-y-2">
         {#each accounts as acct (acct.id)}
-          {@const cs = contactsState[acct.id]}
+          {const cs = $derived(contactsState[acct.id])}
           <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl space-y-3">
             <div class="flex items-start justify-between">
               <div class="flex-1">
@@ -608,7 +608,7 @@
                 {m.nextcloud_settings_local_note()}
               </p>
             {:else if acct.capabilities?.carddav !== false || acct.capabilities?.caldav !== false}
-              {@const cls = calendarsState[acct.id]}
+              {const cls = $derived(calendarsState[acct.id])}
               {#if acct.capabilities?.carddav !== false}
                 <SyncStatusRow
                   label={m.nextcloud_settings_row_contacts()}
@@ -681,7 +681,7 @@
                    shows just the sync row — clicking Sync runs
                    discovery + per-list pulls in one batch. -->
               {#if acct.capabilities?.tasks}
-                {@const ts = tasksState[acct.id]}
+                {const ts = $derived(tasksState[acct.id])}
                 <SyncStatusRow
                   label={m.nextcloud_settings_row_task_lists()}
                   count={ts?.count ?? null}

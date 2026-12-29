@@ -269,8 +269,8 @@
       role="listbox"
     >
       {#each options as opt, i (`${i}-${String(opt.value)}`)}
-        {@const isSelected = opt.value === value}
-        {@const isActive = i === activeIndex}
+        {const isSelected = $derived(opt.value === value)}
+        {const isActive = $derived(i === activeIndex)}
         <li
           id="{uid}-{i}"
           role="option"

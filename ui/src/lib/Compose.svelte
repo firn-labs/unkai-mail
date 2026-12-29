@@ -2716,8 +2716,10 @@
        the round-trip without re-mount (#292). -->
   <div
     bind:this={wrapperEl}
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 outline-none"
-    class:hidden={minimized}
+    class={[
+      'fixed inset-0 z-50 flex items-center justify-center bg-black/50 outline-none',
+      minimized && 'hidden',
+    ]}
     role="dialog"
     aria-modal="true"
     aria-hidden={minimized}
@@ -3092,8 +3094,7 @@
 {#snippet optionsTabContent()}
   <button
     type="button"
-    class="rt-btn"
-    class:is-active={requestReadReceipt}
+    class={['rt-btn', requestReadReceipt && 'is-active']}
     title={requestReadReceipt
       ? m.compose_read_receipt_title_active()
       : m.compose_read_receipt_title()}
@@ -3107,8 +3108,7 @@
   </button>
   <button
     type="button"
-    class="rt-btn"
-    class:is-active={requestDeliveryReceipt}
+    class={['rt-btn', requestDeliveryReceipt && 'is-active']}
     title={requestDeliveryReceipt
       ? m.compose_delivery_receipt_title_active()
       : m.compose_delivery_receipt_title()}
@@ -3215,8 +3215,7 @@
        depending on `cryptoStack`. -->
   <button
     type="button"
-    class="rt-btn"
-    class:is-active={encryptEnabled}
+    class={['rt-btn', encryptEnabled && 'is-active']}
     title={encryptEnabled
       ? m.compose_crypto_encrypt_title_active()
       : m.compose_crypto_encrypt_title()}
@@ -3249,8 +3248,7 @@
        the detached signature in the second body part. -->
   <button
     type="button"
-    class="rt-btn"
-    class:is-active={signOnlyEnabled}
+    class={['rt-btn', signOnlyEnabled && 'is-active']}
     title={signOnlyEnabled
       ? m.compose_crypto_sign_title_active()
       : m.compose_crypto_sign_title()}
