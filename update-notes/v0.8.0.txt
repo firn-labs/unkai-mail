@@ -1,0 +1,24 @@
+German everywhere, repeating events, better JMAP and many security fixes
+
+New
+- The whole app is available in German, and invitation cards have their own language per mail
+- Change or delete one event of a series, this and all following, or the whole series
+- JMAP accounts can load older mail, search on the server, move, delete and save drafts
+- "Search server too" covers all folders
+- Drafts of encrypted mail are encrypted as well
+- AI agents can prepare replies to encrypted mail
+
+Security
+- A signature only counts for the person who made it
+- Programs in attachments can be saved, but no longer opened directly
+- Encrypted mails ask before they load images
+- A changed settings backup can no longer redirect your accounts
+- Opening crafted Outlook files, invitations and S/MIME mails is safer
+
+Fixed
+- Notes and tasks are saved when you quit
+- Edits to events, contacts and tasks keep what other programs stored in them
+- Long keys and certificates can be saved on Windows
+- Files picked in several Nextcloud folders are all attached
+
+After this update, don't go back to an older version: it can't read everything the new one stores.
