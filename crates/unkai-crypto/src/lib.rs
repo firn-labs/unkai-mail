@@ -39,6 +39,7 @@
 
 pub mod keys;
 pub mod ops;
+mod pkcs12;
 pub mod smime;
 #[cfg(feature = "test-support")]
 pub mod test_support;

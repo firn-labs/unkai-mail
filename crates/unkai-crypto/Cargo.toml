@@ -23,6 +23,11 @@ thiserror = { workspace = true }
 # S/MIME implementation rather than assembling RFC 5652 ASN.1
 # from RustCrypto primitives ourselves.
 openssl = { workspace = true }
+# To open PKCS#12 files in an OpenSSL context of their own, which the
+# `openssl` crate has no function for (`src/pkcs12.rs`).  Both are
+# already dependencies of `openssl`; keep them on the versions it uses.
+openssl-sys = { workspace = true }
+foreign-types = { workspace = true }
 # Bundled Mozilla root CAs in full self-signed DER form, fed into an
 # OpenSSL `X509Store` for S/MIME signature chain validation (#338
 # Chunk 7).  `rustls-pki-types` is the `CertificateDer` wrapper the

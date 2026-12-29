@@ -53,7 +53,6 @@ use openssl::cms::{CMSOptions, CmsContentInfo};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkcs7::Pkcs7;
-use openssl::pkcs12::Pkcs12;
 use openssl::pkey::{PKey, Private};
 use openssl::stack::{Stack, StackRef};
 use openssl::symm::Cipher;
@@ -61,6 +60,7 @@ use openssl::x509::store::{X509Store, X509StoreBuilder, X509StoreRef};
 use openssl::x509::{X509, X509NameRef};
 use unkai_core::UnkaiError;
 
+use crate::pkcs12;
 use crate::types::SignatureStatus;
 
 /// A recipient's (or our own) X.509 certificate.
@@ -261,10 +261,10 @@ pub fn parse_der_cert(bytes: &[u8]) -> Result<Certificate, UnkaiError> {
 /// without scraping OpenSSL's underlying message.  Any other parse
 /// failure passes the OpenSSL error through verbatim in the
 /// `UnkaiError::Crypto` body so logs stay useful.
+///
+/// Old exports with 40-bit RC2 are accepted too, see [`crate::pkcs12`].
 pub fn parse_pkcs12(bytes: &[u8], passphrase: &str) -> Result<CertificateWithKey, UnkaiError> {
-    let p12 = Pkcs12::from_der(bytes)
-        .map_err(|e| UnkaiError::Crypto(format!("Failed to parse PKCS#12 envelope: {e}")))?;
-    let parsed = p12.parse2(passphrase).map_err(|e| {
+    let contents = pkcs12::open(bytes, passphrase).map_err(|e| {
         // OpenSSL surfaces a wrong PKCS#12 passphrase as one of several
         // related errors depending on the encryption mode the file uses
         // ("mac verify failure", "decrypt error", "wrong final block
@@ -279,21 +279,16 @@ pub fn parse_pkcs12(bytes: &[u8], passphrase: &str) -> Result<CertificateWithKey
         }
     })?;
 
-    let leaf = parsed.cert.ok_or_else(|| {
+    let leaf = contents.leaf.ok_or_else(|| {
         UnkaiError::Crypto("PKCS#12 envelope is missing the leaf certificate".into())
     })?;
-    let private_key = parsed
-        .pkey
+    let private_key = contents
+        .private_key
         .ok_or_else(|| UnkaiError::Crypto("PKCS#12 envelope is missing the private key".into()))?;
-    let chain: Vec<X509> = parsed
-        .ca
-        .map(|stack| stack.into_iter().collect())
-        .unwrap_or_default();
-
     Ok(CertificateWithKey {
         leaf,
         private_key,
-        chain,
+        chain: contents.chain,
     })
 }
 
@@ -617,6 +612,7 @@ mod tests {
     use super::*;
     use openssl::asn1::Asn1Time;
     use openssl::bn::BigNum;
+    use openssl::pkcs12::Pkcs12;
     use openssl::rsa::Rsa;
     use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
     use openssl::x509::{X509Builder, X509NameBuilder};
@@ -1269,6 +1265,38 @@ mod tests {
             let mail = smime_encrypt(TEXT, &[&key.leaf_certificate()]).unwrap();
             assert_eq!(smime_decrypt(&mail, key).unwrap(), TEXT);
             assert!(smime_sign(TEXT, key).is_ok());
+        }
+    }
+
+    /// Both files were made with the command line tool: RC2 with 40 bits,
+    /// the default for certificates in old PKCS#12 exports.
+    #[test]
+    fn rc2_opens_key_files_but_not_mail() {
+        let p12 = include_bytes!("../testdata/smime-rc2-40.p12");
+        let mail = include_bytes!("../testdata/smime-rc2-40.p7m");
+
+        let key = parse_pkcs12(p12, "hunter2").expect("RC2 in a key file");
+        assert!(key.leaf_certificate().names_address("alex@example.com"));
+
+        let err = parse_pkcs12(p12, "wrong").expect_err("must reject wrong passphrase");
+        assert!(
+            matches!(err, UnkaiError::Crypto(ref m) if m == "Wrong PKCS#12 passphrase"),
+            "got: {err:?}"
+        );
+
+        // The key works for normal mail, but reading its file didn't make
+        // weak encryption acceptable there.
+        let normal = smime_encrypt(b"hello", &[&key.leaf_certificate()]).unwrap();
+        assert_eq!(smime_decrypt(&normal, &key).unwrap(), b"hello");
+        let err = smime_decrypt(mail, &key).expect_err("must not decrypt RC2 mail");
+        assert!(err.to_string().contains("unsupported"), "got: {err:?}");
+    }
+
+    #[test]
+    fn a_broken_pkcs12_file_is_an_error() {
+        let p12 = include_bytes!("../testdata/smime-rc2-40.p12");
+        for broken in [&b""[..], b"not a key file", &p12[..p12.len() / 2]] {
+            assert!(parse_pkcs12(broken, "hunter2").is_err());
         }
     }
 }
