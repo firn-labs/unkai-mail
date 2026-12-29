@@ -32,6 +32,7 @@
    */
 
   import * as api from './api'
+  import { initials } from './names'
   import { formatAddress, lastAddress } from './fromHeader'
   import { onDestroy } from 'svelte'
   import EmailKindChip from './EmailKindChip.svelte'
@@ -310,13 +311,6 @@
   function photoUrl(c: Contact): string | null {
     if (!c.photo_mime) return null
     return api.platform.assetUrl(c.id, 'contact-photo')
-  }
-
-  function initials(name: string): string {
-    const parts = name.trim().split(/\s+/).filter(Boolean)
-    if (parts.length === 0) return '?'
-    if (parts.length === 1) return parts[0][0].toUpperCase()
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
   }
 
   onDestroy(() => {

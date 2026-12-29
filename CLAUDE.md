@@ -134,6 +134,10 @@ Each of these replaced several copies that had drifted apart. Use them instead o
 - **Nothing closes before the work is saved.** `autosave` registers the editor in `saveWork.ts`. Rust asks each app window through the `save-work` event before it closes, quits, restarts or updates (`src-tauri/src/farewell.rs`), so end the app with `farewell::quit`, never with `app.exit`. Whatever discards the page itself (switching the profile) asks `mayLeaveAll()`.
 - **Pictures kept for later go into a `ThumbCache`** (`thumbCache.ts`). It has a limit and revokes blob URLs, which otherwise keep their data until the window closes.
 - **Searches while typing number their requests** and drop every answer but the last. Picking a result or leaving the field ends the search too.
+- **Private keys of an account use `PrivateKeySettings`** (import, replace, remove, "Unlock automatically"). Another kind of key only brings its commands, texts and the way to choose it, like `EncryptionSettings` and `SmimeSettings`.
+- **Address suggestions come from `AddressSearchInput`**, which also holds the consent to ask Nominatim.
+- **Files picked in Nextcloud are downloaded with `NextcloudDownloads`** and shown with `DownloadList`. What is selected comes from `selected` and `selectedDirs`, never from the open folder.
+- **`initials` and `basename` are in `names.ts`.**
 
 ## Backend command layer: the `unkai-commands` crate (#476)
 

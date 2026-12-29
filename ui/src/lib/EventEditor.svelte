@@ -34,6 +34,7 @@
 
   import { onMount, untrack } from 'svelte'
   import * as api from './api'
+  import { initials } from './names'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import DateField from './DateField.svelte'
@@ -641,13 +642,6 @@
   function photoUrl(c: Contact | undefined): string | null {
     if (!c || !c.photo_mime) return null
     return api.platform.assetUrl(c.id, 'contact-photo')
-  }
-
-  function initials(name: string): string {
-    const parts = name.trim().split(/\s+/).filter(Boolean)
-    if (parts.length === 0) return '?'
-    if (parts.length === 1) return parts[0][0].toUpperCase()
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
   }
 
   // ── Internal-vs-external resolution ──────────────────────

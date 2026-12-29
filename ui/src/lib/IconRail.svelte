@@ -32,6 +32,7 @@
   import { isNextcloudSource } from './ncSources'
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import * as api from './api'
+  import { initials } from './names'
   import type { Profile } from './api'
   import { onDestroy } from 'svelte'
   import Icon, { type IconName } from './Icon.svelte'
@@ -158,17 +159,6 @@
       forms: true,
     },
   }: Props = $props()
-
-  /** First-letter / initial-pair fallback for the avatar bubble.
-   *  Mirrors the pattern AddressAutocomplete uses for contact rows
-   *  so single-word and multi-word display names both look right. */
-  function initials(a: Account): string {
-    const src = (a.display_name || a.email || '').trim()
-    if (!src) return '?'
-    const parts = src.split(/\s+/).filter(Boolean)
-    if (parts.length === 1) return parts[0][0].toUpperCase()
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
-  }
 
   // ── Profile switcher (#535) ─────────────────────────────────
   // The current profile's bubble — pinned in the rail's bottom
@@ -498,7 +488,7 @@
       {#if a.emoji && a.emoji.trim()}
         <span class="text-lg leading-none">{a.emoji}</span>
       {:else}
-        {initials(a)}
+        {initials(a.display_name || a.email || '')}
       {/if}
       {#if active && mailRefreshing}
         <!-- Calm refresh hint (#161): a thin spinner ring
@@ -544,7 +534,7 @@
         oncontextmenu={openArchiveMenu}
       >
         <Icon name="archive" size={14} />
-        <span class="text-[10px] leading-none font-semibold">{initials(archive)}</span>
+        <span class="text-[10px] leading-none font-semibold">{initials(archive.display_name || archive.email || '')}</span>
       </button>
     {/each}
   {/if}

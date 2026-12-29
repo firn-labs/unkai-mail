@@ -35,6 +35,7 @@
    */
 
   import * as api from './api'
+  import { basename } from './names'
   import { SHARE_PERMISSIONS } from './sharePermissions'
   import { openExternalPopout } from './standalonePopoutWindow'
   import { useNextcloudSource } from './nextcloudSource.svelte'
@@ -122,10 +123,6 @@
     } finally {
       if (!opts.silent && sameAccount()) loading = false
     }
-  }
-
-  function basename(path: string): string {
-    return path.split('/').filter(Boolean).pop() ?? path
   }
 
   function dirname(path: string): string {
