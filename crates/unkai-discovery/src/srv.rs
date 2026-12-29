@@ -16,8 +16,6 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use hickory_resolver::TokioResolver;
-use hickory_resolver::config::ResolverConfig;
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::RData;
 use tracing::debug;
 
@@ -27,10 +25,10 @@ use crate::{DiscoveredAccount, DiscoveryError, DiscoverySource};
 /// (IMAP, SMTP) pair we manage to put together; `Err(NotFound)` if
 /// no usable records exist.
 pub async fn discover(domain: &str) -> Result<DiscoveredAccount, DiscoveryError> {
-    let mut builder = TokioResolver::builder_with_config(
-        ResolverConfig::default(),
-        TokioRuntimeProvider::default(),
-    );
+    // The DNS servers of this computer: the mail domain is nobody else's
+    // business. `ResolverConfig::default()` has no servers at all.
+    let mut builder = TokioResolver::builder_tokio()
+        .map_err(|e| DiscoveryError::Network(format!("no DNS configuration: {e}")))?;
     // Default DNS timeout is 5s per attempt × 2 attempts = 10s — too
     // long when the wizard is waiting on us. Cap it at 4s total.
     builder.options_mut().timeout = Duration::from_secs(2);
@@ -40,39 +38,48 @@ pub async fn discover(domain: &str) -> Result<DiscoveredAccount, DiscoveryError>
         .build()
         .map_err(|e| DiscoveryError::Network(format!("DNS resolver init failed: {e}")))?;
 
-    // Implicit-TLS first.
-    let imap_tls = lookup_first_srv(&resolver, "_imaps._tcp", domain).await;
-    let smtp_tls = lookup_first_srv(&resolver, "_submissions._tcp", domain).await;
-    if let (Some(i), Some(s)) = (&imap_tls, &smtp_tls) {
-        debug!("SRV: TLS pair imap={i:?} smtp={s:?}");
-        return Ok(DiscoveredAccount {
-            imap_host: i.host.clone(),
-            imap_port: i.port,
-            imap_tls: true,
-            smtp_host: s.host.clone(),
-            smtp_port: s.port,
-            smtp_tls: true,
-            source: DiscoverySource::Srv,
-        });
-    }
+    let (imap_tls, smtp_tls, imap_starttls, smtp_starttls) = tokio::join!(
+        lookup_first_srv(&resolver, "_imaps._tcp", domain),
+        lookup_first_srv(&resolver, "_submissions._tcp", domain),
+        lookup_first_srv(&resolver, "_imap._tcp", domain),
+        lookup_first_srv(&resolver, "_submission._tcp", domain),
+    );
+    // Implicit TLS first.
+    let imap = imap_tls
+        .map(|server| (server, true))
+        .or(imap_starttls.map(with_tls_of(993)));
+    let smtp = smtp_tls
+        .map(|server| (server, true))
+        .or(smtp_starttls.map(with_tls_of(465)));
+    let (Some((imap, imap_tls)), Some((smtp, smtp_tls))) = (imap, smtp) else {
+        return Err(DiscoveryError::NotFound);
+    };
+    debug!("SRV: imap={imap:?} smtp={smtp:?}");
+    Ok(DiscoveredAccount {
+        confirm: !is_inside(&imap.host, domain) || !is_inside(&smtp.host, domain),
+        imap_host: imap.host,
+        imap_port: imap.port,
+        imap_tls,
+        smtp_host: smtp.host,
+        smtp_port: smtp.port,
+        smtp_tls,
+        source: DiscoverySource::Srv,
+    })
+}
 
-    // STARTTLS fallback.
-    let imap_starttls = lookup_first_srv(&resolver, "_imap._tcp", domain).await;
-    let smtp_starttls = lookup_first_srv(&resolver, "_submission._tcp", domain).await;
-    if let (Some(i), Some(s)) = (imap_tls.or(imap_starttls), smtp_tls.or(smtp_starttls)) {
-        debug!("SRV: mixed/STARTTLS pair imap={i:?} smtp={s:?}");
-        return Ok(DiscoveredAccount {
-            imap_host: i.host,
-            imap_port: i.port,
-            imap_tls: matches!(i.port, 993),
-            smtp_host: s.host,
-            smtp_port: s.port,
-            smtp_tls: matches!(s.port, 465),
-            source: DiscoverySource::Srv,
-        });
+/// The STARTTLS records can name the port with implicit TLS too.
+fn with_tls_of(tls_port: u16) -> impl Fn(SrvEndpoint) -> (SrvEndpoint, bool) {
+    move |server| {
+        let tls = server.port == tls_port;
+        (server, tls)
     }
+}
 
-    Err(DiscoveryError::NotFound)
+/// Whether `host` is the mail domain or below it.
+fn is_inside(host: &str, domain: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.strip_suffix(domain)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 #[derive(Debug, Clone)]
@@ -135,5 +142,21 @@ mod tests {
     fn the_weight_decides_between_equal_priorities() {
         assert!(preference(0, 1) < preference(1, 100));
         assert!(preference(0, 100) < preference(0, 1));
+    }
+
+    #[test]
+    fn only_hosts_of_the_domain_are_inside() {
+        assert!(is_inside("example.com", "example.com"));
+        assert!(is_inside("IMAP.Example.com", "example.com"));
+        assert!(!is_inside("imap.badexample.com", "example.com"));
+        assert!(!is_inside("example.com.evil.net", "example.com"));
+    }
+
+    /// Asks the real DNS: `cargo test -p unkai-discovery -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn finds_published_records() {
+        let found = discover("fastmail.com").await.expect("records");
+        assert_eq!((found.imap_port, found.imap_tls), (993, true));
     }
 }

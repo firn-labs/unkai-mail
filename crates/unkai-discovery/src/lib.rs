@@ -62,6 +62,9 @@ pub struct DiscoveredAccount {
     pub smtp_tls: bool,
     /// Where this answer came from, for logging / UX hinting.
     pub source: DiscoverySource,
+    /// The user has to agree before these servers are used: unsigned DNS
+    /// answers name servers outside of the mail domain (RFC 6186, 6).
+    pub confirm: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

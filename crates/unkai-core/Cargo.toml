@@ -14,6 +14,8 @@ tracing.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 webpki-roots.workspace = true
+# Base of every HTTP client (`http.rs`), with that TLS setup.
+reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
 base64.workspace = true
@@ -21,3 +23,4 @@ base64.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 rcgen.workspace = true
+tokio.workspace = true

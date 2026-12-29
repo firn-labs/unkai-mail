@@ -27,7 +27,6 @@
 
 use std::time::Duration;
 
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
@@ -190,7 +189,7 @@ pub async fn nominatim_search(
         unkai_core::url::percent_encode(q),
     );
 
-    let client = Client::builder()
+    let client = unkai_core::http::client_builder(&[])
         .timeout(Duration::from_secs(10))
         // Nominatim's usage policy requires an honest User-Agent
         // identifying the application + version + a contact path.

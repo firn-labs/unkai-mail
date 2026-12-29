@@ -2704,8 +2704,7 @@ async fn download_urlhaus_csv(url: reqwest::Url) -> Result<(Vec<u8>, bool), Urlh
         );
         UrlhausError::Offline
     };
-    let http = reqwest::Client::builder()
-        .user_agent(concat!("unkai-mail/", env!("CARGO_PKG_VERSION")))
+    let http = unkai_core::http::client_builder(&[])
         // The list is tens of megabytes, so a slow line needs minutes:
         // give up on a stalled transfer, not on a long one.
         .connect_timeout(std::time::Duration::from_secs(30))
@@ -2716,7 +2715,7 @@ async fn download_urlhaus_csv(url: reqwest::Url) -> Result<(Vec<u8>, bool), Urlh
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(offline)?;
-    let mut resp = http
+    let resp = http
         .get(url)
         // Compressed it is a few megabytes an hour instead of dozens.
         .header(reqwest::header::ACCEPT_ENCODING, "gzip")
@@ -2735,14 +2734,13 @@ async fn download_urlhaus_csv(url: reqwest::Url) -> Result<(Vec<u8>, bool), Urlh
         .headers()
         .get(reqwest::header::CONTENT_ENCODING)
         .is_some_and(|encoding| encoding == "gzip");
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(offline)? {
-        body.extend_from_slice(&chunk);
-        if body.len() as u64 > MAX_URLHAUS_BYTES {
-            tracing::warn!("URLhaus download exceeds {MAX_URLHAUS_BYTES} bytes");
-            return Err(UrlhausError::BadData);
-        }
-    }
+    let Some(body) = unkai_core::http::read_body(resp, MAX_URLHAUS_BYTES)
+        .await
+        .map_err(offline)?
+    else {
+        tracing::warn!("URLhaus download exceeds {MAX_URLHAUS_BYTES} bytes");
+        return Err(UrlhausError::BadData);
+    };
     tracing::info!(
         "URLhaus download: {} bytes in {:.1?}",
         body.len(),
