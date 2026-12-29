@@ -19,11 +19,11 @@
   import * as api from './api'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { sanitizeMailHtml } from './mailHtml'
-  import { prepareLinks } from './links'
   import type { LinkSafetySummary } from './linkSafety'
   import LinkSafetyBox from './LinkSafetyBox.svelte'
   import MailBody from './MailBody.svelte'
-  import { blockRemoteContent } from './remoteContent'
+  import { showsRemoteContent } from './remoteContent'
+  import { prepareMail } from './shownMail'
   import { isSenderTrusted } from './trustedSenders'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import { onMount, onDestroy } from 'svelte'
@@ -31,11 +31,7 @@
   import { applyTheme, installSystemModeListener } from './theme'
   import { formatError } from './errors'
   import { m } from '../paraglide/messages'
-  import {
-    applyInlineImages,
-    buildInlineImageUrls,
-    inlineImageBlob,
-  } from './inlineImages'
+  import { buildInlineImageUrls, inlineImageBlob } from './inlineImages'
 
   interface EmailAttachment {
     filename: string
@@ -60,6 +56,8 @@
     is_starred: boolean
     has_attachments: boolean
     attachments: EmailAttachment[]
+    protection?: string | null
+    signature_status?: string | null
   }
 
   let { path }: { path: string } = $props()
@@ -86,7 +84,7 @@
 
       try {
         const parsed = await api.mail.parseEmlFile({ path })
-        showImages = isSenderTrusted(parsed.from)
+        trustedSender = isSenderTrusted(parsed.from)
         email = parsed
       } catch (e) {
         loadError = formatError(e) || m.mail_file_parse_failed()
@@ -126,6 +124,8 @@
   })
 
   let autoLoadRemoteImages = $state(false)
+  let trustedSender = $state(false)
+  /** The user wants to see them. */
   let showImages = $state(false)
   let checkLinks = $state(true)
   let linkSafety = $state<LinkSafetySummary | null>(null)
@@ -134,17 +134,15 @@
   // other: opening it must not tell the sender.
   const cleanBody = $derived(email?.body_html ? sanitizeMailHtml(email.body_html) : '')
 
-  const rendered = $derived.by(() => {
-    if (!cleanBody) return { html: '', hadBlocked: false, urls: [] }
-    const doc = new DOMParser().parseFromString(cleanBody, 'text/html')
-    const hadBlocked = !showImages && !autoLoadRemoteImages && blockRemoteContent(doc)
-    const urls = prepareLinks(doc)
-    // #471 — `cid:` sources point at the file's own MIME parts; the
-    // webview can't resolve that scheme, so swap in the object URLs
-    // built from the bytes we read back off disk.
-    applyInlineImages(doc, inlineImageUrls, inlineImagesLoading)
-    return { html: doc.body.innerHTML, hadBlocked, urls }
-  })
+  const rendered = $derived(
+    prepareMail(cleanBody, {
+      showRemote: showsRemoteContent(email ?? {}, {
+        asked: showImages,
+        allowed: trustedSender || autoLoadRemoteImages,
+      }),
+      inlineImages: { urls: inlineImageUrls, loading: inlineImagesLoading },
+    }),
+  )
 
   function formatFullDate(iso: string): string {
     if (!iso) return ''

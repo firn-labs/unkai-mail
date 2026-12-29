@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { cssLoadsRemote, isRemoteAddress, mayLoadUnasked } from './remoteContent'
+import { cssLoadsRemote, isRemoteAddress, showsRemoteContent } from './remoteContent'
 
 describe('isRemoteAddress', () => {
   test('only what is in the mail itself is local', () => {
@@ -52,14 +52,20 @@ describe('cssLoadsRemote', () => {
   })
 })
 
-describe('mayLoadUnasked', () => {
+describe('showsRemoteContent', () => {
   test('an encrypted mail needs a valid signature', () => {
-    expect(mayLoadUnasked({})).toBe(true)
-    expect(mayLoadUnasked({ protection: 'signed', signature_status: 'invalid' })).toBe(true)
-    expect(mayLoadUnasked({ protection: 'encrypted' })).toBe(false)
+    const unasked = (mail: Parameters<typeof showsRemoteContent>[0]) =>
+      showsRemoteContent(mail, { asked: false, allowed: true })
+    expect(unasked({})).toBe(true)
+    expect(unasked({ protection: 'signed', signature_status: 'invalid' })).toBe(true)
+    expect(unasked({ protection: 'encrypted' })).toBe(false)
     for (const [status, allowed] of [['valid', true], ['signer-mismatch', false], [null, false]] as const) {
-      const mail = { protection: 'signed-and-encrypted', signature_status: status }
-      expect(mayLoadUnasked(mail)).toBe(allowed)
+      expect(unasked({ protection: 'signed-and-encrypted', signature_status: status })).toBe(allowed)
     }
+  })
+
+  test('the user decides', () => {
+    expect(showsRemoteContent({}, { asked: false, allowed: false })).toBe(false)
+    expect(showsRemoteContent({ protection: 'encrypted' }, { asked: true, allowed: false })).toBe(true)
   })
 })

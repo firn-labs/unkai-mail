@@ -837,7 +837,7 @@
       Mention.extend({
         name: 'attachmentRef',
         // Render as <a href="cid:..."> so Unkai's own reader
-        // (MailView.processEmailHtml) picks it up the same way
+        // (`prepareMail` in shownMail.ts) picks it up the same way
         // it always did — by matching cid: anchors and routing
         // their click to the attachment via `data-unkai-cid`.
         // The data-* attrs (data-cid, data-filename,

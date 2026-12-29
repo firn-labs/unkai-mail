@@ -11,16 +11,14 @@
 
   import * as api from './api'
   import { escapeHtml, sanitizeMailHtml } from './mailHtml'
-  import { blockRemoteContent, mayLoadUnasked } from './remoteContent'
-  import { linkify } from './linkify'
+  import { showsRemoteContent } from './remoteContent'
+  import { prepareMail } from './shownMail'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import { formatError } from './errors'
   import { isArchive } from './archives'
-  import { prepareLinks } from './links'
   import type { LinkSafetySummary } from './linkSafety'
   import LinkSafetyBox from './LinkSafetyBox.svelte'
   import MailBody from './MailBody.svelte'
-  import { foldQuotedBlocks } from './quotedBlocks'
   import { m } from '../paraglide/messages'
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -43,16 +41,11 @@
     isSenderTrusted,
   } from './trustedSenders'
   import {
-    applyInlineImages,
     buildInlineImageUrls,
     collectCidImageRefs,
     inlineImageBlob,
   } from './inlineImages'
-  import {
-    ensureReadableEmailText,
-    parseCssColor,
-    type Rgb,
-  } from './emailContrast'
+  import { parseCssColor, type Rgb } from './emailContrast'
   import { onDestroy } from 'svelte'
   import type { MessageRef } from './messageRef'
 
@@ -480,7 +473,7 @@
   // are any, pull every referenceable image part in one IPC
   // (`fetch_inline_images` — one server round-trip for the whole
   // message, not one per image), turn each into an object URL, and
-  // let `processEmailHtml` rewrite the sources.
+  // let `prepareMail` rewrite the sources.
   //
   // Unlike *remote* images these need no "Show images" opt-in: the
   // bytes are already inside the message, so rendering them phones
@@ -1167,95 +1160,7 @@
   // clobber the app's UI classes. Most real-world HTML email uses
   // inline styles anyway (most webmail strips <style> too, so senders know).
   //
-  // After DOMPurify, a second pass with DOMParser:
-  //   • shows the real address of every link (see links.ts)
-  //   • unless showImages is true, hides everything that would be loaded
-  //     from the internet (see remoteContent.ts)
-
-  /** Walk the body's text nodes and replace any naked http(s)
-   *  URL with an `<a href>` so the link-check pass picks it up
-   *  and so the user gets a clickable target (matches the
-   *  behaviour of every modern mail client).  Skips text inside
-   *  existing `<a>`, `<script>`, or `<style>` so we never
-   *  nest anchors or rewrite code samples. */
-  function autolinkPlainTextUrls(doc: Document) {
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
-    const targets: Text[] = []
-    while (walker.nextNode()) {
-      const text = walker.currentNode as Text
-      if (/https?:\/\//i.test(text.data) && !text.parentElement?.closest('a, script, style')) {
-        targets.push(text)
-      }
-    }
-    for (const text of targets) {
-      text.replaceWith(
-        ...linkify(text.data).map((segment) => {
-          if (segment.kind === 'text') return segment.text
-          const a = doc.createElement('a')
-          a.setAttribute('href', segment.href)
-          a.textContent = segment.text
-          return a
-        }),
-      )
-    }
-  }
-
-  function processEmailHtml(
-    cleanHtml: string,
-    showImages: boolean,
-    inlineUrls: Record<string, string>,
-    inlineLoading: boolean,
-    adjustContrast: boolean,
-  ): { html: string; hadBlocked: boolean; urls: string[] } {
-    if (!cleanHtml) return { html: '', hadBlocked: false, urls: [] }
-    try {
-      const doc = new DOMParser().parseFromString(cleanHtml, 'text/html')
-
-      // Auto-link plain-text URLs (#165 follow-up).  Many
-      // senders put a URL straight into their message body as
-      // plain text — Tiptap before its `autolink` config, most
-      // CLI mailers, and any hand-written HTML that just embeds
-      // the URL without wrapping it in <a>.  Without this pass
-      // those URLs render as text and bypass the URLhaus link
-      // check entirely (the extractor only walks `<a[href]>`).
-      // We also annotate cid: / mailto: text-URLs?  No — only
-      // http(s), since those are what URLhaus catalogues and
-      // what the open-in-browser path handles.
-      autolinkPlainTextUrls(doc)
-
-      const hadBlocked = !showImages && blockRemoteContent(doc)
-
-      // After the images, whose placeholder has a tooltip as well: in a
-      // link the address is what the user needs to see.
-      const urls = prepareLinks(doc)
-
-      // Resolve `cid:` sources against the message's own image parts
-      // (#471).  Runs after the remote-image pass — which skips
-      // `cid:` deliberately, since these bytes are already in the
-      // message and need no "Show images" consent — and before the
-      // quote fold, so an inline image inside a quoted chunk is
-      // resolved too.
-      applyInlineImages(doc, inlineUrls, inlineLoading)
-
-      foldQuotedBlocks(doc)
-
-      // Re-tint inline colours that would vanish into the app-theme
-      // canvas (#472) — "use mail theme" mode only; the white-canvas
-      // mode already supplies the page senders designed against.
-      // Last pass, so folded quotes get the same treatment.
-      if (adjustContrast) {
-        ensureReadableEmailText(doc.body, {
-          ...themeBaseColors(),
-          resolveColor: resolveCssColorViaCanvas,
-        })
-      }
-
-      return { html: doc.body.innerHTML, hadBlocked, urls }
-    } catch (e) {
-      console.warn('processEmailHtml failed:', e)
-      return { html: '', hadBlocked: false, urls: [] }
-    }
-  }
+  // What happens to it after that is in shownMail.ts.
 
   /** The sanitised body.  On its own, because it only changes with the
    *  mail, while `processedHtml` runs again for images and themes. */
@@ -1272,8 +1177,10 @@
   })
 
   const showRemoteImages = $derived(
-    showImagesForMessage ||
-      ((trustedSender || autoLoadRemoteImages) && !!email && mayLoadUnasked(email)),
+    showsRemoteContent(email ?? {}, {
+      asked: showImagesForMessage,
+      allowed: trustedSender || autoLoadRemoteImages,
+    }),
   )
 
   // Recompute whenever the email body, per-message toggle, trust
@@ -1282,13 +1189,15 @@
     // Referenced so a live theme / light-dark flip re-runs the
     // contrast pass against the new canvas (#472).
     void themeVersion
-    return processEmailHtml(
-      cleanBody,
-      showRemoteImages,
-      inlineImageUrls,
-      inlineImagesLoading,
-      !effectiveWhiteBackground,
-    )
+    return prepareMail(cleanBody, {
+      showRemote: showRemoteImages,
+      inlineImages: { urls: inlineImageUrls, loading: inlineImagesLoading },
+      // Colours that would vanish into the page of the theme.  White is
+      // what the senders designed for.
+      canvas: effectiveWhiteBackground
+        ? undefined
+        : { ...themeBaseColors(), resolveColor: resolveCssColorViaCanvas },
+    })
   })
 
   /** What the URLhaus check (#165) says about all links, from `MailBody`. */
@@ -2251,7 +2160,7 @@
         />
       {:else if email.body_text}
         <!-- This branch is now reachable only when the
-             plain-text body fed through processEmailHtml above
+             plain-text body fed through prepareMail above
              produced an empty result for some reason (e.g.
              DOMPurify nuked a particularly weird wrapper).
              Falls back to the raw text so the message still
