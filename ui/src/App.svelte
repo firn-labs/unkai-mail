@@ -19,14 +19,10 @@
   import { clampToViewport, cursorAnchor } from './lib/coords'
   import { isNextcloudSource } from './lib/ncSources'
   import type { UnlistenFn } from '@tauri-apps/api/event'
-  import { htmlToText, quotableBody } from './lib/mailHtml'
-  import { bareAddress, joinAddressList } from './lib/fromHeader'
+  import { joinAddressList } from './lib/fromHeader'
   import {
     answerFromOutbox,
-    keepEncrypted,
     reopenedDraft,
-    threadingForReply,
-    wasEncrypted,
   } from './lib/mailDraft'
   import { DecryptPrompt } from './lib/decryptPrompt.svelte'
   import DecryptPromptDialog from './lib/DecryptPromptDialog.svelte'
@@ -60,8 +56,6 @@
   import { hasProblem, mailImportsStore } from './lib/mailImportsStore.svelte'
   import { profileStore } from './lib/profileStore.svelte'
   import CalendarView from './lib/CalendarView.svelte'
-  import { openReminderInStandaloneWindow } from './lib/reminderPopupWindow'
-  import { formatAttendees, formatLeadTime, formatReminderClock } from './lib/reminderText'
   import { openMailFileInStandaloneWindow } from './lib/standaloneMailFileWindow'
   import OutboxList, { type OutboxRowDto } from './lib/OutboxList.svelte'
   import OutboxView from './lib/OutboxView.svelte'
@@ -71,16 +65,34 @@
   import TalkView from './lib/TalkView.svelte'
   import NotesView from './lib/NotesView.svelte'
   import TasksView from './lib/TasksView.svelte'
-  import { unifiedSpecialKind } from './lib/unifiedFolders'
   import { openMailInStandaloneWindow } from './lib/standaloneMailWindow'
   import { openComposeInStandaloneWindow } from './lib/standaloneComposeWindow'
   import { openEventEditorInStandaloneWindow } from './lib/standaloneEventEditorWindow'
   import { resizableSidebar } from './lib/resizableSidebar'
   import EventEditor, { type SavedEvent } from './lib/EventEditor.svelte'
   import {
-    forwardedMailHtml,
-    quotedHistoryHtml,
-  } from './lib/inviteHtml'
+    buildForwardInitial,
+    buildMeetingReplyInitial,
+    buildReplyAllInitial,
+    buildReplyInitial,
+    type DraftMail,
+    downloadForwardAttachments,
+    type ForwardableMail,
+    type OpenMail,
+    type ReplyableMail,
+  } from './lib/mailAnswers'
+  import { type MeetingDraft, meetingFromIcsFile, meetingFromMail } from './lib/meetingDraft'
+  import {
+    createTaskFromMail,
+    type MailRefWithSubject,
+    saveMailAsNote,
+  } from './lib/mailToNextcloud'
+  import { ExternalOpens } from './lib/externalOpens'
+  import {
+    DesktopNotifications,
+    type MessageReminder,
+    type NewMail,
+  } from './lib/notifications'
   import { parseMailtoUrl, type MailtoParsed } from './lib/mailtoUrl'
   import SearchBar, {
     type SearchScope,
@@ -650,74 +662,6 @@
   })
 
   // ── Issue #16: background-sync events + desktop notifications ──
-  //
-  // Rust emits a `new-mail` event per newly-fetched envelope and an
-  // `unread-count-updated` event after each poll cycle. The frontend
-  // owns notification display so there's a single permission check
-  // path and a single formatting path.
-  //
-  // Notification burst cap: if more than 3 `new-mail` events land
-  // inside a 2-second window, the tail gets collapsed into one
-  // summary toast — avoids a rain of toasts after a long offline
-  // period or on first JMAP sync.
-  let notificationsGranted = $state(false)
-  // Absolute path to our app icon, fetched once at startup. Passed
-  // to `sendNotification` so libnotify (Linux) / NSUserNotification
-  // (macOS) / WinRT (Windows) show the Unkai icon next to each
-  // toast instead of a generic placeholder. Empty until the
-  // backend `get_notification_icon_path` resolves.
-  let notificationIconPath = $state<string>('')
-  let recentBurst: number[] = []
-  let pendingSummaryTimer: ReturnType<typeof setTimeout> | null = null
-
-  type NewMail = {
-    account_id: string
-    folder: string
-    uid: number
-    from: string
-    subject: string
-  }
-
-  /** `message-reminder` event payload (#415).  The reminder loop on
-   *  the Rust side fires this once a per-message reminder elapses
-   *  (clearing the stored time afterwards, so it fires exactly
-   *  once — including reminders that came due while the app was
-   *  closed, which fire on the first scan after launch). */
-  type MessageReminder = {
-    accountId: string
-    folder: string
-    uid: number
-    from: string
-    subject: string
-  }
-
-  /** `notification-clicked` event payload (#415).  Rust emits this
-   *  after focusing the main window when the user clicks a
-   *  new-mail / reminder toast that references a message. */
-  type NotificationClick = {
-    accountId: string
-    folder: string
-    uid: number
-  }
-
-  /** Message identity a toast can deep-link to on click (#415). */
-  type ToastMailRef = {
-    accountId: string
-    folder: string
-    uid: number
-  }
-
-  /** `mail-flags-updated` event payload (#255 follow-up).  Backend
-   *  fires this whenever the cached `\Seen` / `\Flagged` /
-   *  `\Answered` flags change — either Compose's post-send
-   *  marking or the poll path's cross-client catch-up.  We don't
-   *  inspect the fields today (the listener just bumps
-   *  `refreshToken` to re-read the cache), but they're kept on
-   *  the type so per-folder filtering stays an easy follow-up. */
-  type MailFlagsUpdatedPayload = {
-    accountId: string
-    folder: string
-  }
 
   type AppPrefs = {
     minimize_to_tray: boolean
@@ -782,46 +726,10 @@
     path: string
   }
 
-  // Issues #123 + #203: event reminders.  Rust scans upcoming
-  // events on every sync tick and emits an `event-reminder`
-  // event whenever any VALARM lead time elapses.  Two settings
-  // gate this — `meeting_reminders_enabled` for events with
-  // a meeting URL, `calendar_reminders_enabled` for everything
-  // else (the user can mute one stream without the other).
-  type EventReminder = {
-    eventId: string
-    key: string
-    summary: string
-    start: string
-    end: string
-    location: string | null
-    attendees: string[]
-    meetingUrl: string | null
-    minutesBefore: number
-  }
-
-  // Cached settings snapshot — refreshed when the settings command is
-  // called, and consulted when a `new-mail` event arrives to decide
-  // whether to show a toast.
+  /** The settings as they were last loaded. */
   let appPrefs = $state<AppPrefs | null>(null)
 
-  async function bootstrapNotifications() {
-    try {
-      const granted = await api.platform.notificationsPermissionGranted()
-      if (granted) {
-        notificationsGranted = true
-        return
-      }
-      // Only prompt once the user is past setup — on the very first
-      // launch the setup wizard should own the screen, not an OS
-      // permission dialog.
-      if (currentView === 'setup') return
-      const res = await api.platform.requestNotificationsPermission()
-      notificationsGranted = res === 'granted'
-    } catch (err) {
-      console.warn('notification permission bootstrap failed', err)
-    }
-  }
+  const notifications = new DesktopNotifications(() => appPrefs)
 
   /** Best-effort startup cleanup for the Office viewer's temp area
    *  on every connected Nextcloud. If Unkai crashed mid-edit, or
@@ -849,45 +757,6 @@
     }
   }
 
-  function shouldNotify(): boolean {
-    return (
-      notificationsGranted && (appPrefs?.notifications_enabled ?? true)
-    )
-  }
-
-  async function fireToast(title: string, body: string, mailRef?: ToastMailRef) {
-    // On Linux and Windows the native command owns the toast so it
-    // can attach a click handler (#415): clicking a toast that
-    // carries `mailRef` focuses the window and opens that message
-    // (routed back via the `notification-clicked` event).  On Linux
-    // it additionally sets the `DesktopEntry` hint so notifications
-    // land in the notification center / history (GNOME Shell, KDE
-    // Plasma).  The command returns `false` where the native path
-    // isn't wired (macOS) so we fall through to the Tauri plugin —
-    // toast still shows, click does nothing there.
-    try {
-      const handled = await api.system.sendNativeNotification({
-        title,
-        body,
-        accountId: mailRef?.accountId,
-        folder: mailRef?.folder,
-        uid: mailRef?.uid,
-      })
-      if (handled) return
-    } catch (err) {
-      console.warn('send_native_notification failed, falling back to plugin', err)
-    }
-    try {
-      api.platform.showNotification({
-        title,
-        body,
-        ...(notificationIconPath ? { icon: notificationIconPath } : {}),
-      })
-    } catch (err) {
-      console.warn('sendNotification failed', err)
-    }
-  }
-
   /** Event id the user clicked "Show event" for — passed
    *  through to CalendarView so it opens that event's editor.
    *  CalendarView clears it via `oneventfocused`.  Set by the
@@ -895,108 +764,16 @@
    *  asks the main window to surface its event. */
   let calendarFocusEventId = $state<string | null>(null)
 
-  function handleEventReminder(payload: EventReminder) {
-    // Per-event gate, mirroring the backend logic — the backend
-    // already gates by these flags, but settings can change
-    // between the scan and the emit, so re-check here.
-    const isMeeting = !!payload.meetingUrl
-    const allowed = isMeeting
-      ? appPrefs?.meeting_reminders_enabled ?? true
-      : appPrefs?.calendar_reminders_enabled ?? true
-    if (!allowed) return
-
-    // OS notification fires alongside so the user sees the
-    // reminder even if they immediately close the popup or
-    // miss it.  The popup carries the rich detail + action
-    // buttons; the OS toast is a quick at-a-glance.
-    if (shouldNotify()) {
-      const lead = formatLeadTime(payload.minutesBefore)
-      const title = `📅 ${payload.summary || m.reminder_untitled()} — ${lead}`
-      const bodyLines: string[] = [
-        m.reminder_starts_at({ time: formatReminderClock(payload.start) }),
-      ]
-      if (payload.location) bodyLines.push(`📍 ${payload.location}`)
-      if (payload.attendees.length > 0)
-        bodyLines.push(`👥 ${formatAttendees(payload.attendees)}`)
-      void fireToast(title, bodyLines.join('\n'))
-    }
-
-    // Auto-open shortcut (opt-in via Settings → Calendar):
-    // for an *imminent* meeting (≤1 min lead — typically the
-    // "At event start" preset on the snooze dropdown) the URL
-    // opens straight away in the user's browser instead of
-    // surfacing the popup.  Off by default — the popup is the
-    // consistent default surface, and users who want the old
-    // auto-join shortcut explicitly opt in.
-    if (
-      isMeeting &&
-      payload.minutesBefore <= 1 &&
-      payload.meetingUrl &&
-      appPrefs?.auto_open_meetings
-    ) {
-      void api.system.openUrl({ url: payload.meetingUrl }).catch((err) =>
-        console.warn('open_url for event reminder failed', err),
-      )
-      void api.calendar.dismissEventReminder({ key: payload.key }).catch(
-        () => {},
-      )
-      return
-    }
-
-    // Standalone popup — same Vite bundle, mounts
-    // StandaloneReminder.svelte.  The popup carries Show event
-    // / Join meeting / Snooze / Dismiss actions and survives
-    // the main window being hidden in the tray.
-    void openReminderInStandaloneWindow(payload).catch((err) =>
-      console.warn('openReminderInStandaloneWindow failed', err),
-    )
-  }
-
   function handleNewMail(payload: NewMail) {
-    // Refresh the list regardless of notification state — new mail
-    // should appear in the inbox even if toasts are off.
+    // Also without a toast.
     refreshToken++
-
-    if (!shouldNotify()) return
-
-    const now = Date.now()
-    // Prune burst entries older than 2s — a pure sliding window.
-    recentBurst = recentBurst.filter((t) => now - t < 2000)
-    recentBurst.push(now)
-
-    if (recentBurst.length <= 3) {
-      void fireToast(payload.from || m.mail_new(), payload.subject || m.mail_no_subject(), {
-        accountId: payload.account_id,
-        folder: payload.folder,
-        uid: payload.uid,
-      })
-      return
-    }
-
-    // 4th+ toast in the window — suppress individual toast and
-    // schedule one summary toast for the end of the window.
-    if (pendingSummaryTimer) clearTimeout(pendingSummaryTimer)
-    const count = recentBurst.length
-    pendingSummaryTimer = setTimeout(() => {
-      void fireToast('Unkai Mail', m.mail_new_count({ count }))
-      pendingSummaryTimer = null
-    }, 600)
+    notifications.newMail(payload)
   }
 
-  /** A per-message reminder elapsed (#415).  Deliberately NOT gated
-   *  on `shouldNotify()` — the new-mail toast toggle mutes ambient
-   *  notifications, but a reminder is something the user explicitly
-   *  asked for, so it always fires.  The toast carries the mail ref,
-   *  so clicking it focuses the window and opens the message. */
   function handleMessageReminder(payload: MessageReminder) {
-    // The backend cleared `reminder_at` when it fired — re-read the
-    // cache so the row's reminder marker disappears.
+    // The backend cleared the reminder, so its marker goes away.
     refreshToken++
-    void fireToast(
-      m.mail_reminder_toast_title({ subject: payload.subject || '(no subject)' }),
-      payload.from,
-      { accountId: payload.accountId, folder: payload.folder, uid: payload.uid },
-    )
+    notifications.messageReminder(payload)
   }
 
   async function loadAppPrefs() {
@@ -1073,14 +850,6 @@
     void shareSettingsSnapshot()
   }
 
-  async function loadNotificationIconPath() {
-    try {
-      notificationIconPath = await api.system.getNotificationIconPath()
-    } catch (err) {
-      console.warn('get_notification_icon_path failed', err)
-    }
-  }
-
   /** Re-apply the theme + (re)install the OS-mode listener whenever
       the user's theme preferences change. The effect's cleanup
       function tears down the previous listener before the next run
@@ -1100,8 +869,9 @@
 
   $effect(() => {
     loadAppPrefs()
-    bootstrapNotifications()
-    void loadNotificationIconPath()
+    // During the first setup the wizard has the screen, not a question
+    // from the system.
+    void notifications.start(() => currentView !== 'setup')
     void sweepNextcloudTempFiles()
 
     let unlistenNewMail: UnlistenFn | null = null
@@ -1189,7 +959,7 @@
       }
       unlistenEventReminder = await api.onAppEvent(
         'event-reminder',
-        (e) => handleEventReminder(e.payload),
+        (e) => notifications.eventReminder(e.payload),
       )
       // The reminder popup window emits this when the user
       // clicks "Show event".  We flip to the calendar view and
@@ -1308,7 +1078,7 @@
             kind === 'reply'
               ? buildReplyInitial(composeReady)
               : kind === 'reply-all'
-                ? buildReplyAllInitial(composeReady)
+                ? buildReplyAllInitial(composeReady, ownAddress(composeReady))
                 : await buildForwardInitialForPopout(
                     composeReady,
                     attachmentPassphrase,
@@ -1356,7 +1126,7 @@
         if (!saved || !replyTo) return
         void openComposeInStandaloneWindow({
           accountId: sendingAccountId(replyTo.account_id),
-          initial: buildMeetingReplyInitial(replyTo, saved),
+          initial: buildMeetingReplyInitial(replyTo, saved, ownAddress(replyTo)),
         }).catch((err) =>
           console.warn(
             'openComposeInStandaloneWindow from #304 meeting flow failed',
@@ -1438,7 +1208,7 @@
       unlistenOutboxUpdated?.()
       unlistenMessageReminder?.()
       unlistenNotificationClicked?.()
-      if (pendingSummaryTimer) clearTimeout(pendingSummaryTimer)
+      notifications.stop()
     }
   })
 
@@ -1647,8 +1417,8 @@
     refreshToken++
     if (job.state === 'done' && job.report.contacts) void contactsStore.load()
     const watching = document.hasFocus() && (mailImportOpen || mailImportsDialogOpen)
-    if (watching || job.cancelled || !shouldNotify()) return
-    void fireToast(
+    if (watching || job.cancelled || !notifications.wanted) return
+    void notifications.toast(
       hasProblem(job) ? m.mail_import_ended_problem() : m.mail_import_ended_well(),
       job.fileName,
     )
@@ -2282,20 +2052,9 @@
       const entry = composes.find((c) => c.id === newId)
       if (entry) entry.openedAsEditOfOutbox = true
     }
-    // Try to also fire an OS-level notification so the user
-    // notices the failure even if their attention has drifted
-    // off the Unkai window.  Best-effort — silently ignore on
-    // platforms / permissions where it can't post.
-    if (notificationsGranted) {
-      try {
-        api.platform.showNotification({
-          title: m.mail_send_failed_title(),
-          body: payload.errorMessage,
-          icon: notificationIconPath || undefined,
-        })
-      } catch (e) {
-        console.warn('send-failed notification failed', e)
-      }
+    // The user may be looking at another window by now.
+    if (notifications.granted) {
+      void notifications.toast(m.mail_send_failed_title(), payload.errorMessage)
     }
   }
 
@@ -2340,192 +2099,6 @@
     }
   }
 
-  /** Build a quoted reply body as HTML.
-   *
-   *  Output shape (the Compose editor's `initialBodyHtml` accepts
-   *  literal HTML — it detects tags and passes the string straight
-   *  through instead of escaping):
-   *
-   *    <p></p>
-   *    <p></p>
-   *    <p>On <date>, <from> wrote:</p>
-   *    <blockquote>...original body, escaped or passed-through...</blockquote>
-   *
-   *  The two leading empty paragraphs give the user a visible cursor
-   *  above the quote to start typing into. The `<blockquote>` is
-   *  Tiptap-native, so the styling we already have (left bar, indent,
-   *  muted colour) applies; when the message is sent, the HTML flows
-   *  straight through to the wire so the recipient's client renders
-   *  it the same way every other client does.
-   */
-  /** Build a styled quoted-history HTML block for the previous
-   *  thread.  Returned as a standalone block, NOT spliced into
-   *  the editor body — Tiptap's schema unwraps generic <div>
-   *  wrappers and strips inline styles, so we keep this out of
-   *  the editor and let Compose render it as its own read-only
-   *  preview block + splice it in at send time.
-   *
-   *  Prefers `body_html` when present so HTML content (forwarded
-   *  newsletters, rich signatures, table-based layouts) survives
-   *  into the quoted history.  Falls back to escaping `body_text`
-   *  for plain-text mail.  `quotableBody` makes both safe, so
-   *  foreign scripts / iframes / style blocks from the original
-   *  sender don't ride along into the editor and outgoing message.  The
-   *  outer `quotedHistoryHtml` wrapper carries a `data-unkai-block`
-   *  attribute so Tiptap's `UnkaiBlock` extension treats the whole
-   *  chunk as an atom node and leaves the interior untouched. */
-  function quoteBody(
-    from: string,
-    date: string,
-    bodyText: string | null,
-    bodyHtmlSource?: string | null,
-  ): string {
-    const bodyHtml = quotableBody(bodyText, bodyHtmlSource)
-    const when = new Date(date).toLocaleString()
-    return quotedHistoryHtml({
-      fromHeader: from,
-      whenText: when,
-      bodyHtml,
-    })
-  }
-
-  function replySubject(s: string): string {
-    // i18n-ignore: the prefix that every mail program understands
-    return /^re:/i.test(s) ? s : `Re: ${s}`
-  }
-
-  function forwardSubject(s: string): string {
-    // i18n-ignore: the prefix that every mail program understands
-    return /^fwd?:/i.test(s) ? s : `Fwd: ${s}`
-  }
-
-  type OpenMail = {
-    from: string
-    to: string[]
-    cc: string[]
-    subject: string
-    body_text: string | null
-    body_html?: string | null
-    date: string
-    /** RFC 5322 threading anchors (#277).  Optional because
-     *  older cached payloads predate the parser; absent values
-     *  just mean the reply we send won't carry an In-Reply-To
-     *  pointing here. */
-    message_id?: string | null
-    in_reply_to?: string | null
-    references_ids?: string[]
-    /** Kebab-case protection tag from the receive path (#57).  Used
-     *  by the Reply / Forward path (#341) to detect that the source
-     *  message is encrypted: if so, the quoted-history builder needs
-     *  to decrypt the body first (or the new draft would carry an
-     *  empty "On <date> X wrote:" block), and Reply pre-enables the
-     *  Encryption tab toggle so the thread stays encrypted. */
-    protection?: string | null
-    /** `'pgp'` or `'smime'`, only known right after decrypting. */
-    encrypted_with?: string | null
-    /** Whether MailView shows the remote images of this mail, so that
-     *  the quote in Compose does the same. */
-    remote_images_shown?: boolean
-  }
-
-  /** Reply / reply-all / "respond with meeting" need to know
-   *  (account_id, folder, uid) so the answered-tracking flow
-   *  (#255) can flip `\Answered` on the original message after
-   *  a successful send.  MailView passes them through via
-   *  `{...email, uid}`; the standalone-window emit threads the
-   *  same shape across windows. */
-  type ReplyableMail = OpenMail & {
-    account_id: string
-    folder: string
-    uid: number
-  }
-
-  /** Forward (#329) needs everything reply-shaping needs plus the
-   *  original attachment list, so the user can opt to re-attach the
-   *  source message's files to the outgoing forward.  `part_id` is
-   *  the stable index into the original MIME tree the backend uses
-   *  to re-fetch a single attachment's bytes via
-   *  `download_email_attachment` (see `onEditDraft` for the same
-   *  shape, used by the draft-rehydrate flow). */
-  type ForwardableMail = ReplyableMail & {
-    attachments: {
-      filename: string
-      content_type: string
-      part_id: number
-    }[]
-  }
-
-  // Pure builders for the reply / reply-all / forward initial
-  // (#304).  Extracted so the popped-out-mail event path can reuse
-  // the same shaping logic and route the result into a popped-out
-  // Compose window instead of the in-window modal — without the
-  // shared helpers, the popout path would silently drift away
-  // from the main-window flow on every future tweak.
-  function buildReplyInitial(
-    mail: ReplyableMail,
-    kind: NonNullable<ComposeInitial['repliedTo']>['kind'] = 'reply',
-  ): ComposeInitial {
-    return {
-      to: joinAddressList([mail.from]),
-      subject: replySubject(mail.subject),
-      bodyHtml: quoteBody(mail.from, mail.date, mail.body_text, mail.body_html),
-      remoteImagesShown: mail.remote_images_shown,
-      // #341 — Reply to an encrypted thread keeps the thread
-      // encrypted by default.  The Compose layer reads this and
-      // pre-flips the Encryption-tab toggle on; the user can still
-      // click it back off if they want to send plaintext.  Forward
-      // does *not* pre-enable encryption: the user is changing
-      // recipients and the new target may not have a key.
-      ...keepEncrypted(mail),
-      threading: threadingForReply(mail),
-      repliedTo: {
-        accountId: mail.account_id,
-        folder: mail.folder,
-        uid: mail.uid,
-        // #255 — also picks the icon in the mail list.
-        kind,
-      },
-    }
-  }
-
-  /** Everyone else who got the mail. */
-  function otherRecipients(mail: ReplyableMail): string {
-    // Bare-address compare: To/Cc pieces may carry display names,
-    // so a raw compare would fail to drop the user's own address
-    // and reply-all would CC them on their own reply.
-    const self = ownAddress(mail)
-    return joinAddressList(
-      [...mail.to, ...mail.cc].filter((a) => {
-        const addr = bareAddress(a)
-        return addr && addr.toLowerCase() !== self
-      }),
-    )
-  }
-
-  function buildReplyAllInitial(mail: ReplyableMail): ComposeInitial {
-    return { ...buildReplyInitial(mail, 'reply-all'), cc: otherRecipients(mail) }
-  }
-
-  /** The answer to a thread the user planned a meeting for (#195). */
-  function buildMeetingReplyInitial(mail: ReplyableMail, saved: SavedEvent): ComposeInitial {
-    // "Make it a Talk conversation" writes the link into LOCATION, like
-    // NC's Calendar app does.  Anything else there is a real place.
-    const loc = (saved.location ?? '').trim()
-    const isUrl = /^https?:\/\//i.test(loc)
-    return {
-      ...buildReplyInitial(mail, 'meeting'),
-      cc: otherRecipients(mail) || undefined,
-      meetingInvite: {
-        summary: saved.summary,
-        start: saved.start,
-        end: saved.end,
-        location: isUrl ? null : loc || null,
-        description: saved.description ?? null,
-        talkUrl: isUrl ? loc : null,
-      },
-    }
-  }
-
   /** Decrypts the mail the user answers, forwards or edits (#341). */
   const decryptPrompt = new DecryptPrompt()
 
@@ -2546,7 +2119,7 @@
     void (async () => {
       const ready = await decryptPrompt.decrypt(mail, 'reply-all')
       if (!ready) return
-      openAnswer(ready.mail, buildReplyAllInitial(ready.mail))
+      openAnswer(ready.mail, buildReplyAllInitial(ready.mail, ownAddress(ready.mail)))
     })()
   }
 
@@ -2579,10 +2152,6 @@
    *  A reply draft keeps its thread, but not `repliedTo`: the draft
    *  doesn't say in which folder the answered mail is, so the backend
    *  looks for it once the draft is sent. */
-  type DraftMail = ForwardableMail & {
-    bcc?: string[]
-    body_html: string | null
-  }
   async function onEditDraft(source: DraftMail) {
     try {
       await editDraft(source)
@@ -2599,32 +2168,6 @@
     // body no longer work and have to be inserted again.
     const attachments = await downloadForwardAttachments(mail, passphrase)
     openAnswer(mail, reopenedDraft(mail, attachments))
-  }
-
-  function buildForwardInitial(mail: OpenMail): ComposeInitial {
-    // Forwards preserve the original message verbatim inside an
-    // UnkaiBlock atom (#319) so the editor doesn't reflow the
-    // sender's table layout, strip their inline styles, or
-    // duplicate <img> nodes while reconciling the HTML against
-    // Tiptap's block schema.  The header bar marks the chunk as a
-    // forward; the body below renders with the original CSS
-    // intact.  `quotableBody` applies the same rules as
-    // MailView, so scripts / iframes / style blocks from the
-    // sender don't ride along into our editor (and from there
-    // into the outgoing message).
-    const bodyHtml = quotableBody(mail.body_text, mail.body_html)
-    const block = forwardedMailHtml({
-      fromHeader: mail.from,
-      whenText: new Date(mail.date).toLocaleString(),
-      subjectText: mail.subject,
-      toHeader: mail.to.join(', '),
-      bodyHtml,
-    })
-    return {
-      subject: forwardSubject(mail.subject),
-      bodyHtml: `<p></p><p></p>${block}`,
-      remoteImagesShown: mail.remote_images_shown,
-    }
   }
 
   /** #329 — when the user forwards a message that carries
@@ -2654,66 +2197,6 @@
     return new Promise((resolve) => {
       pendingForwardPrompt = { count, resolve }
     })
-  }
-
-  /** #329 — download every attachment on `mail` in parallel and
-   *  reshape into Compose's `Attachment` form.  Each gets a fresh
-   *  `content_id` so the `/` editor shortcut can still anchor
-   *  cid: links into the body after the bytes arrive — same
-   *  shape `onEditDraft` builds for the draft-edit flow.
-   *
-   *  #341 — for a forward of an encrypted source, route through
-   *  `download_decrypted_attachment` so the bytes come from the
-   *  *inner* MIME tree (the real Excel / PDF / image).  The
-   *  plain `download_email_attachment` would walk the outer
-   *  `multipart/encrypted` envelope with the inner part_id and
-   *  return the `application/pgp-encrypted` "Version: 1" header
-   *  for part_id 0 — that's the bug behind the user reports of
-   *  "forwarded a 4 MB attachment, recipient got 9 bytes."  The
-   *  dispatch is keyed on `mail.protection` rather than just
-   *  "did the caller supply a passphrase?" so a missing-passphrase
-   *  case throws a typed error here (caught by `onForward`)
-   *  instead of silently regressing to the buggy path. */
-  function downloadForwardAttachments(
-    mail: ForwardableMail,
-    passphrase: string | null,
-  ): Promise<ComposeAttachment[]> {
-    const useDecrypted = wasEncrypted(mail)
-    // `passphrase == null` (not `!passphrase`) so an empty string
-    // is allowed through — #341's auto-unlock path returns ''
-    // instead of the typed value when the backend used the OS
-    // keychain entry to decrypt, and `download_decrypted_attachment`
-    // resolves the same keychain entry via `resolve_pgp_passphrase`.
-    if (useDecrypted && passphrase == null) {
-      return Promise.reject(
-        new Error(
-          m.mail_forward_needs_passphrase(),
-        ),
-      )
-    }
-    return Promise.all(
-      mail.attachments.map(async (att) => ({
-        filename: att.filename,
-        content_type: att.content_type,
-        data: await (useDecrypted
-          ? api.crypto.downloadDecryptedAttachment({
-              accountId: mail.account_id,
-              folder: mail.folder,
-              uid: mail.uid,
-              partId: att.part_id,
-              // Non-null: the `useDecrypted && passphrase == null`
-              // guard above already rejected that combination.
-              pgpPassphrase: passphrase!,
-            })
-          : api.mail.downloadEmailAttachment({
-              accountId: mail.account_id,
-              folder: mail.folder,
-              uid: mail.uid,
-              partId: att.part_id,
-            })),
-        content_id: crypto.randomUUID().replaceAll('-', ''),
-      })),
-    )
   }
 
   /** #329 — main-window forward.  Opens Compose immediately with
@@ -2813,214 +2296,7 @@
   // (via `createTalkRoom: true`) auto-creates a Nextcloud Talk room
   // whose join URL lands in the event's location.  One gesture
   // turns an email into a calendar invite plus a meeting link.
-  interface CalendarSummary {
-    id: string
-    nextcloud_account_id: string
-    display_name: string
-    color: string | null
-    last_synced_at: string | null
-    hidden?: boolean
-    muted?: boolean
-    /** CalDAV-derived read-only flag (#236) — passed through
-     *  to EventEditor so the picker / Delete button know not
-     *  to offer writes against read-only shared calendars. */
-    read_only?: boolean
-  }
-  let meetingDraft = $state<{
-    calendars: CalendarSummary[]
-    draft: {
-      calendarId: string
-      start: Date
-      end: Date
-      summary: string
-      description?: string
-      location?: string
-      url?: string
-      requiredAttendees: string[]
-      optionalAttendees: string[]
-      chairAttendees?: string[]
-      createTalkRoom: boolean
-    }
-    /** Original thread the user clicked "Respond with meeting"
-     *  on — held here so `onMeetingEditorSaved` can reopen
-     *  Compose pre-filled as a reply once the event lands
-     *  (#195).  Absent when the editor was opened from a
-     *  source other than an email thread (e.g. an .ics file
-     *  the OS handed us via "Open with…", #254).  Carries the
-     *  `ReplyableMail` shape so the post-save Compose knows the
-     *  (account_id, folder, uid) needed to flip `\Answered`
-     *  (#255). */
-    replyTo?: ReplyableMail
-  } | null>(null)
-
-  /** Round a Date up to the next half-hour boundary.  Mirrors what
-      a user would type when scheduling a fresh meeting "now-ish":
-      11:07 → 11:30, 11:30 → 12:00. */
-  /** Prefix the email subject with "Re: " to mark the event as a
-      response to the thread.  Skips the prefix when the subject
-      already starts with Re:/Aw:/Sv: (case-insensitive) so we don't
-      stack "Re: Re: Re:" on a long reply chain. */
-  function meetingSubject(subject: string): string {
-    const s = subject.trim()
-    // i18n-ignore: the attendees read it, not the user
-    if (!s) return 'Re: Meeting'
-    if (/^(re|aw|sv)\s*:/i.test(s)) return s
-    // i18n-ignore: the prefix that every mail program understands
-    return `Re: ${s}`
-  }
-
-  function nextHalfHour(d: Date): Date {
-    const out = new Date(d)
-    out.setSeconds(0, 0)
-    const m = out.getMinutes()
-    out.setMinutes(m < 30 ? 30 : 60)
-    return out
-  }
-
-  /** #362 — Build the plain-text "original message" block that
-   *  pre-fills the meeting event's DESCRIPTION so invitees see the
-   *  thread the meeting was scheduled from.  CalDAV's DESCRIPTION is
-   *  a plain-text property, so we ship a quoted-headers + body block
-   *  rather than HTML.
-   *
-   *  Returns `null` when there's nothing to insert: the body is empty,
-   *  or the mail was encrypted.  The calendar server stores the event
-   *  as plain text and sends it to everyone invited. */
-  function buildMeetingHistoryDescription(mail: ReplyableMail): string | null {
-    if (wasEncrypted(mail)) return null
-
-    let body = (mail.body_text ?? '').trim()
-    if (!body && mail.body_html) {
-      body = htmlToText(mail.body_html).trim()
-    }
-    if (!body) return null
-
-    // Two leading blank lines give the user a roomy gap above the
-    // history block to type their own agenda / notes before the
-    // quoted thread.
-    const lines: string[] = ['', '', m.event_editor_history_header()]
-    lines.push(`${m.event_editor_history_from()} ${mail.from}`)
-    if (mail.to.length) {
-      lines.push(`${m.event_editor_history_to()} ${mail.to.join(', ')}`)
-    }
-    if (mail.cc.length) {
-      lines.push(`${m.event_editor_history_cc()} ${mail.cc.join(', ')}`)
-    }
-    lines.push(`${m.event_editor_history_sent()} ${new Date(mail.date).toLocaleString()}`)
-    if (mail.subject) {
-      lines.push(`${m.event_editor_history_subject()} ${mail.subject}`)
-    }
-    lines.push('')
-    lines.push(body)
-    return lines.join('\n')
-  }
-
-  /** The Nextcloud things made from a mail go to.  Says so when there
-   *  is none. */
-  async function firstNextcloudId(): Promise<string | null> {
-    try {
-      const account = (await api.nextcloud.getNextcloudAccounts()).find(isNextcloudSource)
-      if (!account) alert(m.mail_to_nextcloud_no_account())
-      return account?.id ?? null
-    } catch (e) {
-      alert(m.mail_to_nextcloud_accounts_failed({ error: formatError(e) }))
-      return null
-    }
-  }
-
-  /** The calendars a new event can go to, and the one to start with. */
-  async function meetingCalendars(): Promise<{
-    calendars: CalendarSummary[]
-    calendarId: string
-  } | null> {
-    const ncId = await firstNextcloudId()
-    if (!ncId) return null
-    let calendars: CalendarSummary[]
-    try {
-      calendars = (await api.calendar.getCachedCalendars({ ncId })).filter(
-        (c) => !c.hidden && !c.read_only,
-      )
-    } catch (e) {
-      alert(m.mail_to_event_calendars_failed({ error: formatError(e) }))
-      return null
-    }
-    if (calendars.length === 0) {
-      alert(m.mail_to_event_no_calendars())
-      return null
-    }
-    const preferred = await api.settings
-      .getAppSettings()
-      .then((s) => s.default_calendar_id)
-      .catch(() => null)
-    const start = calendars.find((c) => c.id === preferred) ?? calendars[0]
-    return { calendars, calendarId: start.id }
-  }
-
-  /** Shared prep for the "Respond with meeting" flow — fetches the
-   *  Nextcloud account list, the cached calendars, the default
-   *  calendar pref, and splits the thread's participants into
-   *  required / optional buckets.  Returns the
-   *  (calendars, draft) pair both the main-window and the popped-
-   *  out (#304) editor variants need.  Returns `null` after
-   *  alerting the user when any required precondition is missing
-   *  (no Nextcloud account, no writable calendar) so callers can
-   *  bail out without further work. */
-  async function prepareMeetingDraft(mail: ReplyableMail): Promise<{
-    calendars: CalendarSummary[]
-    draft: NonNullable<typeof meetingDraft>['draft']
-  } | null> {
-    try {
-      const targets = await meetingCalendars()
-      if (!targets) return null
-
-      // Split the thread's participants — From + To go required,
-      // Cc goes optional.  Skip the active account (the user is the
-      // organizer; the editor adds them as CHAIR).  De-dupe across
-      // buckets so an address that appears in both To and Cc only
-      // shows up once in the higher-priority bucket.
-      const self = ownAddress(mail)
-      const seen = new Set<string>()
-      const required: string[] = []
-      for (const piece of [mail.from, ...mail.to]) {
-        const addr = bareAddress(piece)
-        if (!addr) continue
-        const key = addr.toLowerCase()
-        if (key === self || seen.has(key)) continue
-        seen.add(key)
-        required.push(piece)
-      }
-      const optional: string[] = []
-      for (const piece of mail.cc) {
-        const addr = bareAddress(piece)
-        if (!addr) continue
-        const key = addr.toLowerCase()
-        if (key === self || seen.has(key)) continue
-        seen.add(key)
-        optional.push(piece)
-      }
-
-      const start = nextHalfHour(new Date())
-      const end = new Date(start.getTime() + 30 * 60 * 1000)
-
-      const history = buildMeetingHistoryDescription(mail)
-      return {
-        calendars: targets.calendars,
-        draft: {
-          calendarId: targets.calendarId,
-          start,
-          end,
-          summary: meetingSubject(mail.subject),
-          ...(history ? { description: history } : {}),
-          requiredAttendees: required,
-          optionalAttendees: optional,
-          createTalkRoom: true,
-        },
-      }
-    } catch (e) {
-      alert(m.mail_to_event_failed({ error: formatError(e) }))
-      return null
-    }
-  }
+  let meetingDraft = $state<MeetingDraft | null>(null)
 
   async function onRespondWithMeeting(mail: ReplyableMail) {
     // Defensive: if a previous flow left state behind (e.g. a
@@ -3033,9 +2309,8 @@
     meetingDraft = null
     activeComposeId = null
 
-    const prepared = await prepareMeetingDraft(mail)
-    if (!prepared) return
-    meetingDraft = { ...prepared, replyTo: mail }
+    const meeting = await meetingFromMail(mail, ownAddress(mail))
+    if (meeting) meetingDraft = meeting
   }
 
   /** #304 — popped-out variant of `onRespondWithMeeting`.  The
@@ -3046,7 +2321,7 @@
    *  listener below) — so the main window never gets pulled into
    *  the flow. */
   async function openMeetingEditorPopout(mail: ReplyableMail) {
-    const prepared = await prepareMeetingDraft(mail)
+    const prepared = await meetingFromMail(mail, ownAddress(mail))
     if (!prepared) return
     try {
       await openEventEditorInStandaloneWindow({
@@ -3082,7 +2357,8 @@
     // and bow out.  No reply Compose makes sense without an
     // email to reply to.
     if (!ctx.replyTo) return
-    openAnswer(ctx.replyTo, buildMeetingReplyInitial(ctx.replyTo, saved))
+    const { replyTo } = ctx
+    openAnswer(replyTo, buildMeetingReplyInitial(replyTo, saved, ownAddress(replyTo)))
   }
 
   // ── OS file-association handoff (#254) ─────────────────────────
@@ -3101,67 +2377,14 @@
   //          time / attendees and save into a calendar of their
   //          choice (per the user's directive — NOT read-only)
 
-  /** Lift a `CalendarEvent.attendees` list into the
-   *  required / optional / chair buckets EventEditor's draft
-   *  prop expects.  Each attendee is rendered as `"Name" <addr>`
-   *  when CN is present, or just the bare address otherwise —
-   *  matches `parseAddress` everywhere else. */
-  function bucketAttendeesByRole(
-    attendees: { email: string; common_name?: string | null; role?: string | null }[],
-    self: string,
-  ): {
-    required: string[]
-    optional: string[]
-    chair: string[]
-  } {
-    const required: string[] = []
-    const optional: string[] = []
-    const chair: string[] = []
-    const selfAddr = self.toLowerCase()
-    for (const a of attendees) {
-      const email = (a.email || '').replace(/^mailto:/i, '').trim()
-      if (!email) continue
-      if (email.toLowerCase() === selfAddr) continue
-      const piece = a.common_name ? `"${a.common_name}" <${email}>` : email
-      const role = (a.role || 'REQ-PARTICIPANT').toUpperCase()
-      if (role === 'OPT-PARTICIPANT') optional.push(piece)
-      else if (role === 'CHAIR') chair.push(piece)
-      else required.push(piece)
-    }
-    return { required, optional, chair }
-  }
+  const openedFiles = new ExternalOpens(api.system.takePendingFilesToOpen)
+  const openedMailtoUrls = new ExternalOpens(api.system.takePendingMailtoUrls)
 
-  /** Paths a drain already opened, with their open time — the
-   *  file-open twin of `recentMailtoUrls` below (#536): the
-   *  backend buffers AND emits every path, so the same one can
-   *  surface from both roads. */
-  const recentFileOpens = new Map<string, number>()
-
-  /** Drain the backend's cold-start file-open buffer and dispatch
-   *  each `.eml` / `.ics` path — plus the optional live-event
-   *  payload — by extension (#254 / #536).  Called at mount
-   *  (after the listeners are wired) and from the
-   *  `unkai://open-file` listener; draining in both places with
-   *  the TTL dedupe means a path is never lost and never opened
-   *  twice.  Best-effort per path: one broken file logs a warning
-   *  without eating its siblings. */
+  /** Open the `.eml` and `.ics` files the system handed over (#254, #536).
+   *  Runs at the start and for each `unkai://open-file` event.  A broken
+   *  file doesn't stop the others. */
   async function processPendingFileOpens(extraPath?: string) {
-    const paths = new Set<string>()
-    try {
-      for (const p of await api.system.takePendingFilesToOpen()) {
-        paths.add(p)
-      }
-    } catch (e) {
-      console.warn('take_pending_files_to_open failed', e)
-    }
-    if (extraPath) paths.add(extraPath)
-    const now = Date.now()
-    for (const [p, at] of recentFileOpens) {
-      if (now - at > EXTERNAL_OPEN_DEDUPE_MS) recentFileOpens.delete(p)
-    }
-    for (const path of paths) {
-      if (recentFileOpens.has(path)) continue
-      recentFileOpens.set(path, now)
+    for (const path of await openedFiles.take(extraPath)) {
       const lower = path.toLowerCase()
       if (lower.endsWith('.eml')) {
         try {
@@ -3170,52 +2393,19 @@
           console.warn('openMailFileInStandaloneWindow failed', e)
         }
       } else if (lower.endsWith('.ics')) {
-        await openIcsFileInEditor(path)
+        const meeting = await meetingFromIcsFile(path, activeAccountEmail)
+        if (meeting) meetingDraft = meeting
       } else {
         console.warn('pending file has unsupported extension:', path)
       }
     }
   }
 
-  /** URLs a drain already opened a compose for, with their open
-   *  time.  The backend both buffers a mailto AND emits it to the
-   *  focused window (#535), and the buffer is drained from two
-   *  places (the live listener and the mount-time call below) —
-   *  when those overlap, the same URL can surface once from each
-   *  path.  A short TTL collapses those double-deliveries while
-   *  still allowing the user to genuinely trigger the same mailto
-   *  again a moment later. */
-  const recentMailtoUrls = new Map<string, number>()
-  /** Shared by the mailto and file-open drains (#536). */
-  const EXTERNAL_OPEN_DEDUPE_MS = 3000
-
-  /** Drain the backend's cold-start `mailto:` buffer and hand
-   *  each URL — plus the optional live-event payload — to the
-   *  same Compose entry point, deduped across concurrent drains.
-   *  Called at mount (after the deep-link listener is wired) and
-   *  from the `unkai://mailto` listener; draining in BOTH places
-   *  is what stops a buffered copy from being replayed by a later
-   *  profile window's mount (#535).  Best-effort: a malformed URL
-   *  or a missing account just logs a warning so the user isn't
-   *  held hostage by a half-broken handoff. */
+  /** The same for `mailto:` links (#294, #535), with the event
+   *  `unkai://mailto`. */
   async function processPendingMailtoUrls(extraUrl?: string) {
-    const urls = new Set<string>()
-    try {
-      for (const url of await api.system.takePendingMailtoUrls()) {
-        urls.add(url)
-      }
-    } catch (e) {
-      console.warn('take_pending_mailto_urls failed', e)
-    }
-    if (extraUrl) urls.add(extraUrl)
-    const now = Date.now()
-    for (const [url, at] of recentMailtoUrls) {
-      if (now - at > EXTERNAL_OPEN_DEDUPE_MS) recentMailtoUrls.delete(url)
-    }
-    for (const url of urls) {
-      if (recentMailtoUrls.has(url)) continue
-      recentMailtoUrls.set(url, now)
-      await openComposeFromMailtoUrl(url)
+    for (const url of await openedMailtoUrls.take(extraUrl)) {
+      openComposeFromMailtoUrl(url)
     }
   }
 
@@ -3228,7 +2418,7 @@
    *  the order they curated in Settings → Accounts (drag-to-
    *  reorder writes the `sort_order` field, same one IconRail
    *  reads). */
-  async function openComposeFromMailtoUrl(url: string) {
+  function openComposeFromMailtoUrl(url: string) {
     if (accounts.length === 0) {
       // Empty-state.  We could buffer and replay after the user
       // adds their first account, but the only way to be here
@@ -3255,183 +2445,9 @@
     openCompose(parseMailtoUrl(url), { accountId: sorted[0].id })
   }
 
-  /** Subset of the Rust `CalendarEvent` shape we read off of
-   *  `parse_ics_file`.  EventEditor and CalendarView each
-   *  define their own internal interface for the same data;
-   *  rather than reach in and import a non-exported type, we
-   *  stamp out the fields we actually need here. */
-  interface ImportedIcsEvent {
-    summary: string
-    description?: string | null
-    start: string
-    end: string
-    location?: string | null
-    url?: string | null
-    attendees?: { email: string; common_name?: string | null; role?: string | null }[]
-  }
-
-  /** Parse an .ics on disk and open EventEditor in create-mode
-   *  pre-filled with the parsed event's data.  Multiple VEVENTs
-   *  in one file are uncommon for hand-shared invites — we use
-   *  the first one and let the user save it; the others are
-   *  ignored.  The user picks the calendar in the editor. */
-  async function openIcsFileInEditor(path: string) {
-    let events: ImportedIcsEvent[] = []
-    try {
-      events = await api.calendar.parseIcsFile({ path })
-    } catch (e) {
-      alert(m.calendar_file_parse_failed({ error: formatError(e) }))
-      return
-    }
-    if (events.length === 0) {
-      alert(m.calendar_file_empty())
-      return
-    }
-    const ev = events[0]
-
-    const targets = await meetingCalendars()
-    if (!targets) return
-
-    const buckets = bucketAttendeesByRole(ev.attendees ?? [], activeAccountEmail)
-
-    meetingDraft = {
-      calendars: targets.calendars,
-      draft: {
-        calendarId: targets.calendarId,
-        start: new Date(ev.start),
-        end: new Date(ev.end),
-        summary: ev.summary || '',
-        description: ev.description ?? undefined,
-        location: ev.location ?? undefined,
-        url: ev.url ?? undefined,
-        requiredAttendees: buckets.required,
-        optionalAttendees: buckets.optional,
-        chairAttendees: buckets.chair,
-        // Don't auto-mint a Talk room for a third-party invite
-        // we just imported — the original file may already have
-        // a join URL in LOCATION or URL, and creating a fresh
-        // room would muddy the invite.
-        createTalkRoom: false,
-      },
-      // No source thread — this is a file the user opened, not
-      // a reply path.  `onMeetingEditorSaved` skips its Compose
-      // step when this is absent.
-    }
-  }
-
-  /** "Save as note" handler — issue #67's email→note bridge. Builds
-      a markdown body that preserves the headers the user actually
-      cares about (From / To / Date) so the note carries enough
-      context to be useful when read months later. Body source
-      preference: plain text first (already the right shape for
-      markdown), falling back to a stripped HTML body so users on
-      HTML-only senders still get readable note content. */
-  /** "Create task from this mail" handler (#92).  Picks the first
-   *  connected Nextcloud account + its first task list and writes
-   *  a VTODO whose `URL` is the `mail://account/folder/uid` ref so
-   *  the task carries a clickable backlink to the source message.
-   *  Mirrors `onSaveMailAsNote`'s ergonomics — no modal, no
-   *  picker, the Tasks view is where the user nuances the
-   *  result.  Surface via OS toast when available so a successful
-   *  triage doesn't break the user's flow with a blocking alert. */
-  async function onCreateTaskFromMail(
-    mail: {
-      account_id: string
-      folder: string
-      uid: number
-      subject: string
-      from: string
-    },
-  ) {
-    const ncId = await firstNextcloudId()
-    if (!ncId) return
-
-    // Pull task lists from the cache; if empty, fall back to a
-    // server discovery round-trip.  An NC server with the Tasks
-    // app enabled always returns at least the "Personal" calendar
-    // (which accepts VTODO), so the empty result here is the
-    // "we haven't synced yet" case.
-    let lists: { id: string; display_name: string; name: string }[] = []
-    try {
-      lists = await api.tasks.listNextcloudTaskLists({ ncId })
-      if (lists.length === 0) {
-        lists = await api.tasks.syncNextcloudTaskLists({ ncId })
-      }
-    } catch (e) {
-      alert(m.mail_to_task_lists_failed({ error: formatError(e) }))
-      return
-    }
-    if (lists.length === 0) {
-      alert(m.mail_to_task_no_lists())
-      return
-    }
-    const targetListId = lists[0].id
-    const targetListLabel = lists[0].display_name || lists[0].name
-
-    try {
-      await api.tasks.createNextcloudTaskFromMail({
-        ncId,
-        listId: targetListId,
-        mailAccountId: mail.account_id,
-        folder: mail.folder,
-        uid: mail.uid,
-        subject: mail.subject || '',
-        from: mail.from || '',
-      })
-      const summary = mail.subject || m.mail_no_subject()
-      if (notificationsGranted) {
-        fireToast(m.mail_to_task_added({ list: targetListLabel }), summary)
-      } else {
-        alert(m.mail_to_task_created({ title: summary, list: targetListLabel }))
-      }
-    } catch (e) {
-      alert(m.mail_to_task_failed({ error: formatError(e) }))
-    }
-  }
-
-  async function onSaveMailAsNote(mail: OpenMail & { body_html?: string | null }) {
-    // The note holds the decrypted text, readable for the server.
-    if (wasEncrypted(mail) && !confirm(m.note_from_encrypted_mail_confirm())) return
-    const ncId = await firstNextcloudId()
-    if (!ncId) return
-
-    const headerLines = [
-      `**${m.mail_header_from()}:** ${mail.from}`,
-      mail.to.length ? `**${m.mail_header_to()}:** ${mail.to.join(', ')}` : null,
-      mail.cc.length ? `**${m.mail_header_cc()}:** ${mail.cc.join(', ')}` : null,
-      `**${m.mail_header_date()}:** ${new Date(mail.date).toLocaleString()}`,
-    ].filter(Boolean)
-
-    let body = (mail.body_text ?? '').trim()
-    if (!body && mail.body_html) {
-      // Strip tags for the markdown note body — collapsing
-      // whitespace afterwards keeps the result readable when the
-      // sender's HTML had each block on its own line.
-      body = htmlToText(mail.body_html).trim()
-    }
-
-    const content = `${headerLines.join('  \n')}\n\n---\n\n${body}`
-    const title = mail.subject || m.mail_no_subject()
-
-    try {
-      await api.notes.createNextcloudNote({
-        ncId,
-        title,
-        content,
-        category: 'Mail',
-      })
-      // Surface success via the same OS toast path new-mail uses,
-      // when permission's been granted; otherwise fall back to a
-      // plain alert so the user knows the save took.
-      if (notificationsGranted) {
-        fireToast(m.mail_to_note_saved(), title)
-      } else {
-        alert(m.mail_to_note_saved_title({ title }))
-      }
-    } catch (e) {
-      alert(m.mail_to_note_failed({ error: formatError(e) }))
-    }
-  }
+  const tell = notifications.tell.bind(notifications)
+  const onCreateTaskFromMail = (mail: MailRefWithSubject) => createTaskFromMail(mail, tell)
+  const onSaveMailAsNote = (mail: OpenMail) => saveMailAsNote(mail, tell)
 </script>
 
 <!-- Lock screen (#164 Phase 1B) — when the cache is in FIDO-only
@@ -3796,7 +2812,7 @@
 <!-- Forward-with-attachments confirm modal (#329).  Driven
      entirely by `pendingForwardPrompt`: setting it opens the
      prompt; either button (or the backdrop click) resolves the
-     awaited promise inside `buildForwardInitialWithAttachments`
+     awaited promise of `promptIncludeForwardAttachments`
      with the user's choice and clears the state.  Backdrop /
      Escape dismiss is treated as "Forward without" — matches
      the UX choice locked in when this feature shipped.  Sized
