@@ -129,6 +129,7 @@
     }
     const p = presets.find((x) => x.id === id)
     if (!p) return
+    unconfirmed = null
     imapHost = p.imap_host
     imapPort = p.imap_port
     smtpHost = p.smtp_host
@@ -407,6 +408,56 @@
     smtp_port: number
     smtp_tls: boolean
     source: 'autoconfig-domain' | 'autoconfig-ispdb' | 'srv' | 'preset'
+    confirm: boolean
+  }
+
+  /** Servers outside of the mail domain, named by DNS records that anyone
+   *  on the way could have forged.  They only get into the form, and with
+   *  it the password, once the user agrees. */
+  let unconfirmed = $state<{ servers: DiscoveredAccount; domain: string } | null>(null)
+
+  function answerUnconfirmed(use: boolean) {
+    if (!unconfirmed) return
+    const { servers, domain } = unconfirmed
+    unconfirmed = null
+    if (use) fillFound(servers)
+    else fillGuess(domain)
+  }
+
+  type Server = { host: string; port?: number }
+
+  /** Fill in what the user hasn't typed. */
+  function fill(imap: Server, smtp: Server) {
+    if (!imapHost) {
+      filled.imapHost = imapHost = imap.host
+      if (imap.port) imapPort = imap.port
+    }
+    if (!smtpHost) {
+      filled.smtpHost = smtpHost = smtp.host
+      if (smtp.port) smtpPort = smtp.port
+    }
+  }
+
+  function fillFound(found: DiscoveredAccount) {
+    fill(
+      { host: found.imap_host, port: found.imap_port },
+      { host: found.smtp_host, port: found.smtp_port },
+    )
+    const label =
+      found.source === 'autoconfig-domain'
+        ? m.account_setup_discovery_label_provider()
+        : found.source === 'autoconfig-ispdb'
+          ? m.account_setup_discovery_label_ispdb()
+          : found.source === 'preset'
+            ? m.account_setup_discovery_label_preset()
+            : m.account_setup_discovery_label_srv()
+    discoveryHint = m.account_setup_discovery_hint_found({ source: label })
+  }
+
+  /** When discovery returns nothing. */
+  function fillGuess(domain: string) {
+    fill({ host: `imap.${domain}` }, { host: `smtp.${domain}` })
+    discoveryHint = m.account_setup_discovery_hint_fallback({ domain })
   }
 
   let lastDiscovery = 0
@@ -426,7 +477,8 @@
       if (matched.id !== selectedPresetId) applyPreset(matched.id, true)
       return
     }
-    if (domain === filled.domain && imapHost && smtpHost) return
+    if (domain === filled.domain && (unconfirmed || (imapHost && smtpHost))) return
+    unconfirmed = null
     selectedPresetId = 'auto'
     presetAutoApplied = false
     // Only what the user typed stays.
@@ -435,16 +487,6 @@
     jmapUrl = ''
     useJmap = false
     filled = { domain, imapHost: '', smtpHost: '' }
-    const fill = (imap: { host: string; port?: number }, smtp: { host: string; port?: number }) => {
-      if (!imapHost) {
-        filled.imapHost = imapHost = imap.host
-        if (imap.port) imapPort = imap.port
-      }
-      if (!smtpHost) {
-        filled.smtpHost = smtpHost = smtp.host
-        if (smtp.port) smtpPort = smtp.port
-      }
-    }
     discoveryHint = null
     discovering = true
     const mine = ++lastDiscovery
@@ -455,19 +497,8 @@
       // Meanwhile the address or the provider was changed.
       if (filled.domain !== domain) return
       if (found) {
-        fill(
-          { host: found.imap_host, port: found.imap_port },
-          { host: found.smtp_host, port: found.smtp_port },
-        )
-        const label =
-          found.source === 'autoconfig-domain'
-            ? m.account_setup_discovery_label_provider()
-            : found.source === 'autoconfig-ispdb'
-              ? m.account_setup_discovery_label_ispdb()
-              : found.source === 'preset'
-                ? m.account_setup_discovery_label_preset()
-                : m.account_setup_discovery_label_srv()
-        discoveryHint = m.account_setup_discovery_hint_found({ source: label })
+        if (found.confirm) unconfirmed = { servers: found, domain }
+        else fillFound(found)
         return
       }
     } catch (e) {
@@ -477,9 +508,7 @@
     }
     if (filled.domain !== domain) return
 
-    // Fallback heuristic when discovery returns nothing.
-    fill({ host: `imap.${domain}` }, { host: `smtp.${domain}` })
-    discoveryHint = m.account_setup_discovery_hint_fallback({ domain })
+    fillGuess(domain)
   }
 
   // ── TLS-trust prompt state ─────────────────────────────────
@@ -622,6 +651,42 @@
   {step}
   oncancel={canCancel ? handleCancel : undefined}
 >
+      <!-- On every step up to the login test, as DNS may answer after the
+           user went on. -->
+      {#if unconfirmed && step <= submitStep}
+        <div
+          class="mb-4 p-3 rounded-lg border border-warning-500/40 bg-warning-500/10 text-sm"
+          role="alert"
+        >
+          <p class="flex items-start gap-2">
+            <Icon name="warning" size={16} />
+            <span class="min-w-0">
+              {m.account_setup_discovery_confirm_body({ domain: unconfirmed.domain })}
+            </span>
+          </p>
+          <ul class="my-2 font-mono text-xs wrap-break-word">
+            <li>{m.account_setup_step_imap()}: {unconfirmed.servers.imap_host}</li>
+            <li>{m.account_setup_step_smtp()}: {unconfirmed.servers.smtp_host}</li>
+          </ul>
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="btn btn-sm preset-outlined-surface-500"
+              onclick={() => answerUnconfirmed(true)}
+            >
+              {m.account_setup_discovery_confirm_use()}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm preset-outlined-surface-500"
+              onclick={() => answerUnconfirmed(false)}
+            >
+              {m.account_setup_discovery_confirm_skip()}
+            </button>
+          </div>
+        </div>
+      {/if}
+
       <!-- Step 0: Basic info -->
       {#if step === 0}
         <div>

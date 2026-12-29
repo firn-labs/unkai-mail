@@ -2,12 +2,11 @@
 //! [`crate::session::Session`]; only the login uses the client directly.
 
 use reqwest::Client;
-use std::sync::Arc;
 use std::time::Duration;
 
 use unkai_core::UnkaiError;
+use unkai_core::http::client_builder;
 use unkai_core::models::TrustedCert;
-use unkai_core::tls::build_client_config;
 use unkai_core::url::ensure_https;
 
 /// Build the HTTP client for requests to `url`.
@@ -17,24 +16,14 @@ use unkai_core::url::ensure_https;
 ///
 /// `trusted_certs` is the per-account pre-trusted self-signed list.
 /// Empty for the common public-CA case; populated for self-hosted NC
-/// servers whose cert isn't in webpki-roots.  We plug it into the
-/// shared rustls verifier (`unkai_core::tls::build_client_config`)
-/// so the same fingerprint-fallback path that handles IMAP/SMTP
-/// trust extends to NC HTTPS traffic.
+/// servers whose cert isn't in webpki-roots.
 pub fn build(url: &str, trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
     ensure_https(url)?;
-    // `use_preconfigured_tls` accepts the rustls config directly.
-    // Unwrap the `Arc` because `use_preconfigured_tls` takes
-    // `Any + Send + Sync` (it stashes the value internally) and
-    // unwrap-or-clone is cheap when nothing else holds the Arc.
-    let rustls_config = Arc::unwrap_or_clone(build_client_config(trusted_certs));
-    Client::builder()
+    client_builder(trusted_certs)
         // Timeouts kept generous — Login Flow v2 polling is short but
         // some self-hosted Nextclouds answer slowly on cold starts.
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(concat!("Unkai Mail/", env!("CARGO_PKG_VERSION")))
-        .use_preconfigured_tls(rustls_config)
         .build()
         .map_err(|e| UnkaiError::Network(format!("failed to build HTTP client: {e}")))
 }

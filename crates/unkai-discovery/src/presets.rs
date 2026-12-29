@@ -78,6 +78,7 @@ impl ProviderPreset {
             smtp_port: self.smtp_port,
             smtp_tls: self.smtp_tls,
             source: DiscoverySource::Preset,
+            confirm: false,
         }
     }
 }

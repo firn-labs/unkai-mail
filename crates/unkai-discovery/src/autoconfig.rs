@@ -31,16 +31,19 @@ use std::time::Duration;
 
 use quick_xml::events::Event;
 use tracing::debug;
+use unkai_core::http::{client_builder, read_body};
 use unkai_core::url::percent_encode;
 
 use crate::{DiscoveredAccount, DiscoveryError, DiscoverySource};
 
+/// These files have a few kilobytes.
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
 /// Try the three autoconfig URLs in order. Returns the first that
 /// parses to a usable IMAP+SMTP pair.
 pub async fn discover(domain: &str, email: &str) -> Result<DiscoveredAccount, DiscoveryError> {
-    let client = reqwest::Client::builder()
+    let client = client_builder(&[])
         .timeout(Duration::from_secs(5))
-        .user_agent("unkai-mail-discovery/0.1")
         .build()
         .map_err(|e| DiscoveryError::Network(format!("build http client: {e}")))?;
 
@@ -67,14 +70,16 @@ pub async fn discover(domain: &str, email: &str) -> Result<DiscoveredAccount, Di
     for (url, source) in candidates {
         debug!("Trying autoconfig URL: {url}");
         match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.text().await {
-                Ok(body) => match parse(&body, source) {
+            Ok(resp) if resp.status().is_success() => match read_body(resp, MAX_CONFIG_BYTES).await
+            {
+                Ok(Some(body)) => match parse(&String::from_utf8_lossy(&body), source) {
                     Ok(found) => {
                         debug!("Autoconfig hit: {url}");
                         return Ok(found);
                     }
                     Err(e) => debug!("autoconfig parse failed for {url}: {e}"),
                 },
+                Ok(None) => debug!("autoconfig {url} is too large"),
                 Err(e) => debug!("autoconfig body read failed for {url}: {e}"),
             },
             Ok(resp) => debug!("autoconfig {url} returned HTTP {}", resp.status()),
@@ -187,6 +192,7 @@ fn parse(xml: &str, source: DiscoverySource) -> Result<DiscoveredAccount, Discov
             smtp_port: s.port.unwrap_or(587),
             smtp_tls: tls_for(s.socket.as_deref(), s.port),
             source,
+            confirm: false,
         }),
         _ => Err(DiscoveryError::NotFound),
     }

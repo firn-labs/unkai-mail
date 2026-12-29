@@ -1,13 +1,13 @@
 //! HTTP for CalDAV and CardDAV: reqwest with sign-in, certificates and
 //! the WebDAV methods `reqwest::Method` doesn't have.
 
-use reqwest::{Client, Method, Response};
-use std::sync::Arc;
+use reqwest::redirect::Policy;
+use reqwest::{Client, ClientBuilder, Method, Response};
 use std::time::Duration;
 
 use unkai_core::UnkaiError;
+use unkai_core::http::client_builder;
 use unkai_core::models::TrustedCert;
-use unkai_core::tls::build_client_config;
 use unkai_core::url::ensure_https;
 
 use crate::DavService;
@@ -16,37 +16,28 @@ use crate::DavService;
 ///
 /// `trusted_certs` is the per-account self-signed-cert trust list
 /// (#253) — empty for the public-CA case, populated for self-hosted
-/// servers whose TLS cert isn't in webpki-roots.  Plumbed through
-/// the same `build_client_config` helper IMAP/SMTP use, so the
-/// fingerprint-fallback verifier covers HTTPS too.
+/// servers whose TLS cert isn't in webpki-roots.
 pub fn build(trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
-    build_with(trusted_certs, reqwest::redirect::Policy::default())
+    finish(client_builder(trusted_certs))
 }
 
 /// Same client as [`build`] but with automatic redirect following
 /// turned off (#413).
 ///
-/// reqwest's default policy rewrites a redirected PROPFIND into a
+/// reqwest rewrites a redirected PROPFIND into a
 /// GET (per the usual 301/302/303 browser semantics), which breaks
 /// the RFC 6764 `/.well-known/…` bootstrap — those endpoints
 /// answer with a redirect to the real DAV context path and expect
 /// the client to repeat the *same* method there. Discovery follows
 /// the hops manually instead.
 pub fn build_no_redirect(trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
-    build_with(trusted_certs, reqwest::redirect::Policy::none())
+    finish(client_builder(trusted_certs).redirect(Policy::none()))
 }
 
-fn build_with(
-    trusted_certs: &[TrustedCert],
-    redirect: reqwest::redirect::Policy,
-) -> Result<Client, UnkaiError> {
-    let rustls_config = Arc::unwrap_or_clone(build_client_config(trusted_certs));
-    Client::builder()
+fn finish(builder: ClientBuilder) -> Result<Client, UnkaiError> {
+    builder
         .timeout(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(15))
-        .user_agent(concat!("Unkai Mail DAV/", env!("CARGO_PKG_VERSION")))
-        .use_preconfigured_tls(rustls_config)
-        .redirect(redirect)
         .build()
         .map_err(|e| UnkaiError::Network(format!("failed to build DAV HTTP client: {e}")))
 }

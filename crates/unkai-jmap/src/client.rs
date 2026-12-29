@@ -8,13 +8,12 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 use unkai_core::error::UnkaiError;
+use unkai_core::http::client_builder;
 use unkai_core::models::{EmailEnvelope, Folder, TrustedCert, priority_from_headers};
 use unkai_core::search::MailQuery;
-use unkai_core::tls::build_client_config;
 use unkai_core::url::{ensure_https, percent_encode};
 use url::Url;
 
@@ -905,21 +904,9 @@ impl JmapClient {
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn http_client(trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
-    // A redirect must not lead the password to an unencrypted address.
-    let redirects = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            attempt.error("too many redirects")
-        } else if let Err(e) = ensure_https(attempt.url().as_str()) {
-            attempt.error(e)
-        } else {
-            attempt.follow()
-        }
-    });
-    Client::builder()
+    client_builder(trusted_certs)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(120))
-        .use_preconfigured_tls(Arc::unwrap_or_clone(build_client_config(trusted_certs)))
-        .redirect(redirects)
         .build()
         .map_err(|e| UnkaiError::Network(format!("Failed to build HTTP client: {e}")))
 }
