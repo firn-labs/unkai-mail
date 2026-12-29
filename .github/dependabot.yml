@@ -70,9 +70,8 @@ updates:
   # Pin-bump Action versions so we don't silently drift onto a
   # compromised tag (the `tj-actions/changed-files` 2025 incident
   # shipped a credential-harvesting payload via a re-tagged release).
-  # We pin to major versions in the workflow files; Dependabot opens
-  # PRs when a new major is available so we can review the diff
-  # before adopting.
+  # The workflow files name a commit, which nobody can change, with the
+  # version in a comment.  Dependabot updates both.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
