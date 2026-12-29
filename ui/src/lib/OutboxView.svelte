@@ -21,8 +21,8 @@
 
   import * as api from './api'
   import { sanitizeMailHtml } from './mailHtml'
-  import { blockRemoteContent } from './remoteContent'
-  import { prepareLinks } from './links'
+  import { showsRemoteContent } from './remoteContent'
+  import { prepareMail } from './shownMail'
   import MailBody from './MailBody.svelte'
   import RemoteImagesBanner from './RemoteImagesBanner.svelte'
   import Icon from './Icon.svelte'
@@ -220,15 +220,18 @@
   /** The row whose images the user wants to see. */
   let imagesShownFor = $state<number | null>(null)
 
-  // Our own mail, but the quote in it can track us.
+  // Our own mail, but the quote in it can track us.  Our signature says
+  // nothing about the quote, so it isn't passed on here.
   const cleanBody = $derived(parsed?.body_html ? sanitizeMailHtml(parsed.body_html) : '')
-  const rendered = $derived.by(() => {
-    const doc = new DOMParser().parseFromString(cleanBody, 'text/html')
-    const showImages = autoLoadRemoteImages || imagesShownFor === row.id
-    const hadBlocked = !showImages && blockRemoteContent(doc)
-    const urls = prepareLinks(doc)
-    return { html: doc.body.innerHTML, hadBlocked, urls }
-  })
+  const isEncrypted = $derived(['pgp', 'smime'].includes(parsed?.encryption_mode ?? ''))
+  const rendered = $derived(
+    prepareMail(cleanBody, {
+      showRemote: showsRemoteContent(
+        { protection: isEncrypted ? 'encrypted' : null },
+        { asked: imagesShownFor === row.id, allowed: autoLoadRemoteImages },
+      ),
+    }),
+  )
 
   /** True when this queued message will exercise the PGP private
    *  key on send — either full `multipart/encrypted` (encryption

@@ -18,7 +18,7 @@ export interface Threading {
   draftAccountId?: string
 }
 
-interface ThreadedMail {
+export interface ThreadedMail {
   message_id?: string | null
   in_reply_to?: string | null
   references_ids?: string[]
@@ -69,7 +69,7 @@ export function answerFromOutbox(
   return { threading, repliedTo: { accountId: accountId ?? sendingAccountId, folder, uid, kind } }
 }
 
-interface ProtectedMail {
+export interface ProtectedMail {
   protection?: string | null
   /** `'pgp'` or `'smime'`, only known right after decrypting. */
   encrypted_with?: string | null

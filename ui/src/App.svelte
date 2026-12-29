@@ -27,11 +27,12 @@
     reopenedDraft,
     threadingForReply,
     wasEncrypted,
-    withDecrypted,
   } from './lib/mailDraft'
+  import { DecryptPrompt } from './lib/decryptPrompt.svelte'
+  import DecryptPromptDialog from './lib/DecryptPromptDialog.svelte'
+  import ForwardAttachmentsDialog from './lib/ForwardAttachmentsDialog.svelte'
   import { setMailtoHandler } from './lib/links'
   import Icon from './lib/Icon.svelte'
-  import PasswordInput from './lib/PasswordInput.svelte'
   import IconRail, { type RailView } from './lib/IconRail.svelte'
   import { initUpdater, type AppSettingsUpdater } from './lib/updaterStore.svelte'
   import Sidebar from './lib/Sidebar.svelte'
@@ -1266,7 +1267,7 @@
           // payload) and validated the user's key, so a second
           // prompt here would be a double prompt for the same
           // operation.  Without this bypass, the forward-needs-
-          // attachment-key check inside `ensureDecryptedForReply`
+          // attachment-key check inside `decryptPrompt.decrypt`
           // re-fires on every popout-originated forward of an
           // encrypted message and confuses the UI: a popout prompt
           // that does nothing because its resolver isn't the same
@@ -1276,7 +1277,7 @@
           // When `pgpPassphrase` is null/undefined either the source
           // was plaintext (no key needed) or the popout's body cache
           // was already populated and the kind isn't 'forward' — in
-          // both cases `ensureDecryptedForReply` would short-circuit
+          // both cases `decryptPrompt.decrypt` would short-circuit
           // to a no-op anyway, but we call it for the safety-net
           // case of an old popout build that doesn't emit the
           // `pgpPassphrase` field.
@@ -1292,7 +1293,7 @@
             composeReady = mail
             attachmentPassphrase = pgpPassphrase
           } else {
-            const ready = await ensureDecryptedForReply(mail, kind)
+            const ready = await decryptPrompt.decrypt(mail, kind)
             if (!ready) return
             composeReady = ready.mail
             attachmentPassphrase = ready.passphrase
@@ -1772,7 +1773,7 @@
       mailListEnvelopes = []
       mailListThreadMembers = new Map()
       appContextMenu = null
-      pendingDecryptPrompt = null
+      decryptPrompt.cancel()
       pendingForwardPrompt = null
       meetingDraft = null
       settingsCategory = 'general'
@@ -2460,36 +2461,6 @@
   // Compose window instead of the in-window modal — without the
   // shared helpers, the popout path would silently drift away
   // from the main-window flow on every future tweak.
-  /** #341 — does the cached body actually need a decrypt round-trip?
-   *  Only true when the message was encrypted *and* neither plain
-   *  text nor HTML body is sitting in the local cache.  When the
-   *  user has already clicked Decrypt in MailView, the cache row
-   *  carries the plaintext and we can build the quoted-history
-   *  block straight from it without re-prompting. */
-  function needsDecryptForReply(mail: OpenMail): boolean {
-    if (!wasEncrypted(mail)) return false
-    const hasText = (mail.body_text ?? '').trim().length > 0
-    const hasHtml = (mail.body_html ?? '').trim().length > 0
-    return !hasText && !hasHtml
-  }
-
-  /** #341 — does the Forward path need to *collect* a passphrase
-   *  regardless of whether the body is already in the cache?  Yes
-   *  when the source was encrypted and carries at least one
-   *  attachment — `download_decrypted_attachment` is the only path
-   *  that walks the *inner* MIME tree to extract real bytes; the
-   *  plain `download_email_attachment` returns the outer envelope's
-   *  `application/pgp-encrypted` "Version: 1" header for the same
-   *  inner part_id.  Decoupled from `needsDecryptForReply` because
-   *  this can be true when the cached body short-circuits the
-   *  body-decrypt prompt (user opened the message before clicking
-   *  Forward) but attachments still need the key. */
-  function needsPassphraseForForwardAttachments(
-    mail: ForwardableMail,
-  ): boolean {
-    return wasEncrypted(mail) && mail.attachments.length > 0
-  }
-
   function buildReplyInitial(
     mail: ReplyableMail,
     kind: NonNullable<ComposeInitial['repliedTo']>['kind'] = 'reply',
@@ -2555,192 +2526,8 @@
     }
   }
 
-  /** #341 — promise-based passphrase prompt for Reply / Forward on
-   *  an encrypted message that hasn't been decrypted yet.  Held as
-   *  `{ kind, fromName, resolve, error?, busy }` so the async
-   *  reply/forward flow below can `await` the user's input via a
-   *  promise; the modal's buttons (and the backdrop dismiss) call
-   *  `resolveDecryptPrompt` and clear this state.  `error` and
-   *  `busy` are flipped by the wrapper that calls `decrypt_message`
-   *  so a wrong passphrase keeps the modal up with a visible
-   *  message instead of forcing the user to re-click Reply. */
-  type DecryptPromptKind = 'reply' | 'reply-all' | 'forward' | 'edit-draft'
-  let pendingDecryptPrompt = $state<{
-    kind: DecryptPromptKind
-    fromName: string
-    resolve: (passphrase: string | null) => void
-    error: string
-    busy: boolean
-    /** Bound to the password input — kept on the prompt object
-     *  rather than as a top-level `$state` so reopening the modal
-     *  for a different message can't carry over a value the user
-     *  typed for the previous one. */
-    value: string
-  } | null>(null)
-
-  function resolveDecryptPrompt(passphrase: string | null) {
-    if (!pendingDecryptPrompt) return
-    if (pendingDecryptPrompt.busy) return
-    // Snapshot the resolver before clearing so the closure isn't
-    // racing the state mutation; the busy guard above means we
-    // never race the in-flight decrypt_message call.
-    const { resolve } = pendingDecryptPrompt
-    pendingDecryptPrompt = null
-    resolve(passphrase)
-  }
-
-  /** Result of `ensureDecryptedForReply`.  `mail` carries the
-   *  (possibly newly-decrypted) source; `passphrase` carries the
-   *  passphrase the user supplied at the prompt — held just long
-   *  enough for the caller to run a follow-up decrypt operation
-   *  (e.g. forward-with-attachments needs to decrypt each
-   *  attachment with the same key, #341).  `null` when no decrypt
-   *  was needed (plaintext source / already-decrypted cache hit).
-   *  The caller MUST NOT persist the passphrase anywhere — its
-   *  lifetime is bounded by the current Reply / Forward operation
-   *  per #57's "never persist passphrases" posture. */
-  type DecryptedForReply<T> = {
-    mail: T
-    passphrase: string | null
-  }
-
-  /** #341 — collect (and validate) the passphrase needed for a
-   *  Reply / Forward of an encrypted source.  Two trigger conditions:
-   *  the cached body is empty (so we must decrypt to populate the
-   *  quoted-history block), or the Forward path needs the key to
-   *  decrypt attachment bytes through `download_decrypted_attachment`.
-   *
-   *  On wrong passphrase the modal stays up with an inline error
-   *  (the user re-tries inside the same prompt).  On cancel returns
-   *  `null` so the caller can abort the Reply / Forward open instead
-   *  of pushing an empty quoted-history into Compose.  Pass-through
-   *  (no prompt, `passphrase: null`) when neither trigger fires.
-   *
-   *  We always validate the passphrase by actually running
-   *  `decrypt_message` even when the body is already cached: this
-   *  is the only way to know the typed passphrase is correct before
-   *  the user wades into Compose and fails at attachment-fetch
-   *  time.  The re-decrypt is cheap and the body it produces is
-   *  identical to what's already cached, so the second `.body_text`
-   *  / `.body_html` overlay is a no-op for the caller. */
-  async function ensureDecryptedForReply<T extends ReplyableMail>(
-    mail: T,
-    kind: DecryptPromptKind,
-  ): Promise<DecryptedForReply<T> | null> {
-    const bodyNeedsDecrypt = needsDecryptForReply(mail)
-    // The forward-attachment check is gated on `kind === 'forward'`
-    // because Reply / Reply All never carry the source attachments
-    // through to the outgoing draft; the passphrase would just sit
-    // unused.  Cast is safe because only the `onForward` callers
-    // ever pass a `ForwardableMail` in, and `attachments` is the
-    // only field this check inspects.
-    const forwardNeedsAttachmentKey =
-      kind === 'forward' &&
-      needsPassphraseForForwardAttachments(mail as unknown as ForwardableMail)
-    // Saving replaces the draft, so what is opened must be complete.
-    const draftNeedsKey = kind === 'edit-draft' && wasEncrypted(mail)
-    if (!bodyNeedsDecrypt && !forwardNeedsAttachmentKey && !draftNeedsKey) {
-      return { mail, passphrase: null }
-    }
-    // #341 — try the keychain-resolved auto-decrypt first.  Returns
-    // `null` immediately (one cheap keychain query, no IMAP round-
-    // trip) when the account hasn't opted into "Unlock
-    // automatically", so opt-out users pay nothing here and fall
-    // through to the manual prompt below.  On success the Reply /
-    // Forward flow continues straight into Compose with no
-    // passphrase modal — exactly the "set it and forget it"
-    // promise of the per-account opt-in.
-    let lastError = ''
-    try {
-      const auto = await api.crypto.tryAutoDecryptMessage({
-        accountId: mail.account_id,
-        folder: mail.folder,
-        uid: mail.uid,
-      })
-      if (auto) {
-        return {
-          mail: withDecrypted(mail, auto),
-          // Empty-string passphrase — downstream attachment fetches
-          // inside the forward fan-out route through the keychain
-          // via the backend's `resolve_pgp_passphrase` fallback,
-          // rather than carrying a plaintext passphrase through
-          // the JS layer.
-          passphrase: '',
-        }
-      }
-    } catch (e) {
-      // Opt-in is on but decrypt failed (passphrase no longer
-      // unlocks, key rotated, ciphertext corrupt, …).  Fall
-      // through to the manual prompt with the error pinned above
-      // the input so the user can recover by typing a fresh
-      // value.
-      const raw = formatError(e) || m.mail_decrypt_failed()
-      lastError = raw.replace(/^Crypto:\s*/i, '')
-    }
-    while (true) {
-      const passphrase = await new Promise<string | null>((resolve) => {
-        pendingDecryptPrompt = {
-          kind,
-          fromName: mail.from,
-          resolve,
-          error: lastError,
-          busy: false,
-          value: '',
-        }
-      })
-      if (passphrase == null) {
-        // User dismissed — clear the modal (the resolver clears
-        // `pendingDecryptPrompt` itself only when called via
-        // `resolveDecryptPrompt`; resolving directly through the
-        // closure above doesn't touch the state object).
-        pendingDecryptPrompt = null
-        return null
-      }
-      // Flip the same modal into a busy frame so the user sees
-      // immediate feedback while the IMAP fetch + rpgp decrypt run.
-      pendingDecryptPrompt = {
-        kind,
-        fromName: mail.from,
-        resolve: () => {},
-        error: '',
-        busy: true,
-        value: passphrase,
-      }
-      try {
-        // Pull `attachments` back too — `decrypt_message` returns the
-        // full `Email`, and the attachments list on a freshly-
-        // decrypted message indexes the *inner* MIME tree (the real
-        // files), whereas the cached envelope the user clicked
-        // Forward on still lists the *outer* `multipart/encrypted`
-        // parts (`application/pgp-encrypted` "Version: 1" + the
-        // armored octet-stream).  Without overlaying this, the
-        // forward fan-out would call `download_decrypted_attachment`
-        // with the *outer* part_ids and ship the wrong bytes (or
-        // error out) — exactly the symptom that re-surfaced after
-        // the prior fix.
-        const decrypted = await api.crypto.decryptMessage({
-          accountId: mail.account_id,
-          folder: mail.folder,
-          uid: mail.uid,
-          pgpPassphrase: passphrase,
-        })
-        pendingDecryptPrompt = null
-        return {
-          mail: withDecrypted(mail, decrypted),
-          passphrase,
-        }
-      } catch (e) {
-        // Strip the `Crypto: ` variant prefix from UnkaiError (same
-        // idiom MailView's runDecrypt uses) so the message reads as
-        // a clean sentence rather than a typed-enum dump.  Loop
-        // around — the next iteration re-mounts the prompt with
-        // `error` populated so the user can retry without losing
-        // their place.
-        const raw = formatError(e) || m.mail_decrypt_failed()
-        lastError = raw.replace(/^Crypto:\s*/i, '')
-      }
-    }
-  }
+  /** Decrypts the mail the user answers, forwards or edits (#341). */
+  const decryptPrompt = new DecryptPrompt()
 
   /** Whatever comes out of a mail leaves from the account that has it. */
   function openAnswer(mail: { account_id: string }, initial: ComposeInitial): string {
@@ -2749,7 +2536,7 @@
 
   function onReply(mail: ReplyableMail) {
     void (async () => {
-      const ready = await ensureDecryptedForReply(mail, 'reply')
+      const ready = await decryptPrompt.decrypt(mail, 'reply')
       if (!ready) return
       openAnswer(ready.mail, buildReplyInitial(ready.mail))
     })()
@@ -2757,7 +2544,7 @@
 
   function onReplyAll(mail: ReplyableMail) {
     void (async () => {
-      const ready = await ensureDecryptedForReply(mail, 'reply-all')
+      const ready = await decryptPrompt.decrypt(mail, 'reply-all')
       if (!ready) return
       openAnswer(ready.mail, buildReplyAllInitial(ready.mail))
     })()
@@ -2805,7 +2592,7 @@
   }
 
   async function editDraft(source: DraftMail) {
-    const ready = await ensureDecryptedForReply(source, 'edit-draft')
+    const ready = await decryptPrompt.decrypt(source, 'edit-draft')
     if (!ready) return
     const { mail, passphrase } = ready
     // The attachments get new content IDs, so links to them in the old
@@ -2952,7 +2739,7 @@
     // attachment's bytes also come from the decrypted inner tree —
     // otherwise we'd ship the outer envelope's `application/pgp-encrypted`
     // "Version: 1" header instead of the file.
-    const ready = await ensureDecryptedForReply(mail, 'forward')
+    const ready = await decryptPrompt.decrypt(mail, 'forward')
     if (!ready) return
     const composeId = openAnswer(ready.mail, buildForwardInitial(ready.mail))
     if (ready.mail.attachments.length === 0) return
@@ -4017,143 +3804,13 @@
      AccountSettings so the visual treatment of confirm-style
      overlays stays consistent across the app. -->
 {#if pendingForwardPrompt}
-  <div
-    class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="forward-attachments-title"
-    tabindex="-1"
-    onclick={(e) => {
-      // Only the backdrop itself counts as "dismiss" — button
-      // clicks inside the card bubble up to this handler too, and
-      // without the target check an "Include attachments" click
-      // would also fire the skip path on its way past.
-      if (e.target === e.currentTarget) resolveForwardPrompt(false)
-    }}
-    onkeydown={(e) => e.key === 'Escape' && resolveForwardPrompt(false)}
-  >
-    <div
-      class="card p-5 max-w-sm w-[90%] glass-float rounded-2xl"
-    >
-      <h2 id="forward-attachments-title" class="text-base font-semibold mb-2">
-        {m.compose_forward_attachments_title()}
-      </h2>
-      <p class="text-sm text-surface-600 dark:text-surface-300 mb-4">
-        {m.compose_forward_attachments_body({ count: pendingForwardPrompt.count })}
-      </p>
-      <div class="flex justify-end gap-2">
-        <button
-          type="button"
-          class="btn btn-sm preset-outlined-surface-500"
-          onclick={() => resolveForwardPrompt(false)}
-        >
-          {m.compose_forward_attachments_skip()}
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm preset-filled-primary-500"
-          onclick={() => resolveForwardPrompt(true)}
-        >
-          {m.compose_forward_attachments_include()}
-        </button>
-      </div>
-    </div>
-  </div>
+  <ForwardAttachmentsDialog
+    count={pendingForwardPrompt.count}
+    onanswer={resolveForwardPrompt}
+  />
 {/if}
 
-<!-- #341 — decrypt-passphrase prompt for Reply / Forward on a still-
-     encrypted message.  Driven entirely by `pendingDecryptPrompt`:
-     setting it opens the modal; submit / cancel / backdrop /
-     Escape call `resolveDecryptPrompt`, which fulfils the awaited
-     promise inside `ensureDecryptedForReply` so the reply / forward
-     pipeline can continue (or abort cleanly on cancel).  The busy
-     flag locks every dismiss path while `decrypt_message` is in
-     flight so a backdrop click can't tear down the modal halfway
-     through the IPC. -->
-{#if pendingDecryptPrompt}
-  <div
-    class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="decrypt-prompt-title"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) resolveDecryptPrompt(null)
-    }}
-    onkeydown={(e) => e.key === 'Escape' && resolveDecryptPrompt(null)}
-  >
-    <div
-      class="card p-5 max-w-sm w-[90%] glass-float rounded-2xl"
-    >
-      <h2 id="decrypt-prompt-title" class="text-base font-semibold mb-2">
-        {pendingDecryptPrompt.kind === 'forward'
-          ? m.mail_decrypt_for_forward_title()
-          : pendingDecryptPrompt.kind === 'edit-draft'
-            ? m.mail_decrypt_for_draft_title()
-            : m.mail_decrypt_for_reply_title()}
-      </h2>
-      <p class="text-sm text-surface-600 dark:text-surface-300 mb-3">
-        {pendingDecryptPrompt.kind === 'forward'
-          ? m.mail_decrypt_for_forward_body({
-              sender: pendingDecryptPrompt.fromName,
-            })
-          : pendingDecryptPrompt.kind === 'edit-draft'
-            ? m.mail_decrypt_for_draft_body()
-            : m.mail_decrypt_for_reply_body({
-                sender: pendingDecryptPrompt.fromName,
-              })}
-      </p>
-      <form
-        onsubmit={(e) => {
-          e.preventDefault()
-          if (!pendingDecryptPrompt || pendingDecryptPrompt.busy) return
-          resolveDecryptPrompt(pendingDecryptPrompt.value)
-        }}
-      >
-        <label
-          for="decrypt-prompt-passphrase"
-          class="block text-xs text-surface-500 mb-1"
-        >
-          {m.mail_decrypt_passphrase_label()}
-        </label>
-        <!-- Focus pulls to the field the moment the modal mounts so
-             the user can start typing without an extra click — the
-             component's `autofocus` prop defers via microtask and
-             skips the busy frame during an in-flight decrypt. -->
-        <PasswordInput
-          id="decrypt-prompt-passphrase"
-          class="mb-2"
-          inputClass="px-3 py-2 text-sm rounded-lg"
-          bind:value={pendingDecryptPrompt.value}
-          disabled={pendingDecryptPrompt.busy}
-          autofocus={!pendingDecryptPrompt.busy}
-        />
-        {#if pendingDecryptPrompt.error}
-          <p class="text-xs text-error-500 mb-3">{pendingDecryptPrompt.error}</p>
-        {/if}
-        <div class="flex justify-end gap-2 mt-2">
-          <button
-            type="button"
-            class="btn btn-sm preset-outlined-surface-500"
-            disabled={pendingDecryptPrompt.busy}
-            onclick={() => resolveDecryptPrompt(null)}
-          >
-            {m.mail_decrypt_cancel_button()}
-          </button>
-          <button
-            type="submit"
-            class="btn btn-sm preset-filled-primary-500"
-            disabled={pendingDecryptPrompt.busy || !pendingDecryptPrompt.value}
-          >
-            {pendingDecryptPrompt.busy
-              ? m.mail_decrypt_busy_button()
-              : m.mail_decrypt_submit_button()}
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-{/if}
+<DecryptPromptDialog prompt={decryptPrompt} />
 
 <!-- "Respond with meeting" event editor — mounted at the app level
      so it can overlay any view. Driven entirely by `meetingDraft`:
