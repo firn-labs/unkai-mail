@@ -383,6 +383,8 @@ We run a **two-tier CI model** so daily dev stays fast and the heavy security su
 | `release.yml` | Push of a `v*` tag (or manual dispatch for a dry-run) | Runs the full quality gate + scanners; if all green, matrix-builds Tauri installers and uploads them to a draft GitHub Release |
 | `weekly-security.yml` | Sunday 06:00 UTC | Runs the full quality gate + scanners on `main` so the Security tab keeps fresh data between releases |
 
+Actions are pinned to a commit, with the version in a comment (`uses: actions/checkout@<sha> # v7.0.1`). A tag can be moved to other code, and the release workflow has the signing key.
+
 **What this means for daily work:**
 
 - Push freely on any branch — only the 2-minute smoke runs.

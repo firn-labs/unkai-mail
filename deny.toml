@@ -22,34 +22,8 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = [
-  # GTK3 chain via font-kit (transitive, upstream-blocked)
-  "RUSTSEC-2024-0413",
-  "RUSTSEC-2024-0416",
-  "RUSTSEC-2025-0057",
-  "RUSTSEC-2024-0412",
-  "RUSTSEC-2024-0418",
-  "RUSTSEC-2024-0411",
-  "RUSTSEC-2024-0417",
-  "RUSTSEC-2024-0414",
-  "RUSTSEC-2024-0415",
-  "RUSTSEC-2024-0420",
-  "RUSTSEC-2024-0419",
-  "RUSTSEC-2024-0429",
-  # unic-* chain via rrule
-  "RUSTSEC-2025-0081",
-  "RUSTSEC-2025-0075",
-  "RUSTSEC-2025-0080",
-  "RUSTSEC-2025-0100",
-  "RUSTSEC-2025-0098",
   # Other transitive deps
   "RUSTSEC-2025-0052", # async-std
-  "RUSTSEC-2024-0370", # proc-macro-error
-  "RUSTSEC-2026-0097", # rand 0.7 / 0.8
-  # quick-xml < 0.41 DoS advisories — only the transitive 0.37/0.38
-  # copies via tauri-winrt-notification and plist remain; they parse
-  # locally generated XML only. Our own workspace dep is on 0.41.
-  "RUSTSEC-2026-0194", # quick-xml (quadratic dup-attr check)
-  "RUSTSEC-2026-0195", # quick-xml (unbounded ns alloc)
   # rsa Marvin timing attack (CVE-2023-49092) via pgp — fixed in rsa
   # 0.10, but every pgp release (up to 0.22.1) still requires rsa 0.9; not exploitable without a remote decryption-timing oracle.
   "RUSTSEC-2023-0071", # rsa (Marvin)
