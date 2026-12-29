@@ -81,6 +81,7 @@ impl Context {
         // `len` describe `der`.  `d2i_PKCS12` fills the empty structure,
         // which keeps its context.  If it fails, it frees the structure
         // and sets `p12` to null.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             let mut p12 = PKCS12_init_ex(Nid::PKCS7_DATA.as_raw(), self.lib.as_ptr(), ptr::null());
             if p12.is_null() || openssl_sys::d2i_PKCS12(&mut p12, &mut data, len).is_null() {
