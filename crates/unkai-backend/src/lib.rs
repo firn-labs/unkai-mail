@@ -137,6 +137,12 @@ pub trait MailBackend: Send {
         Err(self.kind().unsupported(Operation::Reconcile))
     }
 
+    /// The UIDs of all unread messages in the folder, also of those that
+    /// aren't in the cache.
+    async fn list_unread_uids(&mut self, _folder: &str) -> Result<Vec<u32>, UnkaiError> {
+        Err(self.kind().unsupported(Operation::Reconcile))
+    }
+
     async fn fetch_flags(
         &mut self,
         _folder: &str,

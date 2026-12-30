@@ -402,6 +402,12 @@ impl MailBackend for JmapBackend {
         Ok(uids.into_values().collect())
     }
 
+    async fn list_unread_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
+        let mailbox = self.mailbox(folder).await?;
+        let ids = self.client.unread_ids(&mailbox).await?;
+        Ok(self.uids(&mailbox, &ids).await?.into_values().collect())
+    }
+
     async fn fetch_flags(
         &mut self,
         folder: &str,

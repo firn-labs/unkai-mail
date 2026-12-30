@@ -82,15 +82,15 @@ async fn folders_have_full_names_and_roles() {
     let mock = Mock::start().await;
     let client = connect(&mock).await;
     let folders = client.list_folders().await.unwrap();
-    assert_eq!(folders[0].name, "Inbox");
+    assert_eq!(folders[0].name, "INBOX");
     assert_eq!(folders[0].unread_count, Some(3));
     assert_eq!(folders[0].attributes, ["Inbox"]);
     let names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
     // The last two name each other as parent.
-    for name in ["Inbox/Work", "Drafts", "Sent", "B/A", "A/B"] {
+    for name in ["INBOX/Work", "Drafts", "Sent", "B/A", "A/B"] {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
-    for (name, id) in [("INBOX", "in"), ("Inbox/Work", "work"), ("Sent", "sent")] {
+    for (name, id) in [("INBOX", "in"), ("INBOX/Work", "work"), ("Sent", "sent")] {
         assert_eq!(client.find_mailbox(name).await.unwrap().0, id);
     }
     assert!(client.find_mailbox("Work").await.is_err());
@@ -249,26 +249,26 @@ async fn folders_are_created_renamed_and_deleted() {
         let folders = client.list_folders().await.unwrap();
         folders.into_iter().map(|f| f.name).collect()
     };
-    client.create_mailbox("Inbox/Work/2026/May").await.unwrap();
-    assert!(client.create_mailbox("Inbox/Work").await.is_err());
-    assert!(names().await.contains(&"Inbox/Work/2026/May".to_string()));
+    client.create_mailbox("INBOX/Work/2026/May").await.unwrap();
+    assert!(client.create_mailbox("INBOX/Work").await.is_err());
+    assert!(names().await.contains(&"INBOX/Work/2026/May".to_string()));
     assert_eq!(mock.server().count("Mailbox/set"), 2);
 
-    let full = client.delete_mailbox("Inbox/Work/2026").await.unwrap_err();
+    let full = client.delete_mailbox("INBOX/Work/2026").await.unwrap_err();
     assert!(full.to_string().contains("mailboxHasChild"), "{full}");
 
     client
-        .rename_mailbox("Inbox/Work/2026/May", "June")
+        .rename_mailbox("INBOX/Work/2026/May", "June")
         .await
         .unwrap();
     assert!(names().await.contains(&"June".to_string()));
-    client.rename_mailbox("June", "Inbox/July").await.unwrap();
-    assert!(names().await.contains(&"Inbox/July".to_string()));
+    client.rename_mailbox("June", "INBOX/July").await.unwrap();
+    assert!(names().await.contains(&"INBOX/July".to_string()));
 
     // Only the exact name counts here.
     assert!(client.delete_mailbox("inbox/work").await.is_err());
-    client.delete_mailbox("Inbox/July").await.unwrap();
-    assert!(!names().await.contains(&"Inbox/July".to_string()));
+    client.delete_mailbox("INBOX/July").await.unwrap();
+    assert!(!names().await.contains(&"INBOX/July".to_string()));
 }
 
 #[tokio::test]

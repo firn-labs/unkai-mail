@@ -150,7 +150,7 @@ pub async fn fetch_envelopes(
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::fetch_envelopes(account_id, folder, limit, &cache).await
+    cmds::mail::fetch_envelopes(account_id, folder, limit, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -161,7 +161,7 @@ pub async fn fetch_folders(
 ) -> Result<Vec<Folder>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
     let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::fetch_folders(account_id, &cache).await
+    cmds::mail::fetch_folders(account_id, &cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -228,7 +228,7 @@ pub async fn fetch_unified_envelopes(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_unified_envelopes(folder, limit, &h.ctx.cache).await
+    cmds::mail::fetch_unified_envelopes(folder, limit, &h.ctx.cache, h.ctx.ui.as_ref()).await
 }
 
 #[tauri::command]
@@ -239,7 +239,8 @@ pub async fn fetch_unified_special_envelopes(
     reg: State<'_, ProfileRegistry>,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::mail::fetch_unified_special_envelopes(special, limit, &h.ctx.cache).await
+    cmds::mail::fetch_unified_special_envelopes(special, limit, &h.ctx.cache, h.ctx.ui.as_ref())
+        .await
 }
 
 #[tauri::command(async)]

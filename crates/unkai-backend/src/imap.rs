@@ -86,6 +86,10 @@ impl MailBackend for ImapClient {
         ImapClient::list_all_uids(self, folder).await
     }
 
+    async fn list_unread_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
+        ImapClient::list_unread_uids(self, folder).await
+    }
+
     async fn fetch_flags(
         &mut self,
         folder: &str,

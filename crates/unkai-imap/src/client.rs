@@ -1934,6 +1934,15 @@ impl ImapClient {
         Ok(uids)
     }
 
+    /// The UIDs of all unread messages in the folder.
+    pub async fn list_unread_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
+        let (total, _) = self.select_folder(folder).await?;
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        self.search_uids("UNSEEN").await
+    }
+
     /// Search on the server, for mail that isn't in the cache.
     ///
     /// How well and how fast this works depends on the server, so the UI
@@ -3476,6 +3485,7 @@ mod server_tests {
                     .iter()
                     .filter(|(uid, flags)| match rest {
                         ["ALL"] => !folder.silent_search,
+                        ["UNSEEN"] => !flags.contains("\\Seen"),
                         ["UID", set] => in_set(set, **uid),
                         ["DELETED", "NOT", "UID", set] => {
                             flags.contains("\\Deleted") && !in_set(set, **uid)
@@ -3620,6 +3630,16 @@ mod server_tests {
         assert_eq!(client.list_all_uids("f").await.unwrap().len(), 2);
         folder.lock().unwrap().silent_search = true;
         assert!(client.list_all_uids("f").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn read_mail_is_not_listed_as_unread() {
+        let (mut client, _folder) = connect(&[], true).await;
+        assert!(client.list_unread_uids("f").await.unwrap().is_empty());
+
+        let (mut client, _folder) = connect(&[1, 2], true).await;
+        client.mark_as_read("f", 1).await.unwrap();
+        assert_eq!(client.list_unread_uids("f").await.unwrap(), [2]);
     }
 
     #[tokio::test]
