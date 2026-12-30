@@ -11,6 +11,8 @@
 //! authenticated request short-circuits with a clear error instead
 //! of trusting the URL.
 
+use reqwest::Url;
+
 use crate::UnkaiError;
 
 /// Reject any URL that doesn't carry the `https://` scheme — with a
@@ -50,9 +52,36 @@ pub fn ensure_https(url: &str) -> Result<(), UnkaiError> {
             return Ok(());
         }
     }
-    Err(UnkaiError::Network(format!(
-        "refusing to send credentials over a non-HTTPS URL: {url}"
-    )))
+    // Without the URL, which can hold a login itself.
+    Err(UnkaiError::Network(
+        "refusing to send credentials over a non-HTTPS URL".into(),
+    ))
+}
+
+/// The address of a server as the user typed it, ready to be used, logged
+/// and saved. HTTPS is assumed, and there is no trailing slash.
+///
+/// A login in it (`https://name:password@server`) is dropped: user name and
+/// password have their own fields, and an address ends up in logs, errors
+/// and account IDs.
+pub fn typed_server(typed: &str) -> Result<String, UnkaiError> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err(UnkaiError::Other("server URL must not be empty".into()));
+    }
+    let invalid = || UnkaiError::Other("the server address is not valid".into());
+    let mut url = if typed.contains("://") {
+        Url::parse(typed)
+    } else {
+        Url::parse(&format!("https://{typed}"))
+    }
+    .map_err(|_| invalid())?;
+    ensure_https(url.as_str())?;
+    url.set_username("").map_err(|()| invalid())?;
+    url.set_password(None).map_err(|()| invalid())?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
 /// Percent-encode a path segment or query value: everything outside
@@ -106,6 +135,36 @@ mod tests {
         assert_eq!(percent_encode("Café Berlin"), "Caf%C3%A9%20Berlin");
         assert_eq!(percent_encode("a-b_c.d~e"), "a-b_c.d~e");
         assert_eq!(percent_encode("a/b@c+d"), "a%2Fb%40c%2Bd");
+    }
+
+    #[test]
+    fn a_typed_server_has_no_login() {
+        for (typed, server) in [
+            (" cloud.example.com/ ", "https://cloud.example.com"),
+            ("https://example.com/cloud//", "https://example.com/cloud"),
+            (
+                "jane:secret@example.com:8443/dav",
+                "https://example.com:8443/dav",
+            ),
+            ("https://jane:s%40cret@example.com", "https://example.com"),
+            (
+                "https://example.com/dav?key=secret#x",
+                "https://example.com/dav",
+            ),
+            ("http://jane@127.0.0.1:8080", "http://127.0.0.1:8080"),
+        ] {
+            assert_eq!(typed_server(typed).unwrap(), server);
+        }
+        for bad in [
+            "",
+            " ",
+            "https://",
+            "http://jane:secret@example.com",
+            "ftp://jane:secret@x",
+        ] {
+            let error = typed_server(bad).unwrap_err().to_string();
+            assert!(!error.contains("secret"), "{error}");
+        }
     }
 
     #[test]

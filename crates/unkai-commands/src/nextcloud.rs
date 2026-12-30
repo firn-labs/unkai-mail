@@ -9,6 +9,7 @@ use unkai_core::UnkaiError;
 use unkai_core::models::DavSourceKind;
 use unkai_core::models::NextcloudAccount;
 use unkai_core::models::NextcloudCapabilities;
+use unkai_core::url::typed_server;
 use unkai_nextcloud::FileEntry;
 use unkai_nextcloud::LoginFlowInit;
 use unkai_nextcloud::LoginFlowResult;
@@ -286,17 +287,7 @@ pub async fn add_dav_account(
             "enable at least one of contacts or calendars".into(),
         ));
     }
-    let server = server_url.trim().trim_end_matches('/').to_string();
-    if server.is_empty() {
-        return Err(UnkaiError::Other("server URL must not be empty".into()));
-    }
-    // Tolerate a bare hostname the same way the Nextcloud connect
-    // card does.
-    let server = if server.starts_with("http://") || server.starts_with("https://") {
-        server
-    } else {
-        format!("https://{server}")
-    };
+    let server = typed_server(&server_url)?;
     let trust = trusted_certs.unwrap_or_default();
 
     // The two resolution ladders are independent — run them
@@ -1101,4 +1092,47 @@ pub async fn delete_nextcloud_form(
 ) -> Result<(), UnkaiError> {
     let session = nextcloud_session(cache, &nc_id).await?;
     unkai_nextcloud::delete_form(&session, form_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A web server without CalDAV and CardDAV. Returns its host and port.
+    async fn website() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0; 4096]).await;
+                let answer =
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        host
+    }
+
+    #[tokio::test]
+    async fn a_login_in_the_address_is_not_repeated() {
+        let cache = Cache::open_in_memory().unwrap();
+        let host = website().await;
+        let error = add_dav_account(
+            "DAV".into(),
+            format!("http://jane:secret@{host}/dav"),
+            "jane".into(),
+            "other".into(),
+            true,
+            true,
+            None,
+            &cache,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(&host), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
 }

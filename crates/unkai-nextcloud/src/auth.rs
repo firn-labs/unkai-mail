@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 use unkai_core::UnkaiError;
 use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::typed_server;
 
 use crate::client;
 
@@ -108,7 +109,7 @@ pub async fn start_login(
     server_url: &str,
     trusted_certs: &[TrustedCert],
 ) -> Result<LoginFlowInit, UnkaiError> {
-    let server = client::normalize_server_url(server_url);
+    let server = typed_server(server_url)?;
     let url = format!("{server}/index.php/login/v2");
     tracing::info!("Starting Nextcloud Login Flow v2 against {server}");
 
