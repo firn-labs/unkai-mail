@@ -84,6 +84,15 @@ pub fn typed_server(typed: &str) -> Result<String, UnkaiError> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+/// The server in a URL, for errors and the log.  The rest stays out of
+/// them: it can hold a login, and DAV paths contain the user name.
+pub fn server_of(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(url) if url.has_host() => url.origin().ascii_serialization(),
+        _ => "an invalid address".into(),
+    }
+}
+
 /// Percent-encode a path segment or query value: everything outside
 /// RFC 3986's unreserved characters, so also `/`.
 pub fn percent_encode(value: &str) -> String {
@@ -164,6 +173,20 @@ mod tests {
         ] {
             let error = typed_server(bad).unwrap_err().to_string();
             assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_the_server_of_a_url_is_shown() {
+        for (url, server) in [
+            (
+                "https://jane:secret@example.com:8443/dav/calendars/jane/x?key=1",
+                "https://example.com:8443",
+            ),
+            ("/dav/calendars/jane", "an invalid address"),
+            ("mailto:jane@example.com", "an invalid address"),
+        ] {
+            assert_eq!(server_of(url), server);
         }
     }
 

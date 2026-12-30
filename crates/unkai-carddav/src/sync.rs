@@ -100,7 +100,7 @@ fn to_contact(resource: Resource) -> Option<RawContact> {
     let parsed: ParsedVcard = match parse_vcard(&resource.data) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("Skipping unparseable vCard at {}: {e}", resource.href);
+            tracing::warn!("Skipping unparseable vCard: {e}");
             return None;
         }
     };

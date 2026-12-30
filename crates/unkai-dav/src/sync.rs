@@ -20,6 +20,7 @@ use reqwest::{Client, StatusCode};
 use unkai_core::UnkaiError;
 use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::server_of;
 
 use crate::DavService;
 use crate::client::{absolute_url, build, origin_of, report};
@@ -104,7 +105,8 @@ pub async fn sync_collection(
     let mut token = prev_sync_token.unwrap_or_default().to_string();
     let mut everything = token.is_empty();
     let mut changes = Changes::default();
-    tracing::info!("{label} sync-collection on {collection_url} (token={prev_sync_token:?})");
+    let server = server_of(collection_url);
+    tracing::info!("{label} sync-collection on {server} (token={prev_sync_token:?})");
     for _ in 0..MAX_PARTS {
         let body = sync_collection_body(&token);
         let resp = report(&http, collection_url, username, app_password, &body).await?;
@@ -114,7 +116,7 @@ pub async fn sync_collection(
         // whole sync, so there is simply nothing new in it.
         if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
             tracing::warn!(
-                "sync-collection on {collection_url} returned 415 — skipping (likely a \
+                "sync-collection on {server} returned 415 — skipping (likely a \
                  pseudo-collection that doesn't support sync-collection)"
             );
             return Ok(SyncDelta {

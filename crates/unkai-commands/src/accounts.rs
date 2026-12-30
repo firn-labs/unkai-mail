@@ -268,7 +268,10 @@ pub async fn test_jmap_connection(
     account_id: Option<String>,
     trusted_certs: Option<Vec<unkai_core::models::TrustedCert>>,
 ) -> Result<String, UnkaiError> {
-    tracing::info!("Testing JMAP connection to {jmap_url}");
+    tracing::info!(
+        "Testing JMAP connection to {}",
+        unkai_core::url::server_of(&jmap_url)
+    );
     let trusted = trusted_certs.unwrap_or_default();
     let password = match (password, account_id) {
         (Some(password), _) => password,

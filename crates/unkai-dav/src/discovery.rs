@@ -21,6 +21,7 @@ use reqwest::Client;
 use unkai_core::UnkaiError;
 use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::server_of;
 
 use crate::DavService;
 use crate::client::{absolute_url, build_no_redirect, normalize_server_url, origin_of, propfind};
@@ -66,7 +67,7 @@ pub async fn resolve_home(
         if let Some(home) =
             try_resolve_home(service, &http, candidate, username, app_password).await?
         {
-            tracing::info!("{label} home resolved via {candidate}: {home}");
+            tracing::info!("{label} home found on {}", server_of(&home));
             return Ok(home);
         }
     }
@@ -82,12 +83,12 @@ pub async fn resolve_home(
     )
     .await?;
     if resp.status().is_success() {
-        tracing::info!("{label}: treating '{server}' as the home directly");
+        tracing::info!("{label}: the address of {origin} is the home itself");
         return Ok(server);
     }
 
     Err(UnkaiError::Nextcloud(format!(
-        "could not locate a {label} home on '{server}' (HTTP {})",
+        "could not locate a {label} home on '{origin}' (HTTP {})",
         resp.status()
     )))
 }
@@ -178,14 +179,15 @@ async fn propfind_following_redirects(
                 .map_err(|e| UnkaiError::Other(format!("invalid URL '{current}': {e}")))?;
             current = base
                 .join(loc)
-                .map_err(|e| UnkaiError::Other(format!("invalid redirect target '{loc}': {e}")))?
+                .map_err(|e| UnkaiError::Other(format!("invalid redirect target: {e}")))?
                 .to_string();
             continue;
         }
         return Ok((current, resp));
     }
     Err(UnkaiError::Nextcloud(format!(
-        "too many redirects while resolving '{url}'"
+        "too many redirects on {}",
+        server_of(url)
     )))
 }
 

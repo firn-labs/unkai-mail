@@ -393,7 +393,10 @@ async fn a_login_page_leaves_the_cache_alone() {
     server.set(fill);
     server.sync_all().await;
     server.set(|s| s.login_page = true);
-    assert!(!server.sync_calendars().await.errors.is_empty());
+    let errors = server.sync_calendars().await.errors;
+    assert!(!errors.is_empty());
+    // They are shown and copied into bug reports, the path has the user name.
+    assert!(!errors.concat().contains("jane"), "{errors:?}");
     assert!(server.sync_book().await.is_err());
     assert!(server.sync_tasks().await.is_err());
     assert_eq!(server.cached(), ALL);

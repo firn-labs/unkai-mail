@@ -23,7 +23,7 @@ use reqwest::{Method, StatusCode};
 use unkai_core::UnkaiError;
 use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
-use unkai_core::url::ensure_https;
+use unkai_core::url::{ensure_https, server_of};
 
 use unkai_dav::client::{build, delete_resource};
 
@@ -70,7 +70,7 @@ pub async fn create_calendar(
         .body(body)
         .send()
         .await
-        .map_err(|e| network_error(&format!("MKCALENDAR {url}"), e))?;
+        .map_err(|e| network_error(&format!("MKCALENDAR {}", server_of(&url)), e))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -79,7 +79,8 @@ pub async fn create_calendar(
         // user to pick a different name.
         let msg = resp.text().await.unwrap_or_default();
         return Err(UnkaiError::Nextcloud(format!(
-            "MKCALENDAR {url} returned HTTP {status}: {msg}"
+            "MKCALENDAR {} returned HTTP {status}: {msg}",
+            server_of(&url)
         )));
     }
 
@@ -114,7 +115,7 @@ pub async fn update_calendar(
         .body(body)
         .send()
         .await
-        .map_err(|e| network_error(&format!("PROPPATCH {calendar_url}"), e))?;
+        .map_err(|e| network_error(&format!("PROPPATCH {}", server_of(calendar_url)), e))?;
 
     let status = resp.status();
     // 207 Multi-Status is the normal success reply. A malformed body
@@ -126,7 +127,8 @@ pub async fn update_calendar(
     if !status.is_success() {
         let msg = resp.text().await.unwrap_or_default();
         return Err(UnkaiError::Nextcloud(format!(
-            "PROPPATCH {calendar_url} returned HTTP {status}: {msg}"
+            "PROPPATCH {} returned HTTP {status}: {msg}",
+            server_of(calendar_url)
         )));
     }
 
@@ -148,7 +150,8 @@ pub async fn delete_calendar(
     if !status.is_success() && status != StatusCode::NOT_FOUND {
         let msg = resp.text().await.unwrap_or_default();
         return Err(UnkaiError::Nextcloud(format!(
-            "DELETE {calendar_url} returned HTTP {status}: {msg}"
+            "DELETE {} returned HTTP {status}: {msg}",
+            server_of(calendar_url)
         )));
     }
     Ok(())
