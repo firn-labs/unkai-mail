@@ -60,24 +60,6 @@
   "nextcloud_connect_cert_probe_failed": "Das Serverzertifikat konnte nicht abgerufen werden: {reason}",
   "nextcloud_connect_cert_title": "Das TLS-Zertifikat des Servers ist nicht standardmäßig vertrauenswürdig.",
   "nextcloud_connect_cert_explainer": "Das ist normal bei selbst gehosteten Nextcloud-Servern mit selbst signiertem Zertifikat. Vergleichen Sie den Fingerabdruck unten mit dem Zertifikat auf Ihrem Server, bevor Sie ihm vertrauen.",
-  "nextcloud_connect_cert_host_label": "Host:",
-  "nextcloud_connect_cert_fingerprint": [
-    {
-      "declarations": [
-        "input count",
-        "local plural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "plural"
-      ],
-      "match": {
-        "count=0, plural=*": "SHA-256-Fingerabdruck (Blatt):",
-        "count=*, plural=one": "SHA-256-Fingerabdrücke (Blatt + {count} Zwischenzertifikat):",
-        "count=*, plural=other": "SHA-256-Fingerabdrücke (Blatt + {count} Zwischenzertifikate):"
-      }
-    }
-  ],
   "nextcloud_connect_cert_button_trust": "Diesem Server vertrauen und fortfahren",
   "nextcloud_connect_cert_button_cancel": "Abbrechen",
   "nextcloud_connect_trusting": [

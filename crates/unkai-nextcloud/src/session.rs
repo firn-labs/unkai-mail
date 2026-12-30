@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::models::NextcloudAccount;
 
 use crate::client;
@@ -89,7 +90,7 @@ pub(crate) async fn send(req: RequestBuilder, what: &str) -> Result<Response, Un
     let resp = req
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("{what} request failed: {e}")))?;
+        .map_err(|e| network_error(&format!("{what} request failed"), e))?;
     if resp.status() == StatusCode::UNAUTHORIZED {
         return Err(UnkaiError::Auth(
             "Nextcloud rejected app password (revoked or expired)".into(),
@@ -110,7 +111,7 @@ pub(crate) async fn ocs(req: RequestBuilder, what: &str) -> Result<OcsAnswer, Un
     let body = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("{what} body read failed: {e}")))?;
+        .map_err(|e| network_error(&format!("{what} body read failed"), e))?;
     Ok(OcsAnswer {
         what: what.to_string(),
         status,

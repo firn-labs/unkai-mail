@@ -43,6 +43,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::url::percent_encode;
 use unkai_dav::client::origin_of;
 use unkai_dav::xml::{contains_any, read_multistatus, read_scalar_until};
@@ -203,7 +204,7 @@ pub async fn list_directory(session: &Session, path: &str) -> Result<Vec<FileEnt
     let body = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("PROPFIND body read failed: {e}")))?;
+        .map_err(|e| network_error("PROPFIND body read failed", e))?;
 
     // Hrefs in the answer are paths from the server's root. That is not
     // always `/remote.php/…`: Nextcloud can live in a subfolder.
@@ -234,7 +235,7 @@ pub async fn download_file(session: &Session, path: &str) -> Result<Vec<u8>, Unk
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| UnkaiError::Network(format!("file body read failed: {e}")))?;
+        .map_err(|e| network_error("file body read failed", e))?;
     Ok(bytes.to_vec())
 }
 
@@ -287,7 +288,7 @@ pub async fn fetch_preview(
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| UnkaiError::Network(format!("preview body read failed: {e}")))?;
+        .map_err(|e| network_error("preview body read failed", e))?;
     Ok(bytes.to_vec())
 }
 
@@ -454,7 +455,7 @@ pub async fn propfind_fileid(session: &Session, path: &str) -> Result<String, Un
     let body = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("PROPFIND body read failed: {e}")))?;
+        .map_err(|e| network_error("PROPFIND body read failed", e))?;
 
     let answer = read_multistatus(&body, |id: &mut String, name, reader| {
         if name != "fileid" {

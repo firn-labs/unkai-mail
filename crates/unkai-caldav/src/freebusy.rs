@@ -35,6 +35,7 @@ use reqwest::StatusCode;
 
 use unkai_core::UnkaiError;
 use unkai_core::content_line;
+use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
 use unkai_core::url::percent_encode;
 
@@ -113,7 +114,7 @@ pub async fn query_free_busy(
     let text = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("reading free-busy body: {e}")))?;
+        .map_err(|e| network_error("reading free-busy body", e))?;
     Ok(parse_vfreebusy(&text))
 }
 

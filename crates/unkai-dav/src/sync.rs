@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use reqwest::{Client, StatusCode};
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
 
 use crate::DavService;
@@ -127,7 +128,7 @@ pub async fn sync_collection(
         let xml = resp
             .text()
             .await
-            .map_err(|e| UnkaiError::Network(format!("reading sync-collection body: {e}")))?;
+            .map_err(|e| network_error("reading sync-collection body", e))?;
         if !status.is_success() {
             if !token.is_empty() && token_expired(status, &xml) {
                 tracing::info!("{label}: the server forgot our sync token, starting again");
@@ -293,7 +294,7 @@ async fn multiget(
     let xml = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("reading multiget body: {e}")))?;
+        .map_err(|e| network_error("reading multiget body", e))?;
     parse_multiget(service, &xml, origin)
 }
 

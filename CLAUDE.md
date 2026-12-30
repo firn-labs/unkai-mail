@@ -136,6 +136,7 @@ Each of these replaced several copies that had drifted apart. Use them instead o
 - **Pictures kept for later go into a `ThumbCache`** (`thumbCache.ts`). It has a limit and revokes blob URLs, which otherwise keep their data until the window closes.
 - **Searches while typing number their requests** and drop every answer but the last. Picking a result or leaving the field ends the search too.
 - **Private keys of an account use `PrivateKeySettings`** (import, replace, remove, "Unlock automatically"). Another kind of key only brings its commands, texts and the way to choose it, like `EncryptionSettings` and `SmimeSettings`.
+- **Certificates to compare are shown with `CertFingerprints`.** The trust prompt opens only if the error names the certificate (`looksLikeCertError`), so in Rust a failed HTTP request becomes an error through `unkai_core::http::network_error` (#736), never with `{e}`.
 - **Address suggestions come from `AddressSearchInput`**, which also holds the consent to ask Nominatim.
 - **Files picked in Nextcloud are downloaded with `NextcloudDownloads`** and shown with `DownloadList`. What is selected comes from `selected` and `selectedDirs`, never from the open folder.
 - **`initials` and `basename` are in `names.ts`.**

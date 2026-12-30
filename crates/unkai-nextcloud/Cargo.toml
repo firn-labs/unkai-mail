@@ -16,3 +16,7 @@ tracing.workspace = true
 # `getlastmodified` arrives as an HTTP-date string that we convert to
 # `DateTime<Utc>` so the UI can format it consistently.
 chrono.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tokio-rustls.workspace = true

@@ -21,6 +21,7 @@ use quick_xml::escape::escape;
 use reqwest::{Method, StatusCode};
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
 use unkai_core::url::ensure_https;
 
@@ -69,7 +70,7 @@ pub async fn create_calendar(
         .body(body)
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("MKCALENDAR {url}: {e}")))?;
+        .map_err(|e| network_error(&format!("MKCALENDAR {url}"), e))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -113,7 +114,7 @@ pub async fn update_calendar(
         .body(body)
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("PROPPATCH {calendar_url}: {e}")))?;
+        .map_err(|e| network_error(&format!("PROPPATCH {calendar_url}"), e))?;
 
     let status = resp.status();
     // 207 Multi-Status is the normal success reply. A malformed body

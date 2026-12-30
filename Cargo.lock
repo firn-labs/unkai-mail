@@ -7548,11 +7548,13 @@ name = "unkai-nextcloud"
 version = "0.8.0"
 dependencies = [
  "chrono",
+ "rcgen",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "unkai-core",
  "unkai-dav",

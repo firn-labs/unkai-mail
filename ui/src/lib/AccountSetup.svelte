@@ -24,6 +24,7 @@
 
   import * as api from './api'
   import type { ProbedCert, TrustedCert } from './api'
+  import CertFingerprints from './CertFingerprints.svelte'
   import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { formatError } from './errors'
   import { serverHostPort, serverOrigin } from './serverUrl'
@@ -1002,20 +1003,7 @@
                   <p class="text-xs text-surface-500 mb-3">
                     {m.account_setup_dav_cert_explainer()}
                   </p>
-                  <p class="text-xs mb-1"><span class="text-surface-500">{m.account_setup_cert_host_label()}</span> <span class="font-mono">{davPendingCert.host}</span></p>
-                  <div class="text-xs mb-3">
-                    <p class="text-surface-500 mb-1">
-                      {m.account_setup_cert_fingerprint({ count: davPendingCert.chain.length - 1 })}
-                    </p>
-                    <ul class="space-y-1">
-                      {#each davPendingCert.chain as entry, i (entry.sha256)}
-                        <li class="font-mono break-all">
-                          <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
-                          {entry.sha256}
-                        </li>
-                      {/each}
-                    </ul>
-                  </div>
+                  <CertFingerprints servers={[davPendingCert]} />
                   <div class="flex gap-2">
                     <button
                       type="button"
@@ -1078,22 +1066,7 @@
           <p class="text-xs text-surface-500 mb-3">
             {m.account_setup_cert_explainer()}
           </p>
-          {#each pendingCerts as probed}
-            <p class="text-xs mb-1"><span class="text-surface-500">{m.account_setup_cert_host_label()}</span> <span class="font-mono">{probed.host}</span></p>
-            <div class="text-xs mb-3">
-              <p class="text-surface-500 mb-1">
-                {m.account_setup_cert_fingerprint({ count: probed.chain.length - 1 })}
-              </p>
-              <ul class="space-y-1">
-                {#each probed.chain as entry, i (entry.sha256)}
-                  <li class="font-mono break-all">
-                    <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
-                    {entry.sha256}
-                  </li>
-                {/each}
-              </ul>
-            </div>
-          {/each}
+          <CertFingerprints servers={pendingCerts} />
           <div class="flex gap-2">
             <button
               type="button"

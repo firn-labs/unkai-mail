@@ -60,24 +60,6 @@
   "nextcloud_connect_cert_probe_failed": "Could not retrieve the server certificate: {reason}",
   "nextcloud_connect_cert_title": "The server's TLS certificate isn't trusted by default.",
   "nextcloud_connect_cert_explainer": "This is normal for self-hosted Nextcloud servers using a self-signed certificate. Compare the fingerprint below with the certificate on your server before trusting.",
-  "nextcloud_connect_cert_host_label": "Host:",
-  "nextcloud_connect_cert_fingerprint": [
-    {
-      "declarations": [
-        "input count",
-        "local plural = count: plural"
-      ],
-      "selectors": [
-        "count",
-        "plural"
-      ],
-      "match": {
-        "count=0, plural=*": "SHA-256 fingerprint (leaf):",
-        "count=*, plural=one": "SHA-256 fingerprints (leaf + {count} intermediate):",
-        "count=*, plural=other": "SHA-256 fingerprints (leaf + {count} intermediates):"
-      }
-    }
-  ],
   "nextcloud_connect_cert_button_trust": "Trust this server and continue",
   "nextcloud_connect_cert_button_cancel": "Cancel",
   "nextcloud_connect_trusting": [
