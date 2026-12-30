@@ -8,7 +8,7 @@ use mock::Mock;
 use unkai_backend::{JmapBackend, MailBackend, find_by_message_id, search_folders, search_start};
 use unkai_core::UnkaiError;
 use unkai_core::search::MailQuery;
-use unkai_jmap::JmapClient;
+use unkai_jmap::{JmapClient, LoginScheme};
 use unkai_store::Cache;
 use unkai_store::cache::SyncState;
 
@@ -17,7 +17,8 @@ fn mail(subject: &str) -> String {
 }
 
 async fn backend(mock: &Mock, cache: &Cache) -> JmapBackend {
-    let client = JmapClient::connect(&mock.url, "me@example.com", "secret", &[])
+    let login = LoginScheme::Basic;
+    let client = JmapClient::connect(&mock.url, "me@example.com", "secret", login, &[])
         .await
         .unwrap();
     JmapBackend::new(client, cache, "acc")
@@ -366,6 +367,36 @@ async fn an_unchanged_folder_is_not_listed_again() {
         .unwrap();
     let healed = jmap.list_all_uids("Inbox").await.unwrap();
     assert_eq!(healed.len(), 5);
+}
+
+#[tokio::test]
+async fn a_long_list_of_unread_mail_is_only_loaded_if_it_changed() {
+    let mock = Mock::start().await;
+    let cache = Cache::open_in_memory().unwrap();
+    for n in 0..600 {
+        let name = format!("m{n}");
+        mock.server().deliver(&name, "in", n, &mail(&name));
+    }
+    let mut jmap = backend(&mock, &cache).await;
+    let all = jmap.list_all_uids("Inbox").await.unwrap();
+    // Three pages.
+    mock.server().page_size = Some(250);
+    let queries = || mock.server().count("Email/query");
+    let start = queries();
+    assert_eq!(jmap.list_unread_uids("Inbox").await.unwrap().len(), 600);
+    assert_eq!(queries(), start + 3);
+    assert_eq!(jmap.list_unread_uids("Inbox").await.unwrap().len(), 600);
+    assert_eq!(queries(), start + 4, "one request finds nothing new");
+
+    // Read on another device.
+    let read = all.iter().max().unwrap();
+    backend(&mock, &cache)
+        .await
+        .set_read("Inbox", *read, true)
+        .await
+        .unwrap();
+    let unread = jmap.list_unread_uids("Inbox").await.unwrap();
+    assert!(unread.len() == 599 && !unread.contains(read));
 }
 
 /// UIDs and subjects of one page of hits.

@@ -3,7 +3,7 @@
 use unkai_core::UnkaiError;
 use unkai_core::models::Account;
 use unkai_imap::ImapClient;
-use unkai_jmap::JmapClient;
+use unkai_jmap::{JmapClient, LoginScheme};
 use unkai_store::{Cache, credentials};
 
 use crate::archive::ArchiveBackend;
@@ -93,16 +93,24 @@ impl<'a> Connector<'a> {
                 self.account.id
             ))
         })?;
-        let Source::Server { password, .. } = &self.source else {
+        let Source::Server { password, cache } = &self.source else {
             return Err(UnkaiError::Other("An archive can't send mail".into()));
         };
-        JmapClient::connect(
-            url,
-            &self.account.email,
-            password,
-            &self.account.trusted_certs,
-        )
-        .await
+        let id = &self.account.id;
+        let known = if cache.jmap_wants_token(id, url)? {
+            LoginScheme::Bearer
+        } else {
+            LoginScheme::Basic
+        };
+        let (email, certs) = (&self.account.email, &self.account.trusted_certs);
+        let client = JmapClient::connect(url, email, password, known, certs).await?;
+        let scheme = client.login_scheme();
+        if scheme != known
+            && let Err(e) = cache.set_jmap_wants_token(id, url, scheme == LoginScheme::Bearer)
+        {
+            tracing::warn!("could not note how '{id}' signs in: {e}");
+        }
+        Ok(client)
     }
 }
 

@@ -6,13 +6,17 @@ mod mock;
 use mock::Mock;
 use serde_json::json;
 use unkai_core::UnkaiError;
-use unkai_jmap::{JmapClient, Submission};
+use unkai_jmap::{JmapClient, LoginScheme, Submission};
 
 const MAIL: &str = "From: alex@example.com\nSubject: Hi\nMessage-ID: <c@x>\n\
     In-Reply-To: <b@x>\nReferences: <a@x> <b@x>\n\nhello\n";
 
+async fn sign_in(url: &str, secret: &str, scheme: LoginScheme) -> Result<JmapClient, UnkaiError> {
+    JmapClient::connect(url, "me@example.com", secret, scheme, &[]).await
+}
+
 async fn connect(mock: &Mock) -> JmapClient {
-    JmapClient::connect(&mock.url, "me@example.com", "secret", &[])
+    sign_in(&mock.url, "secret", LoginScheme::Basic)
         .await
         .unwrap()
 }
@@ -29,7 +33,7 @@ fn submission<'a>(message: &'a [u8], recipients: &'a [String]) -> Submission<'a>
 #[tokio::test]
 async fn a_wrong_password_is_an_auth_error() {
     let mock = Mock::start().await;
-    let result = JmapClient::connect(&mock.url, "me@example.com", "wrong", &[]).await;
+    let result = sign_in(&mock.url, "wrong", LoginScheme::Basic).await;
     assert!(matches!(result, Err(UnkaiError::Auth(_))));
     let text = JmapClient::test(&mock.url, "me@example.com", "secret", &[])
         .await
@@ -51,14 +55,16 @@ async fn an_api_token_works_like_a_password() {
         .unwrap();
     assert_eq!(mock.server().refused_logins, 1);
 
-    // From now on it is known what this server wants.
-    connect(&mock).await;
+    // With what it said, the next login works at once.
+    let known = client.login_scheme();
+    assert_eq!(known, LoginScheme::Bearer);
+    sign_in(&mock.url, "secret", known).await.unwrap();
     assert_eq!(mock.server().refused_logins, 1);
 
     // Back to a password.
     mock.server().token = None;
-    connect(&mock).await;
-    connect(&mock).await;
+    let client = sign_in(&mock.url, "secret", known).await.unwrap();
+    assert_eq!(client.login_scheme(), LoginScheme::Basic);
     assert_eq!(mock.server().refused_logins, 2);
 }
 
@@ -66,14 +72,14 @@ async fn an_api_token_works_like_a_password() {
 async fn what_cant_be_a_token_isnt_sent_as_one() {
     let mock = Mock::start().await;
     mock.server().token = Some("secret");
-    let result = JmapClient::connect(&mock.url, "me@example.com", "pässwort", &[]).await;
+    let result = sign_in(&mock.url, "pässwort", LoginScheme::Bearer).await;
     assert!(matches!(result, Err(UnkaiError::Auth(_))));
     assert_eq!(mock.server().refused_logins, 1);
 }
 
 #[tokio::test]
 async fn the_password_never_goes_to_an_unencrypted_server() {
-    let result = JmapClient::connect("http://example.com", "me", "secret", &[]).await;
+    let result = sign_in("http://example.com", "secret", LoginScheme::Basic).await;
     assert!(result.is_err());
 }
 

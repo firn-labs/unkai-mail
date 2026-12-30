@@ -5,8 +5,11 @@
 //! is repeated in several tables.  Everything that changes it has to go
 //! through [`MESSAGE_TABLES`], or bodies and search hits get lost.
 
+use std::collections::HashSet;
+
 use rusqlite::{Transaction, params};
 use tracing::info;
+use unkai_core::models::Folder;
 
 use crate::cache::{Cache, CacheError};
 
@@ -72,6 +75,70 @@ impl Cache {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Forget the mail of folders the server no longer has.  They were
+    /// renamed or deleted on another device, or the account changed
+    /// between IMAP and JMAP, which name folders differently.  A search
+    /// would still find that mail, but nothing could open it.
+    ///
+    /// `before` is what [`Self::get_folders`] returned before asking the
+    /// server: a folder created here since then isn't in its answer.  Mail
+    /// with a reminder stays until that has fired, as it exists only here.
+    ///
+    /// Not for archives, where the cache is the only copy.  Returns how
+    /// many messages were removed.
+    pub fn forget_missing_folders(
+        &self,
+        account_id: &str,
+        on_server: &[Folder],
+        before: &[Folder],
+    ) -> Result<usize, CacheError> {
+        let is_inbox = |name: &str| name.eq_ignore_ascii_case("INBOX");
+        // Every account has an inbox, so this can't be the whole list.
+        if !on_server.iter().any(|f| is_inbox(&f.name)) {
+            return Ok(0);
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let names = |sql: &str| -> Result<HashSet<String>, CacheError> {
+            let mut stmt = tx.prepare(sql)?;
+            let rows = stmt.query_map([account_id], |r| r.get(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        let mut keep = names("SELECT name FROM folders WHERE account_id = ?1")?;
+        for folder in before {
+            keep.remove(&folder.name);
+        }
+        keep.extend(on_server.iter().map(|f| f.name.clone()));
+
+        let with_mail = names(
+            "SELECT folder FROM messages WHERE account_id = ?1
+             UNION SELECT folder FROM folder_sync_state WHERE account_id = ?1",
+        )?;
+        let mut removed = 0;
+        for folder in with_mail {
+            if is_inbox(&folder) || keep.contains(&folder) {
+                continue;
+            }
+            removed += tx.execute(
+                "DELETE FROM messages
+                 WHERE account_id = ?1 AND folder = ?2 AND reminder_at IS NULL",
+                params![account_id, folder],
+            )?;
+            // While mail is left, this says which UIDs it has.
+            tx.execute(
+                "DELETE FROM folder_sync_state
+                 WHERE account_id = ?1 AND folder = ?2 AND NOT EXISTS (
+                     SELECT 1 FROM messages WHERE account_id = ?1 AND folder = ?2)",
+                params![account_id, folder],
+            )?;
+        }
+        tx.commit()?;
+        if removed > 0 {
+            info!("Forgot {removed} message(s) of '{account_id}' in folders that are gone");
+        }
+        Ok(removed)
     }
 
     /// Move messages to another folder of the same local archive, all
@@ -195,7 +262,7 @@ fn drop_previews(tx: &Transaction<'_>, account_id: &str, folder: &str) -> Result
 mod tests {
     use super::*;
     use crate::cache::{CompleteMessage, SearchFilters, SearchScope};
-    use unkai_core::models::{Email, Folder};
+    use unkai_core::models::Email;
 
     const ACC: &str = "acc";
 
@@ -292,6 +359,48 @@ mod tests {
         let gone = cache.get_raw_message(ACC, "Work/2019", 1).unwrap();
         assert!(gone.is_none());
         assert_complete(&cache, "Workshop", 1, "gamma");
+    }
+
+    #[test]
+    fn mail_of_folders_that_are_gone_is_forgotten() {
+        let cache = cache(&["INBOX", "Old", "Kept"]);
+        add(&cache, "INBOX", 1, "alpha");
+        add(&cache, "Old", 1, "beta");
+        add(&cache, "Old", 2, "gamma");
+        add(&cache, "Kept", 1, "delta");
+        // Left behind when an earlier version refreshed the list.
+        add(&cache, "Older", 1, "epsilon");
+        cache.set_message_reminder(ACC, "Old", 2, Some(77)).unwrap();
+        let before = cache.get_folders(ACC).unwrap();
+        // Created here while the server was still listing.
+        cache.insert_folder(ACC, "New").unwrap();
+        add(&cache, "New", 1, "zeta");
+
+        let on_server: Vec<_> = before.iter().filter(|f| f.name != "Old").cloned().collect();
+        let forget = |on_server| cache.forget_missing_folders(ACC, on_server, &before);
+        assert_eq!(forget(&on_server[1..]).unwrap(), 0, "a list without inbox");
+        assert_eq!(forget(&on_server).unwrap(), 2);
+
+        let find = |word| {
+            cache
+                .search_emails(word, &SearchScope::default(), &SearchFilters::default())
+                .unwrap()
+                .len()
+        };
+        assert_eq!((find("beta"), find("epsilon")), (0, 0));
+        for (folder, uid, subject) in [
+            ("INBOX", 1, "alpha"),
+            ("Old", 2, "gamma"),
+            ("Kept", 1, "delta"),
+            ("New", 1, "zeta"),
+        ] {
+            assert_complete(&cache, folder, uid, subject);
+        }
+
+        // The reminder has fired.
+        cache.set_message_reminder(ACC, "Old", 2, None).unwrap();
+        assert_eq!(forget(&on_server).unwrap(), 1);
+        assert_eq!(find("gamma"), 0);
     }
 
     #[test]

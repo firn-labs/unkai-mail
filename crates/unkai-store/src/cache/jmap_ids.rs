@@ -95,6 +95,32 @@ impl Cache {
         Ok(())
     }
 
+    /// Whether `server` took the secret of this account as an API token
+    /// last time, and not as a password.
+    pub fn jmap_wants_token(&self, account_id: &str, server: &str) -> Result<bool, CacheError> {
+        Ok(self.conn()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jmap_token_logins
+                            WHERE account_id = ?1 AND server = ?2)",
+            params![account_id, server],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn set_jmap_wants_token(
+        &self,
+        account_id: &str,
+        server: &str,
+        wants_token: bool,
+    ) -> Result<(), CacheError> {
+        let sql = if wants_token {
+            "INSERT OR REPLACE INTO jmap_token_logins (account_id, server) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM jmap_token_logins WHERE account_id = ?1 AND server = ?2"
+        };
+        self.conn()?.execute(sql, params![account_id, server])?;
+        Ok(())
+    }
+
     /// The messages between two UIDs (both excluded), highest UID first.
     /// Some may no longer be in the mailbox.
     pub fn jmap_ids_between(
@@ -221,6 +247,22 @@ mod tests {
         let uid = cache.jmap_uids("a", "in", &ids(&["x"])).unwrap()["x"];
         assert_eq!(cache.jmap_id("a", "sent", uid).unwrap(), None);
         assert_eq!(cache.jmap_id("b", "in", uid).unwrap(), None);
+    }
+
+    #[test]
+    fn a_token_login_counts_for_one_account_and_server() {
+        let cache = open_test_cache();
+        let wants = |id, server| cache.jmap_wants_token(id, server).unwrap();
+        assert!(!wants("a", "https://x"));
+        cache.set_jmap_wants_token("a", "https://x", true).unwrap();
+        assert!(wants("a", "https://x"));
+        assert!(!wants("a", "https://y") && !wants("b", "https://x"));
+
+        // Another server takes its place.
+        cache.set_jmap_wants_token("a", "https://y", true).unwrap();
+        assert!(wants("a", "https://y") && !wants("a", "https://x"));
+        cache.set_jmap_wants_token("a", "https://y", false).unwrap();
+        assert!(!wants("a", "https://y"));
     }
 
     #[test]
