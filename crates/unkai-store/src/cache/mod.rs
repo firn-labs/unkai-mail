@@ -637,7 +637,8 @@ impl Cache {
     ///
     /// `before` is what [`Self::get_folders`] returned before asking the
     /// server.  An unread count that changed since then is newer than the
-    /// server's answer and stays.
+    /// server's answer and stays.  So does one the server didn't tell this
+    /// time: IMAP is asked for every folder, and each answer can fail.
     pub fn refresh_folders(
         &self,
         account_id: &str,
@@ -655,15 +656,16 @@ impl Cache {
     ) -> Result<(), CacheError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        let mut newer: std::collections::HashMap<String, Option<u32>> = Default::default();
+        let mut cached: std::collections::HashMap<String, Option<u32>> = Default::default();
+        let mut unchanged = std::collections::HashSet::new();
         if let Some(before) = before {
-            newer = tx
+            cached = tx
                 .prepare("SELECT name, unread_count FROM folders WHERE account_id = ?1")?
                 .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?;
             for folder in before {
-                if newer.get(&folder.name) == Some(&folder.unread_count) {
-                    newer.remove(&folder.name);
+                if cached.get(&folder.name) == Some(&folder.unread_count) {
+                    unchanged.insert(folder.name.as_str());
                 }
             }
         }
@@ -675,13 +677,15 @@ impl Cache {
             )?;
             for f in folders {
                 let attrs = serde_json::to_string(&f.attributes).unwrap_or_else(|_| "[]".into());
-                stmt.execute(params![
-                    account_id,
-                    f.name,
-                    f.delimiter,
-                    attrs,
-                    newer.get(&f.name).copied().flatten().or(f.unread_count),
-                ])?;
+                let ours = cached.get(&f.name).copied().flatten();
+                let unread = if !f.can_hold_mail() {
+                    f.unread_count
+                } else if unchanged.contains(f.name.as_str()) {
+                    f.unread_count.or(ours)
+                } else {
+                    ours.or(f.unread_count)
+                };
+                stmt.execute(params![account_id, f.name, f.delimiter, attrs, unread])?;
             }
         }
         tx.commit()?;
@@ -2995,6 +2999,35 @@ mod tests {
     /// 'r' (0x72), but only against same-case neighbours — once mixed
     /// with mixed-case names ASCII order shuffles things). Insertion
     /// order from `upsert_folders` should be preserved verbatim.
+    #[test]
+    fn a_count_the_server_did_not_tell_stays() {
+        let cache = open_test_cache();
+        let folder = |name: &str, unread_count| Folder {
+            name: name.into(),
+            delimiter: Some("/".into()),
+            attributes: vec![],
+            unread_count,
+        };
+        let counts = || -> Vec<_> {
+            let folders = cache.get_folders("acc").unwrap();
+            folders.into_iter().map(|f| f.unread_count).collect()
+        };
+        let before = [folder("INBOX", Some(3)), folder("Work", Some(5))];
+        cache.upsert_folders("acc", &before).unwrap();
+
+        let answer = [folder("INBOX", None), folder("Work", Some(4))];
+        cache.refresh_folders("acc", &answer, &before).unwrap();
+        assert_eq!(counts(), [Some(3), Some(4)]);
+        assert_eq!(cache.total_unread_count().unwrap(), 3);
+
+        // A folder that no longer holds mail has nothing to count.
+        let mut closed = folder("INBOX", None);
+        closed.attributes = vec!["NoSelect".into()];
+        let before = cache.get_folders("acc").unwrap();
+        cache.refresh_folders("acc", &[closed], &before).unwrap();
+        assert_eq!(counts(), [None]);
+    }
+
     #[test]
     fn folders_preserve_server_order() {
         let cache = open_test_cache();
