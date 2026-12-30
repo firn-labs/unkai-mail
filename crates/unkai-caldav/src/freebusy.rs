@@ -37,7 +37,7 @@ use unkai_core::UnkaiError;
 use unkai_core::content_line;
 use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
-use unkai_core::url::percent_encode;
+use unkai_core::url::{percent_encode, server_of};
 
 use crate::ical::parse_duration;
 use unkai_dav::client::{build, normalize_server_url, report};
@@ -103,7 +103,8 @@ pub async fn query_free_busy(
     let status = resp.status();
     if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
         return Err(UnkaiError::Nextcloud(format!(
-            "free-busy-query refused for {target_principal_url} (HTTP {status})"
+            "free-busy-query refused on {} (HTTP {status})",
+            server_of(target_principal_url)
         )));
     }
     if !status.is_success() {

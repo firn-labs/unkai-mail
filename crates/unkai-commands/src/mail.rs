@@ -2622,7 +2622,7 @@ fn verdicts_for(
             Err(e) => {
                 // One failed lookup must not take the verdicts of
                 // the mail's other links down with it.
-                tracing::warn!("link_check lookup failed for {url}: {e}");
+                tracing::warn!("link_check lookup failed: {e}");
                 plain(url, "unknown")
             }
         })

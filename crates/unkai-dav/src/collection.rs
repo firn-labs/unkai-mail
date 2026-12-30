@@ -6,6 +6,7 @@
 use unkai_core::UnkaiError;
 use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::server_of;
 
 use crate::DavService;
 use crate::client::{absolute_url, build, origin_of, propfind};
@@ -51,7 +52,7 @@ pub async fn list_collections(
     trusted_certs: &[TrustedCert],
 ) -> Result<Vec<Collection>, UnkaiError> {
     let label = service.label();
-    tracing::info!("{label} PROPFIND home: {home_url}");
+    tracing::info!("{label} PROPFIND home on {}", server_of(home_url));
     let http = build(trusted_certs)?;
     let body = propfind_body(service);
     let resp = propfind(&http, home_url, username, app_password, 1, &body).await?;

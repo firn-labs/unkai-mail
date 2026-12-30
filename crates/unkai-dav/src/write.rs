@@ -9,6 +9,7 @@ use reqwest::{Response, StatusCode};
 
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::server_of;
 
 use crate::DavService;
 use crate::client::{Precondition, build, delete_resource, delete_resource_no_itip, put};
@@ -147,7 +148,11 @@ fn check(
     if status.is_success() {
         return Ok(());
     }
-    let what = format!("{method} {} {href} returned HTTP {status}", kind.name);
+    let what = format!(
+        "{method} {} on {} returned HTTP {status}",
+        kind.name,
+        server_of(href)
+    );
     Err(match status {
         StatusCode::PRECONDITION_FAILED => UnkaiError::EtagMismatch(what),
         StatusCode::UNAUTHORIZED => UnkaiError::Auth(what),
@@ -193,6 +198,16 @@ pub fn read_etag(resp: &Response) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_name_only_the_server() {
+        let href = "https://x/dav/calendars/jane/c/1.ics";
+        for status in [403, 412, 500] {
+            let status = StatusCode::from_u16(status).unwrap();
+            let error = check(EVENT, "PUT", href, status).unwrap_err().to_string();
+            assert!(error.contains("https://x returned"), "{error}");
+        }
+    }
 
     #[test]
     fn resource_url_joins_safely() {

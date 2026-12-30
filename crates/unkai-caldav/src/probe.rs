@@ -4,6 +4,7 @@ use reqwest::StatusCode;
 
 use unkai_core::UnkaiError;
 use unkai_core::models::TrustedCert;
+use unkai_core::url::server_of;
 use unkai_dav::DavService;
 use unkai_dav::client::{Precondition, build, delete_resource, put};
 use unkai_dav::write::read_etag;
@@ -80,18 +81,15 @@ pub async fn probe_calendar_writable(
     )
     .await?;
     let status = resp.status();
-    tracing::debug!(
-        "CalDAV read-only probe PUT {} → HTTP {}",
-        probe_href,
-        status
-    );
+    let server = server_of(&probe_href);
+    tracing::debug!("CalDAV read-only probe PUT on {server} → HTTP {status}");
 
     if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
         return Ok(false);
     }
     if !status.is_success() {
         return Err(UnkaiError::Nextcloud(format!(
-            "read-only probe PUT {probe_href} returned HTTP {status}"
+            "read-only probe PUT on {server} returned HTTP {status}"
         )));
     }
 
@@ -106,14 +104,14 @@ pub async fn probe_calendar_writable(
             let dstatus = resp.status();
             if !dstatus.is_success() && dstatus != StatusCode::NOT_FOUND {
                 tracing::warn!(
-                    "CalDAV read-only probe: cleanup DELETE {probe_href} returned HTTP {dstatus} \
+                    "CalDAV read-only probe: cleanup DELETE on {server} returned HTTP {dstatus} \
                      (probe event may need manual removal)"
                 );
             }
         }
         Err(e) => {
             tracing::warn!(
-                "CalDAV read-only probe: cleanup DELETE {probe_href} failed: {e} \
+                "CalDAV read-only probe: cleanup DELETE on {server} failed: {e} \
                  (probe event may need manual removal)"
             );
         }

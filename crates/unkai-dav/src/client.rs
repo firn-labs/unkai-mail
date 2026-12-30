@@ -8,7 +8,7 @@ use std::time::Duration;
 use unkai_core::UnkaiError;
 use unkai_core::http::{client_builder, network_error};
 use unkai_core::models::TrustedCert;
-use unkai_core::url::ensure_https;
+use unkai_core::url::{ensure_https, server_of};
 
 use crate::DavService;
 
@@ -64,7 +64,7 @@ pub async fn propfind(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|e| network_error(&format!("PROPFIND {url}"), e))
+        .map_err(|e| network_error(&format!("PROPFIND {}", server_of(url)), e))
 }
 
 /// REPORT against a collection. `Depth: 1` is what every
@@ -86,7 +86,7 @@ pub async fn report(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|e| network_error(&format!("REPORT {url}"), e))
+        .map_err(|e| network_error(&format!("REPORT {}", server_of(url)), e))
 }
 
 /// What has to be true for a PUT to go through. The server answers 412
@@ -121,7 +121,7 @@ pub async fn put(
     };
     req.send()
         .await
-        .map_err(|e| network_error(&format!("PUT {url}"), e))
+        .map_err(|e| network_error(&format!("PUT {}", server_of(url)), e))
 }
 
 /// Etags travel quoted, the cache stores them without.
@@ -184,7 +184,7 @@ async fn delete_resource_inner(
     }
     req.send()
         .await
-        .map_err(|e| network_error(&format!("DELETE {url}"), e))
+        .map_err(|e| network_error(&format!("DELETE {}", server_of(url)), e))
 }
 
 /// Strip a trailing `/` from a server URL.
@@ -208,13 +208,12 @@ pub fn absolute_url(server_url: &str, href: &str) -> String {
 /// `scheme://host[:port]` of a URL — the base hrefs get resolved
 /// against, since DAV hrefs are server-absolute paths.
 pub fn origin_of(url: &str) -> Result<String, UnkaiError> {
-    let u = reqwest::Url::parse(url)
-        .map_err(|e| UnkaiError::Other(format!("invalid URL '{url}': {e}")))?;
+    let u = reqwest::Url::parse(url).map_err(|e| UnkaiError::Other(format!("invalid URL: {e}")))?;
     let mut origin = format!(
         "{}://{}",
         u.scheme(),
         u.host_str()
-            .ok_or_else(|| UnkaiError::Other(format!("URL '{url}' has no host")))?
+            .ok_or_else(|| UnkaiError::Other("the URL has no host".into()))?
     );
     if let Some(port) = u.port() {
         origin.push_str(&format!(":{port}"));

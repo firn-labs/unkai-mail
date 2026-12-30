@@ -322,8 +322,9 @@ pub async fn sync_calendars_of(
                 report.deleted += deleted;
             }
             Err(e) => {
-                tracing::warn!("CalDAV sync failed for calendar '{path}': {e}");
-                report.errors.push(format!("{path}: {e}"));
+                let name = cal.display_name.as_ref().unwrap_or(&cal.name);
+                tracing::warn!("CalDAV sync failed for calendar '{name}': {e}");
+                report.errors.push(format!("{name}: {e}"));
             }
         }
     }
@@ -367,7 +368,7 @@ async fn is_calendar_read_only(
             if writable == cal.read_only {
                 tracing::info!(
                     "CalDAV: '{}' claims {claim} access, but the write check says writable={writable}",
-                    cal.path
+                    cal.name
                 );
             }
             server_answers::remember(cache, &account.id, question, &cal.path, claim, writable);
@@ -377,7 +378,7 @@ async fn is_calendar_read_only(
         Err(e) => {
             tracing::warn!(
                 "CalDAV: write check for '{}' failed, keeping the server's claim: {e}",
-                cal.path
+                cal.name
             );
             cal.read_only
         }
