@@ -468,6 +468,8 @@ Actions are pinned to a commit, with the version in a comment (`uses: actions/ch
 
 **In-app updater key custody (#229).** Update bundles are signed with a minisign key pair generated via `cargo tauri signer generate`. The public key is baked into `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`); the private key + password live in the repo secrets above and in the team password store. **If the private key or its password is lost, every shipped binary refuses all future updates** (they only trust the baked-in public key) and users would have to reinstall manually — treat the key like a production credential. Rotating it requires shipping one final release signed with the old key that carries the new public key.
 
+**Windows code signing (#558).** The release signs the Windows files with Azure Artifact Signing if the GitHub environment `windows-signing` is set up, and builds unsigned ones otherwise. Tauri has to call the signing itself (`tauri.signing.conf.json` → `installer/sign.ps1`): signing the finished installers afterwards would break the updater signatures. There is no secret; Azure trusts the environment, so never let other branches than `main` or other tags than `v*` use it. After a change run the workflow *Windows signing test*. Setup: `docs/WINDOWS_SIGNING.md`.
+
 **If the tag pipeline fails** (gate red, build matrix red, etc.):
 
 ```bash

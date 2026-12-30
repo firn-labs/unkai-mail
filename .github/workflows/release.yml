@@ -119,6 +119,12 @@ jobs:
             target: windows
 
     runs-on: ${{ matrix.platform }}
+    # Azure only signs for jobs in this environment, which holds the
+    # signing settings.  An empty name means no environment.
+    environment: ${{ matrix.target == 'windows' && 'windows-signing' || '' }}
+    permissions:
+      contents: write # tauri-action creates / updates the Release
+      id-token: write # to sign in to Azure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -167,6 +173,19 @@ jobs:
         working-directory: ui
         run: npm ci
 
+      # Without the settings in the `windows-signing` environment the
+      # installers are built unsigned (#558, docs/WINDOWS_SIGNING.md).
+      - name: Prepare Windows signing
+        id: signing
+        if: matrix.target == 'windows' && vars.AZURE_SIGNING_ACCOUNT != ''
+        uses: ./.github/actions/windows-signing
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+
       # tauri-action runs `tauri build`, packages installers, and
       # — when triggered by a tag push — creates / updates the
       # GitHub Release with the matching tag and uploads every
@@ -186,6 +205,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          args: ${{ steps.signing.outputs.tauri-args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Unkai Mail ${{ github.ref_name }}"
           releaseDraft: true

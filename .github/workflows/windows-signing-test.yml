@@ -1,0 +1,39 @@
+name: Windows signing test
+
+# Signs a small program the way release.yml signs the installers.  Run it by
+# hand after changing the Azure setup or the signing files: a release only
+# signs on a real tag, which is a bad moment to find a mistake.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: Sign a test program
+    runs-on: windows-latest
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write # to sign in to Azure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/windows-signing
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+
+      - name: Sign
+        shell: pwsh
+        run: |
+          $program = Join-Path $env:RUNNER_TEMP 'signing-test.exe'
+          'fn main() {}' | rustc - -o $program
+          if ($LASTEXITCODE -ne 0) { throw 'The test program could not be built.' }
+          ./src-tauri/installer/sign.ps1 $program
+          (Get-AuthenticodeSignature $program).SignerCertificate | Format-List Subject, Issuer, NotAfter

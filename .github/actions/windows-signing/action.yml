@@ -1,0 +1,88 @@
+name: Prepare Windows signing
+description: >
+  Gets everything `src-tauri/installer/sign.ps1` needs to sign files with
+  Azure Artifact Signing.  See docs/WINDOWS_SIGNING.md.
+
+# None of these is a secret.  What allows signing is the GitHub
+# environment the job runs in, which Azure checks (OIDC).
+inputs:
+  client-id:
+    description: Application (client) ID of the app registration in Entra
+    required: true
+  tenant-id:
+    description: Directory (tenant) ID
+    required: true
+  endpoint:
+    description: Endpoint of the account's region, such as https://weu.codesigning.azure.net
+    required: true
+  account:
+    description: Name of the Artifact Signing account
+    required: true
+  profile:
+    description: Name of the certificate profile
+    required: true
+
+outputs:
+  tauri-args:
+    description: Arguments for `tauri build` that switch signing on
+    value: --config src-tauri/tauri.signing.conf.json
+
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        CLIENT_ID: ${{ inputs.client-id }}
+        TENANT_ID: ${{ inputs.tenant-id }}
+        ENDPOINT: ${{ inputs.endpoint }}
+        ACCOUNT: ${{ inputs.account }}
+        PROFILE_NAME: ${{ inputs.profile }}
+        # Microsoft's plugin for signtool.  Dependabot doesn't see it:
+        # to update it, change the version and the hash together.
+        CLIENT_VERSION: 1.0.151
+        CLIENT_SHA256: 35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        # `required` is not enforced by GitHub.
+        foreach ($name in 'CLIENT_ID', 'TENANT_ID', 'ENDPOINT', 'ACCOUNT', 'PROFILE_NAME') {
+          if (-not [Environment]::GetEnvironmentVariable($name)) {
+            throw "Windows signing is only half configured: $name is empty. See docs/WINDOWS_SIGNING.md."
+          }
+        }
+
+        $dir = Join-Path $env:RUNNER_TEMP 'windows-signing'
+        New-Item -ItemType Directory -Force $dir | Out-Null
+
+        $package = Join-Path $dir 'client.zip'
+        $id = 'microsoft.artifactsigning.client'
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$id/$env:CLIENT_VERSION/$id.$env:CLIENT_VERSION.nupkg" `
+          -OutFile $package -MaximumRetryCount 3 -RetryIntervalSec 5
+        $hash = (Get-FileHash $package -Algorithm SHA256).Hash
+        if ($hash -ne $env:CLIENT_SHA256) {
+          throw "The signing client has the SHA-256 $hash, expected $env:CLIENT_SHA256."
+        }
+        Expand-Archive $package (Join-Path $dir 'client') -Force
+
+        $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+          Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+        if (-not $signtool) { throw 'No signtool.exe found in the Windows SDK.' }
+
+        # Only the login that sign.ps1 prepares may be used.
+        @{
+          Endpoint               = $env:ENDPOINT
+          CodeSigningAccountName = $env:ACCOUNT
+          CertificateProfileName = $env:PROFILE_NAME
+          ExcludeCredentials     = @(
+            'EnvironmentCredential', 'ManagedIdentityCredential', 'SharedTokenCacheCredential',
+            'VisualStudioCredential', 'VisualStudioCodeCredential', 'AzureCliCredential',
+            'AzurePowerShellCredential', 'AzureDeveloperCliCredential', 'InteractiveBrowserCredential'
+          )
+        } | ConvertTo-Json | Set-Content (Join-Path $dir 'metadata.json')
+
+        @(
+          "AZURE_CLIENT_ID=$env:CLIENT_ID"
+          "AZURE_TENANT_ID=$env:TENANT_ID"
+          "SIGNING_DIR=$dir"
+          "SIGNTOOL=$($signtool.FullName)"
+        ) >> $env:GITHUB_ENV
