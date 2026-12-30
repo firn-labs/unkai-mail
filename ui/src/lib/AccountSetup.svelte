@@ -302,7 +302,13 @@
     davSaving = true
     try {
       if (davChoice === 'dav') {
-        const name = davDisplayName.trim() || davServerUrl.trim()
+        const server = serverHostPort(davServerUrl)
+        if (!server) {
+          davError = m.nextcloud_connect_error_parse_url()
+          return
+        }
+        // Not the address as typed: it can hold a password.
+        const name = davDisplayName.trim() || server.host
         const acct = await api.nextcloud.addDavAccount({
           displayName: name,
           serverUrl: davServerUrl.trim(),

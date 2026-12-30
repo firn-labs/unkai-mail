@@ -28,11 +28,7 @@ pub fn build(url: &str, trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiEr
         .map_err(|e| network_error("failed to build HTTP client", e))
 }
 
-/// Strip a trailing `/` from a server URL so our `format!("{base}/foo")`
-/// concatenations never produce `//foo`.
-pub fn normalize_server_url(url: &str) -> String {
-    url.trim_end_matches('/').to_string()
-}
+pub use unkai_dav::client::normalize_server_url;
 
 /// Start of an error page, short enough for a message to the user.
 pub(crate) fn error_excerpt(body: &str) -> String {
