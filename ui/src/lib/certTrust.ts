@@ -5,6 +5,12 @@
 
 import type { ProbedCert, TrustedCert } from './api'
 
+/** Whether `message` is about a certificate that isn't trusted. A guess:
+ *  the wording comes from rustls or the system. */
+export function looksLikeCertError(message: string): boolean {
+  return /certificate|cert |unknownissuer|untrustedissuer|badcertificate|tls handshake/i.test(message)
+}
+
 /**
  * Everything the servers presented, ready to be stored on an account.
  *

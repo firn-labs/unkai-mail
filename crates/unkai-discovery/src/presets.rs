@@ -59,8 +59,8 @@ pub struct ProviderPreset {
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_tls: bool,
-    /// JMAP session base URL for providers that offer it. When set,
-    /// the wizard can pre-enable the JMAP toggle.
+    /// JMAP server for providers that offer it. The wizard fills it in
+    /// but starts with IMAP, as JMAP may need an API token (#734).
     pub jmap_url: Option<String>,
     /// Extra setup requirement to hint at in the UI, if any.
     pub hint: Option<PresetHint>,

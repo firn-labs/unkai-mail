@@ -25,18 +25,7 @@ use crate::{DiscoveredAccount, DiscoveryError, DiscoverySource};
 /// (IMAP, SMTP) pair we manage to put together; `Err(NotFound)` if
 /// no usable records exist.
 pub async fn discover(domain: &str) -> Result<DiscoveredAccount, DiscoveryError> {
-    // The DNS servers of this computer: the mail domain is nobody else's
-    // business. `ResolverConfig::default()` has no servers at all.
-    let mut builder = TokioResolver::builder_tokio()
-        .map_err(|e| DiscoveryError::Network(format!("no DNS configuration: {e}")))?;
-    // Default DNS timeout is 5s per attempt × 2 attempts = 10s — too
-    // long when the wizard is waiting on us. Cap it at 4s total.
-    builder.options_mut().timeout = Duration::from_secs(2);
-    builder.options_mut().attempts = 2;
-
-    let resolver = builder
-        .build()
-        .map_err(|e| DiscoveryError::Network(format!("DNS resolver init failed: {e}")))?;
+    let resolver = resolver()?;
 
     let (imap_tls, smtp_tls, imap_starttls, smtp_starttls) = tokio::join!(
         lookup_first_srv(&resolver, "_imaps._tcp", domain),
@@ -67,6 +56,28 @@ pub async fn discover(domain: &str) -> Result<DiscoveredAccount, DiscoveryError>
     })
 }
 
+/// The JMAP server a mail domain names (RFC 8620, 2.2).
+pub(crate) async fn jmap(domain: &str) -> Result<SrvEndpoint, DiscoveryError> {
+    lookup_first_srv(&resolver()?, "_jmap._tcp", domain)
+        .await
+        .ok_or(DiscoveryError::NotFound)
+}
+
+fn resolver() -> Result<TokioResolver, DiscoveryError> {
+    // The DNS servers of this computer: the mail domain is nobody else's
+    // business. `ResolverConfig::default()` has no servers at all.
+    let mut builder = TokioResolver::builder_tokio()
+        .map_err(|e| DiscoveryError::Network(format!("no DNS configuration: {e}")))?;
+    // Default DNS timeout is 5s per attempt × 2 attempts = 10s — too
+    // long when the wizard is waiting on us. Cap it at 4s total.
+    builder.options_mut().timeout = Duration::from_secs(2);
+    builder.options_mut().attempts = 2;
+
+    builder
+        .build()
+        .map_err(|e| DiscoveryError::Network(format!("DNS resolver init failed: {e}")))
+}
+
 /// The STARTTLS records can name the port with implicit TLS too.
 fn with_tls_of(tls_port: u16) -> impl Fn(SrvEndpoint) -> (SrvEndpoint, bool) {
     move |server| {
@@ -76,16 +87,16 @@ fn with_tls_of(tls_port: u16) -> impl Fn(SrvEndpoint) -> (SrvEndpoint, bool) {
 }
 
 /// Whether `host` is the mail domain or below it.
-fn is_inside(host: &str, domain: &str) -> bool {
+pub(crate) fn is_inside(host: &str, domain: &str) -> bool {
     let host = host.to_ascii_lowercase();
     host.strip_suffix(domain)
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 #[derive(Debug, Clone)]
-struct SrvEndpoint {
-    host: String,
-    port: u16,
+pub(crate) struct SrvEndpoint {
+    pub host: String,
+    pub port: u16,
 }
 
 /// Look up `<service>.<domain>` and return the host and port of the

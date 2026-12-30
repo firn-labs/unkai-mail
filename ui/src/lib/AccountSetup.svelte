@@ -24,8 +24,12 @@
 
   import * as api from './api'
   import type { ProbedCert, TrustedCert } from './api'
-  import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
+  import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { formatError } from './errors'
+  import { serverHostPort, serverOrigin } from './serverUrl'
+  import { probeCertificates } from './probeCertificates'
+  import ConfirmServers from './ConfirmServers.svelte'
+  import JmapServerFields from './JmapServerFields.svelte'
   import NextcloudConnect from './NextcloudConnect.svelte'
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
@@ -73,8 +77,8 @@
   let filled = { domain: '', imapHost: '', smtpHost: '' }
   let smtpPort = $state(587)    // 587 = standard SMTP submission port
   let useJmap = $state(false)
-  // JMAP session base URL. Filled by a provider preset that ships
-  // one; left empty otherwise (the backend stores Option<String>).
+  // JMAP server. Filled by a provider preset or by looking it up when
+  // the user switches to JMAP.
   let jmapUrl = $state('')
   // Optional plain-text signature appended below new messages from
   // this account. Empty string = no signature; the backend stores it
@@ -136,7 +140,9 @@
     smtpPort = p.smtp_port
     filled = { domain: '', imapHost, smtpHost }
     jmapUrl = p.jmap_url ?? ''
-    useJmap = !!p.jmap_url
+    // Not switched on: it may need an API token, IMAP takes the same
+    // password as everywhere else.
+    useJmap = false
     discoveryHint = m.account_setup_provider_hint_applied({
       provider: p.display_name,
     })
@@ -151,8 +157,8 @@
   // calls re-run on every access, no cache to invalidate.
   const steps: ReadonlyArray<WizardStep> = [
     { title: () => m.account_setup_step_your_information(), icon: 'address-book' },
-    { title: () => m.account_setup_step_imap(), icon: 'email-envelope' },
-    { title: () => m.account_setup_step_smtp(), icon: 'sent' },
+    { title: () => (useJmap ? m.account_setup_step_jmap() : m.account_setup_step_imap()), icon: 'email-envelope' },
+    { title: () => (useJmap ? m.account_setup_step_signature() : m.account_setup_step_smtp()), icon: 'sent' },
     { title: () => m.account_setup_step_nextcloud(), icon: 'cloud' },
     { title: () => m.account_setup_step_dav(), icon: 'calendar' },
   ]
@@ -167,12 +173,12 @@
       error = m.account_setup_validation_step0()
       return
     }
-    if (step === 1 && (!imapHost.trim() || !password)) {
-      error = m.account_setup_validation_step1()
+    if (step === 1 && useJmap && (!serverOrigin(jmapUrl) || !password)) {
+      error = m.account_setup_validation_jmap()
       return
     }
-    if (step === 2 && !smtpHost.trim()) {
-      error = m.account_setup_validation_step2()
+    if (step === 1 && !useJmap && (!imapHost.trim() || !password)) {
+      error = m.account_setup_validation_step1()
       return
     }
     step++
@@ -253,25 +259,9 @@
   let davTrustedCerts = $state<TrustedCert[]>([])
   let davPendingCert = $state<ProbedCert | null>(null)
 
-  /** Host + port of the typed DAV server URL, https/443 defaults —
-   *  the target `probe_server_certificate` needs. */
-  function davHostPort(): { host: string; port: number } | null {
-    const url = davServerUrl.trim()
-    const normalised = /^https?:\/\//.test(url) ? url : `https://${url}`
-    try {
-      const u = new URL(normalised)
-      return {
-        host: u.hostname,
-        port: u.port ? Number.parseInt(u.port, 10) : 443,
-      }
-    } catch {
-      return null
-    }
-  }
-
   async function handleDavCertError() {
     davPendingCert = null
-    const target = davHostPort()
+    const target = serverHostPort(davServerUrl)
     if (!target) {
       davError = m.nextcloud_connect_error_parse_url()
       return
@@ -512,7 +502,7 @@
   }
 
   // ── TLS-trust prompt state ─────────────────────────────────
-  // When test_connection fails because the IMAP server's cert
+  // When the login test fails because the mail server's cert
   // can't be validated, we show a prompt that lets the user trust
   // the chain and retry. The flow:
   //   1. submit() catches the cert error from test_connection
@@ -529,30 +519,16 @@
   let pendingCerts = $state<ProbedCert[]>([])
   let trustedCerts = $state<TrustedCert[]>([])
 
-  /** Heuristic: does this error message look like it came from a
-      TLS cert validation failure? rustls's wording is fairly stable
-      ("invalid peer certificate", "UnknownIssuer", etc.) but we
-      cast a wide net to be tolerant of OS-level wrappers. */
-  function looksLikeCertError(message: string): boolean {
-    const m = message.toLowerCase()
-    return (
-      m.includes('certificate') ||
-      m.includes('cert ') ||
-      m.includes('unknownissuer') ||
-      m.includes('untrustedissuer') ||
-      m.includes('badcertificate') ||
-      m.includes('tls handshake')
-    )
-  }
-
   async function handleCertError() {
     pendingCerts = []
     try {
-      pendingCerts = await api.accounts.probeMailCertificates({
-        imapHost: imapHost.trim(),
-        imapPort,
-        smtpHost: smtpHost.trim(),
-        smtpPort,
+      pendingCerts = await probeCertificates({
+        imap_host: imapHost,
+        imap_port: imapPort,
+        smtp_host: smtpHost,
+        smtp_port: smtpPort,
+        use_jmap: useJmap,
+        jmap_url: jmapUrl,
       })
     } catch (e: any) {
       error = m.account_setup_cert_probe_failed({
@@ -574,23 +550,28 @@
   // ── Submit ──────────────────────────────────────────────────
   async function submit() {
     error = ''
+    if (!useJmap && !smtpHost.trim()) {
+      error = m.account_setup_validation_step2()
+      return
+    }
     saving = true
 
     try {
-      // Probe the IMAP server with the entered credentials *before*
+      // Probe the mail server with the entered credentials *before*
       // persisting anything. This turns "saved a bad account and
       // everything breaks silently on first fetch" into a clear,
       // immediate error the user can act on (wrong host, wrong port,
       // TLS failure, bad password — all surface here). `trustedCerts`
       // grows when the user accepts a self-signed cert via the
       // prompt below, so the same probe will pass on the retry.
-      await api.accounts.testConnection({
-        host: imapHost.trim(),
-        port: imapPort,
+      const login = {
         username: email.trim(),
         password,
         trustedCerts: trustedCerts.length > 0 ? trustedCerts : null,
-      })
+      }
+      const jmapServer = serverOrigin(jmapUrl)
+      if (useJmap) await api.accounts.testJmapConnection({ jmapUrl: jmapServer ?? '', ...login })
+      else await api.accounts.testConnection({ host: imapHost.trim(), port: imapPort, ...login })
 
       // Generate a simple unique ID for this account.
       // crypto.randomUUID() is available in all modern browsers
@@ -611,7 +592,7 @@
           smtp_host: smtpHost.trim(),
           smtp_port: smtpPort,
           use_jmap: useJmap,
-          jmap_url: jmapUrl.trim() || null,
+          jmap_url: jmapServer,
           signature: signature.trim() || null,
           folder_icons: [],
           // `trustedCerts` already carries `added_at` from when the
@@ -653,38 +634,16 @@
 >
       <!-- On every step up to the login test, as DNS may answer after the
            user went on. -->
-      {#if unconfirmed && step <= submitStep}
-        <div
-          class="mb-4 p-3 rounded-lg border border-warning-500/40 bg-warning-500/10 text-sm"
-          role="alert"
-        >
-          <p class="flex items-start gap-2">
-            <Icon name="warning" size={16} />
-            <span class="min-w-0">
-              {m.account_setup_discovery_confirm_body({ domain: unconfirmed.domain })}
-            </span>
-          </p>
-          <ul class="my-2 font-mono text-xs wrap-break-word">
-            <li>{m.account_setup_step_imap()}: {unconfirmed.servers.imap_host}</li>
-            <li>{m.account_setup_step_smtp()}: {unconfirmed.servers.smtp_host}</li>
-          </ul>
-          <div class="flex gap-2">
-            <button
-              type="button"
-              class="btn btn-sm preset-outlined-surface-500"
-              onclick={() => answerUnconfirmed(true)}
-            >
-              {m.account_setup_discovery_confirm_use()}
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm preset-outlined-surface-500"
-              onclick={() => answerUnconfirmed(false)}
-            >
-              {m.account_setup_discovery_confirm_skip()}
-            </button>
-          </div>
-        </div>
+      {#if unconfirmed && !useJmap && step <= submitStep}
+        <ConfirmServers
+          class="mb-4"
+          domain={unconfirmed.domain}
+          servers={[
+            `${m.account_setup_step_imap()}: ${unconfirmed.servers.imap_host}`,
+            `${m.account_setup_step_smtp()}: ${unconfirmed.servers.smtp_host}`,
+          ]}
+          onanswer={answerUnconfirmed}
+        />
       {/if}
 
       <!-- Step 0: Basic info -->
@@ -777,18 +736,22 @@
       <!-- Step 1: IMAP settings -->
       {:else if step === 1}
         <div>
-          <p class="text-sm text-surface-500 mb-4">
-            {m.account_setup_imap_explainer()}
-          </p>
-          <!-- Preset-specific requirement (#413): some providers ship
-               with remote access off, or reject the normal account
-               password over IMAP.  Surface that *before* the user
-               types credentials that can't work. -->
-          {#if activePreset?.hint === 'enable-remote-access'}
-            <div class="text-xs text-surface-600 dark:text-surface-400 mb-4 p-3 rounded-lg border border-warning-500/40 bg-warning-500/5 flex items-start gap-2">
-              <span class="mt-0.5"><Icon name="warning" size={14} /></span>
-              <span>{m.account_setup_provider_hint_enable_remote_access({ provider: activePreset.display_name })}</span>
-            </div>
+          <div class="mb-4">
+            <JmapServerFields bind:useJmap bind:url={jmapUrl} {email} mailHost={imapHost} />
+          </div>
+          {#if !useJmap}
+            <p class="text-sm text-surface-500 mb-4">
+              {m.account_setup_imap_explainer()}
+            </p>
+            <!-- Preset-specific requirement (#413): some providers ship
+                 with remote access off, or reject the normal account
+                 password over IMAP.  Surface that *before* the user
+                 types credentials that can't work. -->
+            {#if activePreset?.hint === 'enable-remote-access'}
+              <div class="text-xs text-surface-600 dark:text-surface-400 mb-4 p-3 rounded-lg border border-warning-500/40 bg-warning-500/5 flex items-start gap-2">
+                <span class="mt-0.5"><Icon name="warning" size={14} /></span>
+                <span>{m.account_setup_provider_hint_enable_remote_access({ provider: activePreset.display_name })}</span>
+              </div>
           {/if}
           <label class="block mb-4">
             <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_imap_server_label()}</span>
@@ -812,11 +775,12 @@
               class="input w-full mt-1 px-3 py-2 rounded-lg"
             />
           </label>
+          {/if}
           <label class="block mb-4">
             <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_password_label()}</span>
             <PasswordInput
               bind:value={password}
-              placeholder={m.account_setup_password_placeholder()}
+              placeholder={useJmap ? m.account_setup_jmap_password_placeholder() : m.account_setup_password_placeholder()}
               class="mt-1"
               inputClass="pl-8 py-2 rounded-lg"
               autocomplete="current-password"
@@ -828,7 +792,9 @@
             <span class="block text-xs text-surface-500 mt-1">
               {m.account_setup_password_hint()}
             </span>
-            {#if activePreset?.hint === 'app-password'}
+            {#if useJmap}
+              <span class="block text-xs text-surface-500 mt-1">{m.account_setup_jmap_token_hint()}</span>
+            {:else if activePreset?.hint === 'app-password'}
               <span class="block text-xs text-warning-600 dark:text-warning-400 mt-1">
                 {m.account_setup_provider_hint_app_password({ provider: activePreset.display_name })}
               </span>
@@ -839,46 +805,33 @@
       <!-- Step 2: SMTP settings -->
       {:else if step === 2}
         <div>
-          <p class="text-sm text-surface-500 mb-4">
-            {m.account_setup_smtp_explainer()}
-          </p>
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_smtp_server_label()}</span>
-            <div class="relative mt-1">
-              <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                <Icon name="cloud" size={14} />
-              </span>
-              <input
-                type="text"
-                bind:value={smtpHost}
-                placeholder={m.account_setup_smtp_server_placeholder()}
-                class="input w-full pl-8 pr-3 py-2 rounded-lg"
-              />
-            </div>
-          </label>
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_port_label()}</span>
-            <input
-              type="number"
-              bind:value={smtpPort}
-              class="input w-full mt-1 px-3 py-2 rounded-lg"
-            />
-          </label>
-
-          <!-- JMAP toggle.  A modern protocol some servers offer
-               in addition to (or instead of) IMAP/SMTP. -->
-          <div class="flex items-center justify-between gap-3 mb-4 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40">
-            <div class="flex items-start gap-2 min-w-0">
-              <span class="text-primary-500 mt-0.5"><Icon name="sync" size={16} /></span>
-              <div class="min-w-0">
-                <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">{m.account_setup_jmap_label()}</span>
-                <span class="block text-xs text-surface-500">
-                  {m.account_setup_jmap_hint()}
+          {#if !useJmap}
+            <p class="text-sm text-surface-500 mb-4">
+              {m.account_setup_smtp_explainer()}
+            </p>
+            <label class="block mb-4">
+              <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_smtp_server_label()}</span>
+              <div class="relative mt-1">
+                <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
+                  <Icon name="cloud" size={14} />
                 </span>
+                <input
+                  type="text"
+                  bind:value={smtpHost}
+                  placeholder={m.account_setup_smtp_server_placeholder()}
+                  class="input w-full pl-8 pr-3 py-2 rounded-lg"
+                />
               </div>
-            </div>
-            <Toggle bind:checked={useJmap} label={m.account_setup_jmap_label()} />
-          </div>
+            </label>
+            <label class="block mb-4">
+              <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_port_label()}</span>
+              <input
+                type="number"
+                bind:value={smtpPort}
+                class="input w-full mt-1 px-3 py-2 rounded-lg"
+              />
+            </label>
+          {/if}
 
           <!-- #317 — must be a plain <div>, not a <label>.  A <label>
                wrapping the RichTextEditor redirects click focus to the

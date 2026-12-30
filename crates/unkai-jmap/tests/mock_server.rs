@@ -38,6 +38,40 @@ async fn a_wrong_password_is_an_auth_error() {
 }
 
 #[tokio::test]
+async fn an_api_token_works_like_a_password() {
+    let mock = Mock::start().await;
+    mock.server().token = Some("secret");
+    mock.server().deliver("m", "in", 1, MAIL);
+    let client = connect(&mock).await;
+    // Every kind of request signs in the same way.
+    assert!(client.raw_message("m").await.is_ok());
+    client
+        .store(MAIL.as_bytes(), "in", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(mock.server().refused_logins, 1);
+
+    // From now on it is known what this server wants.
+    connect(&mock).await;
+    assert_eq!(mock.server().refused_logins, 1);
+
+    // Back to a password.
+    mock.server().token = None;
+    connect(&mock).await;
+    connect(&mock).await;
+    assert_eq!(mock.server().refused_logins, 2);
+}
+
+#[tokio::test]
+async fn what_cant_be_a_token_isnt_sent_as_one() {
+    let mock = Mock::start().await;
+    mock.server().token = Some("secret");
+    let result = JmapClient::connect(&mock.url, "me@example.com", "pässwort", &[]).await;
+    assert!(matches!(result, Err(UnkaiError::Auth(_))));
+    assert_eq!(mock.server().refused_logins, 1);
+}
+
+#[tokio::test]
 async fn the_password_never_goes_to_an_unencrypted_server() {
     let result = JmapClient::connect("http://example.com", "me", "secret", &[]).await;
     assert!(result.is_err());

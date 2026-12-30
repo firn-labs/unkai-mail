@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
+import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
 
 const probed = (host: string, ...names: string[]) => ({
   host,
@@ -7,6 +7,11 @@ const probed = (host: string, ...names: string[]) => ({
 })
 
 describe('certTrust', () => {
+  it('recognises a certificate that is not trusted', () => {
+    expect(looksLikeCertError('error sending request: invalid peer certificate: UnknownIssuer')).toBe(true)
+    expect(looksLikeCertError('JMAP authentication failed')).toBe(false)
+  })
+
   it('keeps the host of every certificate', () => {
     const certs = toTrustedCerts([probed('imap', 'a', 'ca'), probed('smtp', 'b')])
     expect(certs.map((c) => [c.host, c.sha256])).toEqual([['imap', 'a'], ['imap', 'ca'], ['smtp', 'b']])

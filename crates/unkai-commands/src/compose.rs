@@ -508,6 +508,30 @@ impl Deliver for Mailer<'_> {
     }
 }
 
+/// Send a read receipt the way the account sends its mail (#416).
+pub(crate) async fn send_receipt(
+    account: &Account,
+    cache: &Cache,
+    reply: &unkai_smtp::MdnReply,
+) -> Result<(), UnkaiError> {
+    if BackendKind::of(account) == BackendKind::Jmap {
+        // A JMAP account doesn't need to have an SMTP server.
+        let client = Connector::new(account, cache)?.jmap().await?;
+        return client
+            .submit(&unkai_jmap::Submission {
+                message: &unkai_smtp::build_mdn_report_bytes(reply)?,
+                sender: &account.email,
+                recipients: &[reply.recipient()?.to_string()],
+                request_delivery_receipt: false,
+            })
+            .await;
+    }
+    let mut smtp = connect_smtp(account).await?;
+    smtp.send_mdn(reply).await?;
+    smtp.quit().await;
+    Ok(())
+}
+
 async fn connect_smtp(account: &Account) -> Result<Box<SmtpClient>, UnkaiError> {
     let password = credentials::get_imap_password(&account.id)?;
     SmtpClient::connect(

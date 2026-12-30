@@ -4,14 +4,16 @@
 //! the rest of the app uses is `JmapBackend`'s job (in `unkai-backend`).
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use reqwest::header::{HeaderMap, WWW_AUTHENTICATE};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{info, warn};
 use unkai_core::error::UnkaiError;
-use unkai_core::http::client_builder;
+use unkai_core::http::{client_builder, describe};
 use unkai_core::models::{EmailEnvelope, Folder, TrustedCert, priority_from_headers};
 use unkai_core::search::MailQuery;
 use unkai_core::url::{ensure_https, percent_encode};
@@ -27,8 +29,7 @@ use crate::types::*;
 /// comes from the discovery at the start.
 pub struct JmapClient {
     http: Client,
-    username: String,
-    password: String,
+    login: Login,
     session: Session,
     /// The primary mail account ID on this server.
     account_id: String,
@@ -111,10 +112,11 @@ impl JmapClient {
     /// Discover the JMAP session and authenticate.
     ///
     /// Sends `GET /.well-known/jmap` (RFC 8620 §2.2).  The answer says
-    /// where to send method calls and which mail account to use.  Signing
-    /// in is HTTP Basic Auth on every request.
+    /// where to send method calls and which mail account to use.
     ///
     /// `base_url` is the server root, e.g. `https://mail.example.com`.
+    /// `password` can also be an API token: some servers take nothing
+    /// else.  What it is shows when signing in, see [`Login`].
     /// `trusted_certs` are the certificates the user accepted for this
     /// account, as for IMAP.
     pub async fn connect(
@@ -132,17 +134,10 @@ impl JmapClient {
         ensure_https(well_known.as_str())?;
 
         let http = http_client(trusted_certs)?;
-        let request = http
-            .get(well_known)
-            .basic_auth(username, Some(password))
-            .timeout(CALL_TIMEOUT);
-        let session: Session = send(request, "session discovery")
-            .await?
-            .json()
-            .await
-            .map_err(|e| {
-                UnkaiError::Protocol(format!("Failed to parse JMAP session response: {e}"))
-            })?;
+        let (login, response) = Login::find(&http, &well_known, username, password).await?;
+        let session: Session = response.json().await.map_err(|e| {
+            UnkaiError::Protocol(format!("Failed to parse JMAP session response: {e}"))
+        })?;
 
         // The key in `primaryAccounts` is the capability URI.
         let account_id = session
@@ -155,8 +150,7 @@ impl JmapClient {
         info!("JMAP session established");
         Ok(Self {
             http,
-            username: username.to_string(),
-            password: password.to_string(),
+            login,
             session,
             account_id,
             base_url: base,
@@ -178,7 +172,7 @@ impl JmapClient {
     }
 
     fn signed_in(&self, request: RequestBuilder) -> RequestBuilder {
-        request.basic_auth(&self.username, Some(&self.password))
+        self.login.add_to(request)
     }
 
     /// Send a batch of method calls.
@@ -911,19 +905,146 @@ fn http_client(trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
         .map_err(|e| UnkaiError::Network(format!("Failed to build HTTP client: {e}")))
 }
 
+/// How a request proves who it is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    /// Username and password.
+    Basic,
+    /// An API token.
+    Bearer,
+}
+
+impl Scheme {
+    fn other(self) -> Self {
+        match self {
+            Self::Basic => Self::Bearer,
+            Self::Bearer => Self::Basic,
+        }
+    }
+
+    /// Whether a server that refused the login names this scheme.
+    fn is_offered(self, headers: &HeaderMap) -> bool {
+        let name = match self {
+            Self::Basic => "basic",
+            Self::Bearer => "bearer",
+        };
+        headers
+            .get_all(WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            // One header can hold several challenges.
+            .flat_map(|value| value.split(','))
+            .filter_map(|part| part.split_whitespace().next())
+            .any(|word| word.eq_ignore_ascii_case(name))
+    }
+}
+
+/// What the user entered, and how this server wants it.
+///
+/// Nobody has to say whether it is a password or a token: it is tried as
+/// a password first, and as a token if the server offers that.
+struct Login {
+    username: String,
+    secret: String,
+    scheme: Scheme,
+}
+
+/// Server and username of the logins that turned out to use a token.
+/// Without this every new connection would start with a failed login, and
+/// servers block those who have too many.  Holds no secrets.
+static TOKEN_LOGINS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn token_logins() -> MutexGuard<'static, Vec<(String, String)>> {
+    TOKEN_LOGINS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Login {
+    fn add_to(&self, request: RequestBuilder) -> RequestBuilder {
+        match self.scheme {
+            Scheme::Basic => request.basic_auth(&self.username, Some(&self.secret)),
+            Scheme::Bearer => request.bearer_auth(&self.secret),
+        }
+    }
+
+    /// Whether the secret can be a token.  Others don't fit in the header.
+    fn may_use(&self, scheme: Scheme) -> bool {
+        scheme == Scheme::Basic || self.secret.bytes().all(|b| b.is_ascii_graphic())
+    }
+
+    /// Sign in at `url` and return the server's answer.
+    async fn find(
+        http: &Client,
+        url: &Url,
+        username: &str,
+        secret: &str,
+    ) -> Result<(Self, Response), UnkaiError> {
+        const WHAT: &str = "session discovery";
+        let key = (url.origin().ascii_serialization(), username.to_string());
+        let mut login = Self {
+            username: username.to_string(),
+            secret: secret.to_string(),
+            scheme: if token_logins().contains(&key) {
+                Scheme::Bearer
+            } else {
+                Scheme::Basic
+            },
+        };
+        if !login.may_use(login.scheme) {
+            login.scheme = login.scheme.other();
+        }
+        let attempt = |login: &Self| {
+            let request = http.get(url.clone()).timeout(CALL_TIMEOUT);
+            login.add_to(request).send()
+        };
+        let mut response = attempt(&login).await.map_err(|e| failed(WHAT, &e))?;
+        let other = login.scheme.other();
+        if response.status() == StatusCode::UNAUTHORIZED
+            && response.url().origin() == url.origin()
+            && other.is_offered(response.headers())
+            && login.may_use(other)
+        {
+            login.scheme = other;
+            response = attempt(&login).await.map_err(|e| failed(WHAT, &e))?;
+        }
+        // On the way to another server the login is left out.  Its address
+        // has to come from the user, as it gets the password.
+        if response.status() == StatusCode::UNAUTHORIZED && response.url().origin() != url.origin()
+        {
+            return Err(UnkaiError::Protocol(format!(
+                "The JMAP server is at another address: {}",
+                response.url().origin().ascii_serialization()
+            )));
+        }
+        let response = check(response, WHAT).await?;
+        let mut known = token_logins();
+        known.retain(|login| *login != key);
+        if login.scheme == Scheme::Bearer {
+            known.push(key);
+        }
+        drop(known);
+        Ok((login, response))
+    }
+}
+
+/// With the causes: only they tell that a certificate isn't trusted.
+fn failed(what: &str, error: &reqwest::Error) -> UnkaiError {
+    UnkaiError::Network(format!("JMAP {what} failed: {}", describe(error)))
+}
+
 /// Send a request and turn everything but a success into an error.
 async fn send(request: RequestBuilder, what: &str) -> Result<Response, UnkaiError> {
-    let response = request
-        .send()
-        .await
-        .map_err(|e| UnkaiError::Network(format!("JMAP {what} failed: {e}")))?;
+    let response = request.send().await.map_err(|e| failed(what, &e))?;
+    check(response, what).await
+}
+
+async fn check(response: Response, what: &str) -> Result<Response, UnkaiError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     match status {
         StatusCode::UNAUTHORIZED => Err(UnkaiError::Auth(
-            "JMAP authentication failed — check username and password".into(),
+            "JMAP authentication failed — check the password or API token".into(),
         )),
         // The message was there a moment ago.
         StatusCode::NOT_FOUND if what == "download" => Err(UnkaiError::MessageGone),
@@ -1106,4 +1227,31 @@ fn parse_jmap_date(s: &str) -> Option<DateTime<Utc>> {
                 .ok()
                 .map(|naive| naive.and_utc())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn challenges_name_the_schemes() {
+        let headers = |values: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(WWW_AUTHENTICATE, value.parse().unwrap());
+            }
+            headers
+        };
+        let token = headers(&["Bearer resource_metadata=\"https://example.com/basic\""]);
+        assert!(Scheme::Bearer.is_offered(&token));
+        assert!(!Scheme::Basic.is_offered(&token));
+        for both in [
+            headers(&["Basic realm=\"mail\", bearer"]),
+            headers(&["Basic realm=\"mail\"", "Bearer"]),
+        ] {
+            assert!(Scheme::Bearer.is_offered(&both));
+            assert!(Scheme::Basic.is_offered(&both));
+        }
+        assert!(!Scheme::Bearer.is_offered(&headers(&[])));
+    }
 }

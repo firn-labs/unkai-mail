@@ -130,6 +130,19 @@ pub async fn discover_account_settings(
     }
 }
 
+/// Look for the JMAP server of an address, once the user chose JMAP.
+/// `Ok(None)` means that they have to enter it.
+pub async fn discover_jmap_server(
+    email: String,
+    mail_host: Option<String>,
+) -> Result<Option<unkai_discovery::JmapServer>, UnkaiError> {
+    match unkai_discovery::jmap::discover(&email, mail_host.as_deref()).await {
+        Ok(found) => Ok(Some(found)),
+        Err(unkai_discovery::DiscoveryError::NotFound) => Ok(None),
+        Err(e) => Err(UnkaiError::Network(e.to_string())),
+    }
+}
+
 /// The hardcoded provider table for the wizard's pick-list (#413).
 /// Pure data, no I/O — safe to call any time.
 pub fn list_provider_presets() -> Vec<unkai_discovery::ProviderPreset> {
@@ -245,13 +258,22 @@ pub async fn test_connection(
 ///
 /// Similar to `test_connection` for IMAP — the setup wizard uses this
 /// to verify JMAP credentials before saving the account.
+///
+/// `password` can be an API token.  Without one the saved password of
+/// `account_id` is used, for changes in the settings.
 pub async fn test_jmap_connection(
     jmap_url: String,
     username: String,
-    password: String,
+    password: Option<String>,
+    account_id: Option<String>,
     trusted_certs: Option<Vec<unkai_core::models::TrustedCert>>,
 ) -> Result<String, UnkaiError> {
     tracing::info!("Testing JMAP connection to {jmap_url}");
     let trusted = trusted_certs.unwrap_or_default();
+    let password = match (password, account_id) {
+        (Some(password), _) => password,
+        (None, Some(id)) => credentials::get_imap_password(&id)?,
+        (None, None) => return Err(UnkaiError::Other("password must not be empty".into())),
+    };
     JmapClient::test(&jmap_url, &username, &password, &trusted).await
 }
