@@ -3,17 +3,14 @@
   // new user through the app's key surfaces right after first-run
   // setup (and on demand from Settings → General).
   //
-  // How targeting works: shell elements worth highlighting carry a
-  // `data-tour="<key>"` attribute (Sidebar's Compose button, the
-  // IconRail nav icons, the mail-list column, …).  Each step names
-  // one of those keys; on entry we query *all* matching elements
-  // and spotlight the union of their bounding boxes — that's what
-  // lets one step frame the whole IconRail integration group even
-  // though its buttons are loose flex children with no wrapper.
+  // How targeting works: the places worth showing carry a
+  // `data-tour="<key>"` attribute (the tabs and the search in the top
+  // bar, the folders, the mail list, the day horizon, …).  Each step
+  // names one of those keys; on entry we query *all* matching elements
+  // and frame the union of their bounding boxes.
   //
-  // Steps whose target isn't on screen (e.g. the Nextcloud nav
-  // when no NC account is connected yet, or an anchor that moves
-  // in a future redesign) degrade to a centered card instead of
+  // Steps whose target isn't on screen (e.g. the day
+  // horizon when it is switched off) degrade to a centered card instead of
   // pointing at nothing — the tour never hard-depends on a DOM
   // shape, so a stale anchor is a cosmetic downgrade, not a crash.
   //
@@ -42,14 +39,12 @@
   }
 
   const STEPS: TourStep[] = [
-    { anchor: null, title: m.tour_welcome_title, body: m.tour_welcome_body },
-    { anchor: 'mail-list', title: m.tour_mail_list_title, body: m.tour_mail_list_body },
+    { anchor: 'tabs', title: m.tour_nextcloud_title, body: m.tour_nextcloud_body },
+    { anchor: 'folders', title: m.tour_folders_title, body: m.tour_folders_body },
     { anchor: 'mail-list', title: m.tour_triage_title, body: m.tour_triage_body },
     { anchor: 'search', title: m.tour_search_title, body: m.tour_search_body },
-    { anchor: 'compose', title: m.tour_compose_title, body: m.tour_compose_body },
-    { anchor: 'rail-nav', title: m.tour_nextcloud_title, body: m.tour_nextcloud_body },
-    { anchor: 'rail-settings', title: m.tour_settings_title, body: m.tour_settings_body },
-    { anchor: null, title: m.tour_done_title, body: m.tour_done_body },
+    { anchor: 'horizon', title: m.tour_horizon_title, body: m.tour_horizon_body },
+    { anchor: 'settings', title: m.tour_settings_title, body: m.tour_settings_body },
   ]
 
   let index = $state(0)
@@ -184,61 +179,38 @@
 
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} onkeydown={onKeydown} />
 
-{#snippet cardContent()}
-  <p class="text-xs text-surface-400 dark:text-surface-500 mb-1">
-    {m.tour_step_of({ n: index + 1, total: STEPS.length })}
-  </p>
-  <h3 class="text-base font-semibold mb-2">{step.title()}</h3>
-  <p class="text-sm text-surface-600 dark:text-surface-300">{step.body()}</p>
-  <div class="flex items-center gap-2 mt-4">
-    {#if index < STEPS.length - 1}
-      <button class="btn btn-sm preset-outlined-surface-500" onclick={onclose}>
-        {m.tour_skip()}
-      </button>
-    {/if}
-    <div class="flex-1"></div>
-    {#if index > 0}
-      <button class="btn btn-sm preset-outlined-surface-500" onclick={back}>
-        {m.tour_back()}
-      </button>
-    {/if}
-    <button class="btn btn-sm preset-filled-primary-500" onclick={next}>
-      {index === STEPS.length - 1 ? m.tour_finish() : m.tour_next()}
-    </button>
-  </div>
+{#snippet card(style: string)}
+  <section
+    class="pointer-events-auto absolute flex w-[340px] max-w-[90%] flex-col gap-3 rounded-2xl bg-sheet p-5 text-ink shadow-[var(--uk-pop),0_0_0_2px_var(--uk-acc)]"
+    {style}
+    bind:clientWidth={cardW}
+    bind:clientHeight={cardH}
+    aria-live="polite"
+  >
+    <span class="uk-sm uk-m">{m.tour_step_of({ n: index + 1, total: STEPS.length })}</span>
+    <h2 class="text-base leading-[22px] font-semibold">{step.title()}</h2>
+    <p class="uk-s2">{step.body()}</p>
+    <div class="uk-r">
+      <span class="uk-grow">
+        {#if index < STEPS.length - 1}<button class="uk-lnk uk-sm" onclick={onclose}>{m.tour_skip()}</button>{/if}
+      </span>
+      {#if index > 0}<button class="uk-btn sml q" onclick={back}>{m.tour_back()}</button>{/if}
+      <button class="uk-btn sml pri" onclick={next}>{index === STEPS.length - 1 ? m.tour_finish() : m.tour_next()}</button>
+    </div>
+  </section>
 {/snippet}
 
-<!-- z-[70] sits above the app's confirm modals (z-60) so the tour
-     can never end up spotlighting from underneath one. -->
-<div class="fixed inset-0 z-[70]" role="dialog" aria-modal="true" aria-label={m.tour_welcome_title()}>
+<!-- z-[70] sits above the dialogs, so the tour can never end up
+     underneath one. -->
+<div class="fixed inset-0 z-[70]" role="dialog" aria-modal="true" aria-label={step.title()}>
   {#if rect}
     <div
-      class="absolute rounded-lg pointer-events-none ring-2 ring-primary-500"
-      style="top:{rect.top}px; left:{rect.left}px; width:{rect.width}px; height:{rect.height}px;
-             box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.55);
-             transition: top 0.25s ease, left 0.25s ease, width 0.25s ease, height 0.25s ease;"
+      class="pointer-events-none absolute rounded-xl shadow-[0_0_0_2px_var(--uk-acc),0_0_0_9999px_rgb(16_21_28_/_0.38)]"
+      style="top: {rect.top}px; left: {rect.left}px; width: {rect.width}px; height: {rect.height}px"
       aria-hidden="true"
     ></div>
   {:else}
-    <div class="absolute inset-0 bg-black/55" aria-hidden="true"></div>
+    <div class="uk-dim absolute inset-0" aria-hidden="true"></div>
   {/if}
-
-  {#if cardPos}
-    <div
-      class="absolute w-80 glass-float rounded-2xl p-4"
-      style="top:{cardPos.top}px; left:{cardPos.left}px; transition: top 0.25s ease, left 0.25s ease;"
-      bind:clientWidth={cardW}
-      bind:clientHeight={cardH}
-    >
-      {@render cardContent()}
-    </div>
-  {:else}
-    <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-      <div
-        class="w-96 max-w-[90%] glass-float rounded-2xl p-5 pointer-events-auto"
-      >
-        {@render cardContent()}
-      </div>
-    </div>
-  {/if}
+  {@render card(cardPos ? `top: ${cardPos.top}px; left: ${cardPos.left}px` : 'top: 50%; left: 50%; transform: translate(-50%, -50%)')}
 </div>

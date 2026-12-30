@@ -31,15 +31,15 @@
    * settings first and edits only the MCP fields — otherwise a
    * stale copy would silently roll back changes made from other
    * panels.  The `onsettingschanged` callback lets the parent
-   * (AccountSettings) refresh its own copy for the same reason.
+   * (SettingsView) refresh its own copy for the same reason.
    */
 
   import * as api from './api'
   import { changeAppSettings } from './appSettings'
   import { formatError } from './errors'
   import { notifySettingsChanged } from './settingsBundle'
-  import Icon from './Icon.svelte'
-  import Toggle from './Toggle.svelte'
+  import SettingRow from './SettingRow.svelte'
+  import SettingToggle from './SettingToggle.svelte'
   import { m } from '../paraglide/messages'
 
   /** The MCP slice of the Rust `AppSettings` struct.  The index
@@ -119,6 +119,37 @@
     create_talk_room: m.settings_ai_hint_create_talk_room,
     create_meeting_invite: m.settings_ai_hint_create_meeting_invite,
   }
+  /** The tools in the words of the user.  One without a name here shows
+   *  its ID and the description it gives to agents. */
+  const TOOL_NAMES: Record<string, () => string> = {
+    create_contact: m.settings_ai_tool_create_contact,
+    create_draft: m.settings_ai_tool_create_draft,
+    create_event: m.settings_ai_tool_create_event,
+    create_meeting_invite: m.settings_ai_tool_create_meeting_invite,
+    create_talk_room: m.settings_ai_tool_create_talk_room,
+    get_availability: m.settings_ai_tool_get_availability,
+    get_events: m.settings_ai_tool_get_events,
+    get_message: m.settings_ai_tool_get_message,
+    get_thread: m.settings_ai_tool_get_thread,
+    list_accounts: m.settings_ai_tool_list_accounts,
+    list_calendars: m.settings_ai_tool_list_calendars,
+    list_folders: m.settings_ai_tool_list_folders,
+    list_talk_rooms: m.settings_ai_tool_list_talk_rooms,
+    ping: m.settings_ai_tool_ping,
+    rsvp_event: m.settings_ai_tool_rsvp_event,
+    search_contacts: m.settings_ai_tool_search_contacts,
+    search_mail: m.settings_ai_tool_search_mail,
+  }
+  function toolHint(tool: McpTool): string {
+    const hint = tool.access === 'write' ? WRITE_TOOL_HINTS[tool.id]?.() : undefined
+    return hint ?? (TOOL_NAMES[tool.id] ? '' : tool.description)
+  }
+  const masterHint = $derived.by(() => {
+    if (!enabled) return m.settings_ai_master_hint_off()
+    if (status?.running && status.endpoint) return m.settings_ai_master_running({ endpoint: status.endpoint })
+    if (status?.last_error) return m.settings_ai_master_error({ error: status.last_error })
+    return m.settings_ai_master_starting()
+  })
   const groupedTools = $derived.by(() => {
     const byCategory = new Map<string, McpTool[]>()
     for (const tool of tools) {
@@ -292,8 +323,6 @@
   }
 
   // ── Copy-to-clipboard with a transient "copied" tick ─────────
-  // Same shape as SharesView: flip the `copy` icon to `success`
-  // for a moment instead of swapping button labels.
   let copiedTarget = $state<'token' | 'snippet' | null>(null)
   let copiedTimer: number | null = null
   async function copyText(target: 'token' | 'snippet', text: string) {
@@ -310,259 +339,106 @@
   }
 </script>
 
-<section class="space-y-6">
-  <header>
-    <h2 class="text-xl font-semibold">{m.settings_ai_title()}</h2>
-    <p class="text-sm text-surface-500 mt-1 max-w-xl">
-      {m.settings_ai_intro()}
-    </p>
-  </header>
+{#if error}
+  <div class="uk-note err" role="alert"><span class="uk-tx wrap-break-word">{error}</span></div>
+{/if}
 
-  {#if loading}
-    <p class="text-sm text-surface-500">{m.settings_ai_loading()}</p>
-  {:else if settings}
-    <!-- Master toggle.  Same shape as the Key Encryption toggle in
-         SecuritySettings: switch left, label column right, badge
-         when active / hint copy when off.  Everything below greys
-         out while the interface is disabled. -->
-    <div class="flex items-center gap-3">
-      <Toggle
-        checked={enabled}
-        disabled={saving}
-        label={m.settings_ai_master_label()}
-        onchange={(v) => void setMcpEnabled(v)}
-      />
-      <div class="max-w-xl">
-        <p class="font-medium leading-tight">{m.settings_ai_master_label()}</p>
-        {#if enabled && status?.running && status.endpoint}
-          <div
-            class="inline-flex items-center gap-1 mt-1 text-xs text-success-500"
-            aria-live="polite"
-          >
-            <Icon name="success" size={14} />
-            <span>{m.settings_ai_master_running({ endpoint: status.endpoint })}</span>
-          </div>
-        {:else if enabled && status?.last_error}
-          <p class="text-xs text-error-500 leading-snug mt-1">
-            {m.settings_ai_master_error({ error: status.last_error })}
-          </p>
-        {:else if enabled}
-          <p class="text-xs text-surface-500 leading-snug mt-1">
-            {m.settings_ai_master_starting()}
-          </p>
-        {:else}
-          <p class="text-xs text-surface-500 leading-snug mt-1">
-            {m.settings_ai_master_hint_off()}
-          </p>
+{#if loading}
+  <p class="uk-m">{m.settings_ai_loading()}</p>
+{:else if settings}
+  <section>
+    <h2>{m.settings_ai_connection_title()}</h2>
+    <SettingToggle
+      label={m.settings_ai_master_label()}
+      hint={masterHint}
+      tone={enabled && !status?.running && status?.last_error ? 'err' : undefined}
+      checked={enabled}
+      disabled={saving}
+      onchange={(v) => void setMcpEnabled(v)}
+    />
+    {#if enabled}
+      <SettingRow label={m.settings_ai_port_label()} for="mcp-port" hint={m.settings_ai_port_hint()}>
+        <input
+          id="mcp-port"
+          type="number"
+          min="1024"
+          max="65535"
+          class="uk-fld w-[96px]!"
+          bind:value={portRaw}
+          onchange={() => void onPortChange()}
+          disabled={saving}
+        />
+      </SettingRow>
+      <SettingRow
+        label={m.settings_ai_token_title()}
+        hint={hasToken ? m.settings_ai_token_status_present() : m.settings_ai_token_status_absent()}
+      >
+        <button class={['uk-btn sml', !hasToken && 'pri']} disabled={generating} onclick={() => void generateToken()}>
+          {hasToken ? m.settings_ai_token_regenerate() : m.settings_ai_token_generate()}
+        </button>
+        {#if hasToken}
+          <button class="uk-btn sml dng" disabled={generating} onclick={() => void revokeToken()}>{m.settings_ai_token_revoke()}</button>
         {/if}
-      </div>
-    </div>
-
-    <div
-      class="space-y-4 transition-opacity {enabled
-        ? ''
-        : 'opacity-50 pointer-events-none select-none'}"
-      aria-disabled={!enabled}
-    >
-      <!-- Port.  Kept in the fixed 1024–65535 range — MCP clients
-           want a stable address, so the ephemeral-port trick (0)
-           stays a test-only affair. -->
-      <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-        <div class="flex items-center gap-3">
-          <label class="text-sm text-surface-700 dark:text-surface-300" for="mcp-port">
-            {m.settings_ai_port_label()}
-          </label>
-          <input
-            id="mcp-port"
-            type="number"
-            min="1024"
-            max="65535"
-            class="input w-32 text-sm px-3 py-1.5 rounded-lg"
-            bind:value={portRaw}
-            onchange={() => void onPortChange()}
-            disabled={saving || !enabled}
-          />
-        </div>
-        <p class="text-xs text-surface-500 mt-1">{m.settings_ai_port_hint()}</p>
-      </div>
-
-      <!-- Token management.  The secret is displayed exactly once,
-           straight from `mcp_generate_token`; afterwards the
-           backend only reports whether one exists. -->
-      <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3">
-        <div class="flex items-center gap-3">
-          <div class="flex-1 min-w-0">
-            <h3 class="font-medium leading-tight">{m.settings_ai_token_title()}</h3>
-            {#if hasToken}
-              <div
-                class="inline-flex items-center gap-1 mt-1 text-xs text-success-500"
-                aria-live="polite"
-              >
-                <Icon name="success" size={14} />
-                <span>{m.settings_ai_token_status_present()}</span>
-              </div>
-            {:else}
-              <p class="text-xs text-surface-500 leading-snug mt-1">
-                {m.settings_ai_token_status_absent()}
-              </p>
-            {/if}
-          </div>
-          <button
-            class="btn btn-sm {hasToken
-              ? 'preset-outlined-surface-500'
-              : 'preset-filled-primary-500'} inline-flex items-center gap-1.5"
-            disabled={generating || !enabled}
-            onclick={() => void generateToken()}
-          >
-            <Icon name={generating ? 'loading' : hasToken ? 'refresh' : 'plus'} size={14} />
-            <span>
-              {hasToken ? m.settings_ai_token_regenerate() : m.settings_ai_token_generate()}
-            </span>
-          </button>
-          {#if hasToken}
-            <button
-              class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-              disabled={generating || !enabled}
-              title={m.settings_ai_token_revoke()}
-              aria-label={m.settings_ai_token_revoke()}
-              onclick={() => void revokeToken()}
-            ><Icon name="trash" size={14} /></button>
-          {/if}
-        </div>
-
-        {#if generatedToken}
-          <div class="rounded-lg border border-surface-200 dark:border-surface-700 bg-surface-100 dark:bg-surface-800 p-3">
-            <div class="flex items-center gap-2">
-              <code class="flex-1 min-w-0 font-mono text-xs break-all select-all">
-                {generatedToken}
-              </code>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center shrink-0"
-                title={copiedTarget === 'token'
-                  ? m.settings_ai_copied()
-                  : m.settings_ai_copy()}
-                aria-label={copiedTarget === 'token'
-                  ? m.settings_ai_copied()
-                  : m.settings_ai_copy()}
-                onclick={() => void copyText('token', generatedToken ?? '')}
-              ><Icon name={copiedTarget === 'token' ? 'success' : 'copy'} size={14} /></button>
+      </SettingRow>
+      {#if generatedToken}
+        <!-- Only this once: the backend never gives it out again. -->
+        <div class="uk-note warn" role="status">
+          <div class="uk-tx uk-col gap-2">
+            <p>{m.settings_ai_token_secret_note()}</p>
+            <div class="uk-r">
+              <code class="uk-mono uk-grow wrap-anywhere select-all">{generatedToken}</code>
+              <button class="uk-btn sml flex-none" onclick={() => void copyText('token', generatedToken ?? '')}>
+                {copiedTarget === 'token' ? m.settings_ai_copied() : m.settings_ai_copy()}
+              </button>
             </div>
-            <p class="text-xs text-warning-600 dark:text-warning-400 mt-2">
-              {m.settings_ai_token_secret_note()}
-            </p>
-          </div>
-        {/if}
-
-        <p class="text-xs text-surface-500">{m.settings_ai_token_hint()}</p>
-      </div>
-
-      <!-- Ready-to-paste MCP client config. -->
-      <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-2">
-        <div class="flex items-center gap-3">
-          <h3 class="flex-1 min-w-0 font-medium leading-tight">
-            {m.settings_ai_snippet_title()}
-          </h3>
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-            title={copiedTarget === 'snippet' ? m.settings_ai_copied() : m.settings_ai_copy()}
-            aria-label={copiedTarget === 'snippet'
-              ? m.settings_ai_copied()
-              : m.settings_ai_copy()}
-            onclick={() => void copyText('snippet', configSnippet)}
-          ><Icon name={copiedTarget === 'snippet' ? 'success' : 'copy'} size={14} /></button>
-        </div>
-        <pre
-          class="rounded-lg bg-surface-100 dark:bg-surface-800 p-3 text-xs font-mono overflow-x-auto"><code
-            >{configSnippet}</code></pre>
-        <p class="text-xs text-surface-500">{m.settings_ai_snippet_hint()}</p>
-      </div>
-
-      <!-- Per-tool toggles, grouped by category.  The list is
-           whatever the registry advertises — the toggle writes an
-           explicit entry into `mcp_tool_enablement`, which the
-           server re-checks on every `tools/call`. -->
-      <div class="space-y-3">
-        <div>
-          <h3 class="font-medium">{m.settings_ai_tools_title()}</h3>
-          <p class="text-xs text-surface-500 mt-1 max-w-xl">{m.settings_ai_tools_hint()}</p>
-        </div>
-        {#if tools.length === 0}
-          <p class="text-sm text-surface-500 italic">{m.settings_ai_tools_empty()}</p>
-        {:else}
-          {#each groupedTools as group (group.category)}
-            <div>
-              <h4 class="text-xs font-semibold uppercase tracking-wide text-surface-500 mb-1.5">
-                {group.label}
-              </h4>
-              <ul class="divide-y divide-surface-200 dark:divide-surface-700 rounded-lg border border-surface-200 dark:border-surface-700">
-                {#each group.tools as tool (tool.id)}
-                  <li class="flex items-start gap-3 p-3">
-                    <Toggle
-                      checked={tool.enabled}
-                      disabled={saving || !enabled}
-                      label={tool.id}
-                      onchange={(v) => void setToolEnabled(tool, v)}
-                      class="mt-0.5"
-                    />
-                    <div class="flex-1 min-w-0">
-                      <div class="flex items-center gap-2">
-                        <code class="font-mono text-sm">{tool.id}</code>
-                        <span
-                          class="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded {tool.access ===
-                          'write'
-                            ? 'bg-warning-500/15 text-warning-600 dark:text-warning-400'
-                            : 'bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300'}"
-                        >
-                          {tool.access === 'write'
-                            ? m.settings_ai_tools_write_badge()
-                            : m.settings_ai_tools_read_badge()}
-                        </span>
-                      </div>
-                      <p class="text-xs text-surface-500 mt-0.5">{tool.description}</p>
-                      {#if tool.access === 'write' && WRITE_TOOL_HINTS[tool.id]}
-                        <p class="text-xs text-warning-600 dark:text-warning-400 mt-0.5">
-                          {WRITE_TOOL_HINTS[tool.id]()}
-                        </p>
-                      {/if}
-                    </div>
-                  </li>
-                {/each}
-              </ul>
-            </div>
-          {/each}
-        {/if}
-      </div>
-
-      <!-- Encrypted-content policy.  Default off: end-to-end
-           encrypted bodies stay redacted from every tool response
-           (#440 enforces it); this is the explicit opt-out. -->
-      <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-        <div class="flex items-start gap-3">
-          <Toggle
-            checked={settings.mcp_expose_decrypted_content}
-            disabled={saving || !enabled}
-            label={m.settings_ai_encrypted_label()}
-            onchange={(v) => void setExposeDecrypted(v)}
-            class="mt-0.5"
-          />
-          <div class="max-w-xl">
-            <p class="font-medium leading-tight">{m.settings_ai_encrypted_label()}</p>
-            {#if settings.mcp_expose_decrypted_content}
-              <p class="text-xs text-warning-600 dark:text-warning-400 leading-snug mt-1">
-                {m.settings_ai_encrypted_hint_on()}
-              </p>
-            {:else}
-              <p class="text-xs text-surface-500 leading-snug mt-1">
-                {m.settings_ai_encrypted_hint_off()}
-              </p>
-            {/if}
           </div>
         </div>
-      </div>
-    </div>
-
-    {#if error}
-      <p class="text-sm text-error-500 wrap-break-word">{error}</p>
+      {/if}
     {/if}
+  </section>
+
+  {#if enabled}
+    <section>
+      <h2>{m.settings_ai_tools_title()}</h2>
+      <p class="uk-sm uk-m">{m.settings_ai_tools_hint()}</p>
+      {#if tools.length === 0}
+        <p class="uk-m pt-3">{m.settings_ai_tools_empty()}</p>
+      {/if}
+    </section>
+    {#each groupedTools as group (group.category)}
+      <section>
+        <h3 class="uk-sm uk-m">{group.label}</h3>
+        {#each group.tools as tool (tool.id)}
+          <SettingToggle
+            label={TOOL_NAMES[tool.id]?.() ?? tool.id}
+            hint={toolHint(tool)}
+            checked={tool.enabled}
+            disabled={saving}
+            onchange={(v) => void setToolEnabled(tool, v)}
+          />
+        {/each}
+      </section>
+    {/each}
+    <section>
+      <h2>{m.settings_ai_encrypted_title()}</h2>
+      <SettingToggle
+        label={m.settings_ai_encrypted_label()}
+        hint={settings.mcp_expose_decrypted_content ? m.settings_ai_encrypted_hint_on() : m.settings_ai_encrypted_hint_off()}
+        tone={settings.mcp_expose_decrypted_content ? 'warn' : undefined}
+        checked={settings.mcp_expose_decrypted_content}
+        disabled={saving}
+        onchange={(v) => void setExposeDecrypted(v)}
+      />
+    </section>
+    <section>
+      <div class="uk-r pb-2">
+        <h2 class="uk-grow mb-0!">{m.settings_ai_snippet_title()}</h2>
+        <button class="uk-btn sml" onclick={() => void copyText('snippet', configSnippet)}>
+          {copiedTarget === 'snippet' ? m.settings_ai_copied() : m.settings_ai_copy()}
+        </button>
+      </div>
+      <pre class="uk-code">{configSnippet}</pre>
+      <p class="uk-hint pt-2">{m.settings_ai_snippet_hint()}</p>
+    </section>
   {/if}
-</section>
+{/if}

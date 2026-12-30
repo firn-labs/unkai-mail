@@ -48,7 +48,7 @@ export function deleteProfile(args: { id: string }): Promise<void> {
 
 /**
  * Focus the profile's window, creating one (plus its runtime
- * context) when none exists (#535) — the rail switcher's "Open in
+ * context) when none exists (#535) — the profile menu's "Open in
  * new window".
  */
 export function openProfileWindow(args: { id: string }): Promise<void> {

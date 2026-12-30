@@ -10,7 +10,7 @@
 {#if prompt.question}
   {const { kind, from: sender, error, busy } = $derived(prompt.question)}
   <div
-    class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
     aria-labelledby="decrypt-prompt-title"
@@ -20,15 +20,15 @@
     }}
     onkeydown={(e) => e.key === 'Escape' && prompt.submit(null)}
   >
-    <div class="card p-5 max-w-sm w-[90%] glass-float rounded-2xl">
-      <h2 id="decrypt-prompt-title" class="text-base font-semibold mb-2">
+    <div class="uk-dlg">
+      <h2 class="uk-h2" id="decrypt-prompt-title">
         {kind === 'forward'
           ? m.mail_decrypt_for_forward_title()
           : kind === 'edit-draft'
             ? m.mail_decrypt_for_draft_title()
             : m.mail_decrypt_for_reply_title()}
       </h2>
-      <p class="text-sm text-surface-600 dark:text-surface-300 mb-3">
+      <p class="uk-s2">
         {kind === 'forward'
           ? m.mail_decrypt_for_forward_body({ sender })
           : kind === 'edit-draft'
@@ -36,39 +36,22 @@
             : m.mail_decrypt_for_reply_body({ sender })}
       </p>
       <form
+        class="uk-col gap-4"
         onsubmit={(e) => {
           e.preventDefault()
           prompt.submit(prompt.question?.value ?? null)
         }}
       >
-        <label for="decrypt-prompt-passphrase" class="block text-xs text-surface-500 mb-1">
-          {m.mail_decrypt_passphrase_label()}
+        <label class="uk-lab" for="decrypt-prompt-passphrase">
+          <span>{m.mail_decrypt_passphrase_label()}</span>
+          <PasswordInput id="decrypt-prompt-passphrase" bind:value={prompt.question.value} disabled={busy} autofocus={!busy} />
         </label>
-        <PasswordInput
-          id="decrypt-prompt-passphrase"
-          class="mb-2"
-          inputClass="px-3 py-2 text-sm rounded-lg"
-          bind:value={prompt.question.value}
-          disabled={busy}
-          autofocus={!busy}
-        />
         {#if error && !busy}
-          <p class="text-xs text-error-500 mb-3">{error}</p>
+          <div class="uk-note err" role="alert"><span class="uk-tx">{error}</span></div>
         {/if}
-        <div class="flex justify-end gap-2 mt-2">
-          <button
-            type="button"
-            class="btn btn-sm preset-outlined-surface-500"
-            disabled={busy}
-            onclick={() => prompt.submit(null)}
-          >
-            {m.mail_decrypt_cancel_button()}
-          </button>
-          <button
-            type="submit"
-            class="btn btn-sm preset-filled-primary-500"
-            disabled={busy || !prompt.question.value}
-          >
+        <div class="uk-r justify-end">
+          <button type="button" class="uk-btn q" disabled={busy} onclick={() => prompt.submit(null)}>{m.mail_decrypt_cancel_button()}</button>
+          <button type="submit" class="uk-btn pri" disabled={busy || !prompt.question.value}>
             {busy ? m.mail_decrypt_busy_button() : m.mail_decrypt_submit_button()}
           </button>
         </div>

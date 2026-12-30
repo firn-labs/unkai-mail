@@ -10,7 +10,9 @@
    * receives `onunlock()` and routes the user into the inbox.
    */
 
+  import CloudScene from './CloudScene.svelte'
   import Icon from './Icon.svelte'
+  import LogoMark from './LogoMark.svelte'
   import { m } from '../paraglide/messages'
   import { tick } from 'svelte'
   import * as api from './api'
@@ -51,24 +53,17 @@
   let busy = $state(false)
   let error = $state('')
   let passphraseValue = $state('')
-  let activeMethod = $state<Method | null>(null)
   let passphraseInput = $state<HTMLInputElement | null>(null)
 
-  // Default focus: prefer a hardware key (one tap, no typing) if
-  // any are registered; otherwise show the passphrase prompt.
-  $effect(() => {
-    if (activeMethod) return
-    activeMethod = methods.find((m) => m.kind === 'fido_prf') ?? methods[0] ?? null
-  })
+  const keys = $derived(methods.filter((method) => method.kind === 'fido_prf'))
+  const hasPassphrase = $derived(methods.some((method) => method.kind === 'passphrase'))
+  /** The key the user is asked to touch right now. */
+  let waitingFor = $state<string | null>(null)
 
-  // Focus the passphrase input when it mounts (replaces the
-  // `autofocus` attribute, which the linter flags as bad
-  // practice — global autofocus can fight a screen reader's
-  // own focus management).  The effect runs once the input
-  // ref is bound and re-runs if the user switches away to a
-  // FIDO method and back.
+  // Not the `autofocus` attribute, which can fight with the focus of a
+  // screen reader.  With a key at hand nothing has to be typed.
   $effect(() => {
-    if (passphraseInput) passphraseInput.focus()
+    if (passphraseInput && keys.length === 0) passphraseInput.focus()
   })
 
   async function unlockWithPassphrase() {
@@ -100,6 +95,7 @@
   async function unlockWithFido(method: Method) {
     if (busy) return
     busy = true
+    waitingFor = method.credentialId
     error = ''
     await tick()
     await new Promise((r) => setTimeout(r, 32))
@@ -118,80 +114,52 @@
       void refreshAttempts()
     } finally {
       busy = false
+      waitingFor = null
     }
   }
 
   function handleEnter(e: KeyboardEvent) {
-    if (e.key === 'Enter' && activeMethod?.kind === 'passphrase') {
+    if (e.key === 'Enter') {
       e.preventDefault()
       void unlockWithPassphrase()
     }
   }
 </script>
 
-<div class="fixed inset-0 z-[1000] flex items-center justify-center bg-surface-50 dark:bg-surface-900">
-  <div class="w-full max-w-md p-8 space-y-6">
-    <div class="text-center space-y-1">
-      <div class="mb-2 flex justify-center text-surface-400 dark:text-surface-500" aria-hidden="true">
-        <Icon name="lock" size={48} />
-      </div>
-      <h1 class="text-2xl font-semibold">{m.lock_screen_title()}</h1>
-      <p class="text-sm text-surface-500">
-        {m.lock_screen_subtitle()}
-      </p>
-      {#if attemptsRemaining != null}
-        <p
-          class="text-xs font-medium {attemptsRemaining <= 1
-            ? 'text-error-500'
-            : attemptsRemaining <= 3
-              ? 'text-warning-500'
-              : 'text-surface-500'}"
-        >
-          {m.lock_screen_tries_remaining({ count: attemptsRemaining })}
-        </p>
-      {/if}
+<section class="uk-full z-[1000] items-center px-[max(20px,9%)]" aria-label={m.lock_screen_title()}>
+  <CloudScene />
+  <div class="uk-pn flex max-h-[calc(100%-40px)] w-[min(384px,100%)] flex-col gap-5 overflow-y-auto p-7">
+    <LogoMark size={52} />
+    <div class="uk-col gap-1">
+      <h1 class="text-[23px] leading-[30px] font-semibold">{m.lock_screen_title()}</h1>
+      <p class="uk-s2">{m.lock_screen_subtitle()}</p>
     </div>
 
     {#if methods.length === 0}
-      <div class="rounded-lg border border-error-500/40 bg-error-500/10 p-4 text-sm">
-        {m.lock_screen_no_methods()}
+      <div class="uk-note err"><span class="uk-tx">{m.lock_screen_no_methods()}</span></div>
+    {/if}
+    {#if keys.length > 0}
+      <div class="uk-col gap-2">
+        {#each keys as method, i (method.credentialId)}
+          <button
+            class={['uk-btn h-[42px]! w-full', i === 0 && 'pri']}
+            disabled={busy && waitingFor !== method.credentialId}
+            aria-disabled={busy}
+            onclick={() => void unlockWithFido(method)}
+          >
+            <Icon name={waitingFor === method.credentialId ? 'loading' : 'security-key'} size={18} />
+            <span class="uk-el">
+              {waitingFor === method.credentialId ? m.lock_screen_fido_waiting() : m.lock_screen_unlock_with({ label: method.label })}
+            </span>
+          </button>
+        {/each}
       </div>
-    {:else}
-      <!-- Method picker — shown when more than one method is
-           registered.  Single-method case skips straight to the
-           form for that method. -->
-      {#if methods.length > 1}
-        <div class="space-y-2">
-          {#each methods as method (method.credentialId)}
-            <button
-              type="button"
-              class="w-full flex items-center gap-3 px-4 py-3 rounded-lg text-left transition-colors
-                     border {activeMethod?.credentialId === method.credentialId
-                       ? 'border-primary-500 bg-primary-500/10'
-                       : 'border-surface-300 dark:border-surface-700 hover:bg-surface-200/60 dark:hover:bg-surface-800/40'}"
-              onclick={() => (activeMethod = method)}
-              disabled={busy}
-            >
-              <span class="inline-flex" aria-hidden="true">
-                <Icon name={method.kind === 'passphrase' ? 'passphrase' : 'security-key'} size={20} />
-              </span>
-              <span class="flex-1 min-w-0">
-                <span class="font-medium block truncate">
-                  {method.kind === 'passphrase' ? m.lock_screen_method_passphrase() : method.label}
-                </span>
-                <span class="text-xs text-surface-500 block">
-                  {method.kind === 'passphrase' ? m.lock_screen_method_passphrase_hint() : m.lock_screen_method_fido_hint()}
-                </span>
-              </span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-
-      {#if activeMethod?.kind === 'passphrase'}
-        <div class="space-y-2">
+    {/if}
+    {#if hasPassphrase}
+      <div class="uk-col gap-2">
+        <label class="uk-lab">
+          <span>{keys.length > 0 ? m.lock_screen_or_passphrase() : m.lock_screen_recovery_passphrase()}</span>
           <PasswordInput
-            inputClass="text-sm px-3 py-2 rounded-lg"
             placeholder={m.lock_screen_passphrase_placeholder()}
             bind:value={passphraseValue}
             bind:inputEl={passphraseInput}
@@ -199,35 +167,25 @@
             disabled={busy}
             autocomplete="current-password"
           />
-          <button
-            class="btn w-full {busy
-              ? 'cursor-wait'
-              : !passphraseValue
-                ? 'preset-filled-primary-500'
-                : 'preset-filled-primary-500'}"
-            style={busy ? 'background-color: var(--color-primary-800); color: white;' : ''}
-            disabled={!busy && !passphraseValue}
-            aria-disabled={busy || !passphraseValue}
-            onclick={() => { if (!busy && passphraseValue) void unlockWithPassphrase() }}
-          >{busy ? m.lock_screen_unlocking() : m.lock_screen_unlock()}</button>
-        </div>
-      {:else if activeMethod?.kind === 'fido_prf'}
-        <div class="space-y-2">
-          <p class="text-sm text-surface-500 text-center">
-            {m.lock_screen_fido_hint()}
-          </p>
-          <button
-            class="btn preset-filled-primary-500 w-full {busy ? 'cursor-wait' : ''}"
-            style={busy ? '--color-primary-500: var(--color-primary-800); --color-primary-contrast-500: white;' : ''}
-            aria-disabled={busy}
-            onclick={() => { if (!busy && activeMethod) void unlockWithFido(activeMethod) }}
-          >{busy ? m.lock_screen_fido_waiting() : m.lock_screen_unlock_with({ label: activeMethod.label })}</button>
-        </div>
-      {/if}
+        </label>
+        <button
+          class={['uk-btn w-full', keys.length === 0 && 'pri']}
+          disabled={busy || !passphraseValue}
+          onclick={() => void unlockWithPassphrase()}
+        >
+          {#if busy && !waitingFor}<Icon name="loading" size={18} />{/if}
+          {busy && !waitingFor ? m.lock_screen_unlocking() : m.lock_screen_unlock()}
+        </button>
+      </div>
+    {/if}
 
-      {#if error}
-        <p class="text-sm text-error-500 wrap-break-word text-center">{error}</p>
-      {/if}
+    {#if error}
+      <div class="uk-note err" role="alert"><span class="uk-tx wrap-break-word">{error}</span></div>
+    {/if}
+    {#if attemptsRemaining != null}
+      <p class={['uk-sm', attemptsRemaining <= 1 ? 'text-err' : attemptsRemaining <= 3 ? 'text-warn' : 'uk-m']}>
+        {m.lock_screen_tries_remaining({ count: attemptsRemaining })}
+      </p>
     {/if}
   </div>
-</div>
+</section>

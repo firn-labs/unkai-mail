@@ -19,7 +19,6 @@
    */
 
   import { bareAddress, splitAddressList } from './fromHeader'
-  import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import * as api from './api'
   import { formatError } from './errors'
@@ -148,63 +147,41 @@
 
 <svelte:window onkeydown={onTalkModalKeydown} />
 
-<div
-  class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
-  role="dialog"
-  aria-modal="true"
->
-  <div class="w-[520px] max-h-[90vh] glass-float rounded-2xl flex flex-col">
-    <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between">
-      <h2 class="text-base font-semibold">{m.create_talk_room_title()}</h2>
-      <button
-        class="text-surface-500 hover:text-surface-900 dark:hover:text-surface-100"
-        onclick={onclose}
-        aria-label={m.create_talk_room_close()}
-      ><Icon name="close" size={18} /></button>
-    </header>
-
-    <div class="flex-1 overflow-y-auto p-5 space-y-3">
-      <div class="flex items-center gap-2">
-        <label class="text-xs w-24 text-surface-500" for="talk-room-name">{m.create_talk_room_name()}</label>
-        <input
-          id="talk-room-name"
-          class="input flex-1 px-3 py-2 text-sm rounded-lg"
-          bind:value={roomName}
-          placeholder={m.create_talk_room_name_placeholder()}
-          autocomplete="off"
-        />
-      </div>
-
-      <div class="flex items-start gap-2">
-        <label class="text-xs w-24 text-surface-500 pt-2" for="talk-room-participants">{m.create_talk_room_invite()}</label>
-        <AddressAutocomplete
-          id="talk-room-participants"
-          bind:value={participantsText}
-          placeholder={m.create_talk_room_invite_placeholder()}
-        />
-      </div>
-
-      <p class="text-xs text-surface-500 pl-26">
-        {m.create_talk_room_invite_hint()}
-      </p>
-
-      {#if error}
-        <p class="text-sm text-error-500">{error}</p>
-      {/if}
+<div class="uk-veil dim" role="dialog" aria-modal="true" aria-labelledby="talk-room-title">
+  <div class="uk-dlg">
+    <h2 class="uk-h2" id="talk-room-title">{m.create_talk_room_title()}</h2>
+    <div class="uk-col gap-1.5">
+      <label class="uk-lab" for="talk-room-name">{m.create_talk_room_name()}</label>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        id="talk-room-name"
+        class="uk-fld"
+        bind:value={roomName}
+        placeholder={m.create_talk_room_name_placeholder()}
+        autocomplete="off"
+        autofocus
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && roomName.trim() && !creating) void create()
+        }}
+      />
     </div>
-
-    <footer class="px-5 py-3 border-t border-surface-200 dark:border-surface-700 flex items-center gap-2">
-      <button
-        class="btn preset-filled-primary-500"
-        disabled={creating || !roomName.trim()}
-        onclick={create}
-      >
+    <div class="uk-col gap-1.5">
+      <label class="uk-lab" for="talk-room-participants">{m.create_talk_room_invite()}</label>
+      <AddressAutocomplete
+        id="talk-room-participants"
+        bind:value={participantsText}
+        placeholder={m.create_talk_room_invite_placeholder()}
+      />
+      <p class="uk-sm uk-m">{m.create_talk_room_invite_hint()}</p>
+    </div>
+    {#if error}
+      <div class="uk-note err" role="alert"><span class="uk-tx">{error}</span></div>
+    {/if}
+    <div class="uk-r justify-end">
+      <button class="uk-btn q" disabled={creating} onclick={onclose}>{m.create_talk_room_cancel()}</button>
+      <button class="uk-btn pri" disabled={creating || !roomName.trim()} onclick={create}>
         {creating ? m.create_talk_room_creating() : m.create_talk_room_submit()}
       </button>
-      <div class="flex-1"></div>
-      <button class="btn preset-outlined-surface-500" disabled={creating} onclick={onclose}>
-        {m.create_talk_room_cancel()}
-      </button>
-    </footer>
+    </div>
   </div>
 </div>

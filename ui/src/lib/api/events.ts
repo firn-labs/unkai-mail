@@ -27,6 +27,9 @@ export interface AppEventPayloads {
   /* ── backend → UI push channels ─────────────────────────────── */
   'new-mail': any
   'mail-flags-updated': any
+  /* A poll over all accounts has ended; payload is the ids of the
+   * accounts that couldn't be reached. */
+  'mail-checked': string[]
   /* #658 — unread counts next to an archive's folders changed;
      payload is the archive's account id */
   'folder-counts-changed': string

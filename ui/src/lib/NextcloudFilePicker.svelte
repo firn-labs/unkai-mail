@@ -128,7 +128,6 @@
   // bindable sets, so it stays correct across folder
   // navigation: selectedDirs always contains *every* folder
   // ever ticked, not just ones currently rendered.
-  let selectedFolderCount = $derived(selectedDirs.size)
   let selectedFileCount = $derived(selected.size - selectedDirs.size)
 
   async function attachSelected() {
@@ -174,21 +173,15 @@
 
 <svelte:window onkeydown={onPickerKeydown} />
 
-<div
-  class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
-  role="dialog"
-  aria-modal="true"
->
-  <div class="w-160 max-h-[80vh] glass-float rounded-2xl flex flex-col">
-    <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between">
-      <h2 class="text-base font-semibold">
+<div class="uk-veil dim" role="dialog" aria-modal="true" aria-labelledby="nc-picker-title">
+  <div class="uk-dlg h-[min(680px,85vh)] w-[min(760px,100%)]! gap-0! overflow-hidden p-0!">
+    <header class="uk-r px-5 pt-4 pb-1">
+      <h2 class="uk-sm uk-m uk-grow" id="nc-picker-title">
         {pickFolderMode ? m.nextcloud_file_picker_title_save() : m.nextcloud_file_picker_title_attach()}
       </h2>
-      <button
-        class="text-surface-500 hover:text-surface-900 dark:hover:text-surface-100"
-        onclick={onclose}
-        aria-label={m.nextcloud_file_picker_close()}
-      ><Icon name="close" size={18} /></button>
+      <button class="uk-ib t" title={m.nextcloud_file_picker_close()} aria-label={m.nextcloud_file_picker_close()} onclick={onclose}>
+        <Icon name="close" size={16} />
+      </button>
     </header>
 
     <NextcloudFileBrowser
@@ -201,72 +194,53 @@
       bind:accounts
       bind:error
     />
-
-    {#if error}
-      <p class="px-5 py-2 text-sm text-error-500 border-t border-surface-200 dark:border-surface-700">
-        {error}
-      </p>
-    {/if}
-
     <DownloadList {downloads} />
 
-    <footer class="px-5 py-3 border-t border-surface-200 dark:border-surface-700 flex items-center gap-2">
-      <span class="text-xs text-surface-500">
+    <footer class="uk-r flex-none px-5 py-3.5 shadow-[inset_0_1px_0_var(--uk-line)]">
+      <span class="uk-sm uk-m uk-grow uk-el">
         {#if pickFolderMode}
           {m.nextcloud_file_picker_saving_to({ path: currentPath })}
         {:else if selected.size === 0}
           {m.nextcloud_file_picker_none_selected()}
-        {:else if selectedFolderCount === 0}
-          {m.nextcloud_file_picker_files_selected({ count: selectedFileCount })}
-        {:else if selectedFileCount === 0}
-          {m.nextcloud_file_picker_folders_selected({ count: selectedFolderCount })}
         {:else}
-          {m.nextcloud_file_picker_both_selected({ files: selectedFileCount, folders: selectedFolderCount })}
+          {m.files_view_selected({ count: selected.size })}
         {/if}
       </span>
-      <div class="flex-1"></div>
-      <button class="btn preset-outlined-surface-500" onclick={onclose}>{m.nextcloud_file_picker_cancel()}</button>
+      <button class="uk-btn q" onclick={onclose}>{m.nextcloud_file_picker_cancel()}</button>
       {#if pickFolderMode}
         <button
-          class="btn preset-filled-primary-500 inline-flex items-center gap-1.5"
+          class="uk-btn pri"
           disabled={!accountId}
+          title={m.nextcloud_file_picker_save_here_title()}
           onclick={() => {
             onpickfolder?.(accountId, currentPath)
             onclose()
           }}
-          title={m.nextcloud_file_picker_save_here_title()}
         >
-          <Icon name="save-draft" size={14} />
           {m.nextcloud_file_picker_save_here()}
         </button>
       {:else}
         {#if onlinks}
           <button
-            class="btn preset-outlined-primary-500"
+            class="uk-btn"
             disabled={selected.size === 0 || sharing || downloads.busy}
-            onclick={shareSelected}
             title={m.nextcloud_file_picker_share_title()}
+            onclick={shareSelected}
           >
-            {#if sharing}
-              {m.files_view_send_link_sharing()}
-            {:else}
-              <Icon name="share-links" size={14} class="inline-block align-text-bottom mr-1.5" />{m.nextcloud_file_picker_share()}
-            {/if}
+            <Icon name={sharing ? 'loading' : 'share-links'} size={18} />
+            {m.nextcloud_file_picker_share()}
           </button>
         {/if}
         <button
-          class="btn preset-filled-primary-500"
+          class="uk-btn pri"
           disabled={selectedFileCount === 0 || downloads.busy || sharing}
-          onclick={attachSelected}
-          title={selectedFileCount === 0 && selectedFolderCount > 0
+          title={selectedFileCount === 0 && selected.size > 0
             ? m.files_view_send_attachment_folders_only_title()
             : m.nextcloud_file_picker_attach_title()}
+          onclick={attachSelected}
         >
-          {#if downloads.busy}
-            {m.files_view_send_attachment_downloading()}
-          {:else}
-            <Icon name="attachment" size={14} class="inline-block align-text-bottom mr-1.5" />{m.nextcloud_file_picker_attach()}
-          {/if}
+          <Icon name={downloads.busy ? 'loading' : 'attachment'} size={18} />
+          {downloads.busy ? m.files_view_send_attachment_downloading() : m.nextcloud_file_picker_attach()}
         </button>
       {/if}
     </footer>

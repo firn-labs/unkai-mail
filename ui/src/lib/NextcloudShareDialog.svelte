@@ -42,7 +42,7 @@
 <script lang="ts">
   import * as api from './api'
   import { basename } from './names'
-  import DateField from './DateField.svelte'
+  import ExpiryField from './ExpiryField.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import { formatError } from './errors'
   import { m } from '../paraglide/messages'
@@ -120,19 +120,6 @@
     return SHARE_PERMISSIONS.find((o) => o.value === value)?.hint() ?? ''
   }
 
-  /** Default expiration suggestion when the user first ticks the
-   *  "Set expiration date" toggle — 7 days out, in the same
-   *  `YYYY-MM-DD` shape DateField round-trips through.  Picked over
-   *  "today" so the recipient has a usable window without further
-   *  clicks; the user can still drill to any date via the calendar
-   *  popover. */
-  function defaultExpiry(): string {
-    const d = new Date()
-    d.setDate(d.getDate() + 7)
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  }
-
   async function commitShare() {
     if (!open || paths.length === 0) return
     sharing = true
@@ -173,7 +160,7 @@
 
 {#if open}
   <div
-    class="fixed inset-0 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     style="z-index: {zIndex}"
     role="dialog"
     aria-modal="true"
@@ -182,103 +169,48 @@
       if (e.target === e.currentTarget && !sharing) oncancel()
     }}
   >
-    <div class="glass-float rounded-2xl w-[28rem] max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.nc_share_title()}</h3>
-      <p class="text-xs text-surface-500 mb-3">
-        {m.nc_share_body({ count: paths.length })}
-      </p>
-
-      <label class="block text-xs text-surface-500 mb-1" for="nc-share-dialog-pw">
-        {m.nc_share_password_label()}
-      </label>
-      <PasswordInput
-        id="nc-share-dialog-pw"
-        class="mb-3"
-        inputClass="text-sm px-2 py-1.5 rounded-lg"
-        placeholder={m.nc_share_password_placeholder()}
-        bind:value={password}
-        disabled={sharing}
-        autofocus
-        onkeydown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            void commitShare()
-          } else if (e.key === 'Escape' && !sharing) {
-            e.preventDefault()
-            oncancel()
-          }
-        }}
-      />
-
-      <!-- Permissions dropdown — mirrors Nextcloud's own share UI.
-           The bitmask values map to OCS's `permissions` form field.
-           File-only flows (where the picker is used to attach a
-           single document) practically only use 1 / 3; the upload
-           variants ride along for folder shares. -->
-      <label class="block text-xs text-surface-500 mb-1" for="nc-share-dialog-perms">
-        {m.shares_edit_perm_label()}
-      </label>
-      <Select
-        id="nc-share-dialog-perms"
-        size="sm"
-        class="w-full mb-1"
-        bind:value={permissions}
-        options={visiblePerms.map((p) => ({ value: p.value, label: p.label() }))}
-        disabled={sharing}
-      />
-      <p class="text-[11px] text-surface-500 mb-3">
-        {permHint(permissions)}
-      </p>
-
-      <!-- Expiration date (#324).  Nextcloud's OCS endpoint takes an
-           optional `expireDate=YYYY-MM-DD`; after that date the
-           public link returns a "Link expired" page.  Gated behind
-           a checkbox so the no-expiry default stays one click away,
-           matching Nextcloud's own UI. -->
-      <label class="flex items-center gap-2 mb-2 text-xs text-surface-700 dark:text-surface-300 cursor-pointer">
-        <input
-          type="checkbox"
-          class="checkbox"
-          bind:checked={setExpiration}
+    <div class="uk-dlg">
+      <div class="uk-col gap-0.5">
+        <h2 class="uk-h2">{m.nc_share_title()}</h2>
+        <p class="uk-sm uk-m">{m.nc_share_body({ count: paths.length })}</p>
+      </div>
+      <div class="uk-col gap-1.5">
+        <label class="uk-lab" for="nc-share-dialog-pw">{m.nc_share_password_label()}</label>
+        <PasswordInput
+          id="nc-share-dialog-pw"
+          placeholder={m.nc_share_password_placeholder()}
+          bind:value={password}
           disabled={sharing}
-          onchange={() => {
-            // Seed a sensible default the first time the user opts
-            // in, otherwise reopening the toggle would land on an
-            // empty field that DateField renders as "Pick a date".
-            if (setExpiration && !expireDate) expireDate = defaultExpiry()
+          autofocus
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              void commitShare()
+            } else if (e.key === 'Escape' && !sharing) {
+              e.preventDefault()
+              oncancel()
+            }
           }}
         />
-        <span>{m.nc_share_set_expiration_label()}</span>
-      </label>
-      {#if setExpiration}
-        <div class="mb-3">
-          <DateField
-            bind:value={expireDate}
-            ariaLabel={m.nc_share_expiration_aria()}
-          />
-          <p class="text-[11px] text-surface-500 mt-1">
-            {m.nc_share_expiration_hint()}
-          </p>
-        </div>
-      {/if}
-
+      </div>
+      <div class="uk-col gap-1.5">
+        <label class="uk-lab" for="nc-share-dialog-perms">{m.shares_edit_perm_label()}</label>
+        <Select
+          id="nc-share-dialog-perms"
+          class="w-full"
+          bind:value={permissions}
+          options={visiblePerms.map((p) => ({ value: p.value, label: p.label() }))}
+          disabled={sharing}
+        />
+        <p class="uk-sm uk-m">{permHint(permissions)}</p>
+      </div>
+      <ExpiryField bind:enabled={setExpiration} bind:date={expireDate} disabled={sharing} />
       {#if error}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{error}</p>
+        <div class="uk-note err" role="alert"><span class="uk-tx">{error}</span></div>
       {/if}
-
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn preset-outlined-surface-500 shrink-0"
-          disabled={sharing}
-          onclick={oncancel}
-        >
-          {m.nextcloud_file_picker_cancel()}
-        </button>
-        <button
-          class="btn preset-filled-primary-500 shrink-0 whitespace-nowrap"
-          disabled={sharing}
-          onclick={() => void commitShare()}
-        >
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={sharing} onclick={oncancel}>{m.nextcloud_file_picker_cancel()}</button>
+        <button class="uk-btn pri" disabled={sharing} onclick={() => void commitShare()}>
           {sharing ? m.files_view_send_link_sharing() : m.nc_share_submit()}
         </button>
       </div>

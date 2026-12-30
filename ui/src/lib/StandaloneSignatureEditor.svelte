@@ -10,7 +10,7 @@
    *
    * Save flow is auto-save: every keystroke (debounced) writes
    * `update_account` and fires `signature-updated-from-popout` so
-   * the main window's AccountSettings can sync its in-memory copy
+   * the main window's MailAccountSettings can sync its in-memory copy
    * without re-fetching every account.  When the window closes
    * (OS button, in-window Done, or `tauri://close-requested` for
    * any other reason) we flush any pending debounced save and emit
@@ -42,7 +42,7 @@
   let loadError = $state('')
 
   // Debounced save — mirrors the 400ms debounce of the inline
-  // editor in AccountSettings so the two surfaces feel identical.
+  // editor in MailAccountSettings so the two surfaces feel identical.
   let saveTimer: ReturnType<typeof setTimeout> | null = null
   // Latest HTML the user has typed.  Held separately from the
   // `html` state binding so the close-flush always sends the most
@@ -58,7 +58,7 @@
       // when the user keeps typing.
       account.signature = next.trim() || null
       saveStatus = 'saved'
-      // Notify the main window so its AccountSettings can refresh
+      // Notify the main window so its MailAccountSettings can refresh
       // the inline editor's `account.signature`.  Best-effort —
       // the user's edit is already persisted backend-side, so a
       // missed event is only a UI staleness, not data loss.
@@ -231,37 +231,23 @@
   })
 </script>
 
-<div class="h-screen w-screen flex flex-col bg-surface-50 dark:bg-surface-900">
+<div class="h-screen w-screen flex flex-col bg-sheet text-ink">
   {#if loadError}
-    <div class="flex-1 flex items-center justify-center text-sm text-error-500 p-6">
+    <div class="flex-1 flex items-center justify-center text-sm text-err p-6">
       {loadError}
     </div>
   {:else if account}
-    <header
-      class="flex items-center justify-between gap-3 px-4 py-2 border-b border-surface-200 dark:border-surface-700"
-    >
-      <div class="min-w-0 flex flex-col">
-        <span class="text-sm font-medium truncate"
-          >{m.signature_popout_header()}</span
-        >
-        <span class="text-xs text-surface-500 truncate"
-          >{account.display_name || account.email || account.id}</span
-        >
+    <header class="uk-r flex-none px-4 py-2.5 shadow-[inset_0_-1px_0_var(--uk-line)]">
+      <div class="uk-grow uk-col">
+        <h1 class="font-semibold">{m.signature_popout_header()}</h1>
+        <span class="uk-sm uk-m uk-el">{account.display_name || account.email || account.id}</span>
       </div>
-      <div class="flex items-center gap-3">
-        {#if saveStatus === 'saving'}
-          <span class="text-xs text-surface-400">{m.signature_status_saving()}</span>
-        {:else if saveStatus === 'saved'}
-          <span class="text-xs text-success-500">{m.signature_status_saved()}</span>
-        {:else if saveStatus === 'error'}
-          <span class="text-xs text-error-500">{m.signature_status_error()}</span>
-        {/if}
-        <button
-          type="button"
-          class="btn btn-sm preset-outlined-surface-500 text-xs"
-          onclick={() => void closeWindow()}
-        >{m.signature_popout_done()}</button>
-      </div>
+      {#if saveStatus}
+        <span class={['uk-sm', saveStatus === 'error' ? 'text-err' : 'uk-m']} aria-live="polite">
+          {saveStatus === 'saving' ? m.signature_status_saving() : saveStatus === 'saved' ? m.signature_status_saved() : m.signature_status_error()}
+        </span>
+      {/if}
+      <button type="button" class="uk-btn sml" onclick={() => void closeWindow()}>{m.signature_popout_done()}</button>
     </header>
 
     <!-- The editor fills the rest of the window.  Tiptap needs a
@@ -275,7 +261,7 @@
       />
     </div>
   {:else}
-    <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
+    <div class="flex-1 flex items-center justify-center text-sm text-muted">
       {m.signature_popout_loading()}
     </div>
   {/if}

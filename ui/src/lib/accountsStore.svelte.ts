@@ -3,11 +3,11 @@
  * (#534 cleanup, modeled on `contactsStore.svelte.ts`).
  *
  * The list used to live twice: as component `$state` in App.svelte
- * *and* re-fetched privately inside AccountSettings, kept in sync
+ * *and* re-fetched privately inside the settings, kept in sync
  * through an `onaccountschanged` callback. Lifting it into a
  * `.svelte.ts` module gives every consumer the same reactive array —
- * and chunk 4's profile rail switcher (#535) re-loads exactly this
- * store when a window switches profiles.
+ * and switching the profile of a window (#535) re-loads exactly this
+ * store.
  *
  * The store owns the *data*; it does not own selection. Which
  * account is active, and what happens to the selected folder when an
@@ -20,10 +20,10 @@ import { m } from '../paraglide/messages'
 
 class AccountsStore {
   /** All configured accounts, in backend (insertion) order — the
-   *  IconRail and Sidebar sort by `sort_order` themselves. */
+   *  sidebar sorts by `sort_order` itself. */
   list = $state<Account[]>([])
 
-  /** True until the first load settles; AccountSettings renders its
+  /** True until the first load settles; the settings render their
    *  "Loading accounts..." placeholder off this. */
   loading = $state(true)
 

@@ -14,3 +14,18 @@ export function initials(name: string): string {
 export function basename(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path
 }
+
+/** What a file tile says: the ending, if it is short enough. */
+export function extensionLabel(filename: string): string {
+  const extension = filename.includes('.') ? filename.split('.').pop()! : ''
+  return extension.length > 0 && extension.length <= 4 ? extension.toUpperCase() : ''
+}
+
+/** The host of a server address, for a label. */
+export function hostname(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}

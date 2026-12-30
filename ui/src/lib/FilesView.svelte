@@ -1,31 +1,15 @@
 <script lang="ts">
   /**
-   * FilesView — sidebar-routed full-pane Nextcloud file browser.
-   *
-   * The complement to `NextcloudFilePicker` (which only opens from
-   * inside Compose). This view is what the user lands on when they
-   * click "Nextcloud Files" in the sidebar's Integrations list.
-   *
-   * # Per-issue actions
-   *
-   * The two "browser-context" actions issue #53 calls for:
-   *   - **Send as link in mail** — works for files *and* folders. We
-   *     call `create_nextcloud_share` for each selection and then
-   *     open Compose with the resulting URLs pre-rendered into the
-   *     body (Compose's existing share-link block).
-   *   - **Send as attachment in mail** — files only (Nextcloud has
-   *     no zip-folder endpoint). We download each file's bytes and
-   *     hand them to Compose as pre-filled `attachments`.
-   *
-   * Both actions accept a multi-select (the footer counts feed the
-   * button labels) so the user can build "one mail, three files"
-   * without juggling separate Compose windows.
+   * FilesView: browse the files of a Nextcloud account and mail them,
+   * as public links (files and folders) or as attachments (files only,
+   * as Nextcloud has no download of a whole folder here).
    */
 
-  import * as api from './api'
+  import { untrack } from 'svelte'
   import DownloadList from './DownloadList.svelte'
   import { NextcloudDownloads } from './nextcloudDownloads.svelte'
   import { formatError } from './errors'
+  import FilesNav, { type FilesAreaProps } from './FilesNav.svelte'
   import Icon from './Icon.svelte'
   import NextcloudFileBrowser, {
     type FileEntry,
@@ -38,13 +22,15 @@
   import type { ComposeInitial } from './Compose.svelte'
   import { m } from '../paraglide/messages'
 
-  interface Props {
+  interface Props extends FilesAreaProps {
     /** Open Compose with the given prefill (attachments / share links).
         Wired by App.svelte to the same handler that drives every other
         Compose entry point. */
     oncompose: (initial: ComposeInitial) => void
+    /** Start with the name of a new folder. */
+    newFolder?: boolean
   }
-  let { oncompose }: Props = $props()
+  let { oncompose, newFolder = false, areas, ongo }: Props = $props()
 
   // Bound from the inner browser. The view's own footer reads these
   // to label/disable buttons and to drive the action commands.
@@ -68,26 +54,24 @@
     searchQuery = ''
   })
 
-  // Handles published by the inner browser via the callback-ref
-  // pattern.  Stored as $state so the header's New folder + Refresh
-  // buttons can invoke them; undefined until the browser has
-  // mounted, which the button-disabled state below guards against.
-  let startCreateFolderRef = $state<(() => void) | undefined>(undefined)
-  let refreshRef = $state<(() => Promise<void>) | undefined>(undefined)
-  /** True while a header-driven Refresh is in flight — drives the
-   *  Refresh button's spinner without leaking into the rest of the
-   *  browser's loading semantics (in-folder navigation uses the
-   *  browser's own loading state). */
+  let browser = $state<NextcloudFileBrowser>()
   let refreshing = $state(false)
   async function doRefresh() {
-    if (!refreshRef || refreshing) return
+    if (!browser || refreshing) return
     refreshing = true
     try {
-      await refreshRef()
+      await browser.refresh()
     } finally {
       refreshing = false
     }
   }
+
+  let asked = untrack(() => newFolder)
+  $effect(() => {
+    if (!asked || !accountId || !browser) return
+    asked = false
+    untrack(() => browser?.startCreateFolder())
+  })
 
   const downloads = new NextcloudDownloads()
   // Snapshot of the selection at the moment "New mail with link" was
@@ -105,7 +89,6 @@
 
   // From the selection, not from the open folder: the user can pick files
   // in several folders.
-  let selectedFolderCount = $derived(selectedDirs.size)
   let selectedFileCount = $derived(selected.size - selectedDirs.size)
 
   /** Download every selected file (folders are skipped — Nextcloud has
@@ -143,15 +126,9 @@
     })
   }
 
-  /**
-   * Esc handler for the share dialog (#192).  Wired via
-   * `<svelte:window onkeydown>` in the template so the key works
-   * wherever focus is in the dialog — the dialog's own input-level
-   * handler only catches the password field.
-   */
+  /** Escape closes the share dialog, wherever the focus is (#192). */
   function onSharePromptKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return
-    if (!shareTarget) return
+    if (e.key !== 'Escape' || !shareTarget) return
     e.preventDefault()
     shareTarget = null
   }
@@ -159,136 +136,77 @@
 
 <svelte:window onkeydown={onSharePromptKeydown} />
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522): title above its icon-only actions
-       (New folder, Refresh), docked LEFT so the controls stay in
-       the viewing angle near the content on wide monitors; search
-       centered via the empty right spacer slot.  Same layout as
-       SharesView / TalkView / ContactsView so the rail-routed
-       integration views all feel like one app.  Icon-only buttons
-       follow the canonical CLAUDE.md shape: filled-primary for
-       the primary New folder CTA, tonal-surface for the secondary
-       Refresh. -->
-  <div
-    class="flex items-center gap-3 px-6 py-3 border-b glass-panel"
+<FilesNav
+  area="files"
+  {areas}
+  {ongo}
+  {accounts}
+  {accountId}
+  onselect={(id) => void browser?.selectAccount(id)}
+  create={{ label: m.files_view_new_folder(), disabled: !accountId, onclick: () => browser?.startCreateFolder() }}
+/>
+
+<main class="uk-sheet flex-col">
+  <h1 class="uk-vh">{m.rail_files()}</h1>
+  <NextcloudFileBrowser
+    bind:this={browser}
+    bind:accountId
+    bind:currentPath
+    bind:selected
+    bind:selectedDirs
+    bind:entries
+    bind:accounts
+    bind:error
+    filterQuery={searchQuery}
   >
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.files_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={!accountId || !startCreateFolderRef}
-          onclick={() => startCreateFolderRef?.()}
-          title={m.files_view_new_folder_title()}
-          aria-label={m.files_view_new_folder()}
-        ><Icon name="add-folder" size={14} /></button>
-        <button
-          class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-          disabled={!accountId || !refreshRef || refreshing}
-          onclick={() => void doRefresh()}
-          title={refreshing ? m.files_view_refreshing() : m.files_view_refresh_title()}
-          aria-label={refreshing ? m.files_view_refreshing() : m.files_view_refresh()}
-        ><Icon name={refreshing ? 'loading' : 'refresh'} size={14} /></button>
-      </div>
-    </div>
-    <div class="flex-1 flex justify-center min-w-0">
-      <SearchInput
-        bind:value={searchQuery}
-        placeholder={m.files_view_search_placeholder()}
-        class="w-full max-w-md"
-      />
-    </div>
-    <div class="flex-1"></div>
-  </div>
-
-  <!-- The shared browser fills the rest. The browser itself owns
-       account picking, breadcrumbs, listing, and "+ New folder" — we
-       only consume its bound state for the action footer. -->
-  <div class="flex-1 min-h-0 flex flex-col">
-    <NextcloudFileBrowser
-      bind:accountId
-      bind:currentPath
-      bind:selected
-      bind:selectedDirs
-      bind:entries
-      bind:accounts
-      bind:error
-      filterQuery={searchQuery}
-      hideInlineNewFolderTrigger
-      onstartcreatefolderref={(fn) => (startCreateFolderRef = fn)}
-      onrefreshref={(fn) => (refreshRef = fn)}
-    />
-
-    {#if error}
-      <p class="px-5 py-2 text-sm text-error-500 border-t border-surface-200 dark:border-surface-700">
-        {error}
-      </p>
-    {/if}
-
-    <DownloadList {downloads} />
-
-    <!-- Action footer. Both buttons are bulk-aware: select N items and
-         the resulting Compose window carries all N attachments / links
-         in a single new message. -->
-    {#if accounts.length > 0 && accountId}
-      <footer class="px-5 py-3 border-t border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <span class="text-xs text-surface-500">
-          {#if selected.size === 0}
-            {m.files_view_none_selected()}
-          {:else if selectedFolderCount === 0}
-            {m.nextcloud_file_picker_files_selected({ count: selectedFileCount })}
-          {:else if selectedFileCount === 0}
-            {m.nextcloud_file_picker_folders_selected({ count: selectedFolderCount })}
-          {:else}
-            {m.nextcloud_file_picker_both_selected({ files: selectedFileCount, folders: selectedFolderCount })}
-          {/if}
-        </span>
-        <div class="flex-1"></div>
-        <!-- Labeled action buttons in the same `btn-sm` +
-             `inline-flex items-center gap-1.5` shape the header
-             buttons use, so the footer reads as part of one
-             button family.  Filled-primary on Attachment marks
-             it as the default action; outlined-primary on Link
-             keeps the alternative legible without competing.
-             Loading-state swaps the leading icon to `loading`
-             instead of replacing the whole label with text, so
-             the button width doesn't jump while the action is
-             in flight. -->
-        <button
-          class="btn btn-sm preset-outlined-primary-500 inline-flex items-center gap-1.5"
-          disabled={selected.size === 0 || sharing || downloads.busy}
-          onclick={sendAsLink}
-          title={m.files_view_send_link_title()}
-        >
-          <Icon name={sharing ? 'loading' : 'share-links'} size={14} />
-          {sharing ? m.files_view_send_link_sharing() : m.files_view_send_link()}
+    {#snippet actions()}
+      {#if selected.size > 0}
+        <span class="uk-sm uk-s2 pr-1 whitespace-nowrap" aria-live="polite">{m.files_view_selected({ count: selected.size })}</span>
+        <button class="uk-btn sml" disabled={sharing || downloads.busy} title={m.files_view_send_link_title()} onclick={sendAsLink}>
+          <Icon name="share-links" size={16} />
+          {m.files_view_as_link()}
         </button>
         <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
+          class="uk-btn sml"
           disabled={selectedFileCount === 0 || downloads.busy || sharing}
+          title={selectedFileCount === 0 ? m.files_view_send_attachment_folders_only_title() : m.files_view_send_attachment_title()}
           onclick={sendAsAttachment}
-          title={selectedFileCount === 0 && selectedFolderCount > 0
-            ? m.files_view_send_attachment_folders_only_title()
-            : m.files_view_send_attachment_title()}
         >
-          <Icon name={downloads.busy ? 'loading' : 'attachment'} size={14} />
-          {downloads.busy ? m.files_view_send_attachment_downloading() : m.files_view_send_attachment()}
+          <Icon name={downloads.busy ? 'loading' : 'attachment'} size={16} />
+          {downloads.busy ? m.files_view_send_attachment_downloading() : m.files_view_as_attachment()}
         </button>
-      </footer>
-    {/if}
-  </div>
-</div>
+        <button
+          class="uk-ib"
+          title={m.files_view_clear_selection()}
+          aria-label={m.files_view_clear_selection()}
+          onclick={() => {
+            selected = new Set()
+            selectedDirs = new Set()
+          }}
+        >
+          <Icon name="close" size={18} />
+        </button>
+      {/if}
+      <SearchInput bind:value={searchQuery} placeholder={m.files_view_search_placeholder()} class="uk-hide-s w-[220px]" />
+      <button
+        class="uk-ib"
+        disabled={!accountId || refreshing}
+        title={refreshing ? m.files_view_refreshing() : m.files_view_refresh_title()}
+        aria-label={refreshing ? m.files_view_refreshing() : m.files_view_refresh()}
+        onclick={() => void doRefresh()}
+      >
+        <Icon name={refreshing ? 'loading' : 'refresh'} size={18} />
+      </button>
+    {/snippet}
+  </NextcloudFileBrowser>
+  <DownloadList {downloads} />
+</main>
 
-<!-- Share dialog (password / permissions / expiry).  Shared with
-     the Compose-side picker — see NextcloudShareDialog.svelte for
-     the modal body itself.  z-50 because no other modal sits
-     behind this surface. -->
 <NextcloudShareDialog
   open={shareTarget !== null}
-  accountId={accountId}
+  {accountId}
   paths={shareTarget?.paths ?? []}
   hasFolders={shareTarget?.hasFolders ?? false}
-  zIndex={50}
   onresolve={onShareResolved}
   oncancel={() => (shareTarget = null)}
 />

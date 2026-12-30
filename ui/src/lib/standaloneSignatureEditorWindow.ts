@@ -7,7 +7,7 @@
  * mounts `StandaloneSignatureEditor.svelte` instead of `App.svelte`.
  *
  * Save flow is auto-save, same as the inline editor in
- * `AccountSettings.svelte` — every keystroke (debounced) writes
+ * `MailAccountSettings.svelte` — every keystroke (debounced) writes
  * through `update_account` from inside the popout and emits
  * `signature-updated-from-popout` so the settings panel in the main
  * window can refresh its in-memory `account.signature`.  When the

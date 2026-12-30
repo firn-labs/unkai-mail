@@ -16,6 +16,7 @@
    * existing date helpers in EventEditor unchanged.
    */
 
+  import Icon from './Icon.svelte'
   import { onMount } from 'svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
@@ -239,6 +240,26 @@
   })
 </script>
 
+{#snippet cell(label: string | number, state: { on: boolean; today: boolean; dim?: boolean }, onclick: () => void, tall = false)}
+  <button
+    type="button"
+    class={[
+      'grid place-items-center rounded-lg text-sm',
+      tall ? 'h-10' : 'h-8',
+      state.on
+        ? 'bg-(--uk-acc) font-semibold text-(--uk-acc-ink)'
+        : [
+            'hover:bg-(--uk-hover)',
+            state.today ? 'font-semibold text-accent-text shadow-[inset_0_0_0_1.5px_var(--uk-acc)]' : state.dim && 'uk-m',
+          ],
+    ]}
+    aria-pressed={state.on}
+    {onclick}
+  >
+    {label}
+  </button>
+{/snippet}
+
 <div class="relative" bind:this={anchor}>
   <button
     type="button"
@@ -246,172 +267,76 @@
     aria-label={ariaLabel}
     aria-haspopup="dialog"
     aria-expanded={open}
-    class="input w-full px-3 py-2 text-sm rounded-lg text-left flex items-center justify-between gap-2"
+    class="uk-fld flex! items-center gap-2 text-start"
     onclick={() => (open = !open)}
   >
-    <span class={value ? '' : 'text-surface-400'}>
-      {value ? formatDisplay(value) : m.date_field_pick()}
-    </span>
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      class="w-4 h-4 text-surface-500 shrink-0"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="3" y="4" width="18" height="18" rx="2" />
-      <path d="M16 2v4M8 2v4M3 10h18" />
-    </svg>
+    <span class={['uk-grow uk-el', !value && 'uk-m']}>{value ? formatDisplay(value) : m.date_field_pick()}</span>
+    <span class="uk-m"><Icon name="calendar" size={16} /></span>
   </button>
 
   {#if open}
-    <div
-      class="absolute z-50 mt-1 w-[280px] popover-opaque rounded-xl p-3"
-      role="dialog"
-      data-picker
-      aria-label={m.date_field_pick()}
-    >
-      <!-- Header: prev | month / year label(s) | next.  The
-           label area renders one or two clickable buttons that
-           drill into the months / years grids — same UX as
-           Material's date picker.  In days mode both labels are
-           clickable; in months mode only the year is; in years
-           mode the label collapses to a static decade range. -->
-      <div class="flex items-center justify-between mb-2">
-        <button
-          type="button"
-          class="btn btn-sm preset-tonal-surface w-8 h-8 p-0"
-          aria-label={m.date_field_previous()}
-          onclick={() => stepHeader(-1)}
-        >‹</button>
-        <div class="flex items-center gap-1">
+    <div class="uk-menu z-50! mt-1 w-[280px] p-3!" role="dialog" data-picker aria-label={m.date_field_pick()}>
+      <!-- A click on the month or the year goes up to choose another. -->
+      <div class="mb-2 flex items-center justify-between">
+        <button type="button" class="uk-ib t" aria-label={m.date_field_previous()} onclick={() => stepHeader(-1)}>
+          <Icon name="arrow-left" size={16} />
+        </button>
+        <div class="flex items-center">
           {#if mode === 'days'}
-            <button
-              type="button"
-              class="px-2 py-1 rounded-lg hover:bg-surface-200 dark:hover:bg-surface-800 text-sm font-medium"
-              onclick={() => (mode = 'months')}
-              aria-label={m.date_field_pick_month()}
-            >{monthLabelOnly}</button>
-            <button
-              type="button"
-              class="px-2 py-1 rounded-lg hover:bg-surface-200 dark:hover:bg-surface-800 text-sm font-medium"
-              onclick={() => (mode = 'years')}
-              aria-label={m.date_field_pick_year()}
-            >{yearLabelOnly}</button>
-          {:else if mode === 'months'}
-            <button
-              type="button"
-              class="px-2 py-1 rounded-lg hover:bg-surface-200 dark:hover:bg-surface-800 text-sm font-medium"
-              onclick={() => (mode = 'years')}
-              aria-label={m.date_field_pick_year()}
-            >{yearLabelOnly}</button>
+            <button type="button" class="uk-btn q sml px-2!" onclick={() => (mode = 'months')} aria-label={m.date_field_pick_month()}>
+              {monthLabelOnly}
+            </button>
+          {/if}
+          {#if mode === 'years'}
+            <span class="px-2 text-[13px] font-semibold">{yearBlockStart} – {yearBlockStart + 11}</span>
           {:else}
-            <span class="px-2 py-1 text-sm font-medium">
-              {yearBlockStart} – {yearBlockStart + 11}
-            </span>
+            <button type="button" class="uk-btn q sml px-2!" onclick={() => (mode = 'years')} aria-label={m.date_field_pick_year()}>
+              {yearLabelOnly}
+            </button>
           {/if}
         </div>
-        <button
-          type="button"
-          class="btn btn-sm preset-tonal-surface w-8 h-8 p-0"
-          aria-label={m.date_field_next()}
-          onclick={() => stepHeader(1)}
-        >›</button>
+        <button type="button" class="uk-ib t" aria-label={m.date_field_next()} onclick={() => stepHeader(1)}>
+          <Icon name="arrow-right" size={16} />
+        </button>
       </div>
 
       {#if mode === 'days'}
-        <!-- Weekday header row (Mon-first). -->
-        <div class="grid grid-cols-7 gap-0.5 mb-1">
-          {#each weekdayLabels as wd (wd)}
-            <div class="text-[10px] uppercase tracking-wide text-surface-500 text-center py-1">
-              {wd}
-            </div>
-          {/each}
-        </div>
-
-        <!-- 6×7 grid.  Out-of-month days stay clickable but
-             dimmed so the user can drag selection across month
-             boundaries without breaking flow. -->
         <div class="grid grid-cols-7 gap-0.5">
+          {#each weekdayLabels as wd (wd)}
+            <div class="uk-m py-1 text-center text-xs">{wd}</div>
+          {/each}
           {#each grid as d (d.getTime())}
-            {const inMonth = $derived(d.getMonth() === view.getMonth())}
-            {const isToday = $derived(sameDay(d, today))}
-            {const isSelected = $derived(sameDay(d, selected))}
-            <button
-              type="button"
-              class="text-sm h-8 rounded-lg flex items-center justify-center {isSelected
-                ? 'bg-primary-500 text-white font-semibold'
-                : isToday
-                  ? 'border border-primary-500 text-primary-500'
-                  : inMonth
-                    ? 'hover:bg-surface-200 dark:hover:bg-surface-800'
-                    : 'text-surface-400 hover:bg-surface-200 dark:hover:bg-surface-800'}"
-              onclick={() => pick(d)}
-            >
-              {d.getDate()}
-            </button>
+            {@render cell(
+              d.getDate(),
+              { on: sameDay(d, selected), today: sameDay(d, today), dim: d.getMonth() !== view.getMonth() },
+              () => pick(d),
+            )}
           {/each}
         </div>
       {:else if mode === 'months'}
-        <!-- 4×3 month grid.  Selected highlight only fires when
-             the displayed year matches the selected date's year,
-             so jumping into a different year shows a clean grid. -->
         <div class="grid grid-cols-3 gap-1">
-          {#each monthCells as cell (cell.idx)}
-            {const isToday =
-              $derived(cell.idx === today.getMonth() &&
-              view.getFullYear() === today.getFullYear())}
-            {const isSelected =
-              $derived(cell.idx === selected.getMonth() &&
-              view.getFullYear() === selected.getFullYear())}
-            <button
-              type="button"
-              class="text-sm h-10 rounded-lg flex items-center justify-center {isSelected
-                ? 'bg-primary-500 text-white font-semibold'
-                : isToday
-                  ? 'border border-primary-500 text-primary-500'
-                  : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-              onclick={() => pickMonth(cell.idx)}
-            >
-              {cell.label}
-            </button>
+          {#each monthCells as month (month.idx)}
+            {@render cell(
+              month.label,
+              {
+                on: month.idx === selected.getMonth() && view.getFullYear() === selected.getFullYear(),
+                today: month.idx === today.getMonth() && view.getFullYear() === today.getFullYear(),
+              },
+              () => pickMonth(month.idx),
+              true,
+            )}
           {/each}
         </div>
       {:else}
-        <!-- 4×3 year grid spanning the current 12-year block. -->
         <div class="grid grid-cols-3 gap-1">
           {#each yearCells as y (y)}
-            {const isToday = $derived(y === today.getFullYear())}
-            {const isSelected = $derived(y === selected.getFullYear())}
-            <button
-              type="button"
-              class="text-sm h-10 rounded-lg flex items-center justify-center {isSelected
-                ? 'bg-primary-500 text-white font-semibold'
-                : isToday
-                  ? 'border border-primary-500 text-primary-500'
-                  : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-              onclick={() => pickYear(y)}
-            >
-              {y}
-            </button>
+            {@render cell(y, { on: y === selected.getFullYear(), today: y === today.getFullYear() }, () => pickYear(y), true)}
           {/each}
         </div>
       {/if}
 
-      <!-- Footer: Today shortcut.  Clear button is
-           deliberately omitted — the field is required for
-           events, so giving the user a button to wipe it would
-           just produce form-validation errors on save. -->
-      <div class="flex justify-end mt-2">
-        <button
-          type="button"
-          class="btn btn-sm preset-tonal-primary"
-          onclick={goToday}
-        >{m.date_field_today()}</button>
+      <div class="mt-2 flex justify-end">
+        <button type="button" class="uk-btn q sml" onclick={goToday}>{m.date_field_today()}</button>
       </div>
     </div>
   {/if}

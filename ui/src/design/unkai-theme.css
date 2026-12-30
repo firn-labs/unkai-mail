@@ -1,0 +1,498 @@
+/* The Unkai theme and its five colour variants.
+
+   A Skeleton theme like the stock ones: it fills the same variables, so
+   everything written with Skeleton's utilities follows it.  Two things
+   differ from a stock theme:
+
+   - The scales change with the mode.  The accent is a deep blue on light
+     and a pale one on dark, so `primary-500` is readable in both without
+     a `dark:` pair at every place it is used.
+   - It also sets the `--uk-*` tokens of `tokens.css` to exact values
+     instead of leaving them to be mixed from the scales.
+
+   The variants (`unkai-copper`, …) only replace the accent. */
+
+[data-theme^="unkai"] {
+  --spacing: 0.25rem;
+  --text-scaling: 1;
+  --typo-base--font-family: var(--uk-sans);
+  --typo-base--font-size: inherit;
+  --typo-base--color-light: var(--uk-ink);
+  --typo-base--color-dark: var(--uk-ink);
+  --typo-base--line-height: inherit;
+  --typo-base--letter-spacing: 0;
+  --typo-heading--font-family: inherit;
+  --typo-heading--color-light: inherit;
+  --typo-heading--color-dark: inherit;
+  --typo-heading--font-weight: 600;
+  --typo-anchor--color-light: var(--uk-acc-t);
+  --typo-anchor--color-dark: var(--uk-acc-t);
+  --radius-base: 9px;
+  --radius-container: 14px;
+  --default-border-width: 1px;
+  --default-outline-width: 1px;
+  --default-ring-width: 1px;
+  --color-root-bg-light: var(--uk-chrome);
+  --color-root-bg-dark: var(--uk-chrome);
+  --color-brand-light: var(--color-primary-500);
+  --color-brand-contrast-light: var(--color-primary-contrast-500);
+  --color-brand-dark: var(--color-primary-500);
+  --color-brand-contrast-dark: var(--color-primary-contrast-500);
+
+  /* The accent.  `--unkai-accent*` is all a variant has to replace. */
+  --unkai-brand: #37568a;
+  --unkai-accent: #37568a;
+  --unkai-accent-strong: #2f4c7d;
+  --unkai-accent-dark: #a9c0e8;
+  --unkai-accent-dark-strong: #bfd0ee;
+}
+
+[data-theme="unkai-copper"] {
+  --unkai-brand: #96481b;
+  --unkai-accent: #96481b;
+  --unkai-accent-strong: #7e3b14;
+  --unkai-accent-dark: #f0b48c;
+  --unkai-accent-dark-strong: #f6c9ab;
+}
+
+[data-theme="unkai-forest"] {
+  --unkai-brand: #2f6b3c;
+  --unkai-accent: #2f6b3c;
+  --unkai-accent-strong: #265a32;
+  --unkai-accent-dark: #93cfa0;
+  --unkai-accent-dark-strong: #aeddb8;
+}
+
+[data-theme="unkai-ocean"] {
+  --unkai-brand: #0d6b80;
+  --unkai-accent: #0d6b80;
+  --unkai-accent-strong: #0a596b;
+  --unkai-accent-dark: #7cc9dc;
+  --unkai-accent-dark-strong: #9bd7e6;
+}
+
+[data-theme="unkai-rose"] {
+  --unkai-brand: #a83468;
+  --unkai-accent: #a83468;
+  --unkai-accent-strong: #902a58;
+  --unkai-accent-dark: #f0a3c4;
+  --unkai-accent-dark-strong: #f5bbd3;
+}
+
+[data-theme="unkai-slate"] {
+  --unkai-brand: #47525e;
+  --unkai-accent: #47525e;
+  --unkai-accent-strong: #38424d;
+  --unkai-accent-dark: #bac6d2;
+  --unkai-accent-dark-strong: #cdd6df;
+}
+
+/* ── Light ── */
+[data-theme^="unkai"] {
+  /* primary */
+  --color-primary-50: color-mix(in oklab, var(--unkai-accent) 8%, white);
+  --color-primary-100: color-mix(in oklab, var(--unkai-accent) 16%, white);
+  --color-primary-200: color-mix(in oklab, var(--unkai-accent) 32%, white);
+  --color-primary-300: color-mix(in oklab, var(--unkai-accent) 55%, white);
+  --color-primary-400: color-mix(in oklab, var(--unkai-accent) 78%, white);
+  --color-primary-500: var(--unkai-accent);
+  --color-primary-600: var(--unkai-accent-strong);
+  --color-primary-700: color-mix(in oklab, var(--unkai-accent-strong) 85%, black);
+  --color-primary-800: color-mix(in oklab, var(--unkai-accent-strong) 70%, black);
+  --color-primary-900: color-mix(in oklab, var(--unkai-accent-strong) 55%, black);
+  --color-primary-950: color-mix(in oklab, var(--unkai-accent-strong) 40%, black);
+  --color-primary-contrast-dark: #17212e;
+  --color-primary-contrast-light: #ffffff;
+  --color-primary-contrast-50: var(--color-primary-contrast-dark);
+  --color-primary-contrast-100: var(--color-primary-contrast-dark);
+  --color-primary-contrast-200: var(--color-primary-contrast-dark);
+  --color-primary-contrast-300: var(--color-primary-contrast-dark);
+  --color-primary-contrast-400: var(--color-primary-contrast-light);
+  --color-primary-contrast-500: var(--color-primary-contrast-light);
+  --color-primary-contrast-600: var(--color-primary-contrast-light);
+  --color-primary-contrast-700: var(--color-primary-contrast-light);
+  --color-primary-contrast-800: var(--color-primary-contrast-light);
+  --color-primary-contrast-900: var(--color-primary-contrast-light);
+  --color-primary-contrast-950: var(--color-primary-contrast-light);
+  /* surface */
+  --color-surface-50: #fcfdfe;
+  --color-surface-100: #f0f3f6;
+  --color-surface-200: #e1e6eb;
+  --color-surface-300: #cbd3db;
+  --color-surface-400: #68747f;
+  --color-surface-500: #586573;
+  --color-surface-600: #46535f;
+  --color-surface-700: #35414e;
+  --color-surface-800: #263240;
+  --color-surface-900: #17212e;
+  --color-surface-950: #0f1720;
+  --color-surface-contrast-dark: #17212e;
+  --color-surface-contrast-light: #ffffff;
+  --color-surface-contrast-50: var(--color-surface-contrast-dark);
+  --color-surface-contrast-100: var(--color-surface-contrast-dark);
+  --color-surface-contrast-200: var(--color-surface-contrast-dark);
+  --color-surface-contrast-300: var(--color-surface-contrast-dark);
+  --color-surface-contrast-400: var(--color-surface-contrast-light);
+  --color-surface-contrast-500: var(--color-surface-contrast-light);
+  --color-surface-contrast-600: var(--color-surface-contrast-light);
+  --color-surface-contrast-700: var(--color-surface-contrast-light);
+  --color-surface-contrast-800: var(--color-surface-contrast-light);
+  --color-surface-contrast-900: var(--color-surface-contrast-light);
+  --color-surface-contrast-950: var(--color-surface-contrast-light);
+  /* secondary */
+  --color-secondary-50: #f7f1f6;
+  --color-secondary-100: #ede1eb;
+  --color-secondary-200: #dcc6d8;
+  --color-secondary-300: #c4a1be;
+  --color-secondary-400: #a87ba1;
+  --color-secondary-500: #8a5a83;
+  --color-secondary-600: #774b71;
+  --color-secondary-700: #623b5c;
+  --color-secondary-800: #4c2e48;
+  --color-secondary-900: #382135;
+  --color-secondary-950: #251623;
+  --color-secondary-contrast-dark: #17212e;
+  --color-secondary-contrast-light: #ffffff;
+  --color-secondary-contrast-50: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-100: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-200: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-300: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-400: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-500: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-600: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-700: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-800: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-900: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-950: var(--color-secondary-contrast-light);
+  /* tertiary */
+  --color-tertiary-50: #eff5f1;
+  --color-tertiary-100: #dde9e0;
+  --color-tertiary-200: #bed4c5;
+  --color-tertiary-300: #94b7a0;
+  --color-tertiary-400: #6d9a7d;
+  --color-tertiary-500: #4c7a5c;
+  --color-tertiary-600: #3c664b;
+  --color-tertiary-700: #2b5239;
+  --color-tertiary-800: #20402c;
+  --color-tertiary-900: #162f20;
+  --color-tertiary-950: #0e2015;
+  --color-tertiary-contrast-dark: #17212e;
+  --color-tertiary-contrast-light: #ffffff;
+  --color-tertiary-contrast-50: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-100: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-200: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-300: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-400: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-500: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-600: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-700: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-800: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-900: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-950: var(--color-tertiary-contrast-light);
+  /* success */
+  --color-success-50: #ecf5f0;
+  --color-success-100: #d3e8dc;
+  --color-success-200: #a9d1bb;
+  --color-success-300: #74b492;
+  --color-success-400: #3f8c64;
+  --color-success-500: #1f6b43;
+  --color-success-600: #1b5e3b;
+  --color-success-700: #164d30;
+  --color-success-800: #113c25;
+  --color-success-900: #0c2b1b;
+  --color-success-950: #081d12;
+  --color-success-contrast-dark: #17212e;
+  --color-success-contrast-light: #ffffff;
+  --color-success-contrast-50: var(--color-success-contrast-dark);
+  --color-success-contrast-100: var(--color-success-contrast-dark);
+  --color-success-contrast-200: var(--color-success-contrast-dark);
+  --color-success-contrast-300: var(--color-success-contrast-dark);
+  --color-success-contrast-400: var(--color-success-contrast-light);
+  --color-success-contrast-500: var(--color-success-contrast-light);
+  --color-success-contrast-600: var(--color-success-contrast-light);
+  --color-success-contrast-700: var(--color-success-contrast-light);
+  --color-success-contrast-800: var(--color-success-contrast-light);
+  --color-success-contrast-900: var(--color-success-contrast-light);
+  --color-success-contrast-950: var(--color-success-contrast-light);
+  /* warning */
+  --color-warning-50: #fdf4e6;
+  --color-warning-100: #fae5c3;
+  --color-warning-200: #f2b765;
+  --color-warning-300: #d99434;
+  --color-warning-400: #b06c0c;
+  --color-warning-500: #8a5600;
+  --color-warning-600: #7d4e00;
+  --color-warning-700: #653f00;
+  --color-warning-800: #4d3000;
+  --color-warning-900: #382300;
+  --color-warning-950: #251700;
+  --color-warning-contrast-dark: #17212e;
+  --color-warning-contrast-light: #ffffff;
+  --color-warning-contrast-50: var(--color-warning-contrast-dark);
+  --color-warning-contrast-100: var(--color-warning-contrast-dark);
+  --color-warning-contrast-200: var(--color-warning-contrast-dark);
+  --color-warning-contrast-300: var(--color-warning-contrast-dark);
+  --color-warning-contrast-400: var(--color-warning-contrast-light);
+  --color-warning-contrast-500: var(--color-warning-contrast-light);
+  --color-warning-contrast-600: var(--color-warning-contrast-light);
+  --color-warning-contrast-700: var(--color-warning-contrast-light);
+  --color-warning-contrast-800: var(--color-warning-contrast-light);
+  --color-warning-contrast-900: var(--color-warning-contrast-light);
+  --color-warning-contrast-950: var(--color-warning-contrast-light);
+  /* error */
+  --color-error-50: #fbeeed;
+  --color-error-100: #f5d5d2;
+  --color-error-200: #ebaba6;
+  --color-error-300: #db7a73;
+  --color-error-400: #c04d46;
+  --color-error-500: #a8302a;
+  --color-error-600: #942924;
+  --color-error-700: #7a211c;
+  --color-error-800: #5f1915;
+  --color-error-900: #46120f;
+  --color-error-950: #300c0a;
+  --color-error-contrast-dark: #17212e;
+  --color-error-contrast-light: #ffffff;
+  --color-error-contrast-50: var(--color-error-contrast-dark);
+  --color-error-contrast-100: var(--color-error-contrast-dark);
+  --color-error-contrast-200: var(--color-error-contrast-dark);
+  --color-error-contrast-300: var(--color-error-contrast-dark);
+  --color-error-contrast-400: var(--color-error-contrast-light);
+  --color-error-contrast-500: var(--color-error-contrast-light);
+  --color-error-contrast-600: var(--color-error-contrast-light);
+  --color-error-contrast-700: var(--color-error-contrast-light);
+  --color-error-contrast-800: var(--color-error-contrast-light);
+  --color-error-contrast-900: var(--color-error-contrast-light);
+  --color-error-contrast-950: var(--color-error-contrast-light);
+  --uk-brand: var(--unkai-brand);
+  --uk-chrome: #e7ebef;
+  --uk-sheet: #fcfdfe;
+  --uk-raised: #f0f3f6;
+  --uk-menu: #fcfdfe;
+  --uk-ink: #17212e;
+  --uk-ink2: #46535f;
+  --uk-muted: #586573;
+  --uk-line: rgb(23 33 46 / 0.11);
+  --uk-line2: rgb(23 33 46 / 0.2);
+  --uk-hover: rgb(23 33 46 / 0.055);
+  --uk-press: rgb(23 33 46 / 0.1);
+  --uk-acc: var(--unkai-accent);
+  --uk-acc-h: var(--unkai-accent-strong);
+  --uk-acc-ink: #ffffff;
+  --uk-acc-t: var(--unkai-accent-strong);
+  --uk-new: #c06f05;
+  --uk-new-bg: #f2b765;
+  --uk-new-ink: #17212e;
+  --uk-new-soft: rgb(242 183 101 / 0.26);
+  --uk-ok: #1f6b43;
+  --uk-ok-bg: rgb(31 107 67 / 0.1);
+  --uk-warn: #7d4e00;
+  --uk-warn-bg: rgb(242 183 101 / 0.24);
+  --uk-err: #a8302a;
+  --uk-err-bg: rgb(168 48 42 / 0.09);
+  --uk-pop: 0 12px 32px rgb(23 33 46 / 0.16), 0 2px 6px rgb(23 33 46 / 0.08);
+}
+
+/* ── Dark ── */
+[data-theme^="unkai"][data-mode="dark"] {
+  /* primary */
+  --color-primary-50: color-mix(in oklab, var(--unkai-accent-dark-strong) 20%, white);
+  --color-primary-100: color-mix(in oklab, var(--unkai-accent-dark-strong) 40%, white);
+  --color-primary-200: color-mix(in oklab, var(--unkai-accent-dark-strong) 70%, white);
+  --color-primary-300: var(--unkai-accent-dark-strong);
+  --color-primary-400: var(--unkai-accent-dark-strong);
+  --color-primary-500: var(--unkai-accent-dark);
+  --color-primary-600: var(--unkai-accent-dark);
+  --color-primary-700: color-mix(in oklab, var(--unkai-accent-dark) 55%, #181e27);
+  --color-primary-800: color-mix(in oklab, var(--unkai-accent-dark) 35%, #181e27);
+  --color-primary-900: color-mix(in oklab, var(--unkai-accent-dark) 22%, #181e27);
+  --color-primary-950: color-mix(in oklab, var(--unkai-accent-dark) 14%, #181e27);
+  --color-primary-contrast-dark: #17212e;
+  --color-primary-contrast-light: #ffffff;
+  --color-primary-contrast-50: var(--color-primary-contrast-dark);
+  --color-primary-contrast-100: var(--color-primary-contrast-dark);
+  --color-primary-contrast-200: var(--color-primary-contrast-dark);
+  --color-primary-contrast-300: var(--color-primary-contrast-dark);
+  --color-primary-contrast-400: var(--color-primary-contrast-dark);
+  --color-primary-contrast-500: var(--color-primary-contrast-dark);
+  --color-primary-contrast-600: var(--color-primary-contrast-dark);
+  --color-primary-contrast-700: var(--color-primary-contrast-light);
+  --color-primary-contrast-800: var(--color-primary-contrast-light);
+  --color-primary-contrast-900: var(--color-primary-contrast-light);
+  --color-primary-contrast-950: var(--color-primary-contrast-light);
+  /* surface */
+  --color-surface-50: #e7ecf2;
+  --color-surface-100: #d9e0e8;
+  --color-surface-200: #c6cfd9;
+  --color-surface-300: #b4bec9;
+  --color-surface-400: #a3afbc;
+  --color-surface-500: #93a0ae;
+  --color-surface-600: #3e4957;
+  --color-surface-700: #2e3845;
+  --color-surface-800: #222a35;
+  --color-surface-900: #181e27;
+  --color-surface-950: #10151c;
+  --color-surface-contrast-dark: #17212e;
+  --color-surface-contrast-light: #ffffff;
+  --color-surface-contrast-50: var(--color-surface-contrast-dark);
+  --color-surface-contrast-100: var(--color-surface-contrast-dark);
+  --color-surface-contrast-200: var(--color-surface-contrast-dark);
+  --color-surface-contrast-300: var(--color-surface-contrast-dark);
+  --color-surface-contrast-400: var(--color-surface-contrast-dark);
+  --color-surface-contrast-500: var(--color-surface-contrast-dark);
+  --color-surface-contrast-600: var(--color-surface-contrast-light);
+  --color-surface-contrast-700: var(--color-surface-contrast-light);
+  --color-surface-contrast-800: var(--color-surface-contrast-light);
+  --color-surface-contrast-900: var(--color-surface-contrast-light);
+  --color-surface-contrast-950: var(--color-surface-contrast-light);
+  /* secondary */
+  --color-secondary-50: #f4e6f2;
+  --color-secondary-100: #e9cee5;
+  --color-secondary-200: #dcb8d6;
+  --color-secondary-300: #d0a3c9;
+  --color-secondary-400: #d0a3c9;
+  --color-secondary-500: #d0a3c9;
+  --color-secondary-600: #a87ba1;
+  --color-secondary-700: #7b5575;
+  --color-secondary-800: #573e54;
+  --color-secondary-900: #3d2c3b;
+  --color-secondary-950: #2a1f29;
+  --color-secondary-contrast-dark: #17212e;
+  --color-secondary-contrast-light: #ffffff;
+  --color-secondary-contrast-50: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-100: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-200: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-300: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-400: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-500: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-600: var(--color-secondary-contrast-dark);
+  --color-secondary-contrast-700: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-800: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-900: var(--color-secondary-contrast-light);
+  --color-secondary-contrast-950: var(--color-secondary-contrast-light);
+  /* tertiary */
+  --color-tertiary-50: #e2f1e8;
+  --color-tertiary-100: #c2e2cf;
+  --color-tertiary-200: #a7d2b7;
+  --color-tertiary-300: #8cc2a0;
+  --color-tertiary-400: #8cc2a0;
+  --color-tertiary-500: #8cc2a0;
+  --color-tertiary-600: #6d9a7d;
+  --color-tertiary-700: #4a7058;
+  --color-tertiary-800: #345040;
+  --color-tertiary-900: #24392d;
+  --color-tertiary-950: #1a2920;
+  --color-tertiary-contrast-dark: #17212e;
+  --color-tertiary-contrast-light: #ffffff;
+  --color-tertiary-contrast-50: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-100: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-200: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-300: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-400: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-500: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-600: var(--color-tertiary-contrast-dark);
+  --color-tertiary-contrast-700: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-800: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-900: var(--color-tertiary-contrast-light);
+  --color-tertiary-contrast-950: var(--color-tertiary-contrast-light);
+  /* success */
+  --color-success-50: #e0f4e8;
+  --color-success-100: #c3e8d2;
+  --color-success-200: #a0dab8;
+  --color-success-300: #7ccb9d;
+  --color-success-400: #7ccb9d;
+  --color-success-500: #7ccb9d;
+  --color-success-600: #5caf80;
+  --color-success-700: #3d7a57;
+  --color-success-800: #2b563e;
+  --color-success-900: #1f3d2d;
+  --color-success-950: #162c21;
+  --color-success-contrast-dark: #17212e;
+  --color-success-contrast-light: #ffffff;
+  --color-success-contrast-50: var(--color-success-contrast-dark);
+  --color-success-contrast-100: var(--color-success-contrast-dark);
+  --color-success-contrast-200: var(--color-success-contrast-dark);
+  --color-success-contrast-300: var(--color-success-contrast-dark);
+  --color-success-contrast-400: var(--color-success-contrast-dark);
+  --color-success-contrast-500: var(--color-success-contrast-dark);
+  --color-success-contrast-600: var(--color-success-contrast-dark);
+  --color-success-contrast-700: var(--color-success-contrast-light);
+  --color-success-contrast-800: var(--color-success-contrast-light);
+  --color-success-contrast-900: var(--color-success-contrast-light);
+  --color-success-contrast-950: var(--color-success-contrast-light);
+  /* warning */
+  --color-warning-50: #fbefd9;
+  --color-warning-100: #f6deb2;
+  --color-warning-200: #f0c987;
+  --color-warning-300: #e9b25c;
+  --color-warning-400: #e9b25c;
+  --color-warning-500: #e9b25c;
+  --color-warning-600: #cc9540;
+  --color-warning-700: #8f682d;
+  --color-warning-800: #644a22;
+  --color-warning-900: #47361c;
+  --color-warning-950: #332817;
+  --color-warning-contrast-dark: #17212e;
+  --color-warning-contrast-light: #ffffff;
+  --color-warning-contrast-50: var(--color-warning-contrast-dark);
+  --color-warning-contrast-100: var(--color-warning-contrast-dark);
+  --color-warning-contrast-200: var(--color-warning-contrast-dark);
+  --color-warning-contrast-300: var(--color-warning-contrast-dark);
+  --color-warning-contrast-400: var(--color-warning-contrast-dark);
+  --color-warning-contrast-500: var(--color-warning-contrast-dark);
+  --color-warning-contrast-600: var(--color-warning-contrast-dark);
+  --color-warning-contrast-700: var(--color-warning-contrast-light);
+  --color-warning-contrast-800: var(--color-warning-contrast-light);
+  --color-warning-contrast-900: var(--color-warning-contrast-light);
+  --color-warning-contrast-950: var(--color-warning-contrast-light);
+  /* error */
+  --color-error-50: #fce5e3;
+  --color-error-100: #f8cbc7;
+  --color-error-200: #f4afa9;
+  --color-error-300: #f0938b;
+  --color-error-400: #f0938b;
+  --color-error-500: #f0938b;
+  --color-error-600: #db746b;
+  --color-error-700: #a04d46;
+  --color-error-800: #703833;
+  --color-error-900: #502b29;
+  --color-error-950: #3a2121;
+  --color-error-contrast-dark: #17212e;
+  --color-error-contrast-light: #ffffff;
+  --color-error-contrast-50: var(--color-error-contrast-dark);
+  --color-error-contrast-100: var(--color-error-contrast-dark);
+  --color-error-contrast-200: var(--color-error-contrast-dark);
+  --color-error-contrast-300: var(--color-error-contrast-dark);
+  --color-error-contrast-400: var(--color-error-contrast-dark);
+  --color-error-contrast-500: var(--color-error-contrast-dark);
+  --color-error-contrast-600: var(--color-error-contrast-dark);
+  --color-error-contrast-700: var(--color-error-contrast-light);
+  --color-error-contrast-800: var(--color-error-contrast-light);
+  --color-error-contrast-900: var(--color-error-contrast-light);
+  --color-error-contrast-950: var(--color-error-contrast-light);
+  --uk-chrome: #10151c;
+  --uk-sheet: #181e27;
+  --uk-raised: #222a35;
+  --uk-menu: #212934;
+  --uk-ink: #e7ecf2;
+  --uk-ink2: #b4bec9;
+  --uk-muted: #93a0ae;
+  --uk-line: rgb(231 236 242 / 0.1);
+  --uk-line2: rgb(231 236 242 / 0.2);
+  --uk-hover: rgb(231 236 242 / 0.06);
+  --uk-press: rgb(231 236 242 / 0.1);
+  --uk-acc: var(--unkai-accent-dark);
+  --uk-acc-h: var(--unkai-accent-dark-strong);
+  --uk-acc-ink: #17212e;
+  --uk-acc-t: var(--unkai-accent-dark);
+  --uk-new: #f0a545;
+  --uk-new-bg: #f0a545;
+  --uk-new-soft: rgb(240 165 69 / 0.2);
+  --uk-ok: #7ccb9d;
+  --uk-ok-bg: rgb(124 203 157 / 0.13);
+  --uk-warn: #e9b25c;
+  --uk-warn-bg: rgb(233 178 92 / 0.14);
+  --uk-err: #f0938b;
+  --uk-err-bg: rgb(240 147 139 / 0.13);
+  --uk-pop: 0 16px 40px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(231 236 242 / 0.08);
+}

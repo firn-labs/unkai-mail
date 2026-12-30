@@ -174,7 +174,7 @@
   {#if open}
     <div
       bind:this={listEl}
-      class="absolute left-0 right-0 top-full mt-1 z-50 max-h-72 overflow-y-auto popover-opaque rounded-xl"
+      class="uk-menu top-full! right-0 left-0 z-50! mt-1 max-h-72 overflow-y-auto"
       role="listbox"
     >
       {#each suggestions as hit, i (hit.placeId)}
@@ -182,9 +182,7 @@
           type="button"
           role="option"
           aria-selected={i === activeIndex}
-          class="w-full text-left flex items-start gap-2 px-3 py-2 text-sm cursor-pointer {i === activeIndex
-            ? 'bg-primary-500/15'
-            : 'hover:bg-primary-500/10'}"
+          class={['uk-mi h-auto! py-2!', i === activeIndex && 'bg-(--uk-hover)']}
           onmousedown={(e) => {
             // Keeps the focus in the input, and the list open until here.
             e.preventDefault()
@@ -195,17 +193,17 @@
             activeIndex = i
           }}
         >
-          <Icon name="search" size={14} class="mt-0.5 shrink-0 text-surface-500" />
+          <Icon name="search" size={18} />
           <span class="flex-1 min-w-0">
             <span class="block truncate">{hit.displayName}</span>
             {#if detail?.(hit)}
-              <span class="block text-[10px] text-surface-500 truncate">{detail(hit)}</span>
+              <span class="uk-sm uk-m block truncate">{detail(hit)}</span>
             {/if}
           </span>
         </button>
       {/each}
       <!-- OpenStreetMap asks for this wherever its data is shown (#259). -->
-      <div class="px-3 py-1 text-[10px] text-surface-500 border-t border-surface-200 dark:border-surface-700">
+      <div class="uk-m px-2.5 pt-1.5 pb-1 text-xs">
         {m.address_suggest_attribution()}
       </div>
     </div>

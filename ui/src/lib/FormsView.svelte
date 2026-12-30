@@ -2,9 +2,7 @@
   /**
    * FormsView — sidebar-routed full-pane Nextcloud Forms manager (#572).
    *
-   * Same shell as SharesView (header + scrollable list) so the rail-
-   * routed integration views read as one app.  Lists every form the
-   * user owns on the selected Nextcloud account and lets them:
+   * Lists every form of the user in a table, to
    *
    *   - create a new form (title here, questions in the Nextcloud
    *     editor which opens in an in-app window)
@@ -35,19 +33,19 @@
   import type { ComposeInitial } from './Compose.svelte'
   import { openExternalPopout } from './standalonePopoutWindow'
   import { useNextcloudSource } from './nextcloudSource.svelte'
-  import { formatRelative } from './relativeTime'
+  import { formatDay } from './relativeTime'
   import { formatError } from './errors'
   import Badge from './Badge.svelte'
   import Icon from './Icon.svelte'
-  import Select from './Select.svelte'
+  import FilesNav, { type FilesAreaProps } from './FilesNav.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
-  interface Props {
+  interface Props extends FilesAreaProps {
     /** Open Compose with a form-invite card in the body. */
     oncompose: (initial: ComposeInitial) => void
   }
-  const { oncompose }: Props = $props()
+  const { oncompose, areas, ongo }: Props = $props()
 
   const source = useNextcloudSource({
     everyMs: 60_000,
@@ -244,211 +242,141 @@
 
 <svelte:window onkeydown={onCreateKeydown} />
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522): title above its icon-only actions,
-       docked left; search centered with a mirrored right spacer. -->
-  <div class="flex items-center gap-3 px-6 py-3 border-b glass-panel">
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.forms_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={!accountId}
-          onclick={openCreate}
-          title={m.forms_view_new_form_title()}
-          aria-label={m.forms_view_new_form()}
-        ><Icon name="plus" size={14} /></button>
-        <button
-          class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-          disabled={!accountId || loading}
-          onclick={() => refresh()}
-          title={loading ? m.forms_view_refreshing() : m.forms_view_refresh_title()}
-          aria-label={loading ? m.forms_view_refreshing() : m.forms_view_refresh()}
-        ><Icon name={loading ? 'loading' : 'refresh'} size={14} /></button>
-      </div>
-    </div>
-    <div class="flex-1 flex justify-center min-w-0">
-      <SearchInput
-        bind:value={searchQuery}
-        placeholder={m.forms_view_search_placeholder()}
-        class="w-full max-w-md"
-      />
-    </div>
-    <div class="flex-1"></div>
+<FilesNav
+  area="forms"
+  {areas}
+  {ongo}
+  {accounts}
+  {accountId}
+  onselect={(id) => void source.select(id)}
+  create={{ label: m.forms_view_new_form(), disabled: !accountId, onclick: openCreate }}
+/>
+
+<main class="uk-sheet flex-col">
+  <div class="uk-bar">
+    <h1 class="uk-h2 uk-grow uk-el">{m.forms_view_title()}</h1>
+    <SearchInput bind:value={searchQuery} placeholder={m.forms_view_search_placeholder()} class="uk-hide-s w-[220px]" />
+    <button
+      class="uk-ib"
+      disabled={!accountId || loading}
+      title={loading ? m.forms_view_refreshing() : m.forms_view_refresh_title()}
+      aria-label={loading ? m.forms_view_refreshing() : m.forms_view_refresh_title()}
+      onclick={() => refresh()}
+    >
+      <Icon name={loading ? 'loading' : 'refresh'} size={18} />
+    </button>
   </div>
-
-  {#if accounts.length === 0}
-    <div class="p-6 text-sm text-surface-500">
-      {@html m.forms_view_no_account_html()}
-    </div>
-  {:else}
-    {#if accounts.length > 1}
-      <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <label for="forms-account" class="text-xs text-surface-500">{m.forms_view_account_label()}</label>
-        <Select
-          id="forms-account"
-          size="sm"
-          class="w-72 max-w-full"
-          value={accountId}
-          placeholder={m.forms_view_account_placeholder()}
-          options={accounts.map((a) => ({
-            value: a.id,
-            label: `${a.display_name ?? a.username} (${a.server_url})`,
-          }))}
-          onchange={(v) => void source.select(v)}
-        />
-      </div>
-    {/if}
-
-    {#if error}
-      <p class="px-5 py-2 text-sm text-error-500">{error}</p>
-    {/if}
-
-    {#if !accountId}
-      <p class="p-6 text-sm text-surface-500">{m.forms_view_pick_account_hint()}</p>
+  {#if error}
+    <div class="uk-note err mx-5 mt-4" role="alert"><span class="uk-tx">{error}</span></div>
+  {/if}
+  <div class="uk-scr uk-tw">
+    {#if accounts.length === 0}
+      <p class="uk-empty">{@html m.forms_view_no_account_html()}</p>
     {:else if loading && forms.length === 0}
-      <p class="p-6 text-sm text-surface-500">{m.forms_view_loading()}</p>
+      <p class="uk-empty">{m.forms_view_loading()}</p>
     {:else if forms.length === 0}
-      <p class="p-6 text-sm text-surface-500">{m.forms_view_empty()}</p>
+      <p class="uk-empty">{m.forms_view_empty()}</p>
     {:else if filteredForms.length === 0}
-      <!-- Non-empty list narrowed to nothing — its own empty state
-           so the user knows the search hit zero, not the account. -->
-      <p class="p-6 text-sm text-surface-500">{m.forms_view_no_matches()}</p>
+      <p class="uk-empty">{m.forms_view_no_matches()}</p>
     {:else}
-      <div class="flex-1 overflow-y-auto">
-        <ul class="divide-y divide-surface-200 dark:divide-surface-800">
+      <table class="uk-tb min-w-[860px]">
+        <thead>
+          <tr>
+            <th scope="col" class="w-[30%]">{m.forms_view_col_form()}</th>
+            <th scope="col" class="w-[11%] text-right!">{m.forms_view_col_responses()}</th>
+            <th scope="col" class="w-[19%]">{m.forms_view_col_link()}</th>
+            <th scope="col" class="w-[15%]">{m.forms_view_col_edited()}</th>
+            <th scope="col" class="w-[25%]"><span class="uk-vh">{m.table_actions()}</span></th>
+          </tr>
+        </thead>
+        <tbody>
           {#each filteredForms as row (row.id)}
             {const badge = $derived(stateBadge(row))}
-            <li class="px-5 py-3 flex items-center gap-3 hover:bg-primary-500/10">
-              <span class="flex-shrink-0 text-surface-600 dark:text-surface-300">
-                <Icon name="forms" size={20} />
-              </span>
-
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                  <!-- The title is the open affordance — a text-
-                       shaped button, primary tint on hover. -->
+            <tr>
+              <th scope="row">
+                <span class="uk-col min-w-0">
+                  <span class="uk-r">
+                    <button class="uk-el rounded text-start hover:underline" title={m.forms_view_open_editor_title()} onclick={() => openEditor(row)}>
+                      {displayTitle(row)}
+                    </button>
+                    {#if badge}<Badge label={badge.label} tone={badge.tone} />{/if}
+                  </span>
+                  {#if row.description}<span class="uk-sm uk-m uk-el">{row.description}</span>{/if}
+                </span>
+              </th>
+              <td class="text-right"><span title={m.forms_view_submissions({ count: row.submission_count ?? 0 })}>{row.submission_count ?? 0}</span></td>
+              <td><span class="uk-sm uk-s2">{row.public_url ? m.forms_view_link_set() : m.forms_view_link_none()}</span></td>
+              <td><span class="uk-sm uk-s2">{row.last_updated ? formatDay(new Date(row.last_updated * 1000)) : ''}</span></td>
+              <td>
+                <span class="uk-r justify-end gap-0.5!">
+                  <button class="uk-btn sml" disabled={copyingId === row.id} title={m.forms_view_copy_title()} onclick={() => void copyLink(row)}>
+                    {copiedId === row.id ? m.forms_view_copied() : m.forms_view_copy_link()}
+                  </button>
                   <button
-                    type="button"
-                    class="font-medium truncate min-w-0 text-left hover:text-primary-500 transition-colors duration-150 ease-out"
-                    onclick={() => openEditor(row)}
-                    title={m.forms_view_open_editor_title()}
-                  >{displayTitle(row)}</button>
-                  {#if badge}
-                    <Badge label={badge.label} tone={badge.tone} />
-                  {/if}
-                </div>
-                {#if row.description}
-                  <p class="text-xs text-surface-500 truncate">{row.description}</p>
-                {/if}
-                <div class="flex items-center gap-3 mt-1 text-[11px] text-surface-500">
-                  <span class="inline-flex items-center gap-1" title={m.forms_view_submissions_title()}>
-                    <Icon name="tasks" size={12} />
-                    {m.forms_view_submissions({ count: row.submission_count ?? 0 })}
-                  </span>
-                  <span
-                    class="inline-flex items-center gap-1"
-                    title={row.public_url ? m.forms_view_link_set_title() : m.forms_view_link_none_title()}
+                    class="uk-ib"
+                    disabled={sharingId === row.id}
+                    title={m.forms_view_share_mail_title()}
+                    aria-label={m.forms_view_share_mail()}
+                    onclick={() => void shareInMail(row)}
                   >
-                    <Icon name={row.public_url ? 'share-links' : 'unlocked'} size={12} />
-                    {row.public_url ? m.forms_view_link_set() : m.forms_view_link_none()}
-                  </span>
-                  {#if row.last_updated}
-                    <span class="inline-flex items-center gap-1" title={m.forms_view_updated_title()}>
-                      <Icon name="time" size={12} />
-                      {formatRelative(row.last_updated)}
-                    </span>
-                  {/if}
-                </div>
-              </div>
-
-              <!-- Per-row icon-only actions (CLAUDE.md shape); only
-                   Delete gets the destructive hover overlay. -->
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                disabled={copyingId === row.id}
-                onclick={() => void copyLink(row)}
-                title={copiedId === row.id ? m.forms_view_copied() : m.forms_view_copy_title()}
-                aria-label={copiedId === row.id ? m.forms_view_copied() : m.forms_view_copy_link()}
-              ><Icon name={copyingId === row.id ? 'loading' : copiedId === row.id ? 'success' : 'copy'} size={14} /></button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                disabled={sharingId === row.id}
-                onclick={() => void shareInMail(row)}
-                title={m.forms_view_share_mail_title()}
-                aria-label={m.forms_view_share_mail()}
-              ><Icon name={sharingId === row.id ? 'loading' : 'email-envelope'} size={14} /></button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={() => openInBrowser(row)}
-                title={m.forms_view_open_browser_title()}
-                aria-label={m.forms_view_open_browser()}
-              ><Icon name="open-link" size={14} /></button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                disabled={deletingId === row.id}
-                onclick={() => void deleteForm(row)}
-                title={deletingId === row.id ? m.forms_view_deleting() : m.forms_view_delete_title()}
-                aria-label={deletingId === row.id ? m.forms_view_deleting() : m.forms_view_delete()}
-              ><Icon name={deletingId === row.id ? 'loading' : 'trash'} size={14} /></button>
-            </li>
+                    <Icon name={sharingId === row.id ? 'loading' : 'email-envelope'} size={18} />
+                  </button>
+                  <button class="uk-ib" title={m.forms_view_open_browser_title()} aria-label={m.forms_view_open_browser()} onclick={() => openInBrowser(row)}>
+                    <Icon name="open-link" size={18} />
+                  </button>
+                  <button
+                    class="uk-ib d"
+                    disabled={deletingId === row.id}
+                    title={m.forms_view_delete_title()}
+                    aria-label={m.forms_view_delete()}
+                    onclick={() => void deleteForm(row)}
+                  >
+                    <Icon name={deletingId === row.id ? 'loading' : 'trash'} size={18} />
+                  </button>
+                </span>
+              </td>
+            </tr>
           {/each}
-        </ul>
-      </div>
+        </tbody>
+      </table>
     {/if}
-  {/if}
-</div>
+  </div>
+</main>
 
 {#if showCreate}
   <div
-    class="fixed inset-0 flex items-center justify-center bg-black/50"
-    style="z-index: 50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="forms-create-heading"
     tabindex="-1"
     onmousedown={(e) => {
       if (e.target === e.currentTarget && !creating) cancelCreate()
     }}
   >
-    <div class="glass-float rounded-2xl w-[28rem] max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.forms_create_title()}</h3>
-      <p class="text-xs text-on-glass-muted mb-3">{m.forms_create_hint()}</p>
-
-      <label class="block text-xs text-on-glass-muted mb-1" for="forms-create-title">
-        {m.forms_create_name_label()}
-      </label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
-        id="forms-create-title"
-        class="input w-full text-sm px-2 py-1.5 rounded-lg mb-3"
-        placeholder={m.forms_create_name_placeholder()}
-        bind:value={createTitle}
-        disabled={creating}
-        autofocus
-      />
-
+    <div class="uk-dlg">
+      <div class="uk-col gap-0.5">
+        <h2 class="uk-h2" id="forms-create-heading">{m.forms_create_title()}</h2>
+        <p class="uk-sm uk-m">{m.forms_create_hint()}</p>
+      </div>
+      <div class="uk-col gap-1.5">
+        <label class="uk-lab" for="forms-create-title">{m.forms_create_name_label()}</label>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          id="forms-create-title"
+          class="uk-fld"
+          placeholder={m.forms_create_name_placeholder()}
+          bind:value={createTitle}
+          disabled={creating}
+          autofocus
+        />
+      </div>
       {#if createError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{createError}</p>
+        <div class="uk-note err" role="alert"><span class="uk-tx">{createError}</span></div>
       {/if}
-
-      <!-- Icon-only footer, same vocabulary as the per-row buttons:
-           `close` cancels, `plus` (filled primary) creates; the
-           icon swaps to `loading` mid-action so the width holds. -->
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-          disabled={creating}
-          onclick={cancelCreate}
-          title={m.forms_create_cancel()}
-          aria-label={m.forms_create_cancel()}
-        ><Icon name="close" size={14} /></button>
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={creating}
-          onclick={() => void commitCreate()}
-          title={m.forms_create_submit()}
-          aria-label={m.forms_create_submit()}
-        ><Icon name={creating ? 'loading' : 'plus'} size={14} /></button>
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={creating} onclick={cancelCreate}>{m.forms_create_cancel()}</button>
+        <button class="uk-btn pri" disabled={creating} onclick={() => void commitCreate()}>{m.forms_create_submit()}</button>
       </div>
     </div>
   </div>

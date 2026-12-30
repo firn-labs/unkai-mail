@@ -1,13 +1,10 @@
 <script lang="ts" module>
   /**
-   * Badge — the one pill shape (docs/UI_CONVENTIONS.md rule 9).
+   * Badge — the one pill shape.
    *
-   * Every rounded-full status/label pill in the app renders through
-   * this component so the shape, type treatment, and tone palette
-   * stay identical everywhere: 10px uppercase semibold on a subtle
-   * alpha tint of a Skeleton semantic token, optional leading icon.
-   * Don't inline a new pill variant — add a tone here if a genuinely
-   * new semantic appears, and update the conventions doc first.
+   * Every small status or label goes through this component, so that they
+   * look the same everywhere.  Don't build another one; if a new meaning
+   * appears, add a tone here and in the conventions.
    */
   export type BadgeTone =
     | 'neutral'
@@ -19,14 +16,13 @@
     | 'error'
 
   export const BADGE_TONE_CLASSES: Record<BadgeTone, string> = {
-    neutral:
-      'bg-surface-300/40 text-surface-700 dark:bg-surface-700/40 dark:text-surface-300',
-    primary: 'bg-primary-500/15 text-primary-700 dark:text-primary-300',
-    secondary: 'bg-secondary-500/15 text-secondary-700 dark:text-secondary-300',
-    tertiary: 'bg-tertiary-500/15 text-tertiary-700 dark:text-tertiary-300',
-    success: 'bg-success-500/15 text-success-700 dark:text-success-300',
-    warning: 'bg-warning-500/15 text-warning-700 dark:text-warning-300',
-    error: 'bg-error-500/15 text-error-600 dark:text-error-400',
+    neutral: '',
+    primary: 'acc',
+    secondary: '',
+    tertiary: '',
+    success: 'ok',
+    warning: 'warn',
+    error: 'err',
   }
 </script>
 
@@ -48,12 +44,10 @@
 </script>
 
 <span
-  class="inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px] font-semibold uppercase tracking-wide leading-tight align-middle {BADGE_TONE_CLASSES[
-    tone
-  ]} {cls}"
+  class="uk-chip h-5! gap-1! rounded-[6px]! px-1.5! align-middle text-xs! {BADGE_TONE_CLASSES[tone]} {cls}"
   {title}
   aria-label={title}
 >
-  {#if icon}<Icon name={icon} size={11} />{/if}
+  {#if icon}<Icon name={icon} size={12} />{/if}
   <span>{label}</span>
 </span>

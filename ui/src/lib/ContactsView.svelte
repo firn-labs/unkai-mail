@@ -11,11 +11,14 @@
 
   import * as api from './api'
   import type { ImportContactsReport } from './api/types'
-  import { anchorRect, cursorAnchor } from './coords'
+  import { anchorRect, clampToViewport, cursorAnchor } from './coords'
   import { formatError } from './errors'
+  import { formatAddress } from './fromHeader'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
   import Avatar from './Avatar.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
+  import FileImportDialog from './FileImportDialog.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import SearchInput from './SearchInput.svelte'
   import Select from './Select.svelte'
@@ -135,6 +138,14 @@
     name: string
     display_name: string | null
   }
+
+  interface Props {
+    /** Open Compose with these recipients. */
+    onmail: (to: string) => void
+    /** Open the event editor with this person invited. */
+    onmeet: (person: string) => void
+  }
+  let { onmail, onmeet }: Props = $props()
 
   // ── State ───────────────────────────────────────────────────
   let accounts = $state<NextcloudAccount[]>([])
@@ -329,14 +340,21 @@
    *  since the IPC takes the composite id, not the bare UID. */
   let draggedContactId = $state<string | null>(null)
   let dragHoverCategory = $state<string | null>(null)
-  /** Named tab-switch handler — extracted because inline arrow
-   *  functions inside `onclick={(e) => { … }}` were not
-   *  consistently swapping `activeTab`; routing through a
-   *  named function fixes the binding and gives the menu
-   *  cleanup a single place to live. */
-  function selectTab(t: ContactsTab) {
+  /** Everyone, or the people of one address book. */
+  function selectScope(scope: string) {
     openMenuFor = null
-    activeTab = t
+    activeTab = 'contacts'
+    selectedScope = scope
+  }
+  /** The people of a list, a group or a team. */
+  function selectList(id: string) {
+    openMenuFor = null
+    if (selectedListId !== id) {
+      pickerOpen = false
+      memberQuery = ''
+    }
+    activeTab = 'lists'
+    selectedListId = id
   }
   /** Selected mailing list on the Lists tab — the middle
    *  column shows its members. */
@@ -446,57 +464,32 @@
   }
 
   // ── Contact Group (CATEGORIES) CRUD ────────────────────────
+  let groupForm = $state<{ name: string; query: string; picked: string[] } | null>(null)
   async function createCategory() {
-    const name = prompt(m.contact_groups_new_prompt())?.trim()
-    if (!name) return
-    if (contacts.length === 0) {
-      formError = m.contact_groups_new_no_contacts()
-      return
-    }
-    const seedRaw = prompt(m.contact_groups_new_members_prompt())
-    if (seedRaw === null) return
-    const seedEmails = new Set(
-      seedRaw
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean),
-    )
-    const seedIds = contacts
-      .filter((c) => c.email.some((e) => seedEmails.has(e.value.toLowerCase())))
-      .map((c) => c.id)
-    if (seedIds.length === 0) {
-      // No matching contacts — the category would vanish.
-      // Bail with a hint rather than silently doing nothing.
-      formError = m.contact_groups_new_no_match()
-      return
-    }
-    for (const id of seedIds) {
-      try {
-        await api.contacts.addContactToCategory({ contactId: id, category: name })
-      } catch (e) {
-        console.warn('seed category member failed', id, e)
-      }
-    }
-    await reloadContacts()
-    selectedScope = `category:${name}`
-  }
-  async function renameCategory(name: string) {
-    const next = prompt(m.contact_groups_rename_prompt(), name)?.trim()
-    if (!next || next === name) return
+    const name = groupForm?.name.trim()
+    if (!groupForm || !name) return
+    saving = true
     try {
-      await api.contacts.renameContactCategory({ old: name, new: next })
-      await reloadContacts()
-      if (selectedScope === `category:${name}`) selectedScope = `category:${next}`
+      for (const id of groupForm.picked) {
+        await api.contacts.addContactToCategory({ contactId: id, category: name })
+      }
+      groupForm = null
     } catch (e) {
-      formError = formatError(e) || m.contact_groups_rename_failed()
+      formError = formatError(e) || m.contact_groups_add_failed()
+    } finally {
+      saving = false
+      await reloadContacts()
+      await loadSidebarData()
     }
+    selectList(`cat:${name}`)
   }
   async function deleteCategory(name: string) {
     if (!confirm(m.contact_groups_delete_confirm({ name }))) return
     try {
       await api.contacts.deleteContactCategory({ name })
       await reloadContacts()
-      if (selectedScope === `category:${name}`) selectedScope = 'all'
+      if (selectedListId === `cat:${name}`) selectScope('all')
+      mailingLists = mailingLists.filter((l) => l.id !== `cat:${name}`)
     } catch (e) {
       formError = formatError(e) || m.contact_groups_delete_failed()
     }
@@ -1477,47 +1470,46 @@
       .filter((p) => p.length > 0)
     return parts.join(' ')
   }
-  /** True when none of the fields in a logical "section"
-   *  carry any value — used to skip empty sections in view
-   *  mode so the layout stays tight. */
-  function hasPersonalDetails(c: Contact): boolean {
-    return !!(
-      c.nickname?.trim()
-      || c.birthday?.trim()
-      || c.anniversary?.trim()
-      || c.gender?.trim()
-    )
+  /** Date of a vCard, which can be without a year (`--05-04`). */
+  function formatDay(value: string): string {
+    const parts = /^(\d{4}|--)-?(\d{2})-?(\d{2})/.exec(value)
+    if (!parts) return value
+    const [, year, month, day] = parts
+    const date = new Date(year === '--' ? 2000 : Number(year), Number(month) - 1, Number(day))
+    return date.toLocaleDateString(getLocale(), {
+      day: 'numeric',
+      month: 'long',
+      year: year === '--' ? undefined : 'numeric',
+    })
   }
-  function hasCommunicationDetails(c: Contact): boolean {
-    return (
-      (c.email?.length ?? 0) > 0
-      || (c.phone?.length ?? 0) > 0
-      || (c.impp?.length ?? 0) > 0
-    )
-  }
-  function hasWorkDetails(c: Contact): boolean {
-    return !!(
-      c.organization?.trim()
-      || c.title?.trim()
-      || c.role?.trim()
-      || (c.categories?.length ?? 0) > 0
-    )
-  }
-  function hasAddressWebDetails(c: Contact): boolean {
-    return (
-      (c.addresses?.length ?? 0) > 0
-      || (c.urls?.length ?? 0) > 0
-    )
-  }
-  function hasOtherDetails(c: Contact): boolean {
-    return !!(
-      (c.languages?.length ?? 0) > 0
-      || c.timezone?.trim()
-      || c.note?.trim()
-    )
-  }
-  function hasEncryptionDetails(c: Contact): boolean {
-    return (c.keys?.length ?? 0) > 0
+
+  /** All that is known about a person, as label and value. */
+  function details(c: Contact) {
+    const rows: { label: string; value: string; href?: string }[] = []
+    const add = (label: string, value: string | null | undefined, href?: string) => {
+      if (value?.trim()) rows.push({ label, value: value.trim(), href })
+    }
+    const kinds = (label: string, kind: string) =>
+      kind && kind !== 'other' ? `${label}, ${kindLabel(kind)}` : label
+    for (const e of c.email) add(kinds(m.contact_view_email(), e.kind), e.value, `mailto:${e.value}`)
+    for (const p of c.phone) add(kinds(m.contact_view_phone(), p.kind), p.value, `tel:${p.value.replace(/[^+\d]/g, '')}`)
+    for (const i of c.impp ?? []) add(kindLabel(i.kind), i.value)
+    add(m.contact_form_label_nickname(), c.nickname)
+    add(m.contact_form_label_birthday(), c.birthday && formatDay(c.birthday))
+    add(m.contact_form_label_anniversary(), c.anniversary && formatDay(c.anniversary))
+    add(m.contact_form_label_gender(), c.gender)
+    add(m.contact_form_label_role(), c.role)
+    for (const a of c.addresses ?? []) {
+      const town = [a.postal_code, a.locality].filter((x) => x?.trim()).join(' ')
+      add(
+        kinds(m.contact_view_address(), a.kind),
+        [a.street, town, a.region, a.country].filter((x) => x?.trim()).join(', '),
+      )
+    }
+    for (const url of c.urls ?? []) add(m.contact_view_website(), url, url)
+    add(m.contact_form_label_languages(), (c.languages ?? []).join(', '))
+    add(m.contact_form_label_timezone(), c.timezone)
+    return rows
   }
 
   /** Best-effort upsert of every newly-pasted `KEY:` value into the
@@ -1632,873 +1624,480 @@
       ? (contacts.find((c) => c.id === selectedId) ?? null)
       : null,
   )
+
+  // ── The list of people ──────────────────────────────────────
+  const familyName = (c: Contact) =>
+    c.structured_name?.family?.trim() || c.display_name.trim().split(/\s+/).at(-1) || ''
+  /** By family name, with the letter above the first of each. */
+  const lettered = $derived.by(() => {
+    const collator = new Intl.Collator(getLocale(), { sensitivity: 'base' })
+    let last = ''
+    return filteredContacts
+      .map((c) => ({ c, family: familyName(c) }))
+      .sort((a, b) => collator.compare(a.family, b.family) || collator.compare(a.c.display_name, b.c.display_name))
+      .map(({ c, family }) => {
+        // "Ö" is listed under "O".
+        const first = family.normalize('NFD').charAt(0).toUpperCase()
+        const letter = /\p{L}/u.test(first) ? first : '#'
+        const heading = letter === last ? null : letter
+        last = letter
+        return { c, heading }
+      })
+  })
+  const listTitle = $derived.by(() => {
+    if (activeTab === 'lists') return selectedList?.name ?? ''
+    const book = allAddressbooks.find((b) => bookScope(b.ncId, b.name) === selectedScope)
+    return book ? (book.displayName ?? book.name) : m.contacts_view_all()
+  })
+  const bookSize = (b: { ncId: string; name: string }) =>
+    contacts.filter((c) => bookScope(c.nextcloud_account_id, c.addressbook ?? '') === bookScope(b.ncId, b.name)).length
+
+  function openListMenu(e: MouseEvent, id: string) {
+    e.preventDefault()
+    e.stopPropagation()
+    const button = e.type === 'click' ? anchorRect(e.currentTarget as HTMLElement) : null
+    const at = clampToViewport(button ? { x: button.left, y: button.bottom + 4 } : cursorAnchor(e), 240, 230)
+    menuLeft = at.x
+    menuTop = at.y
+    openMenuFor = id
+  }
+  const address = (c: Contact) => formatAddress(c.display_name, c.email[0].value)
 </script>
 
 <svelte:window onkeydown={onContactsKeydown} />
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522) — the standard integration-view shell:
-       title above its icon-only actions, docked LEFT so the
-       controls stay in the viewing angle near the columns they act
-       on.  No header search in this view — each tab's search sits
-       in the middle column directly above the list it filters
-       (contacts on the Contacts tab, members on the Lists tab), so
-       both tabs share one pattern and the header never changes
-       height. -->
-  <div class="flex items-center gap-3 px-6 py-3 border-b glass-panel">
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.contacts_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-      <button
-        class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-        disabled={accounts.length === 0}
-        onclick={startNew}
-        title={m.contact_form_new_heading()}
-        aria-label={m.contact_form_new_heading()}
-      ><Icon name="plus" size={14} /></button>
-      <button
-        class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-        disabled={accounts.length === 0}
-        onclick={openImport}
-        title={m.contact_import_button()}
-        aria-label={m.contact_import_button()}
-      ><Icon name="upload" size={14} /></button>
-      <button
-        class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-        disabled={accounts.length === 0 || syncing}
-        onclick={() => void syncInBackground(true)}
-        title={syncing ? m.contacts_view_syncing() : m.contacts_view_sync_title()}
-        aria-label={syncing ? m.contacts_view_syncing() : m.contacts_view_sync()}
-      ><Icon name={syncing ? 'loading' : 'sync'} size={14} /></button>
-      </div>
+{#snippet listRow(ml: MailingListView, icon: IconName)}
+  {const people = $derived(ml.members.length)}
+  {#if renamingListId === ml.id}
+    <div class="uk-nr hover:bg-transparent!">
+      <Icon name={icon} size={18} />
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        type="text"
+        class="uk-fld h-7! px-2!"
+        aria-label={m.mailing_lists_rename()}
+        bind:value={renameValue}
+        autofocus
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            void commitRenameMailingList(ml)
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            renamingListId = null
+          }
+        }}
+        onblur={() => {
+          if (renamingListId === ml.id) void commitRenameMailingList(ml)
+        }}
+      />
     </div>
-  </div>
-
-  <div class="flex-1 min-h-0 flex">
-  <!-- ── Sidebar — tab strip and (when on the Contacts tab)
-       addressbooks + Contact Groups.  The sidebar stays mounted
-       on the Mailing lists tab so the tab strip doesn't move;
-       only the navigation sections collapse. ────────────────── -->
-  <aside
-    class="shrink-0 border-r glass-panel flex flex-col"
-    {@attach resizableSidebar({ key: 'contacts.navSidebar', defaultWidth: 224, min: 160, max: 480 })}
-  >
-    <!-- Tab strip.  New contact / Import / Sync moved to the view
-         header's action slot (#522) so the sidebar starts with
-         navigation, like the other integration views.  Buttons
-         explicitly stop propagation + set activeTab on a separate
-         handler so any pending document-level click-outside
-         listener can't race the state update on the first
-         transition. -->
-    <div class="px-3 pt-3 flex gap-1">
+  {:else}
+    <!-- A person dragged onto a group joins it. -->
+    <div
+      class="uk-nw"
+      role="listitem"
+      oncontextmenu={(e) => ml.source !== 'team' && openListMenu(e, ml.id)}
+      ondragover={(e) => {
+        if (!draggedContactId || ml.source !== 'category') return
+        e.preventDefault()
+        dragHoverCategory = ml.name
+      }}
+      ondragleave={() => {
+        if (dragHoverCategory === ml.name) dragHoverCategory = null
+      }}
+      ondrop={(e) => {
+        e.preventDefault()
+        const id = draggedContactId
+        dragHoverCategory = null
+        draggedContactId = null
+        if (id && ml.source === 'category') void addContactIdToCategory(id, ml.name)
+      }}
+    >
       <button
-        type="button"
-        class="flex-1 px-2 py-2 text-sm rounded-lg transition-colors {activeTab === 'contacts'
-          ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
-          : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
-        onclick={() => selectTab('contacts')}
-      >{m.contacts_view_tab_contacts()}</button>
-      <button
-        type="button"
-        class="flex-1 px-2 py-2 text-sm rounded-lg transition-colors {activeTab === 'lists'
-          ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
-          : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
-        onclick={() => selectTab('lists')}
-      >{m.contacts_view_tab_lists()}</button>
-    </div>
-    {#if activeTab === 'contacts'}
-    <div class="flex-1 overflow-y-auto px-2 py-3 space-y-1">
-      <!-- "All" -->
-      <button
-        class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors {selectedScope === 'all'
-          ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
-          : 'hover:bg-primary-500/10'}"
-        onclick={() => (selectedScope = 'all')}
+        class={[
+          'uk-nr',
+          activeTab === 'lists' && selectedListId === ml.id && 'on',
+          ml.hiddenFromAutocomplete && 'text-(--uk-muted)!',
+          ml.source === 'category' && dragHoverCategory === ml.name && 'shadow-[inset_0_0_0_1.5px_var(--uk-acc)]',
+        ]}
+        onclick={() => selectList(ml.id)}
       >
-        <span class="w-6 flex items-center justify-center"><Icon name="meetings" size={16} /></span>
-        <span class="flex-1 truncate">{m.contacts_view_all()}</span>
-        <span class="text-xs text-surface-500">{contacts.length}</span>
+        {#if ml.emoji}<span class="w-[18px] text-center">{ml.emoji}</span>{:else}<Icon name={icon} size={18} />{/if}
+        <span class="uk-el">{ml.name}</span>
+        <span class="uk-n font-normal!">{people}</span>
       </button>
-
-      <!-- Addressbooks — one row per CardDAV collection.  Click
-           filters the middle list to entries from that book's
-           NC account (the contact row doesn't carry the
-           addressbook path, so we approximate by NC account). -->
-      {#if allAddressbooks.length > 0}
-        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">
-          {m.contacts_view_addressbooks()}
-        </div>
-        {#each allAddressbooks as b (`${b.ncId}::${b.name}`)}
-          {const sel = $derived(selectedScope === bookScope(b.ncId, b.name))}
-          <button
-            class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors
-                   {sel
-                     ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
-                     : 'hover:bg-primary-500/10'}"
-            onclick={() => (selectedScope = bookScope(b.ncId, b.name))}
-          >
-            <span class="w-6 flex items-center justify-center"><Icon name="address-book" size={16} /></span>
-            <span class="flex-1 truncate">{b.displayName ?? b.name}</span>
-          </button>
-        {/each}
-      {/if}
-
-      <!-- Contact Groups — derived from CATEGORIES on every
-           cached vCard.  Drag-drop a contact onto a row to add
-           it; right-click opens rename / delete; the swatch
-           toggles "Use as mailing list". -->
-      <div class="px-3 pt-3 pb-1 flex items-center justify-between">
-        <span class="text-[10px] uppercase tracking-wider text-surface-500">{m.contact_groups_title()}</span>
+      {#if ml.source !== 'team'}
         <button
-          class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10"
-          title={m.contact_groups_new()}
-          aria-label={m.contact_groups_new()}
-          onclick={() => void createCategory()}
-        >+</button>
-      </div>
-      {#each categories as c (c.name)}
-        {const sel = $derived(selectedScope === `category:${c.name}`)}
-        {const dragOver = $derived(dragHoverCategory === c.name)}
-        <!-- Container is a div, not a button, so the inline
-             "Use as mailing list" swatch can stay a real
-             <button> — nested <button> would otherwise trip
-             the HTML parser's repair pass.  We add
-             role="button" + tabindex + keyboard handler so the
-             a11y story matches a regular button. -->
-        <div
-          role="button"
-          tabindex="0"
-          class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors cursor-pointer
-                 {sel
-                   ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
-                   : 'hover:bg-primary-500/10'}
-                 {dragOver ? 'ring-2 ring-primary-500' : ''}"
-          oncontextmenu={(e) => {
-            e.preventDefault()
-            const p = cursorAnchor(e)
-            menuTop = p.y
-            menuLeft = p.x
-            openMenuFor = `cat:${c.name}`
-          }}
-          ondragover={(e) => {
-            if (!draggedContactId) return
-            e.preventDefault()
-            dragHoverCategory = c.name
-          }}
-          ondragleave={() => {
-            if (dragHoverCategory === c.name) dragHoverCategory = null
-          }}
-          ondrop={(e) => {
-            e.preventDefault()
-            const id = draggedContactId
-            dragHoverCategory = null
-            draggedContactId = null
-            if (id) void addContactIdToCategory(id, c.name)
-          }}
-          onclick={() => (selectedScope = `category:${c.name}`)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              selectedScope = `category:${c.name}`
-            }
-          }}
+          class={['uk-ib t uk-hov', openMenuFor === ml.id && 'on']}
+          title={m.contacts_view_more_actions()}
+          aria-label={m.contacts_view_more_actions()}
+          aria-haspopup="menu"
+          onmousedown={(e) => openMenuFor === ml.id && e.stopPropagation()}
+          onclick={(e) => (openMenuFor === ml.id ? (openMenuFor = null) : openListMenu(e, ml.id))}
         >
-          <span class="w-6 text-center">{(c.name || '?').slice(0, 1).toUpperCase()}</span>
-          <span class="flex-1 truncate">{c.name}</span>
-          <span class="text-xs text-surface-500 mr-1">{c.memberCount}</span>
-          <!-- Three-dot trigger: rename / delete.  The menu itself
-               renders at the component root (see the bottom of the
-               template) — the glass sidebar's backdrop-filter makes
-               this aside the containing block for position:fixed
-               descendants, so a menu nested here would be offset by
-               the aside's own viewport position. -->
-          <button
-            class="w-5 h-5 rounded-sm shrink-0 text-surface-500 hover:bg-surface-300 dark:hover:bg-surface-600 leading-none"
-            title={m.contacts_view_more_actions()}
-            aria-label={m.contact_groups_actions()}
-            onclick={(e) => {
-              e.stopPropagation()
-              const r = anchorRect(e.currentTarget as HTMLElement)
-              menuTop = r.top
-              menuLeft = r.right + 6
-              openMenuFor = openMenuFor === `cat:${c.name}` ? null : `cat:${c.name}`
-            }}
-          ><Icon name="more" size={14} /></button>
-        </div>
-      {/each}
-      {#if categories.length === 0}
-        <p class="px-3 py-2 text-xs text-surface-500 italic">
-          {m.contacts_view_groups_empty()}
-        </p>
+          <Icon name="more" size={16} />
+        </button>
       {/if}
     </div>
-    {/if}
-    {#if activeTab === 'lists'}
-    <!-- Lists tab — sidebar shows three sections (Mailing
-         lists / Contact Groups / Teams).  Split out from the
-         {#if/:else} pair as two independent branches because
-         the {:else} variant was being clipped by the open
-         three-dot menu's fixed overlay on first click,
-         leaving activeTab updated but visually stale. -->
-    <div class="flex-1 overflow-y-auto px-2 py-3 space-y-1">
-      {#snippet listRow(ml: MailingListView, sourceIconName: IconName, _pillCls: string, _pillText: string)}
-        {const sel = $derived(selectedListId === ml.id)}
-        {const hidden = $derived(ml.hiddenFromAutocomplete)}
-        <div class="relative">
-          <div
-            role="button"
-            tabindex="0"
-            class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm cursor-pointer transition-colors {sel
-              ? 'bg-primary-500/15 text-primary-600 dark:text-primary-300 font-medium'
-              : 'hover:bg-primary-500/10'}"
-            onclick={() => (selectedListId = ml.id)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                selectedListId = ml.id
-              }
-            }}
-            oncontextmenu={(e) => {
-              if (ml.source === 'team') return
-              e.preventDefault()
-              const p = cursorAnchor(e)
-              menuTop = p.y
-              menuLeft = p.x
-              openMenuFor = `ml:${ml.id}`
-            }}
-          >
-            <!-- Left swatch toggles hide-from-autocomplete, mirroring
-                 the calendar sidebar's mute swatch. Filled = used in
-                 autocomplete, outlined = suppressed. -->
-            <button
-              class="w-3 h-3 rounded-sm shrink-0 border border-primary-500 transition-colors cursor-pointer {hidden ? 'bg-transparent' : 'bg-primary-500'}"
-              title={hidden ? m.mailing_lists_show() : m.mailing_lists_hide()}
-              aria-label={hidden ? m.mailing_lists_show() : m.mailing_lists_hide()}
-              onclick={(e) => {
-                e.stopPropagation()
-                if (ml.source === 'category') {
-                  void toggleCategoryAsList(ml.name, !hidden)
-                } else {
-                  void toggleMailingListHidden(ml.id, hidden)
-                }
-              }}
-            ></button>
-            <span class="w-5 flex items-center justify-center">
-              {#if ml.emoji}
-                {ml.emoji}
-              {:else}
-                <Icon name={sourceIconName} size={14} />
-              {/if}
-            </span>
-            {#if renamingListId === ml.id}
-              <!-- svelte-ignore a11y_autofocus -->
-              <input
-                type="text"
-                class="input flex-1 text-sm px-2 py-0.5 rounded-lg min-w-0"
-                bind:value={renameValue}
-                autofocus
-                onclick={(e) => e.stopPropagation()}
-                onkeydown={(e) => {
-                  e.stopPropagation()
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void commitRenameMailingList(ml)
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault()
-                    renamingListId = null
-                  }
-                }}
-                onblur={() => void commitRenameMailingList(ml)}
-              />
-            {:else}
-              <span class="flex-1 truncate {hidden ? 'text-surface-400 dark:text-surface-500' : ''}">{ml.name}</span>
-            {/if}
-            <span class="text-xs text-surface-500">{ml.members.filter((m) => m.email).length}</span>
-            {#if ml.source !== 'team'}
-              <button
-                class="w-5 h-5 rounded-sm text-surface-500 hover:bg-surface-300 dark:hover:bg-surface-600 leading-none shrink-0"
-                title={m.contacts_view_more_actions()}
-                aria-label={m.mailing_lists_actions()}
-                onclick={(e) => {
-                  e.stopPropagation()
-                  const r = anchorRect(e.currentTarget as HTMLElement)
-                  menuTop = r.top
-                  menuLeft = r.right + 6
-                  openMenuFor = openMenuFor === `ml:${ml.id}` ? null : `ml:${ml.id}`
-                }}
-              ><Icon name="more" size={14} /></button>
-            {/if}
-          </div>
-          <!-- The three-dot menu + emoji picker render at the
-               component root (see the bottom of the template) so
-               their position:fixed anchoring escapes the glass
-               sidebar's backdrop-filter containing block. -->
-        </div>
-      {/snippet}
+  {/if}
+{/snippet}
 
-      <!-- Mailing lists — the manual KIND:group cards.  Header
-           gets its own `+` so creating one feels symmetric with
-           the Contact Groups section in the Contacts tab. -->
-      <div class="px-3 pt-1 pb-1 flex items-center justify-between">
-        <span class="text-[10px] uppercase tracking-wider text-surface-500">{m.mailing_lists_title()}</span>
-        <button
-          class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10"
-          title={m.mailing_lists_new()}
-          aria-label={m.mailing_lists_new()}
-          onclick={() => openNewMailingListForm()}
-        >+</button>
-      </div>
-      {#each filteredMailingLists.manual as ml (ml.id)}
-        {@render listRow(ml, 'email-envelope', 'bg-success-500/20 text-success-600 dark:text-success-300', 'manual')}
-      {/each}
-      {#if filteredMailingLists.manual.length === 0 && mailingLists.length > 0}
-        <p class="px-3 py-2 text-xs text-surface-500 italic">
-          {@html m.mailing_lists_none_manual_html()}
-        </p>
-      {/if}
-      {#if filteredMailingLists.category.length > 0}
-        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">{m.contact_groups_title()}</div>
-        {#each filteredMailingLists.category as ml (ml.id)}
-          {@render listRow(ml, 'group', 'bg-primary-500/20 text-primary-600 dark:text-primary-300', 'category')}
-        {/each}
-      {/if}
-      {#if filteredMailingLists.team.length > 0}
-        <div class="px-3 pt-3 pb-1 text-[10px] uppercase tracking-wider text-surface-500">{m.mailing_lists_teams()}</div>
-        {#each filteredMailingLists.team as ml (ml.id)}
-          {@render listRow(ml, 'team', 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-200', 'team')}
-        {/each}
-      {/if}
-      {#if mailingLists.length === 0}
-        <p class="px-3 py-2 text-xs text-surface-500 italic">
-          {@html m.mailing_lists_none_html()}
-        </p>
-      {/if}
-    </div>
-    {/if}
-  </aside>
+{#snippet person(name: string, second: string, photo: string | null, on: boolean, open: (() => void) | null, drag?: string)}
+  <div class={['uk-mr min-h-12!', on && 'on', !open && 'hover:bg-transparent!']}>
+    <button
+      class="uk-r min-w-0 flex-1 gap-2.5! rounded-[10px] px-2.5 py-1.5"
+      disabled={!open}
+      aria-current={on}
+      draggable={!!drag}
+      ondragstart={(e) => {
+        if (!drag) return
+        draggedContactId = drag
+        e.dataTransfer?.setData('text/plain', name)
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy'
+      }}
+      ondragend={() => {
+        draggedContactId = null
+        dragHoverCategory = null
+      }}
+      onclick={() => open?.()}
+    >
+      <Avatar {photo} displayName={name || '?'} size={34} />
+      <span class="uk-col">
+        <span class={['uk-el', on && 'font-semibold']}>{name || m.contact_form_no_name()}</span>
+        <span class="uk-sm uk-m uk-el">{second}</span>
+      </span>
+    </button>
+  </div>
+{/snippet}
 
-  <!-- ── Middle column: contact list / mailing-list catalogue.
-       The shell heading + tab strip moved into the sidebar
-       above, so this column's job is just the list itself. ─ -->
-  <aside
-    class="shrink-0 border-r border-surface-200 dark:border-surface-700 flex flex-col"
+<aside class="uk-side" aria-label={m.contacts_view_title()}>
+  <button class="uk-btn pri flex-none" disabled={accounts.length === 0} onclick={startNew}>
+    <Icon name="plus" size={18} />
+    {m.contact_form_new_heading()}
+  </button>
+  <button class={['uk-nr mt-1', activeTab === 'contacts' && selectedScope === 'all' && 'on']} onclick={() => selectScope('all')}>
+    <Icon name="contacts" size={18} />
+    <span class="uk-el">{m.contacts_view_all()}</span>
+    <span class="uk-n font-normal!">{contacts.length}</span>
+  </button>
+
+  {#if allAddressbooks.length > 0}
+    <div class="uk-nh"><span>{m.contacts_view_addressbooks()}</span></div>
+    {#each allAddressbooks as b (`${b.ncId}::${b.name}`)}
+      <button
+        class={['uk-nr', activeTab === 'contacts' && selectedScope === bookScope(b.ncId, b.name) && 'on']}
+        title={accountLabel(b.ncId)}
+        onclick={() => selectScope(bookScope(b.ncId, b.name))}
+      >
+        <Icon name="address-book" size={18} />
+        <span class="uk-el">{b.displayName ?? b.name}</span>
+        <span class="uk-n font-normal!">{bookSize(b)}</span>
+      </button>
+    {/each}
+  {/if}
+
+  <!-- Groups are the categories in the cards, lists are cards of their own,
+       teams come from Nextcloud. -->
+  <div class="uk-nh">
+    <span>{m.contact_groups_title()}</span>
+    <button
+      class="uk-ib t"
+      title={m.contact_groups_new()}
+      aria-label={m.contact_groups_new()}
+      disabled={contacts.length === 0}
+      onclick={() => (groupForm = { name: '', query: '', picked: [] })}
+    >
+      <Icon name="plus" size={16} />
+    </button>
+  </div>
+  {#each filteredMailingLists.category as ml (ml.id)}{@render listRow(ml, 'group')}{/each}
+
+  <div class="uk-nh">
+    <span>{m.mailing_lists_title()}</span>
+    <button
+      class="uk-ib t"
+      title={m.mailing_lists_new()}
+      aria-label={m.mailing_lists_new()}
+      disabled={accounts.length === 0}
+      onclick={() => openNewMailingListForm()}
+    >
+      <Icon name="plus" size={16} />
+    </button>
+  </div>
+  {#each filteredMailingLists.manual as ml (ml.id)}{@render listRow(ml, 'email-envelope')}{/each}
+
+  {#if filteredMailingLists.team.length > 0}
+    <div class="uk-nh"><span>{m.mailing_lists_teams()}</span></div>
+    {#each filteredMailingLists.team as ml (ml.id)}{@render listRow(ml, 'team')}{/each}
+  {/if}
+</aside>
+
+<main class={['uk-sheet', selectedId && 'uk-rd']}>
+  <section
+    class="uk-list"
+    aria-label={listTitle}
     {@attach resizableSidebar({ key: 'contacts.listColumn', defaultWidth: 320, min: 240, max: 600 })}
   >
-    {#if activeTab === 'contacts'}
-    <!-- Search sits directly above the list it filters — same
-         placement as the Lists tab's member search, so the two
-         tabs share one pattern (#522). -->
-    <div class="border-b border-surface-200 dark:border-surface-700 p-2">
-      <SearchInput bind:value={query} placeholder={m.contacts_view_search_placeholder()} />
+    <div class="uk-lh">
+      <h2 class="uk-grow uk-el">{listTitle}</h2>
+      {#if activeTab === 'lists' && selectedList && selectedList.source !== 'team'}
+        <button
+          class={['uk-ib t', pickerOpen && 'on']}
+          title={pickerOpen ? m.contacts_view_add_member_done() : m.contacts_view_add_member()}
+          aria-label={pickerOpen ? m.contacts_view_add_member_done() : m.contacts_view_add_member()}
+          aria-pressed={pickerOpen}
+          onclick={() => {
+            pickerOpen = !pickerOpen
+            pickerQuery = ''
+          }}
+        >
+          <Icon name={pickerOpen ? 'check' : 'plus'} size={16} />
+        </button>
+      {/if}
+      <button
+        class="uk-ib t"
+        disabled={accounts.length === 0 || syncing}
+        title={syncing ? m.contacts_view_syncing() : m.contacts_view_sync_title()}
+        aria-label={syncing ? m.contacts_view_syncing() : m.contacts_view_sync()}
+        onclick={() => void syncInBackground(true)}
+      >
+        <Icon name={syncing ? 'loading' : 'sync'} size={16} />
+      </button>
+      <button
+        class="uk-ib t"
+        disabled={accounts.length === 0}
+        title={m.contact_import_button()}
+        aria-label={m.contact_import_button()}
+        onclick={openImport}
+      >
+        <Icon name="upload" size={16} />
+      </button>
     </div>
-
-    <div class="flex-1 overflow-y-auto pb-3">
-      {#if loading}
-        <p class="px-3 py-2 text-xs text-surface-500">{m.contacts_view_loading()}</p>
-      {:else if error}
-        <p class="px-3 py-2 text-xs text-error-500">{error}</p>
-      {:else if contacts.length === 0}
-        <p class="px-3 py-2 text-xs text-surface-500">
-          {m.contacts_view_empty()}
-        </p>
-      {:else if filteredContacts.length === 0}
-        <p class="px-3 py-2 text-xs text-surface-500">{m.contacts_view_no_matches({ query })}</p>
+    <div class="uk-lf">
+      {#if activeTab === 'contacts'}
+        <SearchInput bind:value={query} placeholder={m.contacts_view_search_placeholder()} />
+      {:else if pickerOpen}
+        <SearchInput bind:value={pickerQuery} placeholder={m.contacts_view_search_add_placeholder()} />
       {:else}
-        {#each filteredContacts as c (c.id)}
-          <button
-            class="w-full flex items-center gap-2 px-3 py-2 text-sm transition-colors border-b border-surface-100 dark:border-surface-800
-              {selectedId === c.id
-                ? 'bg-primary-500/10 text-primary-500 font-medium'
-                : 'hover:bg-primary-500/10'}"
-            draggable="true"
-            ondragstart={(e) => {
-              draggedContactId = c.id
-              e.dataTransfer?.setData('text/plain', c.display_name)
-              if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy'
-            }}
-            ondragend={() => {
-              draggedContactId = null
-              dragHoverCategory = null
-            }}
-            onclick={() => selectContact(c.id)}
-          >
-            <Avatar
-              photo={contactPhotoSrc(c)}
-              displayName={c.display_name}
-              seed={c.email[0]?.value ?? c.id}
-              size={32}
-            />
-            <span class="flex flex-col min-w-0 text-left">
-              <span class="truncate">{c.display_name || m.contact_form_no_name()}</span>
-              {#if c.email.length > 0}
-                <span class="text-xs text-surface-500 truncate normal-case">{c.email[0].value}</span>
-              {/if}
-            </span>
-          </button>
-        {/each}
+        <SearchInput bind:value={memberQuery} placeholder={m.contacts_view_search_members_placeholder()} />
       {/if}
     </div>
-    {/if}
-    {#if activeTab === 'lists'}
-    <!-- Lists tab — middle column shows the SELECTED list's
-         members (or a hint if nothing's selected).  All
-         management (create / rename / hide / delete) happens
-         from the sidebar's three-dot menus. -->
-    {#if !selectedList}
-      <div class="flex-1 flex items-center justify-center text-surface-500 text-sm p-6 text-center">
-        {m.mailing_lists_pick_hint()}
-      </div>
-    {:else}
-      {const ml = $derived(selectedList)}
-      {const editable = $derived(ml.source === 'manual' || ml.source === 'category')}
-      {const memberEmails = $derived(new Set(ml.members.map((m) => m.email.toLowerCase()).filter(Boolean)))}
-      {const filteredMembers = $derived(memberQuery.trim()
-        ? ml.members.filter((m) =>
-            m.displayName.toLowerCase().includes(memberQuery.trim().toLowerCase()) ||
-            m.email.toLowerCase().includes(memberQuery.trim().toLowerCase()),
-          )
-        : ml.members)}
-      {const pickableContacts = $derived(pickerOpen
-        ? contacts.filter((c) => {
-            // Hide contacts already in the list.
-            if (c.email.some((e) => memberEmails.has(e.value.toLowerCase()))) return false
-            const q = pickerQuery.trim().toLowerCase()
-            if (!q) return true
-            return (
-              c.display_name.toLowerCase().includes(q) ||
-              c.email.some((e) => e.value.toLowerCase().includes(q))
-            )
-          })
-        : [])}
-      <div class="flex-1 flex flex-col overflow-hidden">
-        <!-- Search row — mirrors the Contacts tab: search directly
-             above the list it filters, no list-name heading (the
-             sidebar's selected row already says which list is
-             open).  `pickerOpen` swaps the bound query so the same
-             input alternates between filtering members and
-             filtering the contact-picker pool; the icon button
-             beside it toggles the picker — `plus` (filled-primary
-             CTA) to start adding, `close` (tonal) to finish. -->
-        <div class="border-b border-surface-200 dark:border-surface-700 p-2 flex items-center gap-2">
-          {#if pickerOpen}
-            <SearchInput
-              bind:value={pickerQuery}
-              placeholder={m.contacts_view_search_add_placeholder()}
-              class="flex-1 min-w-0"
-            />
+
+    <div class="uk-scr pb-3">
+      {#if loading}
+        <p class="uk-empty">{m.contacts_view_loading()}</p>
+      {:else if error}
+        <div class="uk-note err mx-3.5" role="alert"><span class="uk-tx">{error}</span></div>
+      {:else if activeTab === 'contacts'}
+        {#if contacts.length === 0}
+          <p class="uk-empty">{m.contacts_view_empty()}</p>
+        {:else if filteredContacts.length === 0}
+          <p class="uk-empty">{m.contacts_view_no_matches({ query })}</p>
+        {:else}
+          {#each lettered as { c, heading } (c.id)}
+            {#if heading}<h3 class="uk-gh">{heading}</h3>{/if}
+            {@render person(
+              c.display_name,
+              c.organization || c.email[0]?.value || '',
+              contactPhotoSrc(c),
+              selectedId === c.id,
+              () => selectContact(c.id),
+              c.id,
+            )}
+          {/each}
+        {/if}
+      {:else if selectedList}
+        {const ml = $derived(selectedList)}
+        {#if pickerOpen}
+          {const inList = $derived(new Set(ml.members.map((x) => x.email.toLowerCase()).filter(Boolean)))}
+          {const q = $derived(pickerQuery.trim().toLowerCase())}
+          {const pickable = $derived(
+            contacts.filter(
+              (c) =>
+                !c.email.some((e) => inList.has(e.value.toLowerCase())) &&
+                (!q || c.display_name.toLowerCase().includes(q) || c.email.some((e) => e.value.toLowerCase().includes(q))),
+            ),
+          )}
+          {#each pickable as c (c.id)}
+            {@render person(c.display_name, m.mailing_lists_member_add(), contactPhotoSrc(c), false, () => void addContactToSelectedList(c.id))}
           {:else}
-            <SearchInput
-              bind:value={memberQuery}
-              placeholder={m.contacts_view_search_members_placeholder()}
-              class="flex-1 min-w-0"
-            />
-          {/if}
-          {#if editable}
-            <button
-              class="btn btn-sm {pickerOpen
-                ? 'preset-tonal-surface'
-                : 'preset-filled-primary-500'} inline-flex items-center justify-center shrink-0"
-              title={pickerOpen ? m.contacts_view_add_member_done() : m.contacts_view_add_member()}
-              aria-label={pickerOpen ? m.contacts_view_add_member_done() : m.contacts_view_add_member()}
-              onclick={() => {
-                pickerOpen = !pickerOpen
-                pickerQuery = ''
-              }}
-            ><Icon name={pickerOpen ? 'close' : 'plus'} size={14} /></button>
-          {/if}
-        </div>
-        <div class="flex-1 overflow-y-auto pb-3">
-          {#if pickerOpen}
-            {#if pickableContacts.length === 0}
-              <p class="px-3 py-2 text-xs text-surface-500 italic">
-                {pickerQuery.trim()
-                  ? m.contacts_view_no_matches({ query: pickerQuery })
-                  : m.mailing_lists_all_added()}
-              </p>
-            {/if}
-            {#each pickableContacts as c (c.id)}
-              <button
-                class="w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors border-b border-surface-100 dark:border-surface-800 hover:bg-primary-500/10"
-                onclick={() => void addContactToSelectedList(c.id)}
-              >
-                <Avatar
-                  photo={contactPhotoSrc(c)}
-                  displayName={c.display_name}
-                  seed={c.email[0]?.value ?? c.id}
-                  size={28}
-                />
-                <div class="flex-1 min-w-0">
-                  <p class="font-medium truncate">{c.display_name || m.contact_form_no_name()}</p>
-                  {#if c.email.length > 0}
-                    <p class="text-xs text-surface-500 truncate normal-case">{c.email[0].value}</p>
-                  {/if}
-                </div>
-                <span class="text-xs text-primary-500">{m.mailing_lists_member_add()}</span>
-              </button>
-            {/each}
-          {:else}
-            {#if filteredMembers.length === 0}
-              <p class="px-3 py-2 text-xs text-surface-500 italic">
-                {memberQuery.trim()
-                  ? m.contacts_view_no_matches({ query: memberQuery })
-                  : m.mailing_lists_no_members()}
-              </p>
-            {/if}
-            {#each filteredMembers as member, i (`${member.email}::${i}`)}
-              {const linkedContact = $derived(member.email ? contactsStore.byEmail.get(member.email.toLowerCase()) : undefined)}
-              {const memberPhoto = $derived(linkedContact ? contactPhotoSrc(linkedContact) : null)}
-              {const isOpenable = $derived(!!linkedContact)}
-              <!-- Members that resolve to an in-cache contact open
-                   the right pane on click — same affordance as
-                   selecting from the Contacts tab.  Members that
-                   are just an email (no contact card) stay
-                   non-clickable so the cursor doesn't lie about
-                   what's interactive.  Wrapper stays a `<div>`
-                   because it nests the Remove `<button>` and we
-                   can't put `<button>` inside `<button>`. -->
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div
-                class="group flex items-center gap-2 px-3 py-2 text-sm transition-colors border-b border-surface-100 dark:border-surface-800 {isOpenable
-                  ? 'cursor-pointer hover:bg-primary-500/10'
-                  : ''} {linkedContact && selectedId === linkedContact.id
-                  ? 'bg-primary-500/10 text-primary-500 font-medium'
-                  : ''}"
-                role={isOpenable ? 'button' : undefined}
-                tabindex={isOpenable ? 0 : undefined}
-                onclick={() => {
-                  if (linkedContact) selectContact(linkedContact.id)
-                }}
-                onkeydown={(e) => {
-                  if (!linkedContact) return
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    selectContact(linkedContact.id)
-                  }
-                }}
-              >
-                <Avatar
-                  photo={memberPhoto}
-                  displayName={member.displayName || member.email || '?'}
-                  seed={member.email || member.displayName}
-                  size={28}
-                />
-                <div class="flex-1 min-w-0">
-                  <p class="font-medium truncate">{member.displayName || member.email || m.contact_form_no_name()}</p>
-                  <p class="text-xs text-surface-500 truncate">
-                    {member.email || m.mailing_lists_member_no_email()}
-                  </p>
-                </div>
-                {#if editable && member.email}
-                  <button
-                    class="opacity-0 group-hover:opacity-100 transition-opacity w-7 h-7 rounded-lg text-surface-500 hover:bg-error-500/15 hover:text-error-500 leading-none shrink-0"
-                    title={m.mailing_lists_member_remove()}
-                    aria-label={m.mailing_lists_member_remove()}
-                    onclick={(e) => {
-                      e.stopPropagation()
-                      void removeContactFromSelectedList(member.email)
-                    }}
-                  >×</button>
-                {/if}
-              </div>
-            {/each}
-          {/if}
-        </div>
-      </div>
-    {/if}
-    {/if}
-  </aside>
-
-  <!-- ── Right: detail / edit pane ──────────────────────────── -->
-  <main class="flex-1 flex flex-col overflow-y-auto">
-    {#if selectedId === null}
-      <div class="flex-1 flex items-center justify-center text-surface-500 text-sm">
-        {m.contacts_view_pick_hint()}
-      </div>
-    {:else if !editing && selectedId !== 'new' && selectedContact}
-      <!-- ── Read-only view mode (#143 follow-up) ─────────────
-           Default landing for any selected contact.  Renders the
-           saved card as labels + values, omitting any field that
-           has no content so the layout stays tight.  Edit / Delete
-           live in the top-right corner; clicking Edit toggles the
-           `editing` flag and the form template below takes over. -->
-      <div class="max-w-2xl w-full mx-auto p-6 flex flex-col gap-5">
-        <div class="flex items-start gap-4">
-          <Avatar
-            photo={contactPhotoSrc(selectedContact)}
-            displayName={selectedContact.display_name || '?'}
-            seed={selectedContact.email[0]?.value ?? selectedContact.id}
-            size={80}
-          />
-          <div class="flex flex-col flex-1 min-w-0">
-            <h3 class="text-xl font-semibold truncate">
-              {structuredFullName(selectedContact) || selectedContact.display_name || m.contact_form_no_name()}
-            </h3>
-            {#if selectedContact.nickname}
-              <span class="text-sm text-surface-500 truncate">"{selectedContact.nickname}"</span>
-            {/if}
-            <span class="text-xs text-surface-500 truncate mt-1">
-              {m.contact_form_from_account({ account: accountLabel(selectedContact.nextcloud_account_id) })}
-            </span>
-          </div>
-          <!-- Icon-only Edit / Delete pair — the EncryptionSettings
-               title-row shape: identical outlined base for both,
-               red hover overlay marking Delete as destructive.
-               The delete-confirm branch keeps its labelled buttons
-               deliberately — a destructive confirm should read as
-               words, not glyphs. -->
-          <div class="flex items-center gap-2 shrink-0">
-            <button
-              class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-              onclick={startEdit}
-              title={m.contact_view_button_edit()}
-              aria-label={m.contact_view_button_edit()}
-            ><Icon name="compose" size={14} /></button>
-            {#if deleteConfirm}
-              <span class="text-xs text-surface-500">{m.contact_view_delete_question()}</span>
-              <button
-                class="btn btn-sm preset-filled-error-500"
-                onclick={deleteSelected}
-                disabled={saving}
-              >{m.contact_view_delete_confirm()}</button>
-              <button
-                class="btn btn-sm preset-tonal"
-                onclick={() => (deleteConfirm = false)}
-                disabled={saving}
-              >{m.contact_view_delete_keep()}</button>
-            {:else}
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                onclick={() => (deleteConfirm = true)}
-                title={m.contact_view_button_delete()}
-                aria-label={m.contact_view_button_delete()}
-              ><Icon name="trash" size={14} /></button>
-            {/if}
-          </div>
-        </div>
-
-        {#if formError}
-          <p class="text-sm text-error-500">{formError}</p>
-        {/if}
-
-        {#if hasPersonalDetails(selectedContact)}
-          <section class="contact-view-section">
-            <h4 class="contact-view-section-title">{m.contact_form_section_personal()}</h4>
-            <dl class="contact-view-grid">
-              {#if selectedContact.nickname}
-                <dt>{m.contact_form_label_nickname()}</dt><dd>{selectedContact.nickname}</dd>
+            <p class="uk-empty">{q ? m.contacts_view_no_matches({ query: pickerQuery }) : m.mailing_lists_all_added()}</p>
+          {/each}
+        {:else}
+          {const q = $derived(memberQuery.trim().toLowerCase())}
+          {const members = $derived(ml.members.filter((x) => !q || x.displayName.toLowerCase().includes(q) || x.email.toLowerCase().includes(q)))}
+          {#each members as member, i (`${member.email}::${i}`)}
+            <!-- Someone who is only an address has nothing to open. -->
+            {const known = $derived(member.email ? contactsStore.byEmail.get(member.email.toLowerCase()) : undefined)}
+            <div class="group relative">
+              {@render person(
+                member.displayName || member.email,
+                member.email || m.mailing_lists_member_no_email(),
+                known ? contactPhotoSrc(known) : null,
+                !!known && selectedId === known.id,
+                known ? () => selectContact(known.id) : null,
+              )}
+              {#if ml.source !== 'team' && member.email}
+                <button
+                  class="uk-ib t d absolute! right-4 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                  title={m.mailing_lists_member_remove()}
+                  aria-label={m.mailing_lists_member_remove()}
+                  onclick={() => void removeContactFromSelectedList(member.email)}
+                >
+                  <Icon name="close" size={14} />
+                </button>
               {/if}
-              {#if selectedContact.birthday}
-                <dt>{m.contact_form_label_birthday()}</dt><dd>{selectedContact.birthday}</dd>
-              {/if}
-              {#if selectedContact.anniversary}
-                <dt>{m.contact_form_label_anniversary()}</dt><dd>{selectedContact.anniversary}</dd>
-              {/if}
-              {#if selectedContact.gender}
-                <dt>{m.contact_form_label_gender()}</dt><dd>{selectedContact.gender}</dd>
-              {/if}
-            </dl>
-          </section>
-        {/if}
-
-        {#if hasCommunicationDetails(selectedContact)}
-          <section class="contact-view-section">
-            <h4 class="contact-view-section-title">{m.contact_form_section_communication()}</h4>
-            {#if (selectedContact.email?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_emails()}</span>
-                {#each selectedContact.email as e (e.value)}
-                  <div class="contact-view-row">
-                    <span class="contact-view-row-kind">{kindLabel(e.kind)}</span>
-                    <a class="contact-view-row-value text-primary-600 dark:text-primary-300 hover:underline truncate" href="mailto:{e.value}">{e.value}</a>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-            {#if (selectedContact.phone?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_phones()}</span>
-                {#each selectedContact.phone as p (p.value)}
-                  <div class="contact-view-row">
-                    <span class="contact-view-row-kind">{kindLabel(p.kind)}</span>
-                    <span class="contact-view-row-value">{p.value}</span>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-            {#if (selectedContact.impp?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_impp()}</span>
-                {#each selectedContact.impp ?? [] as im (im.value)}
-                  <div class="contact-view-row">
-                    <span class="contact-view-row-kind">{kindLabel(im.kind)}</span>
-                    <span class="contact-view-row-value truncate">{im.value}</span>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </section>
-        {/if}
-
-        {#if hasWorkDetails(selectedContact)}
-          <section class="contact-view-section">
-            <h4 class="contact-view-section-title">{m.contact_form_section_work()}</h4>
-            <dl class="contact-view-grid">
-              {#if selectedContact.organization}
-                <dt>{m.contact_form_label_organization()}</dt><dd>{selectedContact.organization}</dd>
-              {/if}
-              {#if selectedContact.title}
-                <dt>{m.contact_form_label_job_title()}</dt><dd>{selectedContact.title}</dd>
-              {/if}
-              {#if selectedContact.role}
-                <dt>{m.contact_form_label_role()}</dt><dd>{selectedContact.role}</dd>
-              {/if}
-            </dl>
-            {#if (selectedContact.categories?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_categories()}</span>
-                <div class="flex flex-wrap gap-1.5">
-                  {#each selectedContact.categories ?? [] as cat (cat)}
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-primary-500/15 text-primary-600 dark:text-primary-300 text-xs">
-                      {cat}
-                    </span>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-          </section>
-        {/if}
-
-        {#if hasAddressWebDetails(selectedContact)}
-          <section class="contact-view-section">
-            <h4 class="contact-view-section-title">{m.contact_form_section_address_web()}</h4>
-            {#if (selectedContact.addresses?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_addresses()}</span>
-                {#each selectedContact.addresses ?? [] as a, i (i)}
-                  <div class="contact-view-address">
-                    <span class="contact-view-row-kind">{kindLabel(a.kind)}</span>
-                    <div class="contact-view-address-lines">
-                      {#if a.street}<div>{a.street}</div>{/if}
-                      {#if a.locality || a.region || a.postal_code}
-                        <div>{[a.postal_code, a.locality, a.region].filter((s) => s?.trim()).join(' ')}</div>
-                      {/if}
-                      {#if a.country}<div>{a.country}</div>{/if}
-                    </div>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-            {#if (selectedContact.urls?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_websites()}</span>
-                {#each selectedContact.urls ?? [] as url (url)}
-                  <div class="contact-view-row">
-                    <a class="contact-view-row-value text-primary-600 dark:text-primary-300 hover:underline truncate" href={url} target="_blank" rel="noopener noreferrer">{url}</a>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </section>
-        {/if}
-
-        {#if hasEncryptionDetails(selectedContact)}
-          <section class="contact-view-section">
-            <h4 class="contact-view-section-title">{m.contact_form_section_encryption()}</h4>
-            <div class="contact-view-block">
-              <span class="contact-view-block-label">{m.contact_form_label_pgp_keys()}</span>
-              {#each selectedContact.keys ?? [] as key, i (i)}
-                <div class="contact-view-row">
-                  <span class="contact-view-row-value font-mono text-xs break-all truncate">
-                    {key.length > 80 ? key.slice(0, 80) + '…' : key}
-                  </span>
-                </div>
-              {/each}
             </div>
-          </section>
+          {:else}
+            <p class="uk-empty">{q ? m.contacts_view_no_matches({ query: memberQuery }) : m.mailing_lists_no_members()}</p>
+          {/each}
         {/if}
+      {/if}
+    </div>
+  </section>
 
-        {#if hasOtherDetails(selectedContact)}
-          <section class="contact-view-section">
-            <h4 class="contact-view-section-title">{m.contact_form_section_other()}</h4>
-            {#if (selectedContact.languages?.length ?? 0) > 0}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_languages()}</span>
-                <div class="flex flex-wrap gap-1.5">
-                  {#each selectedContact.languages ?? [] as lang (lang)}
-                    <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-surface-200 dark:bg-surface-700 text-xs">
-                      {lang}
-                    </span>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-            <dl class="contact-view-grid">
-              {#if selectedContact.timezone}
-                <dt>{m.contact_form_label_timezone()}</dt><dd>{selectedContact.timezone}</dd>
-              {/if}
-            </dl>
-            {#if selectedContact.note}
-              <div class="contact-view-block">
-                <span class="contact-view-block-label">{m.contact_form_label_notes()}</span>
-                <p class="whitespace-pre-wrap text-sm">{selectedContact.note}</p>
-              </div>
-            {/if}
-          </section>
+  <section class="uk-read">
+    {#if selectedId === null}
+      <p class="uk-empty">{m.contacts_view_pick_hint()}</p>
+    {:else if !editing && selectedId !== 'new' && selectedContact}
+      {const c = $derived(selectedContact)}
+      <div class="uk-bar">
+        <button class="uk-ib uk-only-s" title={m.mail_view_back()} aria-label={m.mail_view_back()} onclick={() => (selectedId = null)}>
+          <Icon name="arrow-left" size={18} />
+        </button>
+        {#if c.email.length > 0}
+          <button class="uk-btn sml" onclick={() => onmail(address(c))}>
+            <Icon name="email-envelope" size={16} />
+            {m.contact_view_email()}
+          </button>
+          <button class="uk-btn sml q" onclick={() => onmeet(address(c))}>
+            <Icon name="calendar" size={16} />
+            {m.compose_event()}
+          </button>
         {/if}
-
-        {#if !hasPersonalDetails(selectedContact)
-          && !hasCommunicationDetails(selectedContact)
-          && !hasWorkDetails(selectedContact)
-          && !hasAddressWebDetails(selectedContact)
-          && !hasEncryptionDetails(selectedContact)
-          && !hasOtherDetails(selectedContact)}
-          <p class="text-sm text-surface-500 italic">
-            {m.contact_view_empty_state()}
-          </p>
+        <span class="uk-grow"></span>
+        {#if deleteConfirm}
+          <span class="uk-s2 uk-el pr-1">{m.contact_view_delete_question()}</span>
+          <button class="uk-btn sml dng" disabled={saving} onclick={deleteSelected}>{m.contact_view_delete_confirm()}</button>
+          <button class="uk-btn sml q" disabled={saving} onclick={() => (deleteConfirm = false)}>{m.contact_view_delete_keep()}</button>
+        {:else}
+          <button class="uk-btn sml q" onclick={startEdit}>{m.contact_view_button_edit()}</button>
+          <button
+            class="uk-ib d"
+            title={m.contact_view_button_delete()}
+            aria-label={m.contact_view_button_delete()}
+            onclick={() => (deleteConfirm = true)}
+          >
+            <Icon name="trash" size={18} />
+          </button>
         {/if}
       </div>
+      <div class="uk-scr">
+        <article class="uk-doc max-w-[760px]! gap-7!">
+          <header class="uk-r gap-5!">
+            <Avatar photo={contactPhotoSrc(c)} displayName={c.display_name || '?'} size={80} />
+            <div class="uk-col gap-0.5">
+              <h1>{structuredFullName(c) || c.display_name || m.contact_form_no_name()}</h1>
+              {#if c.title}<span class="uk-s2">{c.title}</span>{/if}
+              {#if c.organization}<span class="uk-m">{c.organization}</span>{/if}
+            </div>
+          </header>
+          {#if formError}
+            <div class="uk-note err" role="alert"><span class="uk-tx">{formError}</span></div>
+          {/if}
+
+          <dl class="uk-kv gap-y-3.5!">
+            {#each details(c) as d, i (i)}
+              <dt>{d.label}</dt>
+              <dd class="select-text">
+                {#if d.href}<a class="uk-lnk" href={d.href}>{d.value}</a>{:else}{d.value}{/if}
+              </dd>
+            {/each}
+            {#if c.categories?.length}
+              <dt>{m.contact_view_groups()}</dt>
+              <dd class="uk-r flex-wrap">
+                {#each c.categories as name (name)}<span class="uk-chip">{name}</span>{/each}
+              </dd>
+            {/if}
+            {#if c.note}
+              <dt>{m.contact_form_label_notes()}</dt>
+              <dd class="select-text whitespace-pre-wrap">{c.note}</dd>
+            {/if}
+            <dt>{m.contact_form_label_addressbook()}</dt>
+            <dd>
+              {allAddressbooks.find((b) => b.ncId === c.nextcloud_account_id && b.name === c.addressbook)?.displayName ??
+                accountLabel(c.nextcloud_account_id)}
+            </dd>
+          </dl>
+
+          <section class="uk-col items-start gap-2.5">
+            <h2 class="text-[15px] font-semibold leading-5">{m.contact_form_label_pgp_keys()}</h2>
+            {#if c.keys?.length}
+              <ul class="uk-col w-full gap-2">
+                {#each c.keys as key, i (i)}
+                  <li class="uk-prev">
+                    <span class="text-ok"><Icon name="verified" size={16} /></span>
+                    <span class="uk-grow">{key.includes('CERTIFICATE') ? m.contact_view_smime_cert() : m.contact_view_pgp_key()}</span>
+                    <span class="uk-mono uk-m uk-el max-w-[50%]">{key.replace(/-----[^-]+-----/g, '').trim().slice(0, 48)}</span>
+                  </li>
+                {/each}
+              </ul>
+            {:else}
+              <p class="uk-s2">{m.contact_view_no_key()}</p>
+              <button
+                class="uk-btn sml"
+                onclick={() => {
+                  startEdit()
+                  addKey()
+                }}
+              >
+                {m.contact_view_add_key()}
+              </button>
+            {/if}
+          </section>
+        </article>
+      </div>
     {:else}
-      <!-- The `.contact-form` scope (see the style block below)
-           flattens every `.input`-shaped control in this form —
-           text inputs, textarea, and the `Select` / `DateField`
-           triggers, which carry the same class — to a transparent
-           outline-only fill and one slim SearchInput-height
-           padding, so mixed rows (kind picker + input) stay even
-           without per-control padding utilities having to agree. -->
-      <div class="contact-form max-w-2xl w-full mx-auto p-6 flex flex-col gap-4">
+      <div class="uk-bar">
+        <span class="uk-grow"></span>
+        <button class="uk-btn sml q" disabled={saving} onclick={cancelEdit}>{m.contact_form_button_cancel()}</button>
+        <button class="uk-btn pri sml" disabled={saving} onclick={saveContact}>
+          {saving ? m.contact_form_button_saving() : m.contact_form_button_save()}
+        </button>
+      </div>
+      <div class="uk-scr">
+      <div class="uk-doc max-w-[640px]! gap-7!">
         <!-- ── #143: avatar banner (click to upload) ─────────── -->
         <div class="flex items-center gap-4">
           <button
             type="button"
-            onclick={() => void pickPhoto()}
-            class="relative group w-20 h-20 rounded-full overflow-hidden bg-surface-300 dark:bg-surface-700 flex items-center justify-center text-2xl font-semibold cursor-pointer hover:ring-2 hover:ring-primary-500/50 transition"
+            class="group relative size-20 flex-none overflow-hidden rounded-full"
             title={m.contact_form_avatar_title()}
             aria-label={m.contact_form_avatar_aria()}
+            onclick={() => void pickPhoto()}
           >
-            {#if formAvatarSrc()}
-              <img src={formAvatarSrc()} alt="" class="w-full h-full object-cover" />
-            {:else}
-              <span>{(formName || formGiven || '?').slice(0, 1).toUpperCase()}</span>
-            {/if}
-            <span class="absolute inset-0 flex items-center justify-center bg-black/40 text-white text-xs opacity-0 group-hover:opacity-100 transition">
+            <Avatar photo={formAvatarSrc()} displayName={formName || `${formGiven} ${formFamily}`.trim() || '?'} size={80} />
+            <span class="absolute inset-0 grid place-items-center bg-black/55 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
               {m.contact_form_avatar_overlay()}
             </span>
           </button>
           <div class="flex flex-col flex-1 min-w-0">
-            <h3 class="text-lg font-semibold truncate">
+            <h2 class="uk-el text-[23px] font-semibold leading-[30px]">
               {selectedId === 'new'
                 ? m.contact_form_new_heading()
                 : formName || `${formGiven} ${formFamily}`.trim() || m.contact_form_no_name()}
-            </h3>
+            </h2>
             {#if selectedContact}
-              <span class="text-xs text-surface-500 truncate">
+              <span class="uk-sm uk-m uk-el">
                 {m.contact_form_from_account({ account: accountLabel(selectedContact.nextcloud_account_id) })}
               </span>
             {/if}
             {#if selectedPhotoBytes || formPhotoMime}
               <button
                 type="button"
-                class="text-xs text-error-500 hover:bg-error-500/20 rounded-lg px-2 py-1 self-start mt-1"
+                class="uk-btn sml q dng -ml-3 self-start"
                 onclick={() => {
                   selectedPhotoBytes = null
                   formPhotoMime = null
@@ -2510,50 +2109,50 @@
         </div>
 
         <!-- ── Personal ──────────────────────────────────────── -->
-        <details class="contact-form-section" open>
-          <summary class="contact-form-section-title">{m.contact_form_section_personal()}</summary>
-          <div class="contact-form-section-body">
+        <section class="uk-col gap-3.5">
+          <h3 class="text-[15px] font-semibold">{m.contact_form_section_personal()}</h3>
+          <div class="uk-col gap-3.5">
             <div class="grid grid-cols-2 gap-3">
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_prefix()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formPrefix} placeholder={m.contact_form_placeholder_prefix()} />
+                <input class="uk-fld" bind:value={formPrefix} placeholder={m.contact_form_placeholder_prefix()} />
               </label>
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_suffix()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formSuffix} placeholder={m.contact_form_placeholder_suffix()} />
+                <input class="uk-fld" bind:value={formSuffix} placeholder={m.contact_form_placeholder_suffix()} />
               </label>
             </div>
             <div class="grid grid-cols-2 gap-3">
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_given_name()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formGiven} placeholder={m.contact_form_placeholder_given_name()} />
+                <input class="uk-fld" bind:value={formGiven} placeholder={m.contact_form_placeholder_given_name()} />
               </label>
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_family_name()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formFamily} placeholder={m.contact_form_placeholder_family_name()} />
+                <input class="uk-fld" bind:value={formFamily} placeholder={m.contact_form_placeholder_family_name()} />
               </label>
             </div>
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_additional_names()}</span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formAdditional} placeholder={m.contact_form_hint_additional_names()} />
+              <input class="uk-fld" bind:value={formAdditional} placeholder={m.contact_form_hint_additional_names()} />
             </label>
-            <label class="label">
-              <span>{m.contact_form_label_display_name()} <span class="text-surface-500">({m.contact_form_hint_display_name_auto()})</span></span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formName} placeholder={m.contact_form_placeholder_display_name()} />
+            <label class="uk-lab">
+              <span>{m.contact_form_label_display_name()} <span class="uk-m">({m.contact_form_hint_display_name_auto()})</span></span>
+              <input class="uk-fld" bind:value={formName} placeholder={m.contact_form_placeholder_display_name()} />
             </label>
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_nickname()}</span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formNickname} placeholder={m.contact_form_placeholder_nickname()} />
+              <input class="uk-fld" bind:value={formNickname} placeholder={m.contact_form_placeholder_nickname()} />
             </label>
             <div class="grid grid-cols-2 gap-3">
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_birthday()}</span>
                 <DateField
                   ariaLabel={m.contact_form_label_birthday()}
                   bind:value={formBirthday}
                 />
               </label>
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_anniversary()}</span>
                 <DateField
                   ariaLabel={m.contact_form_label_anniversary()}
@@ -2561,152 +2160,134 @@
                 />
               </label>
             </div>
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_gender()}</span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formGender} placeholder={m.contact_form_placeholder_gender()} />
+              <input class="uk-fld" bind:value={formGender} placeholder={m.contact_form_placeholder_gender()} />
             </label>
           </div>
-        </details>
+        </section>
 
         <!-- ── Communication ─────────────────────────────────── -->
-        <details class="contact-form-section" open>
-          <summary class="contact-form-section-title">{m.contact_form_section_communication()}</summary>
-          <div class="contact-form-section-body">
-            <div class="space-y-2">
-              <span class="text-sm font-medium block">{m.contact_form_label_emails()}</span>
+        <section class="uk-col gap-3.5">
+          <h3 class="text-[15px] font-semibold">{m.contact_form_section_communication()}</h3>
+          <div class="uk-col gap-3.5">
+            <div class="uk-col gap-2">
+              <span class="uk-sm uk-s2">{m.contact_form_label_emails()}</span>
               {#each formEmails as email, i (i)}
                 <div class="flex items-center gap-2">
                   <div class="w-28 shrink-0">
                     <Select bind:value={email.kind} options={emailKindOptions} />
                   </div>
                   <input
-                    class="input flex-1 text-sm px-3 py-2 rounded-lg"
+                    class="uk-fld flex-1"
                     type="email"
                     bind:value={email.value}
                     placeholder="jane@example.com"
                   />
                   <button
                     type="button"
-                    class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
+                    class="uk-ib d"
                     aria-label={m.contact_form_button_remove()}
                     title={m.contact_form_button_remove()}
                     onclick={() => removeEmail(i)}
-                  ><Icon name="trash" size={14} /></button>
+                  ><Icon name="trash" size={16} /></button>
                 </div>
               {/each}
-              <button
-                type="button"
-                class="btn btn-sm preset-outlined-surface-500 self-start inline-flex items-center justify-center"
-                aria-label={m.contact_form_button_add_email()}
-                title={m.contact_form_button_add_email()}
-                onclick={addEmail}
-              ><Icon name="plus" size={14} /></button>
+              <button type="button" class="uk-btn sml self-start" onclick={addEmail}><Icon name="plus" size={16} />{m.contact_form_button_add_email()}</button>
             </div>
 
-            <div class="space-y-2">
-              <span class="text-sm font-medium block">{m.contact_form_label_phones()}</span>
+            <div class="uk-col gap-2">
+              <span class="uk-sm uk-s2">{m.contact_form_label_phones()}</span>
               {#each formPhones as phone, i (i)}
                 <div class="flex items-center gap-2">
                   <div class="w-28 shrink-0">
                     <Select bind:value={phone.kind} options={phoneKindOptions} />
                   </div>
                   <input
-                    class="input flex-1 text-sm px-3 py-2 rounded-lg"
+                    class="uk-fld flex-1"
                     bind:value={phone.value}
                     placeholder="+1 555 0100"
                   />
                   <button
                     type="button"
-                    class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
+                    class="uk-ib d"
                     aria-label={m.contact_form_button_remove()}
                     title={m.contact_form_button_remove()}
                     onclick={() => removePhone(i)}
-                  ><Icon name="trash" size={14} /></button>
+                  ><Icon name="trash" size={16} /></button>
                 </div>
               {/each}
-              <button
-                type="button"
-                class="btn btn-sm preset-outlined-surface-500 self-start inline-flex items-center justify-center"
-                aria-label={m.contact_form_button_add_phone()}
-                title={m.contact_form_button_add_phone()}
-                onclick={addPhone}
-              ><Icon name="plus" size={14} /></button>
+              <button type="button" class="uk-btn sml self-start" onclick={addPhone}><Icon name="plus" size={16} />{m.contact_form_button_add_phone()}</button>
             </div>
 
-            <div class="space-y-2">
-              <span class="text-sm font-medium block">{m.contact_form_label_impp()}</span>
+            <div class="uk-col gap-2">
+              <span class="uk-sm uk-s2">{m.contact_form_label_impp()}</span>
               {#each formImpp as im, i (i)}
                 <div class="flex items-center gap-2">
                   <div class="w-32 shrink-0">
                     <Select bind:value={im.kind} options={imppKindOptions} />
                   </div>
                   <input
-                    class="input flex-1 text-sm px-3 py-2 rounded-lg"
+                    class="uk-fld flex-1"
                     bind:value={im.value}
                     placeholder={m.contact_form_placeholder_impp()}
                   />
                   <button
                     type="button"
-                    class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
+                    class="uk-ib d"
                     aria-label={m.contact_form_button_remove()}
                     title={m.contact_form_button_remove()}
                     onclick={() => removeImpp(i)}
-                  ><Icon name="trash" size={14} /></button>
+                  ><Icon name="trash" size={16} /></button>
                 </div>
               {/each}
-              <button
-                type="button"
-                class="btn btn-sm preset-outlined-surface-500 self-start inline-flex items-center justify-center"
-                aria-label={m.contact_form_button_add_impp()}
-                title={m.contact_form_button_add_impp()}
-                onclick={addImpp}
-              ><Icon name="plus" size={14} /></button>
+              <button type="button" class="uk-btn sml self-start" onclick={addImpp}><Icon name="plus" size={16} />{m.contact_form_button_add_impp()}</button>
             </div>
           </div>
-        </details>
+        </section>
 
         <!-- ── Work ─────────────────────────────────────────── -->
-        <details class="contact-form-section" open>
-          <summary class="contact-form-section-title">{m.contact_form_section_work()}</summary>
-          <div class="contact-form-section-body">
+        <section class="uk-col gap-3.5">
+          <h3 class="text-[15px] font-semibold">{m.contact_form_section_work()}</h3>
+          <div class="uk-col gap-3.5">
             <div class="grid grid-cols-2 gap-3">
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_organization()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formOrg} placeholder={m.contact_form_placeholder_organization()} />
+                <input class="uk-fld" bind:value={formOrg} placeholder={m.contact_form_placeholder_organization()} />
               </label>
-              <label class="label">
+              <label class="uk-lab">
                 <span>{m.contact_form_label_job_title()}</span>
-                <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formTitle} placeholder={m.contact_form_placeholder_job_title()} />
+                <input class="uk-fld" bind:value={formTitle} placeholder={m.contact_form_placeholder_job_title()} />
               </label>
             </div>
-            <label class="label">
-              <span>{m.contact_form_label_role()} <span class="text-surface-500">({m.contact_form_hint_role()})</span></span>
-              <input class="input text-sm px-3 py-2 rounded-lg" bind:value={formRole} placeholder={m.contact_form_placeholder_role()} />
+            <label class="uk-lab">
+              <span>{m.contact_form_label_role()} <span class="uk-m">({m.contact_form_hint_role()})</span></span>
+              <input class="uk-fld" bind:value={formRole} placeholder={m.contact_form_placeholder_role()} />
             </label>
             <div>
-              <span class="text-sm font-medium mb-1 block">{m.contact_form_label_categories()}</span>
+              <span class="uk-sm uk-s2 mb-1.5 block">{m.contact_form_label_categories()}</span>
               <!-- Chips matching the read-only view's category
                    pills, with an inline X per chip to remove —
                    same pattern as the languages chip list below. -->
               {#if formCategories.length > 0}
                 <div class="flex flex-wrap gap-1.5 mb-2">
                   {#each formCategories as cat, i (cat)}
-                    <span class="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-primary-500/15 text-primary-600 dark:text-primary-300 text-xs">
+                    <span class="uk-chip pr-1!">
                       {cat}
                       <button
                         type="button"
-                        class="inline-flex items-center justify-center w-4 h-4 rounded-full hover:bg-primary-500/25"
+                        class="uk-ib t size-5!"
                         aria-label={m.contact_form_button_remove()}
                         title={m.contact_form_button_remove()}
                         onclick={() => removeChip(formCategories, i, (next) => (formCategories = next))}
-                      ><Icon name="close" size={10} /></button>
+                      ><Icon name="close" size={12} /></button>
                     </span>
                   {/each}
                 </div>
               {/if}
               <div class="relative">
                 <input
-                  class="input w-full text-sm px-3 py-2 rounded-lg"
+                  class="uk-fld"
                   bind:value={formCategoryDraft}
                   placeholder={m.contact_form_placeholder_chip()}
                   onfocus={() => (categoryFieldFocused = true)}
@@ -2729,14 +2310,14 @@
                 />
                 {#if categoryFieldFocused && filteredCategorySuggestions.length > 0}
                   <ul
-                    class="absolute z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-xl glass-float"
+                    class="uk-menu inset-x-0 mt-1 max-h-48 overflow-y-auto"
                     role="listbox"
                   >
                     {#each filteredCategorySuggestions as suggestion (suggestion)}
                       <li
                         role="option"
                         aria-selected="false"
-                        class="px-3 py-1.5 text-sm cursor-pointer hover:bg-primary-500/15"
+                        class="uk-mi cursor-pointer"
                         onmousedown={(e) => {
                           // mousedown beats blur — if we waited for click
                           // the input would have already closed the popover.
@@ -2751,27 +2332,27 @@
               </div>
             </div>
           </div>
-        </details>
+        </section>
 
         <!-- ── Address & Web ────────────────────────────────── -->
-        <details class="contact-form-section" open>
-          <summary class="contact-form-section-title">{m.contact_form_section_address_web()}</summary>
-          <div class="contact-form-section-body">
-            <div class="space-y-2">
-              <span class="text-sm font-medium block">{m.contact_form_label_addresses()}</span>
+        <section class="uk-col gap-3.5">
+          <h3 class="text-[15px] font-semibold">{m.contact_form_section_address_web()}</h3>
+          <div class="uk-col gap-3.5">
+            <div class="uk-col gap-2">
+              <span class="uk-sm uk-s2">{m.contact_form_label_addresses()}</span>
               {#each formAddresses as addr, i (i)}
-                <div class="card p-3 bg-surface-50 dark:bg-surface-900/50 rounded-lg space-y-2">
-                  <div class="flex items-center gap-2">
+                <div class="uk-card uk-col gap-2 overflow-visible! p-3">
+                  <div class="uk-r justify-between">
                     <div class="w-32 shrink-0">
                       <Select bind:value={addr.kind} options={addressKindOptions} />
                     </div>
                     <button
                       type="button"
-                      class="ml-auto text-error-500 hover:bg-error-500/20 rounded-lg p-1 inline-flex items-center justify-center"
+                      class="uk-ib d"
                       aria-label={m.contact_form_button_remove()}
                       title={m.contact_form_button_remove()}
                       onclick={() => removeAddress(i)}
-                    ><Icon name="trash" size={14} /></button>
+                    ><Icon name="trash" size={16} /></button>
                   </div>
                   <AddressSuggestField
                     street={addr.street}
@@ -2789,113 +2370,95 @@
                     }}
                   />
                   <div class="grid grid-cols-2 gap-2">
-                    <input class="input text-sm px-3 py-2 rounded-lg" bind:value={addr.locality} placeholder={m.contact_form_placeholder_city()} />
-                    <input class="input text-sm px-3 py-2 rounded-lg" bind:value={addr.region} placeholder={m.contact_form_placeholder_region()} />
+                    <input class="uk-fld" bind:value={addr.locality} placeholder={m.contact_form_placeholder_city()} />
+                    <input class="uk-fld" bind:value={addr.region} placeholder={m.contact_form_placeholder_region()} />
                   </div>
                   <div class="grid grid-cols-2 gap-2">
-                    <input class="input text-sm px-3 py-2 rounded-lg" bind:value={addr.postal_code} placeholder={m.contact_form_placeholder_postal()} />
-                    <input class="input text-sm px-3 py-2 rounded-lg" bind:value={addr.country} placeholder={m.contact_form_placeholder_country()} />
+                    <input class="uk-fld" bind:value={addr.postal_code} placeholder={m.contact_form_placeholder_postal()} />
+                    <input class="uk-fld" bind:value={addr.country} placeholder={m.contact_form_placeholder_country()} />
                   </div>
                 </div>
               {/each}
-              <button
-                type="button"
-                class="btn btn-sm preset-outlined-surface-500 self-start inline-flex items-center justify-center"
-                aria-label={m.contact_form_button_add_address()}
-                title={m.contact_form_button_add_address()}
-                onclick={addAddress}
-              ><Icon name="plus" size={14} /></button>
+              <button type="button" class="uk-btn sml self-start" onclick={addAddress}><Icon name="plus" size={16} />{m.contact_form_button_add_address()}</button>
             </div>
 
-            <div class="space-y-2">
-              <span class="text-sm font-medium block">{m.contact_form_label_websites()}</span>
+            <div class="uk-col gap-2">
+              <span class="uk-sm uk-s2">{m.contact_form_label_websites()}</span>
               {#each formWebsites as site, i (i)}
                 <div class="flex items-center gap-2">
                   <input
-                    class="input flex-1 text-sm px-3 py-2 rounded-lg"
+                    class="uk-fld flex-1"
                     type="url"
                     bind:value={site.value}
                     placeholder="https://example.com"
                   />
                   <button
                     type="button"
-                    class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
+                    class="uk-ib d"
                     aria-label={m.contact_form_button_remove()}
                     title={m.contact_form_button_remove()}
                     onclick={() => removeWebsite(i)}
-                  ><Icon name="trash" size={14} /></button>
+                  ><Icon name="trash" size={16} /></button>
                 </div>
               {/each}
-              <button
-                type="button"
-                class="btn btn-sm preset-outlined-surface-500 self-start inline-flex items-center justify-center"
-                aria-label={m.contact_form_button_add_website()}
-                title={m.contact_form_button_add_website()}
-                onclick={addWebsite}
-              ><Icon name="plus" size={14} /></button>
+              <button type="button" class="uk-btn sml self-start" onclick={addWebsite}><Icon name="plus" size={16} />{m.contact_form_button_add_website()}</button>
             </div>
           </div>
-        </details>
+        </section>
 
         <!-- ── Encryption (#57) ─────────────────────────────── -->
-        <details class="contact-form-section" open>
-          <summary class="contact-form-section-title">{m.contact_form_section_encryption()}</summary>
-          <div class="contact-form-section-body">
-            <div class="space-y-2">
-              <span class="text-sm font-medium block">{m.contact_form_label_pgp_keys()}</span>
+        <section class="uk-col gap-3.5">
+          <h3 class="text-[15px] font-semibold">{m.contact_form_section_encryption()}</h3>
+          <div class="uk-col gap-3.5">
+            <div class="uk-col gap-2">
+              <span class="uk-sm uk-s2">{m.contact_form_label_pgp_keys()}</span>
               {#each formKeys as key, i (i)}
                 <div class="flex items-start gap-2">
                   <textarea
-                    class="input flex-1 px-3 py-2 rounded-lg font-mono text-xs"
+                    class="uk-fld uk-mono flex-1"
                     rows="4"
                     bind:value={key.value}
                     placeholder={m.contact_form_placeholder_pgp_key()}
                   ></textarea>
                   <button
                     type="button"
-                    class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
+                    class="uk-ib d"
                     aria-label={m.contact_form_button_remove()}
                     title={m.contact_form_button_remove()}
                     onclick={() => removeKey(i)}
-                  ><Icon name="trash" size={14} /></button>
+                  ><Icon name="trash" size={16} /></button>
                 </div>
               {/each}
-              <button
-                type="button"
-                class="btn btn-sm preset-outlined-surface-500 self-start inline-flex items-center justify-center"
-                aria-label={m.contact_form_button_add_pgp_key()}
-                title={m.contact_form_button_add_pgp_key()}
-                onclick={addKey}
-              ><Icon name="plus" size={14} /></button>
-              <p class="text-xs text-surface-400 leading-snug">
+              <button type="button" class="uk-btn sml self-start" onclick={addKey}><Icon name="plus" size={16} />{m.contact_form_button_add_pgp_key()}</button>
+              <p class="uk-sm uk-m text-pretty">
                 {m.contact_form_hint_pgp_keys()}
               </p>
             </div>
           </div>
-        </details>
+        </section>
 
         <!-- ── Other ────────────────────────────────────────── -->
-        <details class="contact-form-section" open>
-          <summary class="contact-form-section-title">{m.contact_form_section_other()}</summary>
-          <div class="contact-form-section-body">
+        <section class="uk-col gap-3.5">
+          <h3 class="text-[15px] font-semibold">{m.contact_form_section_other()}</h3>
+          <div class="uk-col gap-3.5">
             <div>
-              <span class="text-sm font-medium mb-1 block">{m.contact_form_label_languages()}</span>
+              <span class="uk-sm uk-s2 mb-1.5 block">{m.contact_form_label_languages()}</span>
               <div class="flex flex-wrap gap-1.5 mb-2">
                 {#each formLanguages as lang, i (lang)}
-                  <span class="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-surface-200 dark:bg-surface-700 text-xs">
+                  <span class="uk-chip pr-1!">
                     {lang}
                     <button
                       type="button"
-                      class="inline-flex items-center justify-center w-4 h-4 rounded-full hover:bg-surface-400/30"
+                      class="uk-ib t size-5!"
                       aria-label={m.contact_form_button_remove()}
                       title={m.contact_form_button_remove()}
                       onclick={() => removeChip(formLanguages, i, (next) => (formLanguages = next))}
-                    ><Icon name="close" size={10} /></button>
+                    ><Icon name="close" size={12} /></button>
                   </span>
                 {/each}
               </div>
               <input
-                class="input text-sm px-3 py-2 rounded-lg"
+                class="uk-fld"
                 bind:value={formLanguageDraft}
                 placeholder={m.contact_form_placeholder_languages()}
                 onkeydown={(e) => {
@@ -2918,29 +2481,29 @@
                 }}
               />
             </div>
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_timezone()}</span>
               <input
-                class="input text-sm px-3 py-2 rounded-lg"
+                class="uk-fld"
                 bind:value={formTimezone}
                 placeholder={m.contact_form_placeholder_timezone()}
               />
             </label>
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_notes()}</span>
               <textarea
-                class="textarea text-sm px-3 py-2 rounded-lg"
+                class="uk-fld"
                 rows="3"
                 bind:value={formNote}
                 placeholder={m.contact_form_placeholder_notes()}
               ></textarea>
             </label>
           </div>
-        </details>
+        </section>
 
         {#if selectedId === 'new'}
           <div class="grid grid-cols-2 gap-3">
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_account()}</span>
               <Select
                 bind:value={formAccountId}
@@ -2951,7 +2514,7 @@
                 onchange={() => onAccountChange()}
               />
             </label>
-            <label class="label">
+            <label class="uk-lab">
               <span>{m.contact_form_label_addressbook()}</span>
               <Select
                 value={formAddressbookUrl}
@@ -2966,99 +2529,78 @@
         {/if}
 
         {#if formError}
-          <p class="text-sm text-error-500">{formError}</p>
+          <div class="uk-note err" role="alert"><span class="uk-tx">{formError}</span></div>
         {/if}
-
-        <!-- Edit / create form action row.  Delete moved to the
-             read-only view mode (top-right corner of that
-             screen) so the editing path stays focused on
-             "commit or discard the in-flight changes".  Icon-only
-             confirm / cancel pair per the CLAUDE.md inline-form
-             convention: `close` for cancel on the left, `save-draft`
-             for commit (swapping to `loading` mid-save) on the right
-             — the primary action sits last, like a modal footer. -->
-        <div class="flex items-center justify-end gap-2 pt-2">
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-            disabled={saving}
-            onclick={cancelEdit}
-            title={m.contact_form_button_cancel()}
-            aria-label={m.contact_form_button_cancel()}
-          ><Icon name="close" size={14} /></button>
-          <button
-            class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-            disabled={saving}
-            onclick={saveContact}
-            title={saving ? m.contact_form_button_saving() : m.contact_form_button_save()}
-            aria-label={saving ? m.contact_form_button_saving() : m.contact_form_button_save()}
-          ><Icon name={saving ? 'loading' : 'save-draft'} size={14} /></button>
-        </div>
+      </div>
       </div>
     {/if}
-  </main>
-  </div>
-</div>
+  </section>
+</main>
 
-<!-- ── Sidebar row menus + emoji picker ─────────────────────────
-     Rendered at the component root, OUTSIDE the glass sidebar:
-     `.glass-panel`'s backdrop-filter makes the aside a containing
-     block for position:fixed descendants, so a menu nested in a
-     row would be offset by the aside's own viewport position
-     instead of landing on the coordinates we measured (#522). -->
-{#if openMenuFor && openMenuFor.startsWith('cat:')}
-  {const catMenuName = $derived(openMenuFor.slice('cat:'.length))}
-  <div
-    class="z-30 w-56 py-1 glass-float rounded-xl text-sm"
-    style="position: fixed; top: {menuTop}px; left: {menuLeft}px;"
-    onclick={(e) => e.stopPropagation()}
-    onmousedown={(e) => e.stopPropagation()}
-    role="menu"
-    tabindex="-1"
-    onkeydown={(e) => { if (e.key === 'Escape') openMenuFor = null }}
-  >
-    <button
-      class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
-      onclick={() => { openMenuFor = null; void renameCategory(catMenuName) }}
-    >{m.contact_groups_rename_menu()}</button>
-    <button
-      class="w-full text-left px-3 py-2 hover:bg-error-500/10 text-error-500"
-      onclick={() => { openMenuFor = null; void deleteCategory(catMenuName) }}
-    >{m.contact_groups_delete()}</button>
-  </div>
-{/if}
-{#if openMenuFor && openMenuFor.startsWith('ml:')}
-  {const menuListId = $derived(openMenuFor.slice('ml:'.length))}
-  {const menuList = $derived(mailingLists.find((l) => l.id === menuListId))}
-  {#if menuList && menuList.source !== 'team'}
+{#if openMenuFor}
+  {const list = $derived(mailingLists.find((l) => l.id === openMenuFor))}
+  {#if list && list.source !== 'team'}
     <div
-      class="z-30 w-56 py-1 glass-float rounded-xl text-sm"
-      style="position: fixed; top: {menuTop}px; left: {menuLeft}px;"
-      onclick={(e) => e.stopPropagation()}
-      onmousedown={(e) => e.stopPropagation()}
+      class="uk-menu fixed! z-60!"
+      style="top: {menuTop}px; left: {menuLeft}px"
       role="menu"
       tabindex="-1"
-      onkeydown={(e) => { if (e.key === 'Escape') openMenuFor = null }}
+      onmousedown={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') openMenuFor = null
+      }}
     >
+      <!-- Whether it comes up while typing a recipient -->
       <button
-        class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
-        onclick={() => { openMenuFor = null; startRenameMailingList(menuList) }}
-      >{m.mailing_lists_rename()}</button>
+        class="uk-mi"
+        role="menuitemcheckbox"
+        aria-checked={!list.hiddenFromAutocomplete}
+        onclick={() => {
+          openMenuFor = null
+          if (list.source === 'category') void toggleCategoryAsList(list.name, !list.hiddenFromAutocomplete)
+          else void toggleMailingListHidden(list.id, list.hiddenFromAutocomplete)
+        }}
+      >
+        <span class="uk-grow">{m.mailing_lists_suggest()}</span>
+        {#if !list.hiddenFromAutocomplete}<Icon name="check" size={16} />{/if}
+      </button>
+      <div class="uk-ms"></div>
       <button
-        class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
-        onclick={() => openEmojiPickerAtMenu(menuList)}
-      >{menuList.emoji ? m.mailing_lists_emoji_change() : m.mailing_lists_emoji_set()}</button>
-      {#if menuList.emoji}
+        class="uk-mi"
+        role="menuitem"
+        onclick={() => {
+          openMenuFor = null
+          startRenameMailingList(list)
+        }}
+      >
+        {m.mailing_lists_rename()}
+      </button>
+      <button class="uk-mi" role="menuitem" onclick={() => openEmojiPickerAtMenu(list)}>
+        {list.emoji ? m.mailing_lists_emoji_change() : m.mailing_lists_emoji_set()}
+      </button>
+      {#if list.emoji}
         <button
-          class="w-full text-left px-3 py-2 hover:bg-primary-500/10"
-          onclick={() => { openMenuFor = null; void pickMailingListEmoji(menuList, null) }}
-        >{m.mailing_lists_emoji_remove()}</button>
+          class="uk-mi"
+          role="menuitem"
+          onclick={() => {
+            openMenuFor = null
+            void pickMailingListEmoji(list, null)
+          }}
+        >
+          {m.mailing_lists_emoji_remove()}
+        </button>
       {/if}
-      {#if menuList.source === 'manual'}
-        <button
-          class="w-full text-left px-3 py-2 hover:bg-error-500/10 text-error-500"
-          onclick={() => { openMenuFor = null; void deleteManualMailingList(menuList.id, menuList.name) }}
-        >{m.mailing_lists_delete()}</button>
-      {/if}
+      <button
+        class="uk-mi d"
+        role="menuitem"
+        onclick={() => {
+          openMenuFor = null
+          if (list.source === 'category') void deleteCategory(list.name)
+          else void deleteManualMailingList(list.id, list.name)
+        }}
+      >
+        {list.source === 'category' ? m.contact_groups_delete() : m.mailing_lists_delete()}
+      </button>
     </div>
   {/if}
 {/if}
@@ -3086,21 +2628,21 @@
      calendar create modal's shape so the UX feels consistent. -->
 {#if newListForm}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
     tabindex="-1"
     onmousedown={(e) => { if (e.target === e.currentTarget) newListForm = null }}
   >
-    <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-3">{m.mailing_lists_new()}</h3>
-
-      <label class="block text-xs text-surface-500 mb-1" for="new-ml-name">{m.mailing_lists_new_name()}</label>
+    <div class="uk-dlg max-h-[85vh] overflow-y-auto">
+      <h2 class="uk-h2">{m.mailing_lists_new()}</h2>
+      <label class="uk-lab" for="new-ml-name">
+      <span>{m.mailing_lists_new_name()}</span>
       <!-- svelte-ignore a11y_autofocus -->
       <input
         id="new-ml-name"
         type="text"
-        class="input w-full text-sm px-2 py-1.5 rounded-lg mb-3"
+        class="uk-fld"
         placeholder={m.mailing_lists_new_name_placeholder()}
         bind:value={newListForm.name}
         disabled={newListBusy}
@@ -3115,298 +2657,115 @@
           }
         }}
       />
+      </label>
+      <div class="uk-lab">
+        <span>{m.mailing_lists_new_emoji()}</span>
+        <EmojiPicker value={newListForm.emoji} widthClass="w-full" onpick={(emoji) => (newListForm!.emoji = emoji)} />
+      </div>
+      {#if newListError}
+        <div class="uk-note err" role="alert"><span class="uk-tx">{newListError}</span></div>
+      {/if}
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={newListBusy} onclick={() => (newListForm = null)}>{m.contacts_view_list_cancel()}</button>
+        <button class="uk-btn pri" disabled={newListBusy || !newListForm.name.trim()} onclick={() => void commitNewMailingList()}>
+          {newListBusy ? m.contacts_view_list_creating() : m.contacts_view_list_create()}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
-      <div class="text-xs text-surface-500 mb-1">{m.mailing_lists_new_emoji()}</div>
-      <div class="mb-4">
-        <EmojiPicker
-          value={newListForm.emoji}
-          widthClass="w-full"
-          onpick={(emoji) => { newListForm!.emoji = emoji }}
+{#if importForm}
+  {const form = $derived(importForm)}
+  <FileImportDialog
+    title={m.contact_import_title()}
+    intro={m.contact_import_intro()}
+    fileName={form.path ? importFileName(form.path) : ''}
+    ready={!!form.path && !!form.addressbookUrl}
+    busy={importBusy}
+    error={importError}
+    result={importReport
+      ? {
+          summary: m.contact_import_summary({
+            imported: importReport.imported,
+            total: importReport.total,
+            skipped: importReport.skipped_duplicates,
+          }),
+          errors: importReport.errors,
+        }
+      : undefined}
+    onpickfile={() => void pickImportFile()}
+    onrun={() => void runImport()}
+    onclose={() => (importForm = null)}
+  >
+    <div class="grid grid-cols-2 gap-3">
+      <div class="uk-lab">
+        <span>{m.contact_import_label_account()}</span>
+        <Select
+          class="w-full"
+          ariaLabel={m.contact_import_label_account()}
+          value={form.accountId}
+          options={accounts.map((a) => ({ value: a.id, label: a.display_name ?? a.username }))}
+          onchange={(v) => void setImportAccount(v)}
         />
       </div>
-
-      {#if newListError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{newListError}</p>
-      {/if}
-
-      <!-- Icon-only confirm / cancel — same pair AND order as the
-           contact form above: cancel (`close`) on the left, commit
-           (`save-draft`, with the `loading` swap) on the right,
-           tooltips + aria carrying the labels. -->
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-          disabled={newListBusy}
-          onclick={() => (newListForm = null)}
-          title={m.contacts_view_list_cancel()}
-          aria-label={m.contacts_view_list_cancel()}
-        ><Icon name="close" size={14} /></button>
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={newListBusy || !newListForm.name.trim()}
-          onclick={() => void commitNewMailingList()}
-          title={newListBusy ? m.contacts_view_list_creating() : m.contacts_view_list_create()}
-          aria-label={newListBusy ? m.contacts_view_list_creating() : m.contacts_view_list_create()}
-        ><Icon name={newListBusy ? 'loading' : 'save-draft'} size={14} /></button>
+      <div class="uk-lab">
+        <span>{m.contact_import_label_addressbook()}</span>
+        <Select
+          class="w-full"
+          ariaLabel={m.contact_import_label_addressbook()}
+          value={form.addressbookUrl}
+          options={(addressbooksByAccount[form.accountId] ?? []).map((b) => ({ value: b.path, label: b.display_name ?? b.name }))}
+          onchange={(v) => onImportAddressbookChange(v)}
+        />
       </div>
     </div>
-  </div>
+  </FileImportDialog>
 {/if}
 
-<!-- Import-contacts modal (#484) — pick a file + target addressbook,
-     run the import, then show the report in place so the user sees
-     what was skipped and why before closing. -->
-{#if importForm}
+<!-- A group is the category in the cards of its members, so it needs at
+     least one. -->
+{#if groupForm}
+  {const form = $derived(groupForm)}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
+    aria-label={m.contact_groups_new()}
     tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget && !importBusy) importForm = null }}
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget) groupForm = null
+    }}
   >
-    <div class="glass-float rounded-2xl w-md max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.contact_import_title()}</h3>
-      <p class="text-xs text-on-glass-muted mb-4">{m.contact_import_intro()}</p>
-
-      <div class="grid grid-cols-2 gap-3 mb-3">
-        <label class="label">
-          <span>{m.contact_import_label_account()}</span>
-          <Select
-            value={importForm.accountId}
-            options={accounts.map((a) => ({
-              value: a.id,
-              label: a.display_name ?? a.username,
-            }))}
-            onchange={(v) => void setImportAccount(v)}
-          />
-        </label>
-        <label class="label">
-          <span>{m.contact_import_label_addressbook()}</span>
-          <Select
-            value={importForm.addressbookUrl}
-            options={(addressbooksByAccount[importForm.accountId] ?? []).map((b) => ({
-              value: b.path,
-              label: b.display_name ?? b.name,
-            }))}
-            onchange={(v) => onImportAddressbookChange(v)}
-          />
-        </label>
-      </div>
-
-      <div class="text-xs text-surface-500 mb-1">{m.contact_import_label_file()}</div>
-      <div class="flex items-center gap-2 mb-4">
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center gap-1.5"
-          disabled={importBusy}
-          onclick={() => void pickImportFile()}
-        >
-          <Icon name="attachment" size={14} />
-          {m.contact_import_choose_file()}
-        </button>
-        <span class="text-sm truncate min-w-0 {importForm.path ? '' : 'text-on-glass-muted'}">
-          {importForm.path ? importFileName(importForm.path) : m.contact_import_no_file()}
-        </span>
-      </div>
-
-      {#if importReport}
-        <div class="mb-3">
-          <div
-            class="inline-flex items-center gap-1 text-xs text-success-500"
-            aria-live="polite"
+    <div class="uk-dlg max-h-[80vh]">
+      <h3 class="uk-h2">{m.contact_groups_new()}</h3>
+      <label class="uk-lab">
+        <span>{m.contact_groups_new_prompt()}</span>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="uk-fld" bind:value={form.name} autofocus />
+      </label>
+      <SearchInput bind:value={form.query} placeholder={m.contacts_view_search_placeholder()} />
+      <div class="uk-scr -mx-2 min-h-[160px]!">
+        {#each contacts.filter((c) => c.display_name.toLowerCase().includes(form.query.trim().toLowerCase())) as c (c.id)}
+          {const picked = $derived(form.picked.includes(c.id))}
+          <button
+            class="uk-mi min-h-11!"
+            role="checkbox"
+            aria-checked={picked}
+            onclick={() => (form.picked = picked ? form.picked.filter((id) => id !== c.id) : [...form.picked, c.id])}
           >
-            <Icon name="success" size={14} />
-            <span>{m.contact_import_summary({
-              imported: importReport.imported,
-              total: importReport.total,
-              skipped: importReport.skipped_duplicates,
-            })}</span>
-          </div>
-          {#if importReport.errors.length > 0}
-            <p class="text-xs text-surface-500 mt-2 mb-1">{m.contact_import_errors_label()}</p>
-            <ul class="text-xs text-error-500 max-h-32 overflow-y-auto space-y-0.5">
-              {#each importReport.errors as err}
-                <li class="wrap-break-word">{err}</li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-      {/if}
-
-      {#if importError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{importError}</p>
-      {/if}
-
-      <div class="flex justify-end gap-2">
-        {#if importReport}
-          <button
-            class="btn preset-filled-primary-500"
-            onclick={() => (importForm = null)}
-          >{m.contact_import_close()}</button>
-        {:else}
-          <button
-            class="btn preset-outlined-surface-500"
-            disabled={importBusy}
-            onclick={() => (importForm = null)}
-          >{m.contact_import_cancel()}</button>
-          <button
-            class="btn preset-filled-primary-500 inline-flex items-center gap-1.5"
-            disabled={importBusy || !importForm.path || !importForm.addressbookUrl}
-            onclick={() => void runImport()}
-          >
-            {#if importBusy}<Icon name="loading" size={14} />{/if}
-            {importBusy ? m.contact_import_running() : m.contact_import_run()}
+            <span class={['uk-cb', picked && 'y']}><Icon name="check" size={14} /></span>
+            <Avatar photo={contactPhotoSrc(c)} displayName={c.display_name} size={28} />
+            <span class="uk-grow uk-el">{c.display_name || m.contact_form_no_name()}</span>
           </button>
-        {/if}
+        {/each}
+      </div>
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" onclick={() => (groupForm = null)}>{m.contacts_view_list_cancel()}</button>
+        <button class="uk-btn pri" disabled={!form.name.trim() || form.picked.length === 0 || saving} onclick={() => void createCategory()}>
+          {m.contact_groups_create()}
+        </button>
       </div>
     </div>
   </div>
 {/if}
-
-<style>
-  /* Compact field labels (#522) — Skeleton's `.label` span default
-     reads one size too large next to the text-sm inputs; align
-     with the settings panels' small muted label voice instead. */
-  :global(.contact-form .label > span) {
-    font-size: 0.75rem;
-    color: var(--color-surface-500);
-  }
-
-  /* Outline-only form controls (#522).  A long stack of wide
-     filled boxes reads heavy on the plain canvas, so inside this
-     form the central `.input` fill goes transparent — the border
-     alone carries the "type here" signal, and the app-wide primary
-     focus ring is untouched.  `padding-block` unifies every
-     control (raw inputs, textarea, and the Select / DateField
-     triggers that ship their own py-2) at SearchInput's slim
-     py-1.5 height; being unlayered, these rules deliberately win
-     over the per-control padding utilities. */
-  :global(.contact-form .input),
-  :global(.contact-form .textarea) {
-    background-color: transparent;
-    padding-block: 0.375rem;
-  }
-
-  /* #143 — flat collapsible section header.  No card chrome /
-     background; just a clickable title with a chevron and an
-     underline so groups are visually separated without the
-     surrounding box clipping any popovers (DateField / Select)
-     that grow outside the section. */
-  :global(.contact-form-section) {
-    display: block;
-  }
-  :global(.contact-form-section-title) {
-    cursor: pointer;
-    user-select: none;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-weight: 600;
-    font-size: 0.875rem;
-    padding-bottom: 0.375rem;
-    margin: 0;
-    border-bottom: 1px solid var(--color-surface-300);
-  }
-  :global([data-mode='dark'] .contact-form-section-title) {
-    border-bottom-color: var(--color-surface-700);
-  }
-  :global(.contact-form-section-title::-webkit-details-marker) {
-    display: none;
-  }
-  :global(.contact-form-section-title::before) {
-    content: '▸';
-    color: var(--color-surface-500);
-    font-size: 0.75rem;
-    transition: transform 120ms ease;
-  }
-  :global(.contact-form-section[open] > .contact-form-section-title::before) {
-    transform: rotate(90deg);
-  }
-  :global(.contact-form-section-body) {
-    display: flex;
-    flex-direction: column;
-    gap: 0.875rem;
-    padding-top: 0.875rem;
-  }
-
-  /* #143 follow-up: read-only view-mode chrome.  No card
-     borders here — the right pane is already a panel; we use
-     just typography + spacing to separate sections.  Section
-     titles get a thin underline so the eye picks out the
-     boundaries without heavy chrome. */
-  :global(.contact-view-section) {
-    display: flex;
-    flex-direction: column;
-    gap: 0.625rem;
-  }
-  :global(.contact-view-section-title) {
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--color-surface-500);
-    border-bottom: 1px solid var(--color-surface-200);
-    padding-bottom: 0.25rem;
-    margin: 0;
-  }
-  :global([data-mode='dark'] .contact-view-section-title) {
-    border-bottom-color: var(--color-surface-700);
-  }
-  /* Two-column dl: label on the left, value on the right.
-     Label width is just generous enough for the longer
-     translations (Anniversary / Geburtstag / etc.) without
-     pushing the value column too far. */
-  :global(.contact-view-grid) {
-    display: grid;
-    grid-template-columns: minmax(8rem, max-content) 1fr;
-    gap: 0.375rem 1rem;
-    margin: 0;
-  }
-  :global(.contact-view-grid > dt) {
-    font-size: 0.75rem;
-    color: var(--color-surface-500);
-    align-self: center;
-  }
-  :global(.contact-view-grid > dd) {
-    font-size: 0.875rem;
-    margin: 0;
-  }
-  /* For multi-row groupings (emails / phones / addresses /
-     etc.) we use a labeled block instead of dl — the label
-     sits above the rows and each row carries its own kind
-     prefix. */
-  :global(.contact-view-block) {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-  :global(.contact-view-block-label) {
-    font-size: 0.75rem;
-    color: var(--color-surface-500);
-  }
-  :global(.contact-view-row) {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    font-size: 0.875rem;
-  }
-  :global(.contact-view-row-kind) {
-    font-size: 0.75rem;
-    color: var(--color-surface-500);
-    min-width: 4.5rem;
-  }
-  :global(.contact-view-row-value) {
-    flex: 1;
-    min-width: 0;
-  }
-  :global(.contact-view-address) {
-    display: grid;
-    grid-template-columns: 4.5rem 1fr;
-    gap: 0.25rem 0.5rem;
-    margin-bottom: 0.375rem;
-    font-size: 0.875rem;
-  }
-  :global(.contact-view-address-lines > div) {
-    line-height: 1.4;
-  }
-</style>

@@ -146,6 +146,25 @@ export async function meetingFromMail(
   }
 }
 
+/** A meeting with one person, from their contact card. */
+export async function meetingWithPerson(person: string): Promise<MeetingDraft | null> {
+  const targets = await meetingCalendars()
+  if (!targets) return null
+  const start = nextHalfHour(new Date())
+  return {
+    calendars: targets.calendars,
+    draft: {
+      calendarId: targets.calendarId,
+      start,
+      end: new Date(start.getTime() + 60 * 60 * 1000),
+      summary: '',
+      requiredAttendees: [person],
+      optionalAttendees: [],
+      createTalkRoom: false,
+    },
+  }
+}
+
 interface IcsAttendee {
   email: string
   common_name?: string | null

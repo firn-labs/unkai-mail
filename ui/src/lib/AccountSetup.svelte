@@ -2,27 +2,19 @@
   /**
    * AccountSetup — a step-by-step wizard for adding a new email account.
    *
-   * This is the first thing users see when they launch Unkai for the
-   * first time (no accounts configured yet). It collects:
-   *   1. Display name + email address
-   *   2. IMAP server settings (incoming mail)
-   *   3. SMTP server settings (outgoing mail)
+   * The first thing users see (no accounts configured yet), and what "Add
+   * account" opens later.  Four steps: who it is, the mail servers, a
+   * Nextcloud or another source of contacts and calendars, the signature.
    *
-   * On submit it calls the `add_account` Tauri command, which persists
-   * the account to disk via unkai-store.
+   * The account is saved at the end of the second step, after a login
+   * worked.  The rest is optional and works on a saved account.
    *
-   * The component fires an `oncomplete` callback when setup succeeds
-   * so the parent (App.svelte) can switch to the inbox view.  When
-   * the wizard is invoked from somewhere the user can back out of
-   * (e.g. the "Add account" button in Settings, or the IconRail's
-   * add-account affordance — both cases where they already have at
-   * least one account configured) the parent passes `canCancel=true`
-   * and an `oncancel` callback so the wizard can render a close (×)
-   * button in the top-right.  On true first launch (zero accounts),
-   * `canCancel` defaults to `false` and the button is hidden.
+   * `oncomplete` fires at the end, `oncancel` before the account exists.
+   * On the first launch there is no way to cancel.
    */
 
   import * as api from './api'
+  import { accountsStore, changeAccount } from './accountsStore.svelte'
   import type { ProbedCert, TrustedCert } from './api'
   import CertFingerprints from './CertFingerprints.svelte'
   import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
@@ -35,6 +27,7 @@
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import Icon from './Icon.svelte'
+  import Notice from './Notice.svelte'
   import WizardShell, { type WizardStep } from './WizardShell.svelte'
   import Select from './Select.svelte'
   import RichTextEditor from './RichTextEditor.svelte'
@@ -42,8 +35,9 @@
 
   // ── Props ───────────────────────────────────────────────────
   interface Props {
-    /** Called when account setup completes successfully. */
-    oncomplete: () => void
+    /** The account is saved and the wizard done.  `importMail` if the
+     *  user wants to bring in old mail next. */
+    oncomplete: (importMail?: boolean) => void
     /** When true, the wizard renders an "X" close button.  Set by
      *  the parent only when the user has at least one account
      *  configured already — first-launch must finish the wizard. */
@@ -81,9 +75,7 @@
   // JMAP server. Filled by a provider preset or by looking it up when
   // the user switches to JMAP.
   let jmapUrl = $state('')
-  // Optional plain-text signature appended below new messages from
-  // this account. Empty string = no signature; the backend stores it
-  // as Option<String>.
+  // HTML, empty for none.  Saved in the last step.
   let signature = $state('')
 
   // ── Provider presets (#413) ─────────────────────────────────
@@ -150,36 +142,20 @@
   }
 
   // ── Step navigation ─────────────────────────────────────────
-  // Step metadata drives the numbered progress indicator + the
-  // section headers.  Keep `icon` keys in sync with the Icon
-  // component's name union.
-  // Step metadata: titles are *getters* so they re-resolve when
-  // the user switches locale at runtime — paraglide message
-  // calls re-run on every access, no cache to invalidate.
+  // The titles are functions, as they depend on what was entered.
   const steps: ReadonlyArray<WizardStep> = [
-    { title: () => m.account_setup_step_your_information(), icon: 'address-book' },
-    { title: () => (useJmap ? m.account_setup_step_jmap() : m.account_setup_step_imap()), icon: 'email-envelope' },
-    { title: () => (useJmap ? m.account_setup_step_signature() : m.account_setup_step_smtp()), icon: 'sent' },
-    { title: () => m.account_setup_step_nextcloud(), icon: 'cloud' },
-    { title: () => m.account_setup_step_dav(), icon: 'calendar' },
+    { title: m.account_setup_welcome_title, text: m.account_setup_welcome_subtitle },
+    { title: m.account_setup_step_servers, text: m.account_setup_step_servers_text },
+    { title: m.account_setup_step_nextcloud, text: m.account_setup_nextcloud_explainer },
+    { title: m.account_setup_step_signature, text: m.account_setup_signature_hint },
   ]
-  const totalSteps = steps.length
-  /** Index of the step where `submit()` persists the mail account.
-   *  Everything after it runs against an already-saved account. */
-  const submitStep = 2
+  /** The step where `submit()` saves the mail account. */
+  const submitStep = 1
 
   function nextStep() {
     error = ''
     if (step === 0 && (!displayName.trim() || !email.trim())) {
       error = m.account_setup_validation_step0()
-      return
-    }
-    if (step === 1 && useJmap && (!serverOrigin(jmapUrl) || !password)) {
-      error = m.account_setup_validation_jmap()
-      return
-    }
-    if (step === 1 && !useJmap && (!imapHost.trim() || !password)) {
-      error = m.account_setup_validation_step1()
       return
     }
     step++
@@ -192,21 +168,17 @@
 
   function handleCancel() {
     if (!canCancel) return
-    // Once the mail account is saved (i.e. the user is on the
-    // optional Nextcloud step), closing the wizard must land in the
+    // Once the mail account is saved, closing the wizard must land in the
     // normal "account exists" flow, not the pre-setup cancel path —
     // the parent needs to reload the account list either way.
-    if (accountCreated) {
-      oncomplete()
+    if (createdId) {
+      void finish()
       return
     }
     oncancel?.()
   }
 
   // ── Optional Nextcloud step (#413) ──────────────────────────
-  // The mail account is persisted at the end of the SMTP step; the
-  // last step offers the Nextcloud Login Flow v2 connect that used
-  // to live only in Settings. Skipping is always possible.
   interface NcCapabilitiesLite {
     caldav: boolean
     carddav: boolean
@@ -219,9 +191,8 @@
     display_name?: string | null
     capabilities?: NcCapabilitiesLite | null
   }
-  /** True once `add_account` succeeded — the wizard's remaining
-   *  steps are optional extras on top of a saved account. */
-  let accountCreated = $state(false)
+  /** Set once `add_account` succeeded. */
+  let createdId = $state('')
   let ncAccount = $state<NcAccountLite | null>(null)
 
   function onNcConnected(acct: NcAccountLite) {
@@ -554,9 +525,31 @@
     pendingCerts = []
   }
 
+  /** Save the signature and close. */
+  async function finish(importMail = false) {
+    if (signature.trim()) {
+      try {
+        await accountsStore.load()
+        await changeAccount(createdId, { signature: signature.trim() })
+      } catch (e) {
+        // It can be written again in the settings.
+        console.warn('failed to save the signature', e)
+      }
+    }
+    oncomplete(importMail)
+  }
+
   // ── Submit ──────────────────────────────────────────────────
   async function submit() {
     error = ''
+    if (useJmap && (!serverOrigin(jmapUrl) || !password)) {
+      error = m.account_setup_validation_jmap()
+      return
+    }
+    if (!useJmap && (!imapHost.trim() || !password)) {
+      error = m.account_setup_validation_step1()
+      return
+    }
     if (!useJmap && !smtpHost.trim()) {
       error = m.account_setup_validation_step2()
       return
@@ -600,7 +593,7 @@
           smtp_port: smtpPort,
           use_jmap: useJmap,
           jmap_url: jmapServer,
-          signature: signature.trim() || null,
+          signature: null,
           folder_icons: [],
           // `trustedCerts` already carries `added_at` from when the
           // user accepted each cert, so it ships through unchanged.
@@ -612,7 +605,7 @@
       // Success! The mail account exists now — move on to the
       // optional Nextcloud step instead of closing the wizard.
       // `oncomplete` fires when the user finishes or skips it.
-      accountCreated = true
+      createdId = id
       error = ''
       step = submitStep + 1
     } catch (e: any) {
@@ -632,543 +625,255 @@
   }
 </script>
 
-<WizardShell
-  title={m.account_setup_welcome_title()}
-  subtitle={m.account_setup_welcome_subtitle()}
-  {steps}
-  {step}
-  oncancel={canCancel ? handleCancel : undefined}
->
-      <!-- On every step up to the login test, as DNS may answer after the
-           user went on. -->
-      {#if unconfirmed && !useJmap && step <= submitStep}
-        <ConfirmServers
-          class="mb-4"
-          domain={unconfirmed.domain}
-          servers={[
-            `${m.account_setup_step_imap()}: ${unconfirmed.servers.imap_host}`,
-            `${m.account_setup_step_smtp()}: ${unconfirmed.servers.smtp_host}`,
-          ]}
-          onanswer={answerUnconfirmed}
-        />
-      {/if}
-
-      <!-- Step 0: Basic info -->
-      {#if step === 0}
-        <div>
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_account_name_label()}</span>
-            <div class="relative mt-1">
-              <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                <Icon name="design-palette" size={14} />
-              </span>
-              <input
-                type="text"
-                bind:value={displayName}
-                placeholder={m.account_setup_account_name_placeholder()}
-                class="input w-full pl-8 pr-3 py-2 rounded-lg"
-              />
-            </div>
-            <span class="block text-xs text-surface-500 mt-1">
-              {m.account_setup_account_name_hint()}
-            </span>
-          </label>
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_your_name_label()}</span>
-            <div class="relative mt-1">
-              <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                <Icon name="contacts" size={14} />
-              </span>
-              <input
-                type="text"
-                bind:value={personName}
-                placeholder={m.account_setup_your_name_placeholder()}
-                class="input w-full pl-8 pr-3 py-2 rounded-lg"
-              />
-            </div>
-            <span class="block text-xs text-surface-500 mt-1">
-              {m.account_setup_your_name_hint()}
-            </span>
-          </label>
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_email_label()}</span>
-            <div class="relative mt-1">
-              <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                <Icon name="email-envelope" size={14} />
-              </span>
-              <input
-                type="email"
-                bind:value={email}
-                placeholder={m.account_setup_email_placeholder()}
-                class="input w-full pl-8 pr-3 py-2 rounded-lg"
-                onblur={autoFillServers}
-                disabled={discovering}
-              />
-            </div>
-            {#if discovering}
-              <span class="text-xs text-surface-500 mt-1 flex items-center gap-1">
-                <Icon name="loading" size={12} />
-                {m.account_setup_email_discovering()}
-              </span>
-            {:else if discoveryHint}
-              <span class="text-xs text-surface-500 mt-1 flex items-center gap-1">
-                <Icon name="info" size={12} />
-                {discoveryHint}
-              </span>
-            {/if}
-          </label>
-
-          <!-- Provider pick-list (#413).  Picking a known provider
-               copies its published server settings into the IMAP/SMTP
-               steps — discovery is no longer the only path.  The
-               fields on the next steps stay editable, so manual
-               override always works. -->
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_provider_label()}</span>
-            <Select
-              class="w-full mt-1"
-              bind:value={selectedPresetId}
-              options={[
-                { value: 'auto', label: m.account_setup_provider_auto() },
-                ...presets.map((p) => ({ value: p.id, label: p.display_name })),
-              ]}
-              onchange={(v) => applyPreset(v)}
-            />
-            <span class="block text-xs text-surface-500 mt-1">
-              {m.account_setup_provider_hint()}
-            </span>
-          </label>
-        </div>
-
-      <!-- Step 1: IMAP settings -->
-      {:else if step === 1}
-        <div>
-          <div class="mb-4">
-            <JmapServerFields bind:useJmap bind:url={jmapUrl} {email} mailHost={imapHost} />
-          </div>
-          {#if !useJmap}
-            <p class="text-sm text-surface-500 mb-4">
-              {m.account_setup_imap_explainer()}
-            </p>
-            <!-- Preset-specific requirement (#413): some providers ship
-                 with remote access off, or reject the normal account
-                 password over IMAP.  Surface that *before* the user
-                 types credentials that can't work. -->
-            {#if activePreset?.hint === 'enable-remote-access'}
-              <div class="text-xs text-surface-600 dark:text-surface-400 mb-4 p-3 rounded-lg border border-warning-500/40 bg-warning-500/5 flex items-start gap-2">
-                <span class="mt-0.5"><Icon name="warning" size={14} /></span>
-                <span>{m.account_setup_provider_hint_enable_remote_access({ provider: activePreset.display_name })}</span>
-              </div>
-          {/if}
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_imap_server_label()}</span>
-            <div class="relative mt-1">
-              <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                <Icon name="cloud" size={14} />
-              </span>
-              <input
-                type="text"
-                bind:value={imapHost}
-                placeholder={m.account_setup_imap_server_placeholder()}
-                class="input w-full pl-8 pr-3 py-2 rounded-lg"
-              />
-            </div>
-          </label>
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_port_label()}</span>
-            <input
-              type="number"
-              bind:value={imapPort}
-              class="input w-full mt-1 px-3 py-2 rounded-lg"
-            />
-          </label>
-          {/if}
-          <label class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_password_label()}</span>
-            <PasswordInput
-              bind:value={password}
-              placeholder={useJmap ? m.account_setup_jmap_password_placeholder() : m.account_setup_password_placeholder()}
-              class="mt-1"
-              inputClass="pl-8 py-2 rounded-lg"
-              autocomplete="current-password"
-            >
-              <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                <Icon name="lock" size={14} />
-              </span>
-            </PasswordInput>
-            <span class="block text-xs text-surface-500 mt-1">
-              {m.account_setup_password_hint()}
-            </span>
-            {#if useJmap}
-              <span class="block text-xs text-surface-500 mt-1">{m.account_setup_jmap_token_hint()}</span>
-            {:else if activePreset?.hint === 'app-password'}
-              <span class="block text-xs text-warning-600 dark:text-warning-400 mt-1">
-                {m.account_setup_provider_hint_app_password({ provider: activePreset.display_name })}
-              </span>
-            {/if}
-          </label>
-        </div>
-
-      <!-- Step 2: SMTP settings -->
-      {:else if step === 2}
-        <div>
-          {#if !useJmap}
-            <p class="text-sm text-surface-500 mb-4">
-              {m.account_setup_smtp_explainer()}
-            </p>
-            <label class="block mb-4">
-              <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_smtp_server_label()}</span>
-              <div class="relative mt-1">
-                <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center" aria-hidden="true">
-                  <Icon name="cloud" size={14} />
-                </span>
-                <input
-                  type="text"
-                  bind:value={smtpHost}
-                  placeholder={m.account_setup_smtp_server_placeholder()}
-                  class="input w-full pl-8 pr-3 py-2 rounded-lg"
-                />
-              </div>
-            </label>
-            <label class="block mb-4">
-              <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_port_label()}</span>
-              <input
-                type="number"
-                bind:value={smtpPort}
-                class="input w-full mt-1 px-3 py-2 rounded-lg"
-              />
-            </label>
-          {/if}
-
-          <!-- #317 — must be a plain <div>, not a <label>.  A <label>
-               wrapping the RichTextEditor redirects click focus to the
-               first labelable form control inside (one of the toolbar
-               <button>s), so clicking into the contenteditable would
-               immediately un-focus the editor and leave the user
-               unable to type.  The text below uses a <span> rather
-               than a <label for=…> because Tiptap's contenteditable
-               isn't a labelable form control. -->
-          <div class="block mb-4">
-            <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_signature_label()}</span>
-            <!-- #248 — rich-text signature editor.  HTML output rides
-                 through unchanged via `Account.signature`; Compose's
-                 `signatureBlock` detects the HTML shape and passes it
-                 through verbatim (legacy plain-text signatures still
-                 work via the same code path). -->
-            <div class="signature-editor-shell mt-1">
-              <RichTextEditor
-                content={signature}
-                placeholder={m.account_setup_signature_placeholder()}
-                onchange={(html) => (signature = html)}
-              />
-            </div>
-            <span class="block text-xs text-surface-500 mt-1">
-              {m.account_setup_signature_hint()}
-            </span>
-          </div>
-        </div>
-
-      <!-- Step 3: optional Nextcloud connect (#413).  Reached only
-           after `add_account` succeeded — the shared NextcloudConnect
-           card drives the Login Flow v2; the backend persists the
-           account itself. -->
-      {:else if step === 3}
-        <div>
-          <p class="text-sm text-surface-500 mb-4">
-            {m.account_setup_nextcloud_explainer()}
-          </p>
-          {#if ncAccount}
-            <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-sm text-surface-700 dark:text-surface-300 flex items-start gap-2">
-              <span class="text-success-500 mt-0.5"><Icon name="success" size={16} /></span>
-              <span>
-                {m.account_setup_nextcloud_connected({
-                  user: ncAccount.display_name ?? ncAccount.username,
-                  server: ncAccount.server_url,
-                })}
-              </span>
-            </div>
-          {:else}
-            <NextcloudConnect onconnected={onNcConnected} />
-          {/if}
-        </div>
-
-      <!-- Step 4: contacts & calendar source (#413).  Optional like
-           the Nextcloud step; "no extra source" is the default. -->
-      {:else if step === 4}
-        <div>
-          <p class="text-sm text-surface-500 mb-4">
-            {m.account_setup_dav_explainer()}
-          </p>
-
-          {#if davConfigured}
-            <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-sm text-surface-700 dark:text-surface-300 flex items-start gap-2">
-              <span class="text-success-500 mt-0.5"><Icon name="success" size={16} /></span>
-              <span>
-                {#if davConfigured.kind === 'dav'}
-                  {m.account_setup_dav_added_dav({ name: davConfigured.name })}
-                {:else}
-                  {m.account_setup_dav_added_local({ name: davConfigured.name })}
-                {/if}
-              </span>
-            </div>
-          {:else}
-            <!-- Source choice -->
-            <div class="space-y-2 mb-4">
-              {#each [
-                { value: 'skip', label: m.account_setup_dav_option_skip(), hint: m.account_setup_dav_option_skip_hint() },
-                { value: 'dav', label: m.account_setup_dav_option_dav(), hint: m.account_setup_dav_option_dav_hint() },
-                { value: 'local', label: m.account_setup_dav_option_local(), hint: m.account_setup_dav_option_local_hint() },
-              ] as opt (opt.value)}
-                <label class="flex items-start gap-2 p-3 rounded-lg cursor-pointer border transition-colors {davChoice === opt.value
-                  ? 'border-primary-500/60 bg-primary-500/5'
-                  : 'border-surface-300 dark:border-surface-600 hover:bg-surface-200/40 dark:hover:bg-surface-700/30'}">
-                  <input
-                    type="radio"
-                    class="radio mt-0.5"
-                    name="dav-source-choice"
-                    value={opt.value}
-                    bind:group={davChoice}
-                  />
-                  <span class="min-w-0">
-                    <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">{opt.label}</span>
-                    <span class="block text-xs text-surface-500">{opt.hint}</span>
-                  </span>
-                </label>
-              {/each}
-            </div>
-
-            {#if davChoice !== 'skip'}
-              <label class="block mb-3">
-                <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_dav_display_name_label()}</span>
-                <input
-                  type="text"
-                  bind:value={davDisplayName}
-                  placeholder={m.account_setup_dav_display_name_placeholder()}
-                  class="input w-full mt-1 px-3 py-2 rounded-lg"
-                />
-              </label>
-            {/if}
-
-            {#if davChoice === 'dav'}
-              <label class="block mb-3">
-                <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_dav_server_url_label()}</span>
-                <input
-                  type="text"
-                  bind:value={davServerUrl}
-                  placeholder="https://dav.example.com"
-                  class="input w-full mt-1 px-3 py-2 rounded-lg"
-                />
-              </label>
-              <label class="block mb-3">
-                <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_dav_username_label()}</span>
-                <input
-                  type="text"
-                  bind:value={davUsername}
-                  class="input w-full mt-1 px-3 py-2 rounded-lg"
-                />
-              </label>
-              <label class="block mb-3">
-                <span class="text-sm font-medium text-surface-700 dark:text-surface-300">{m.account_setup_dav_password_label()}</span>
-                <PasswordInput
-                  bind:value={davPassword}
-                  class="mt-1"
-                  inputClass="pl-3 py-2 rounded-lg"
-                  autocomplete="current-password"
-                />
-              </label>
-            {/if}
-
-            {#if davChoice !== 'skip'}
-              <div class="flex items-center gap-6 mb-4">
-                <div class="flex items-center gap-2">
-                  <Toggle bind:checked={davUseContacts} label={m.account_setup_dav_use_contacts()} />
-                  <span class="text-sm text-surface-700 dark:text-surface-300">{m.account_setup_dav_use_contacts()}</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <Toggle bind:checked={davUseCalendars} label={m.account_setup_dav_use_calendars()} />
-                  <span class="text-sm text-surface-700 dark:text-surface-300">{m.account_setup_dav_use_calendars()}</span>
-                </div>
-              </div>
-
-              {#if davError}
-                <div class="text-sm text-error-500 mb-4 p-3 bg-error-500/10 rounded-lg flex items-start gap-2">
-                  <span class="mt-0.5"><Icon name="error" size={16} /></span>
-                  <span>{davError}</span>
-                </div>
-              {/if}
-
-              <!-- Self-signed cert trust prompt (#253) — same shape
-                   as the IMAP step's, but backed by DAV-scoped state
-                   so trusting retries addDavSource, not submit(). -->
-              {#if davPendingCert}
-                <div class="mb-4 p-4 rounded-lg border border-warning-500/40 bg-warning-500/5">
-                  <p class="text-sm font-medium mb-1 flex items-center gap-2">
-                    <Icon name="lock" size={16} />
-                    {m.account_setup_cert_title()}
-                  </p>
-                  <p class="text-xs text-surface-500 mb-3">
-                    {m.account_setup_dav_cert_explainer()}
-                  </p>
-                  <CertFingerprints servers={[davPendingCert]} />
-                  <div class="flex gap-2">
-                    <button
-                      type="button"
-                      class="btn btn-sm preset-filled-primary-500"
-                      onclick={trustDavPendingCert}
-                    >{m.account_setup_cert_button_trust()}</button>
-                    <button
-                      type="button"
-                      class="btn btn-sm preset-outlined-surface-500"
-                      onclick={() => (davPendingCert = null)}
-                    >{m.account_setup_cert_button_cancel()}</button>
-                  </div>
-                </div>
-              {/if}
-
-              {#if davTrustedCerts.length > 0 && !davPendingCert}
-                <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
-                  <Icon name="verified" size={14} />
-                  {m.account_setup_cert_trusting({ count: davTrustedCerts.length })}
-                </div>
-              {/if}
-
-              <button
-                class="btn preset-filled-primary-500 flex items-center gap-1"
-                onclick={addDavSource}
-                disabled={davSaving}
-              >
-                {#if davSaving}
-                  <Icon name="loading" size={14} />
-                  {m.account_setup_dav_button_adding()}
-                {:else}
-                  <Icon name="plus" size={14} />
-                  {m.account_setup_dav_button_add()}
-                {/if}
-              </button>
-            {/if}
-          {/if}
-        </div>
-      {/if}
-
-      <!-- Error message -->
-      {#if error}
-        <div class="text-sm text-error-500 mb-4 p-3 bg-error-500/10 rounded-lg flex items-start gap-2">
-          <span class="mt-0.5"><Icon name="error" size={16} /></span>
-          <span>{error}</span>
-        </div>
-      {/if}
-
-      <!-- TLS-trust prompt. Shown when test_connection failed with a
-           cert error and probe_server_certificate succeeded in
-           capturing the leaf cert. The user gets the SHA-256 to
-           compare against their server, then chooses whether to
-           trust it for this account. -->
-      {#if pendingCerts.length > 0}
-        <div class="mb-4 p-4 rounded-lg border border-warning-500/40 bg-warning-500/5">
-          <p class="text-sm font-medium mb-1 flex items-center gap-2">
-            <Icon name="lock" size={16} />
-            {m.account_setup_cert_title()}
-          </p>
-          <p class="text-xs text-surface-500 mb-3">
-            {m.account_setup_cert_explainer()}
-          </p>
-          <CertFingerprints servers={pendingCerts} />
-          <div class="flex gap-2">
-            <button
-              type="button"
-              class="btn btn-sm preset-filled-primary-500"
-              onclick={trustPendingCert}
-            >{m.account_setup_cert_button_trust()}</button>
-            <button
-              type="button"
-              class="btn btn-sm preset-outlined-surface-500"
-              onclick={dismissCertPrompt}
-            >{m.account_setup_cert_button_cancel()}</button>
-          </div>
-        </div>
-      {/if}
-
-      {#if trustedCerts.length > 0 && pendingCerts.length === 0}
-        <div class="mb-4 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
-          <Icon name="verified" size={14} />
-          {m.account_setup_cert_trusting({ count: trustedCerts.length })}
-        </div>
-      {/if}
-
-      <!-- Navigation buttons.  Back is hidden on the Nextcloud step:
-           the mail account is already saved at that point, so going
-           "back" into the credential steps would suggest edits that
-           won't be re-submitted. -->
-      <div class="flex justify-between mt-6">
-        {#if step > 0 && step <= submitStep}
-          <button class="btn preset-outlined-surface-500 flex items-center gap-1" onclick={prevStep}>
-            <Icon name="arrow-left" size={14} />
-            {m.account_setup_button_back()}
-          </button>
-        {:else}
-          <div></div>
-        {/if}
-
-        {#if step < submitStep}
-          <button class="btn preset-filled-primary-500 flex items-center gap-1" onclick={nextStep}>
-            {m.account_setup_button_next()}
-            <Icon name="arrow-right" size={14} />
-          </button>
-        {:else if step === submitStep}
-          <button
-            class="btn preset-filled-primary-500 flex items-center gap-1"
-            onclick={submit}
-            disabled={saving}
-          >
-            {#if saving}
-              <Icon name="loading" size={14} />
-              {m.account_setup_button_saving()}
-            {:else}
-              <Icon name="add-account" size={14} />
-              {m.account_setup_button_add_account()}
-            {/if}
-          </button>
-        {:else if step < totalSteps - 1}
-          <button
-            class="btn preset-filled-primary-500 flex items-center gap-1"
-            onclick={() => {
-              error = ''
-              step++
-            }}
-          >
-            {#if ncAccount}
-              {m.account_setup_button_next()}
-            {:else}
-              {m.account_setup_button_skip()}
-            {/if}
-            <Icon name="arrow-right" size={14} />
-          </button>
-        {:else}
-          <button
-            class="btn preset-filled-primary-500 flex items-center gap-1"
-            onclick={() => oncomplete()}
-          >
-            <Icon name="success" size={14} />
-            {m.account_setup_button_finish()}
-          </button>
-        {/if}
+{#snippet trustPrompt(servers: ProbedCert[], explainer: string, trust: () => void, cancel: () => void)}
+  <div class="uk-note warn" role="alert">
+    <Icon name="warning" size={18} />
+    <div class="uk-tx uk-col gap-2">
+      <p class="font-semibold">{m.account_setup_cert_title()}</p>
+      <p>{explainer}</p>
+      <CertFingerprints {servers} />
+      <div class="uk-r">
+        <button type="button" class="uk-btn sml" onclick={trust}>{m.account_setup_cert_button_trust()}</button>
+        <button type="button" class="uk-btn sml q" onclick={cancel}>{m.account_setup_cert_button_cancel()}</button>
       </div>
-</WizardShell>
+    </div>
+  </div>
+{/snippet}
 
-<style>
-  /* #248 — fixed-height shell so the embedded `RichTextEditor`
-     has bounded vertical room (its scroller is `flex-1 min-h-0`).
-     Same shape as the signature shell in AccountSettings. */
-  :global(.signature-editor-shell) {
-    height: 16rem;
-    min-height: 16rem;
-    border: 1px solid var(--color-surface-300);
-    border-radius: 0.5rem;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-  }
-  :global([data-mode='dark'] .signature-editor-shell) {
-    border-color: var(--color-surface-700);
-  }
-</style>
+{#snippet errorNote(text: string)}
+  <div class="uk-note err" role="alert">
+    <Icon name="error" size={18} />
+    <span class="uk-tx wrap-break-word">{text}</span>
+  </div>
+{/snippet}
+
+<WizardShell label={m.account_setup_welcome_title()} {steps} {step} oncancel={canCancel ? handleCancel : undefined}>
+  <!-- DNS may answer after the user went on. -->
+  {#if unconfirmed && !useJmap && step <= submitStep}
+    <ConfirmServers
+      domain={unconfirmed.domain}
+      servers={[
+        `${m.account_setup_step_imap()}: ${unconfirmed.servers.imap_host}`,
+        `${m.account_setup_step_smtp()}: ${unconfirmed.servers.smtp_host}`,
+      ]}
+      onanswer={answerUnconfirmed}
+    />
+  {/if}
+
+  {#if step === 0}
+    <label class="uk-lab">
+      <span>{m.account_setup_your_name_label()}</span>
+      <input type="text" class="uk-fld" bind:value={personName} placeholder={m.account_setup_your_name_placeholder()} autocomplete="name" />
+    </label>
+    <label class="uk-lab">
+      <span>{m.account_setup_email_label()}</span>
+      <input
+        type="email"
+        class="uk-fld"
+        bind:value={email}
+        placeholder={m.account_setup_email_placeholder()}
+        autocomplete="email"
+        onblur={autoFillServers}
+        disabled={discovering}
+      />
+      {#if discovering || discoveryHint}
+        <span class="uk-sm uk-m uk-r" role="status">
+          <Icon name={discovering ? 'loading' : 'info'} size={16} />
+          {discovering ? m.account_setup_email_discovering() : discoveryHint}
+        </span>
+      {/if}
+    </label>
+    <label class="uk-lab">
+      <span>{m.account_setup_account_name_label()}</span>
+      <input type="text" class="uk-fld" bind:value={displayName} placeholder={m.account_setup_account_name_placeholder()} />
+      <span class="uk-sm uk-m">{m.account_setup_account_name_hint()}</span>
+    </label>
+    <!-- Not only by discovery (#413): the settings of a known provider
+         are filled in and can still be changed. -->
+    <div class="uk-lab">
+      <span>{m.account_setup_provider_label()}</span>
+      <Select
+        class="w-full"
+        ariaLabel={m.account_setup_provider_label()}
+        bind:value={selectedPresetId}
+        options={[
+          { value: 'auto', label: m.account_setup_provider_auto() },
+          ...presets.map((p) => ({ value: p.id, label: p.display_name })),
+        ]}
+        onchange={(v) => applyPreset(v)}
+      />
+    </div>
+  {:else if step === 1}
+    {#if discoveryHint}<Notice text={discoveryHint} />{/if}
+    {#if !useJmap}
+      <!-- Some providers have IMAP switched off at first (#413). -->
+      {#if activePreset?.hint === 'enable-remote-access'}
+        <Notice tone="warning" text={m.account_setup_provider_hint_enable_remote_access({ provider: activePreset.display_name })} />
+      {/if}
+      <div class="grid grid-cols-[minmax(0,1fr)_96px] gap-x-3 gap-y-3.5">
+        <label class="uk-lab">
+          <span>{m.account_setup_step_imap()}</span>
+          <input type="text" class="uk-fld" bind:value={imapHost} placeholder={m.account_setup_imap_server_placeholder()} />
+        </label>
+        <label class="uk-lab">
+          <span>{m.account_setup_port_label()}</span>
+          <input type="number" class="uk-fld" bind:value={imapPort} />
+        </label>
+        <label class="uk-lab">
+          <span>{m.account_setup_step_smtp()}</span>
+          <input type="text" class="uk-fld" bind:value={smtpHost} placeholder={m.account_setup_smtp_server_placeholder()} />
+        </label>
+        <label class="uk-lab">
+          <span>{m.account_setup_port_label()}</span>
+          <input type="number" class="uk-fld" bind:value={smtpPort} />
+        </label>
+      </div>
+    {/if}
+    <label class="uk-lab">
+      <span>{m.account_setup_password_label()}</span>
+      <PasswordInput
+        bind:value={password}
+        placeholder={useJmap ? m.account_setup_jmap_password_placeholder() : m.account_setup_password_placeholder()}
+        autocomplete="current-password"
+      />
+      <span class={['uk-sm', !useJmap && activePreset?.hint === 'app-password' ? 'text-warn' : 'uk-m']}>
+        {useJmap
+          ? m.account_setup_jmap_token_hint()
+          : activePreset?.hint === 'app-password'
+            ? m.account_setup_provider_hint_app_password({ provider: activePreset.display_name })
+            : m.account_setup_password_hint()}
+      </span>
+    </label>
+    <JmapServerFields bind:useJmap bind:url={jmapUrl} {email} mailHost={imapHost} />
+    {#if trustedCerts.length > 0 && pendingCerts.length === 0}
+      <Notice icon="verified" text={m.account_setup_cert_trusting({ count: trustedCerts.length })} />
+    {/if}
+  {:else if step === 2}
+    {#if ncAccount}
+      <Notice
+        tone="success"
+        text={m.account_setup_nextcloud_connected({
+          user: ncAccount.display_name ?? ncAccount.username,
+          server: ncAccount.server_url,
+        })}
+      />
+    {:else}
+      <NextcloudConnect onconnected={onNcConnected} />
+    {/if}
+
+    <hr class="border-(--uk-line)" />
+    {#if davConfigured}
+      <Notice
+        tone="success"
+        text={davConfigured.kind === 'dav'
+          ? m.account_setup_dav_added_dav({ name: davConfigured.name })
+          : m.account_setup_dav_added_local({ name: davConfigured.name })}
+      />
+    {:else}
+      <div class="uk-col gap-3">
+        <p class="uk-s2">{m.account_setup_dav_explainer()}</p>
+        {#each [{ value: 'dav' as const, label: m.account_setup_dav_option_dav(), hint: m.account_setup_dav_option_dav_hint() }, { value: 'local' as const, label: m.account_setup_dav_option_local(), hint: m.account_setup_dav_option_local_hint() }] as option (option.value)}
+          {const on = $derived(davChoice === option.value)}
+          <!-- A second click takes the choice back. -->
+          <button class="uk-prev h-auto! min-h-[60px] py-2 text-start" aria-pressed={on} onclick={() => (davChoice = on ? 'skip' : option.value)}>
+            <span class={['uk-cb rounded-full!', on && 'y']}><Icon name="check" size={14} /></span>
+            <span class="uk-grow uk-col">
+              <span>{option.label}</span>
+              <span class="uk-sm uk-m">{option.hint}</span>
+            </span>
+          </button>
+        {/each}
+      </div>
+      {#if davChoice !== 'skip'}
+        <label class="uk-lab">
+          <span>{m.account_setup_dav_display_name_label()}</span>
+          <input type="text" class="uk-fld" bind:value={davDisplayName} placeholder={m.account_setup_dav_display_name_placeholder()} />
+        </label>
+        {#if davChoice === 'dav'}
+          <label class="uk-lab">
+            <span>{m.account_setup_dav_server_url_label()}</span>
+            <input type="text" class="uk-fld" bind:value={davServerUrl} placeholder="https://dav.example.com" />
+          </label>
+          <label class="uk-lab">
+            <span>{m.account_setup_dav_username_label()}</span>
+            <input type="text" class="uk-fld" bind:value={davUsername} autocomplete="username" />
+          </label>
+          <label class="uk-lab">
+            <span>{m.account_setup_dav_password_label()}</span>
+            <PasswordInput bind:value={davPassword} autocomplete="current-password" />
+          </label>
+        {/if}
+        <div class="uk-r flex-wrap gap-6!">
+          <span class="uk-r gap-3!">
+            <Toggle bind:checked={davUseContacts} label={m.account_setup_dav_use_contacts()} />
+            {m.account_setup_dav_use_contacts()}
+          </span>
+          <span class="uk-r gap-3!">
+            <Toggle bind:checked={davUseCalendars} label={m.account_setup_dav_use_calendars()} />
+            {m.account_setup_dav_use_calendars()}
+          </span>
+        </div>
+        {#if davError}{@render errorNote(davError)}{/if}
+        <!-- As for the mail server, but it tries this source again (#253). -->
+        {#if davPendingCert}
+          {@render trustPrompt([davPendingCert], m.account_setup_dav_cert_explainer(), trustDavPendingCert, () => (davPendingCert = null))}
+        {:else if davTrustedCerts.length > 0}
+          <Notice icon="verified" text={m.account_setup_cert_trusting({ count: davTrustedCerts.length })} />
+        {/if}
+        <div>
+          <button class="uk-btn" onclick={addDavSource} disabled={davSaving}>
+            {#if davSaving}<Icon name="loading" size={18} />{/if}
+            {davSaving ? m.account_setup_dav_button_adding() : m.account_setup_dav_button_add()}
+          </button>
+        </div>
+      {/if}
+    {/if}
+  {:else}
+    <!-- No `<label>` around the editor (#317): a click into the text would
+         go to the first button of its toolbar. -->
+    <div class="uk-card flex h-64 flex-none flex-col">
+      <RichTextEditor
+        content={signature}
+        placeholder={m.account_setup_signature_placeholder()}
+        onchange={(html) => (signature = html)}
+      />
+    </div>
+    <div class="uk-note">
+      <Icon name="import-mail" size={18} />
+      <span class="uk-tx">{m.account_setup_import_offer()}</span>
+      <button class="uk-btn sml" onclick={() => void finish(true)}>{m.settings_archives_import_button()}</button>
+    </div>
+  {/if}
+
+  {#if error}{@render errorNote(error)}{/if}
+  {#if pendingCerts.length > 0}
+    {@render trustPrompt(pendingCerts, m.account_setup_cert_explainer(), trustPendingCert, dismissCertPrompt)}
+  {/if}
+
+  {#snippet actions()}
+    <!-- No way back once the account is saved: changes to the login
+         wouldn't be sent again. -->
+    {#if step === submitStep}
+      <button class="uk-btn q" disabled={saving} onclick={prevStep}>{m.account_setup_button_back()}</button>
+    {:else if step === 0 && canCancel}
+      <button class="uk-btn q" onclick={handleCancel}>{m.account_setup_cert_button_cancel()}</button>
+    {:else if step === 3}
+      <button class="uk-btn q" onclick={prevStep}>{m.account_setup_button_back()}</button>
+    {/if}
+    <span class="uk-grow"></span>
+    {#if step === 0}
+      <button class="uk-btn pri" onclick={nextStep}>{m.account_setup_button_next()}</button>
+    {:else if step === submitStep}
+      <button class="uk-btn pri" onclick={submit} disabled={saving}>
+        {#if saving}<Icon name="loading" size={18} />{/if}
+        {saving ? m.account_setup_button_saving() : m.account_setup_button_next()}
+      </button>
+    {:else if step === 2}
+      <button class="uk-btn pri" onclick={nextStep}>
+        {ncAccount || davConfigured ? m.account_setup_button_next() : m.account_setup_button_skip()}
+      </button>
+    {:else}
+      <button class="uk-btn pri" onclick={() => void finish()}>{m.account_setup_button_finish()}</button>
+    {/if}
+  {/snippet}
+</WizardShell>

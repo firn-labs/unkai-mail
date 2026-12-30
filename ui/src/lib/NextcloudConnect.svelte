@@ -215,83 +215,57 @@
   }
 </script>
 
-{#if error}
-  <div class="text-sm text-error-500 p-3 bg-error-500/10 rounded-lg mb-3">{error}</div>
-{/if}
+<div class="uk-col gap-3">
+  {#if error}
+    <div class="uk-note err" role="alert"><span class="uk-tx">{error}</span></div>
+  {/if}
 
-{#if !connecting}
-  <div>
-    <label class="text-xs text-surface-500 block mb-1" for="nc-connect-server">
-      {m.nextcloud_connect_server_url_label()}
-    </label>
-    <div class="flex gap-2">
-      <input
-        id="nc-connect-server"
-        class="input flex-1 px-3 py-1.5 text-sm rounded-lg"
-        placeholder="https://cloud.example.com"
-        bind:value={serverInput}
-        onkeydown={(e) => e.key === 'Enter' && startConnect()}
-      />
-      <button
-        class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center gap-1.5 shrink-0"
-        onclick={startConnect}
-      >
-        <Icon name="cloud" size={14} />
-        {m.nextcloud_connect_button_connect()}
-      </button>
+  {#if !connecting}
+    <div class="uk-col gap-1.5">
+      <label class="uk-lab" for="nc-connect-server">{m.nextcloud_connect_server_url_label()}</label>
+      <div class="uk-r">
+        <input
+          id="nc-connect-server"
+          class="uk-fld"
+          placeholder="https://cloud.example.com"
+          bind:value={serverInput}
+          onkeydown={(e) => e.key === 'Enter' && startConnect()}
+        />
+        <button class="uk-btn flex-none" onclick={startConnect}>{m.nextcloud_connect_button_connect()}</button>
+      </div>
     </div>
 
-    <!-- Self-signed cert trust prompt (#253).  Same shape as
-         AccountSetup's IMAP-side prompt: full chain SHA-256
-         fingerprints, trust / cancel CTA. -->
+    <!-- A certificate that no known authority signed (#253). -->
     {#if pendingCert}
-      <div class="mt-4 p-4 rounded-lg border border-warning-500/40 bg-warning-500/5">
-        <p class="text-sm font-medium mb-1">
-          {m.nextcloud_connect_cert_title()}
-        </p>
-        <p class="text-xs text-surface-500 mb-3">
-          {m.nextcloud_connect_cert_explainer()}
-        </p>
-        <CertFingerprints servers={[pendingCert]} />
-        <div class="flex gap-2">
-          <button
-            type="button"
-            class="btn btn-sm preset-filled-primary-500"
-            onclick={trustPendingNcCert}
-          >{m.nextcloud_connect_cert_button_trust()}</button>
-          <button
-            type="button"
-            class="btn btn-sm preset-outlined-surface-500"
-            onclick={dismissPendingNcCert}
-          >{m.nextcloud_connect_cert_button_cancel()}</button>
+      <div class="uk-note warn">
+        <Icon name="warning" size={18} />
+        <div class="uk-tx uk-col gap-2">
+          <p class="font-semibold">{m.nextcloud_connect_cert_title()}</p>
+          <p>{m.nextcloud_connect_cert_explainer()}</p>
+          <CertFingerprints servers={[pendingCert]} />
+          <div class="uk-r">
+            <button type="button" class="uk-btn sml" onclick={trustPendingNcCert}>{m.nextcloud_connect_cert_button_trust()}</button>
+            <button type="button" class="uk-btn sml q" onclick={dismissPendingNcCert}>{m.nextcloud_connect_cert_button_cancel()}</button>
+          </div>
         </div>
       </div>
-    {/if}
-
-    {#if trustedCerts.length > 0 && !pendingCert}
-      <div class="mt-3 p-3 rounded-lg border border-success-500/30 bg-success-500/5 text-xs text-surface-600 dark:text-surface-400 flex items-center gap-2">
-        <Icon name="verified" size={14} />
+    {:else if trustedCerts.length > 0}
+      <p class="uk-sm uk-m uk-r">
+        <Icon name="verified" size={16} />
         {m.nextcloud_connect_trusting({ count: trustedCerts.length })}
-      </div>
-    {/if}
-  </div>
-{:else}
-  <!-- Waiting for browser auth -->
-  <div class="space-y-2">
-    <p class="text-sm flex items-center gap-2">
-      <Icon name="loading" size={14} />
-      {m.nextcloud_connect_waiting()}
-    </p>
-    {#if pendingLoginUrl}
-      <p class="text-xs text-surface-500">
-        {m.nextcloud_connect_waiting_fallback()}
-        <a class="underline text-primary-500 break-all" href={pendingLoginUrl} target="_blank" rel="noopener">
-          {pendingLoginUrl}
-        </a>
       </p>
     {/if}
-    <button class="btn btn-sm preset-outlined-surface-500" onclick={cancelConnect}>
-      {m.nextcloud_connect_button_cancel()}
-    </button>
-  </div>
-{/if}
+  {:else}
+    <div class="uk-r" role="status">
+      <Icon name="loading" size={18} />
+      <span class="uk-grow">{m.nextcloud_connect_waiting()}</span>
+      <button class="uk-btn sml q" onclick={cancelConnect}>{m.nextcloud_connect_button_cancel()}</button>
+    </div>
+    {#if pendingLoginUrl}
+      <p class="uk-sm uk-m">
+        {m.nextcloud_connect_waiting_fallback()}
+        <a class="uk-lnk wrap-anywhere" href={pendingLoginUrl} target="_blank" rel="noopener">{pendingLoginUrl}</a>
+      </p>
+    {/if}
+  {/if}
+</div>

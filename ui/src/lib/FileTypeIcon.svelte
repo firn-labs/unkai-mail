@@ -171,7 +171,7 @@
   <svg
     xmlns="http://www.w3.org/2000/svg"
     viewBox="0 0 24 24"
-    class="{cls} text-surface-400 dark:text-surface-500 shrink-0"
+    class="{cls} text-muted shrink-0"
     aria-hidden="true"
   >
     <path

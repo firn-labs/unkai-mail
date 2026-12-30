@@ -52,9 +52,9 @@
   )
 </script>
 
-<div class="rounded-lg overflow-hidden border border-surface-200 dark:border-surface-700">
+<div class="uk-card">
   {#if caption}
-    <div class="px-3 py-2 text-xs text-surface-600 dark:text-surface-300 bg-surface-100 dark:bg-surface-800 truncate" title={caption}>
+    <div class="uk-sm uk-s2 uk-el px-3 py-2" title={caption}>
       {caption}
     </div>
   {/if}
@@ -64,18 +64,18 @@
   <iframe
     title={m.map_preview_iframe_title()}
     src={embedUrl}
-    class="w-full h-[220px] block bg-surface-100 dark:bg-surface-800"
+    class="block h-[220px] w-full bg-(--uk-raised)"
     sandbox="allow-scripts"
     referrerpolicy="no-referrer"
     loading="lazy"
   ></iframe>
-  <div class="flex items-center justify-between px-3 py-1 text-[10px] text-surface-500 bg-surface-100 dark:bg-surface-800">
+  <div class="uk-m flex items-center justify-between px-3 py-1 text-xs">
     <span>{m.map_preview_attribution()}</span>
     <a
       href={openInOsmUrl}
       target="_blank"
       rel="noopener noreferrer"
-      class="underline hover:text-primary-500"
+      class="uk-lnk"
     >
       {m.map_preview_open_external()}
     </a>

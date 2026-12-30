@@ -90,3 +90,13 @@ export function quotableBody(text: string | null | undefined, html: string | nul
 export function htmlToText(html: string): string {
   return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
 }
+
+/** The first words of an HTML string on one line, with a comma between
+ *  its paragraphs and lines. */
+export function htmlToPreview(html: string): string {
+  const lines = htmlToText(html.replace(/<br|<\/(?:p|div|li|tr|h[1-6])>/gi, '\n$&')).split('\n')
+  return lines
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(', ')
+}

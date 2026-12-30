@@ -8,18 +8,16 @@
 </script>
 
 {#each servers as { host, chain }}
-  <p class="text-xs mb-1">
-    <span class="text-surface-500">{m.account_setup_cert_host_label()}</span>
-    <span class="font-mono">{host}</span>
-  </p>
-  <div class="text-xs mb-3">
-    <p class="text-surface-500 mb-1">
-      {m.account_setup_cert_fingerprint({ count: chain.length - 1 })}
+  <div class="uk-col gap-1.5 rounded-xl bg-(--uk-raised) px-4 py-3">
+    <p class="uk-r">
+      <span class="uk-m">{m.account_setup_cert_host_label()}</span>
+      <span class="uk-mono wrap-anywhere">{host}</span>
     </p>
-    <ul class="space-y-1">
+    <p class="uk-sm uk-m">{m.account_setup_cert_fingerprint({ count: chain.length - 1 })}</p>
+    <ul class="uk-col gap-2">
       {#each chain as { sha256 }, i (sha256)}
-        <li class="font-mono break-all">
-          <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
+        <li class="uk-mono wrap-anywhere">
+          <span class="uk-m">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
           {sha256}
         </li>
       {/each}

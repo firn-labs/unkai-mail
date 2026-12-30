@@ -28,14 +28,16 @@
    *                       it wherever it wants
    */
 
+  import type { Snippet } from 'svelte'
   import * as api from './api'
   import { isNextcloudSource } from './ncSources'
   import { formatError } from './errors'
-  import Icon, { type IconName } from './Icon.svelte'
+  import Icon from './Icon.svelte'
+  import { formatDay } from './relativeTime'
   import Select from './Select.svelte'
-  import FileTypeIcon from './FileTypeIcon.svelte'
   import NcPreview from './NcPreview.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   interface NextcloudCapabilities {
     version?: string | null
@@ -84,23 +86,9 @@
      *  (file/folder counts, content_type lookup) doesn't have to
      *  care about whether the user is searching. */
     filterQuery?: string
-    /** Suppress the inline `+` button on the breadcrumbs row when
-     *  the parent provides its own "New folder" affordance in a
-     *  header / toolbar.  The inline-name-input row is unaffected;
-     *  it still appears once the create flow is triggered, no
-     *  matter who triggered it. */
-    hideInlineNewFolderTrigger?: boolean
-    /** Same callback-ref pattern Compose uses to publish its
-     *  internal cancel / append-attachments functions to the
-     *  parent.  Fires once on mount with a function the parent
-     *  can call to open the inline-name-input row from elsewhere
-     *  (e.g. a header button). */
-    onstartcreatefolderref?: (fn: () => void) => void
-    /** Companion ref for "reload the current folder from the
-     *  server".  Resolves the same Promise the internal navigation
-     *  paths await on, so the parent can flip a loading indicator
-     *  while it's in flight. */
-    onrefreshref?: (fn: () => Promise<void>) => void
+    /** Buttons at the end of the path row.  Without them, the browser
+     *  shows its own for a new folder. */
+    actions?: Snippet
   }
   let {
     pickFolderMode = false,
@@ -112,9 +100,7 @@
     accounts = $bindable<NextcloudAccount[]>([]),
     error = $bindable(''),
     filterQuery = '',
-    hideInlineNewFolderTrigger = false,
-    onstartcreatefolderref,
-    onrefreshref,
+    actions,
   }: Props = $props()
 
   /** Filtered view of `entries` for rendering.  Matches by basename
@@ -184,7 +170,7 @@
     }
   }
 
-  async function selectAccount(id: string) {
+  export async function selectAccount(id: string) {
     accountId = id
     selected = new Set()
     selectedDirs = new Set()
@@ -272,51 +258,27 @@
 
   function formatSize(bytes: number | null): string {
     if (bytes == null) return ''
-    if (bytes < 1024) return `${bytes} B`
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
-  }
-
-  /** Stroke-icon for entries that read better as a glyph than
-   *  as a typed `FileTypeIcon` SVG (folders + plaintext).
-   *  Documents (images, markdown, office, archives) fall
-   *  through to `null` so the row renders FileTypeIcon
-   *  instead. */
-  function iconNameFor(entry: FileEntry): IconName | null {
-    if (entry.is_dir) return 'files'
-    const ct = entry.content_type ?? ''
-    const fn = entry.name.toLowerCase()
-    if (ct.startsWith('text/') && !ct.includes('markdown') && !fn.endsWith('.md') && !fn.endsWith('.markdown'))
-      return 'notes'
-    return null
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    const step = bytes < 1024 ? 0 : Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10))
+    const size = bytes / 1024 ** step
+    return `${size.toLocaleString(getLocale(), { maximumFractionDigits: size < 10 && step > 0 ? 1 : 0 })} ${units[step]}`
   }
 
   function navigateTo(path: string) {
     loadFolder(path)
   }
 
-  function startCreateFolder() {
+  export function startCreateFolder() {
     newFolderName = ''
     error = ''
     creatingFolder = true
   }
 
-  /** Reload the current folder from the server, bypassing the
-   *  in-memory cache.  Published to the parent via
-   *  `onrefreshref` so a header Refresh button can use it. */
-  function refresh(): Promise<void> {
+  /** Loads the open folder again, past the cache. */
+  export function refresh(): Promise<void> {
     FOLDER_CACHE.delete(folderCacheKey(currentPath))
     return loadFolder(currentPath)
   }
-
-  // Publish the two action handles to the parent once, on mount.
-  // Same callback-ref pattern Compose uses for its cancel /
-  // append-attachments functions.
-  $effect(() => {
-    onstartcreatefolderref?.(startCreateFolder)
-    onrefreshref?.(refresh)
-  })
 
   function cancelCreateFolder() {
     creatingFolder = false
@@ -361,6 +323,7 @@
       const next = new Set(selected)
       next.add(folderPath)
       selected = next
+      selectedDirs = new Set(selectedDirs).add(folderPath)
     } catch (e) {
       error = formatError(e) || m.sidebar_folder_create_failed()
     } finally {
@@ -369,183 +332,130 @@
   }
 </script>
 
-{#if accounts.length === 0}
-  <div class="p-6 text-sm text-surface-500">
-    {@html m.shares_view_no_account_html()}
+{#if accounts.length > 0 && accountId}
+  <div class="uk-bar">
+    <nav class="uk-r uk-grow min-w-0 gap-1.5! overflow-hidden" aria-label={m.files_view_path()}>
+      {#each breadcrumbs as crumb, i (crumb.path)}
+        {#if i > 0}<span class="uk-m flex-none"><Icon name="caret-right" size={14} /></span>{/if}
+        {#if i === breadcrumbs.length - 1}
+          <b class="uk-h2 uk-el" aria-current="page">{crumb.label}</b>
+        {:else}
+          <button class="uk-lnk uk-el shrink-[3]" onclick={() => navigateTo(crumb.path)}>{crumb.label}</button>
+        {/if}
+      {/each}
+    </nav>
+    {#if actions}
+      {@render actions()}
+    {:else if !creatingFolder}
+      <button class="uk-btn sml q" title={m.files_view_new_folder_title()} onclick={startCreateFolder}>
+        <Icon name="add-folder" size={16} />
+        {m.files_view_new_folder()}
+      </button>
+    {/if}
   </div>
-{:else}
-  {#if accounts.length > 1}
-    <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-      <label for="nc-files-account" class="text-xs text-surface-500">{m.shares_view_account_label()}</label>
+{/if}
+{#if error}
+  <div class="uk-note err mx-5 mt-4" role="alert"><span class="uk-tx">{error}</span></div>
+{/if}
+
+<div class="uk-scr uk-tw">
+  {#if accounts.length === 0}
+    <p class="uk-empty">{@html m.shares_view_no_account_html()}</p>
+  {:else if !accountId}
+    <div class="uk-empty uk-col items-center gap-3">
+      <p>{m.shares_view_account_placeholder()}</p>
       <Select
-        id="nc-files-account"
-        size="sm"
         class="w-72 max-w-full"
+        ariaLabel={m.shares_view_account_label()}
         value={accountId}
         placeholder={m.shares_view_account_placeholder()}
-        options={accounts.map((a) => ({
-          value: a.id,
-          label: `${a.display_name ?? a.username} (${a.server_url})`,
-        }))}
+        options={accounts.map((a) => ({ value: a.id, label: `${a.display_name ?? a.username} (${a.server_url})` }))}
         onchange={(v) => void selectAccount(v)}
       />
     </div>
-  {/if}
-
-  {#if accountId}
-    <nav class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-1 text-xs overflow-x-auto">
-      {#each breadcrumbs as crumb, i (crumb.path)}
-        {#if i > 0}<span class="text-surface-400">/</span>{/if}
-        <button
-          class="hover:underline {i === breadcrumbs.length - 1 ? 'font-semibold' : 'text-primary-500'}"
-          onclick={() => navigateTo(crumb.path)}
-          disabled={i === breadcrumbs.length - 1}
-        >{crumb.label}</button>
-      {/each}
-      <div class="flex-1"></div>
-      {#if !creatingFolder && !hideInlineNewFolderTrigger}
-        <button
-          class="text-primary-500 hover:bg-primary-500/10 rounded-lg p-1 inline-flex items-center justify-center"
-          onclick={startCreateFolder}
-          title={m.files_view_new_folder_title()}
-          aria-label={m.files_view_new_folder()}
-        ><Icon name="add-folder" size={16} /></button>
-      {/if}
-    </nav>
-
-    {#if creatingFolder}
-      <!--
-        Inline name input rendered as its own row so a long folder name
-        doesn't squeeze the breadcrumbs off-screen on narrow widths.
-      -->
-      <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <label for="nc-new-folder" class="text-xs text-surface-500">{m.nextcloud_files_new_name()}</label>
-        <input
-          id="nc-new-folder"
-          class="input flex-1 px-3 py-1.5 text-sm rounded-lg"
-          bind:this={newFolderInput}
-          bind:value={newFolderName}
-          placeholder={m.nextcloud_files_new_placeholder()}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') confirmCreateFolder()
-            else if (e.key === 'Escape') cancelCreateFolder()
-          }}
-        />
-        <!-- Inline-form action buttons: icon-only `btn-sm` shape
-             so they match the header / footer icon-button family.
-             Confirm uses the project-wide `save-draft` save glyph;
-             cancel uses the `close` (X) glyph.  Loading state
-             swaps the save icon to `loading` so the button width
-             stays stable while the request is in flight. -->
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={creatingFolderInFlight || !newFolderName.trim()}
-          onclick={confirmCreateFolder}
-          title={creatingFolderInFlight ? m.files_view_create_folder_confirming() : m.files_view_create_folder_confirm()}
-          aria-label={creatingFolderInFlight ? m.files_view_create_folder_confirming() : m.files_view_create_folder_confirm()}
-        ><Icon name={creatingFolderInFlight ? 'loading' : 'save-draft'} size={14} /></button>
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-          disabled={creatingFolderInFlight}
-          onclick={cancelCreateFolder}
-          title={m.files_view_create_folder_cancel()}
-          aria-label={m.files_view_create_folder_cancel()}
-        ><Icon name="close" size={14} /></button>
-      </div>
-    {/if}
-
-    <div class="flex-1 overflow-y-auto">
-      {#if loading}
-        <div class="p-6 text-sm text-surface-500">{m.shell_loading()}</div>
-      {:else if entries.length === 0}
-        <div class="p-6 text-sm text-surface-500">{m.nextcloud_files_empty()}</div>
-      {:else if visibleEntries.length === 0}
-        <!-- Folder has files but the filter narrowed everything to
-             zero — distinct empty state so the user understands
-             they've searched themselves out of results rather than
-             landing in an empty folder. -->
-        <div class="p-6 text-sm text-surface-500">{m.files_view_no_matches()}</div>
-      {:else}
-        <ul class="divide-y divide-surface-200 dark:divide-surface-800">
-          {#each visibleEntries as entry (entry.path)}
-            {const iconName = $derived(iconNameFor(entry))}
-            <li>
-              <!-- Outer row uses role="button" instead of an actual
-                   `<button>` because it nests an inner role="checkbox"
-                   button — buttons can't nest in HTML, and the linter
-                   warns about the resulting invalid SSR markup
-                   (svelte/e/node_invalid_placement_ssr).  Same click +
-                   keyboard semantics, valid markup. -->
-              <div
-                role="button"
-                tabindex="0"
-                class="w-full flex items-center gap-3 px-5 py-2 text-left cursor-pointer hover:bg-primary-500/10"
-                onclick={() => onEntryClick(entry)}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    onEntryClick(entry)
-                  }
-                }}
-              >
-                <!--
-                  Folders also get a checkbox so the user can select a
-                  folder to share as a public link. Click stops
-                  propagation so the row's onclick (navigate-into) doesn't
-                  also fire.
-                -->
+  {:else}
+    <table class="uk-tb min-w-[480px]">
+      <thead>
+        <tr>
+          <th scope="col" class={pickFolderMode ? '' : 'pl-[46px]!'}>{m.files_view_col_name()}</th>
+          <th scope="col" class="w-[20%]">{m.files_view_col_modified()}</th>
+          <th scope="col" class="w-[14%] text-right!">{m.files_view_col_size()}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#if creatingFolder}
+          <tr>
+            <th scope="row" colspan="3">
+              <span class="uk-r">
+                <span class={['uk-ft', !pickFolderMode && 'ml-[34px]']}><Icon name="files" size={18} /></span>
+                <input
+                  class="uk-fld max-w-[320px]"
+                  bind:this={newFolderInput}
+                  bind:value={newFolderName}
+                  placeholder={m.nextcloud_files_new_placeholder()}
+                  aria-label={m.nextcloud_files_new_name()}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') void confirmCreateFolder()
+                    else if (e.key === 'Escape') {
+                      e.stopPropagation()
+                      cancelCreateFolder()
+                    }
+                  }}
+                />
+                <button class="uk-btn sml pri" disabled={creatingFolderInFlight || !newFolderName.trim()} onclick={confirmCreateFolder}>
+                  {creatingFolderInFlight ? m.files_view_create_folder_confirming() : m.files_view_create_folder_confirm()}
+                </button>
+                <button class="uk-btn sml q" disabled={creatingFolderInFlight} onclick={cancelCreateFolder}>
+                  {m.files_view_create_folder_cancel()}
+                </button>
+              </span>
+            </th>
+          </tr>
+        {/if}
+        {#each visibleEntries as entry (entry.path)}
+          {const checked = $derived(selected.has(entry.path))}
+          <tr>
+            <th scope="row">
+              <span class="uk-r min-w-0 gap-3.5!">
                 {#if !pickFolderMode}
-                  {const isChecked = $derived(selected.has(entry.path))}
-                  <!-- Compact circular toggle (#160).  No checkmark
-                       glyph — just a filled primary-500 dot when on,
-                       outlined surface-400 ring when off.  Matches
-                       the new icon-sized affordances used elsewhere
-                       in the picker. -->
                   <button
                     type="button"
+                    class="uk-cb"
                     role="checkbox"
-                    aria-checked={isChecked}
-                    aria-label={isChecked ? m.nextcloud_files_deselect({ name: entry.name }) : m.nextcloud_files_select({ name: entry.name })}
-                    class="w-4 h-4 shrink-0 rounded-full border-2 transition-colors {isChecked
-                      ? 'bg-primary-500 border-surface-400 dark:border-surface-500'
-                      : 'border-surface-400 dark:border-surface-500 hover:border-surface-600 dark:hover:border-surface-300'}"
-                    onclick={(e) => {
-                      e.stopPropagation()
-                      toggleSelected(entry.path, entry.is_dir)
-                    }}
-                  ></button>
+                    aria-checked={checked}
+                    aria-label={checked ? m.nextcloud_files_deselect({ name: entry.name }) : m.nextcloud_files_select({ name: entry.name })}
+                    onclick={() => toggleSelected(entry.path, entry.is_dir)}
+                  >
+                    <Icon name="check" size={14} />
+                  </button>
                 {/if}
-                {#if iconName}
-                  <!-- Folder / plaintext icon at 20 px inside a
-                       36 px slot — visibly smaller than the file
-                       thumbnail beside it so the user can
-                       differentiate at a glance (#160). -->
-                  <span class="w-9 h-9 flex items-center justify-center shrink-0 text-surface-500">
-                    <Icon name={iconName} size={20} />
-                  </span>
-                {:else}
-                  <!-- File preview — sits inside the same 36 px
-                       slot for row alignment, but the visible
-                       thumbnail / typed icon caps at 28 px so it
-                       matches the rest of the new icon sizes
-                       without dominating the row. -->
-                  <span class="w-9 h-9 flex items-center justify-center shrink-0">
-                    <NcPreview
-                      {accountId}
-                      path={entry.path}
-                      contentType={entry.content_type}
-                      filename={entry.name}
-                      class="w-7 h-7"
-                    />
-                  </span>
-                {/if}
-                <span class="flex-1 truncate text-sm">{entry.name}</span>
-                <span class="text-xs text-surface-500">{formatSize(entry.size)}</span>
-              </div>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </div>
+                <!-- In a folder picker files only show what is there. -->
+                <button
+                  class="uk-r min-w-0 flex-1 gap-3.5! rounded-lg text-start"
+                  disabled={pickFolderMode && !entry.is_dir}
+                  onclick={() => onEntryClick(entry)}
+                >
+                  {#if entry.is_dir}
+                    <span class="uk-ft"><Icon name="files" size={18} /></span>
+                  {:else}
+                    <NcPreview {accountId} path={entry.path} contentType={entry.content_type} filename={entry.name} />
+                  {/if}
+                  <span class="uk-el">{entry.name}</span>
+                </button>
+              </span>
+            </th>
+            <td><span class="uk-s2">{entry.modified ? formatDay(new Date(entry.modified)) : ''}</span></td>
+            <td class="text-right"><span class="uk-s2 whitespace-nowrap">{entry.is_dir ? m.files_view_folder() : formatSize(entry.size)}</span></td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    {#if loading}
+      <p class="uk-empty">{m.shell_loading()}</p>
+    {:else if entries.length === 0}
+      <p class="uk-empty">{m.nextcloud_files_empty()}</p>
+    {:else if visibleEntries.length === 0}
+      <p class="uk-empty">{m.files_view_no_matches()}</p>
+    {/if}
   {/if}
-{/if}
+</div>

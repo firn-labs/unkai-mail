@@ -10,29 +10,27 @@
 </script>
 
 <script lang="ts">
-  // Inline thumbnail for a file in the Nextcloud picker.  For
+  // Tile for a file in the Nextcloud browser.  For
   // image and video rows it lazy-fetches the server-rendered
   // preview from `/index.php/core/preview.png?...` via the
   // `nextcloud_file_preview` Tauri command and renders an
   // `<img>` once the bytes land; everything else falls through
-  // to <FileTypeIcon>.
+  // to a tile with the file ending.
   import * as api from './api'
-  import FileTypeIcon from './FileTypeIcon.svelte'
+  import Icon from './Icon.svelte'
+  import { extensionLabel } from './names'
 
   interface Props {
     accountId: string
     path: string
     contentType?: string | null
     filename: string
-    /** Square thumbnail size — Tailwind utility (e.g. `w-9 h-9`). */
-    class?: string
   }
   let {
     accountId,
     path,
     contentType = '',
     filename,
-    class: cls = 'w-9 h-9',
   }: Props = $props()
 
   function isPreviewable(): boolean {
@@ -97,12 +95,9 @@
 </script>
 
 {#if previewUrl}
-  <img
-    src={previewUrl}
-    alt=""
-    loading="lazy"
-    class="{cls} object-cover rounded-sm shrink-0 bg-surface-200 dark:bg-surface-800"
-  />
+  <img src={previewUrl} alt="" loading="lazy" class="uk-ft object-cover" />
 {:else}
-  <FileTypeIcon contentType={contentType} filename={filename} class={cls} />
+  <span class="uk-ft">
+    {#if extensionLabel(filename)}{extensionLabel(filename)}{:else}<Icon name="notes" size={18} />{/if}
+  </span>
 {/if}

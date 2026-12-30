@@ -1,15 +1,9 @@
 <script lang="ts">
-  // Reusable iOS-style switch.  Replaces native checkboxes
-  // across Settings (#164 follow-up) for a lighter, more modern
-  // look.  Smaller than the original Security toggle (h-5 / w-9
-  // vs h-6 / w-11) so it sits comfortably on dense settings
-  // rows without dominating the line.
-  //
-  // Use:
-  //   <Toggle bind:checked={value} label="Enable feature" />
-  //
-  // Accessible: rendered as a real <button role="switch"> with
-  // aria-checked, focusable, Space / Enter activates.
+  /**
+   * Toggle — a switch for a setting that applies at once.
+   *
+   *   <Toggle bind:checked={value} label="Enable feature" />
+   */
 
   interface Props {
     checked: boolean
@@ -42,15 +36,5 @@
   aria-label={label || undefined}
   disabled={disabled || undefined}
   onclick={flip}
-  class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150
-         focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2
-         focus:ring-offset-surface-50 dark:focus:ring-offset-surface-900
-         disabled:opacity-50 disabled:cursor-not-allowed
-         {checked ? 'bg-primary-500' : 'bg-surface-300 dark:bg-surface-600'}
-         {cls}"
->
-  <span
-    class="inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-150
-           {checked ? 'translate-x-[18px]' : 'translate-x-0.5'}"
-  ></span>
-</button>
+  class="uk-sw disabled:cursor-default disabled:opacity-50 {cls}"
+></button>

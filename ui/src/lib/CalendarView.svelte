@@ -36,12 +36,15 @@
   import { layoutWeek } from './weekLayout'
   import { clampToViewport, cursorAnchor, pointerOffsetIn } from './coords'
   import { formatError } from './errors'
+  import FileImportDialog from './FileImportDialog.svelte'
   import Icon from './Icon.svelte'
+  import { meetingUrl } from './meetingUrl'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import Select from './Select.svelte'
-  import { resizableSidebar } from './resizableSidebar'
+  import MiniMonth from './MiniMonth.svelte'
+  import { weekNumber } from './monthGrid'
 
   interface Props {
     /** When set (by the in-app reminder card's "Show event"
@@ -112,7 +115,7 @@
   // 48px per hour gives each 30-minute slot a readable 24px band.
   // Pixel-per-minute math elsewhere derives from this single number
   // so tweaking density is a one-line change.
-  const HOUR_HEIGHT_PX = 48
+  const HOUR_HEIGHT_PX = 60
   const PX_PER_MINUTE = HOUR_HEIGHT_PX / 60
   // ISO-day number for Monday. Users expect a Mon-start week for a
   // European-flavoured app; the backend is already storing in UTC so
@@ -122,7 +125,7 @@
   // If more than `ALL_DAY_VISIBLE_ROWS` events fall on the same day,
   // the surplus collapses into a "+N more" affordance rather than
   // pushing the time grid off-screen.
-  const ALL_DAY_ROW_HEIGHT_PX = 24
+  const ALL_DAY_ROW_HEIGHT_PX = 26
   const ALL_DAY_VISIBLE_ROWS = 3
 
   // ── Fetch-window constants ──────────────────────────────────
@@ -210,7 +213,11 @@
     for (const a of accounts) {
       const list = byNc.get(a.id)
       if (!list) continue
-      out.push({ ncId: a.id, label: ncHostname(a.server_url), calendars: list })
+      out.push({
+        ncId: a.id,
+        label: a.server_url ? ncHostname(a.server_url) : m.nextcloud_settings_kind_local(),
+        calendars: list,
+      })
       seen.add(a.id)
     }
     for (const [ncId, list] of byNc) {
@@ -275,6 +282,13 @@
     // different row — cleaner than juggling priorities.
     renamingCalendarId = null
     calendarContextMenu = { calendar, ...clampToViewport(cursorAnchor(e), 200, 150) }
+  }
+
+  function openNewCalendar(ncId: string) {
+    calendarContextMenu = null
+    renamingCalendarId = null
+    calendarOpError = ''
+    newCalendarForm = { ncId, displayName: '', color: COLOR_PRESETS[0] }
   }
 
   function closeCalendarContextMenu() {
@@ -612,23 +626,6 @@
     return false
   }
 
-  /** Pull the first plausible meeting URL out of `URL`,
-   *  `LOCATION`, or `DESCRIPTION` — same matcher as the
-   *  backend's `extract_meeting_url`, just inline so the camera
-   *  join button doesn't need an IPC round-trip per event.  Any
-   *  `http(s)://…` token wins; we don't try to whitelist
-   *  conferencing platforms because that bitrots quickly. */
-  function extractMeetingUrl(ev: CalendarEvent): string | null {
-    function fromField(s: string | null | undefined): string | null {
-      if (!s) return null
-      for (const tok of s.split(/\s+/)) {
-        const url = tok.replace(/^[<("'.,;]+|[>)"'.,;]+$/g, '')
-        if (url.startsWith('http://') || url.startsWith('https://')) return url
-      }
-      return null
-    }
-    return fromField(ev.url) ?? fromField(ev.location) ?? fromField(ev.description)
-  }
   /** True when the current clock is within the ±5-minute join
    *  window around the event's start, so the camera button only
    *  appears when it's actually useful (5 min ahead = "drop in
@@ -654,7 +651,7 @@
       if (/^https?:\/\//i.test(loc)) return m.calendar_view_online()
       return loc
     }
-    if (extractMeetingUrl(ev)) return m.calendar_view_online()
+    if (meetingUrl(ev)) return m.calendar_view_online()
     return null
   }
 
@@ -781,14 +778,16 @@
   }
 
   function weekRangeLabel(): string {
-    const first = weekDays[0]
-    const last = weekDays[6]
     // Leaves out what both days share, in the order of the language.
-    return new Intl.DateTimeFormat(getLocale(), {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    }).formatRange(first, last)
+    return new Intl.DateTimeFormat(getLocale(), { month: 'long', day: 'numeric', year: 'numeric' }).formatRange(
+      weekDays[0],
+      weekDays[6],
+    )
+  }
+
+  /** Open where the day starts, not at midnight. */
+  function startAtMorning(grid: HTMLElement) {
+    grid.scrollTop = 7 * HOUR_HEIGHT_PX
   }
 
   function isToday(d: Date): boolean {
@@ -1129,551 +1128,255 @@
   })
 </script>
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522): title above its icon-only actions,
-       docked LEFT like the other integration views so the
-       controls stay in the viewing angle on wide monitors.  No
-       search bar here, so the left cluster stands alone. -->
-  <div
-    class="flex items-center px-6 py-3 border-b glass-panel"
-  >
-    <div class="min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.calendar_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-      <!-- Icon-only header actions matching the canonical shape
-           used by SharesView / TalkView / FilesView.  "New event"
-           stays filled-primary because it's the page's primary
-           CTA; Sync sits next to it as the secondary action with
-           the tonal-surface shape.  Sync swaps its glyph to
-           `loading` while a background sync is in flight, mirroring
-           how the other views' refresh buttons telegraph state. -->
+<aside class="uk-side" aria-label={m.calendar_view_calendars()}>
+  <button class="uk-btn pri flex-none" disabled={calendars.length === 0} title={m.calendar_view_new_event_title()} onclick={openCreateBlank}>
+    <Icon name="plus" size={18} />
+    {m.calendar_view_new_event()}
+  </button>
+
+  <MiniMonth week={currentWeekStart} today={now} onpick={(day) => void navigateTo(startOfWeek(day))} />
+
+  {#each sidebarGroups as g (g.ncId)}
+    <div class="uk-nh">
+      <span class="uk-el" title={g.label}>{g.label}</span>
       <button
-        class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-        disabled={calendars.length === 0}
-        onclick={openCreateBlank}
-        title={m.calendar_view_new_event_title()}
-        aria-label={m.calendar_view_new_event()}
-      ><Icon name="plus" size={14} /></button>
-      <!-- Import .ics (#518) — secondary action, so tonal-surface
-           like Sync. The `upload` glyph: the user is pushing a file
-           INTO the app, so the arrow points up, not down. -->
-      <button
-        class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-        disabled={importableCalendars.length === 0}
-        onclick={openImport}
-        title={m.calendar_import_title()}
-        aria-label={m.calendar_import_button()}
-      ><Icon name="upload" size={14} /></button>
-      <button
-        class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-        disabled={accounts.length === 0 || syncing}
-        onclick={() => void syncInBackground(true)}
-        title={syncing ? m.calendar_view_syncing() : m.calendar_view_sync_title()}
-        aria-label={syncing ? m.calendar_view_syncing() : m.calendar_view_sync()}
-      ><Icon name={syncing ? 'loading' : 'sync'} size={14} /></button>
-      </div>
+        class="uk-ib t"
+        title={m.calendar_new_title()}
+        aria-label={m.calendar_new_title()}
+        disabled={calendarOpBusy}
+        onclick={() => openNewCalendar(g.ncId)}
+      >
+        <Icon name="plus" size={16} />
+      </button>
     </div>
+    {#each g.calendars as c (c.id)}
+      {const colour = $derived(c.color ?? 'var(--uk-acc)')}
+      {#if renamingCalendarId === c.id}
+        <div class="uk-nr hover:bg-transparent!">
+          <span class="uk-sq" style="background: {colour}"></span>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            type="text"
+            class="uk-fld h-7! px-2!"
+            aria-label={m.calendar_menu_rename()}
+            bind:value={calendarRenameValue}
+            disabled={calendarOpBusy}
+            autofocus
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void commitCalendarRename()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                cancelCalendarRename()
+              }
+            }}
+            onblur={() => {
+              if (renamingCalendarId) void commitCalendarRename()
+            }}
+          />
+        </div>
+      {:else}
+        <div class="uk-nw" role="listitem" oncontextmenu={(e) => openCalendarContextMenu(e, c)}>
+          <!-- Filled: its events are shown.  Outlined: they are not. -->
+          <button
+            class={['uk-nr', c.muted && 'text-(--uk-muted)!']}
+            aria-pressed={!c.muted}
+            title={c.muted ? m.calendar_view_show_events() : m.calendar_view_hide_events()}
+            onclick={() => void toggleCalendarMuted(c)}
+          >
+            <span class="uk-sq" style="background: {c.muted ? 'transparent' : colour}; box-shadow: inset 0 0 0 1.5px {colour}"></span>
+            <span class="uk-el">{c.display_name}</span>
+          </button>
+          <button
+            class={['uk-ib t uk-hov', calendarContextMenu?.calendar.id === c.id && 'on']}
+            title={m.maillist_more()}
+            aria-label={m.maillist_more()}
+            aria-haspopup="menu"
+            onclick={(e) => openCalendarContextMenu(e, c)}
+          >
+            <Icon name="more" size={16} />
+          </button>
+        </div>
+      {/if}
+    {/each}
+  {/each}
+  {#if sidebarCalendars.length === 0 && calendars.length > 0}
+    <p class="uk-sm uk-m px-2.5 pt-4">{m.calendar_view_all_hidden()}</p>
+  {/if}
+  {#if calendarOpError}
+    <p class="uk-sm px-2.5 pt-2 text-err wrap-anywhere" role="alert">{calendarOpError}</p>
+  {/if}
+</aside>
+
+<main class="uk-sheet flex-col">
+  <div class="uk-r h-14 flex-none gap-0.5! pl-5 pr-3.5">
+    <h2 class="uk-h2 uk-el">{weekRangeLabel()}</h2>
+    <span class="uk-sm uk-m whitespace-nowrap pl-2.5">{m.calendar_view_week({ week: weekNumber(currentWeekStart) })}</span>
+    <span class="uk-grow"></span>
+    <button class="uk-ib" title={m.calendar_view_previous_week()} aria-label={m.calendar_view_previous_week()} onclick={prevWeek}>
+      <Icon name="nav-backward" size={16} />
+    </button>
+    <button class="uk-btn sml" title={m.calendar_view_today()} onclick={goToToday}>{m.date_field_today()}</button>
+    <button class="uk-ib" title={m.calendar_view_next_week()} aria-label={m.calendar_view_next_week()} onclick={nextWeek}>
+      <Icon name="nav-forward" size={16} />
+    </button>
+    <span class="uk-sep"></span>
+    <button
+      class="uk-ib"
+      disabled={accounts.length === 0 || syncing}
+      title={syncing ? m.calendar_view_syncing() : m.calendar_view_sync_title()}
+      aria-label={syncing ? m.calendar_view_syncing() : m.calendar_view_sync()}
+      onclick={() => void syncInBackground(true)}
+    >
+      <Icon name={syncing ? 'loading' : 'sync'} size={18} />
+    </button>
+    <!-- Import .ics (#518) -->
+    <button
+      class="uk-ib"
+      disabled={importableCalendars.length === 0}
+      title={m.calendar_import_title()}
+      aria-label={m.calendar_import_button()}
+      onclick={openImport}
+    >
+      <Icon name="upload" size={18} />
+    </button>
   </div>
 
-  <!-- Body -->
+  {#if syncErrors.length > 0}
+    <div class="uk-note warn mx-3.5 mb-3 flex-none" role="alert">
+      <span class="text-warn"><Icon name="warning" size={18} /></span>
+      <span class="uk-tx wrap-anywhere"><b class="font-semibold">{m.calendar_view_sync_errors()}</b> {syncErrors.join(' ')}</span>
+    </div>
+  {/if}
+
   {#if loading}
-    <p class="px-6 py-4 text-sm text-surface-500">{m.calendar_view_loading()}</p>
+    <p class="uk-empty">{m.calendar_view_loading()}</p>
   {:else if error}
-    <p class="px-6 py-4 text-sm text-error-500">{error}</p>
+    <div class="uk-note err mx-3.5" role="alert"><span class="uk-tx">{error}</span></div>
   {:else if calendars.length === 0}
-    <p class="px-6 py-4 text-sm text-surface-500">
-      {@html m.calendar_view_empty_html()}
-    </p>
+    <p class="uk-empty">{@html m.calendar_view_empty_html()}</p>
   {:else}
-    <div class="flex flex-1 min-h-0">
-      <!-- Sidebar: per-calendar visibility toggles.
-           Click a calendar to hide/show its events on the grid. The
-           coloured swatch is the calendar's own colour from Nextcloud,
-           so it matches the event blocks 1:1. -->
-      <aside
-        class="shrink-0 border-r border-surface-200 dark:border-surface-700 bg-surface-100/60 dark:bg-surface-800/40 flex flex-col"
-        {@attach resizableSidebar({ key: 'calendar.calendarsSidebar', defaultWidth: 224, min: 160, max: 480 })}
-      >
-        <!-- Inner scroll container so the aside-level resize handle
-             stays pinned to the right edge instead of scrolling with
-             the calendar list. -->
-        <div class="flex-1 overflow-y-auto p-3">
-        <!-- Section header. The `+` mirrors the Mail sidebar's
-             "new folder" affordance so the add-calendar UX lives
-             where the user already expects to look for it. Clicking
-             the coloured swatch toggles a calendar's visibility
-             inline — filled means visible, outlined means hidden. -->
-        <div class="flex items-center justify-between mb-2 px-1">
-          <span class="text-xs font-semibold uppercase tracking-wider text-surface-500">
-            {m.calendar_view_calendars()}
-          </span>
-          <button
-            class="w-5 h-5 rounded-lg flex items-center justify-center text-surface-500 hover:bg-primary-500/10 disabled:opacity-50"
-            title={m.calendar_new_title()}
-            aria-label={m.calendar_new_title()}
-            disabled={calendarOpBusy || accounts.length === 0}
-            onclick={() => {
-              calendarContextMenu = null
-              renamingCalendarId = null
-              newCalendarForm = {
-                ncId: accounts[0]?.id ?? '',
-                displayName: '',
-                color: COLOR_PRESETS[0],
-              }
-              calendarOpError = ''
-            }}
-          >+</button>
-        </div>
-        <ul class="space-y-1">
-          {#each sidebarGroups as g, gi (g.ncId)}
-            <!-- NC account divider + hostname header.  Skipped
-                 above the very first group so the list doesn't
-                 start with an empty divider line. -->
-            <li class="pt-2 {gi === 0 ? '' : 'border-t border-surface-200 dark:border-surface-700 mt-2'}">
-              <div
-                class="px-1 pb-1 text-[10px] uppercase tracking-wider text-surface-500 truncate"
-                title={g.label}
-              >
-                {g.label}
-              </div>
-            </li>
-            {#each g.calendars as c (c.id)}
-            <li>
-              {#if renamingCalendarId === c.id}
-                <div class="flex items-center gap-2 px-2 py-1">
-                  <span
-                    class="w-3 h-3 rounded-sm shrink-0"
-                    style="background-color: {c.color ?? '#2bb0ed'};"
-                  ></span>
-                  <!-- svelte-ignore a11y_autofocus -->
-                  <input
-                    type="text"
-                    class="input flex-1 text-sm px-2 py-0.5 rounded-lg"
-                    bind:value={calendarRenameValue}
-                    disabled={calendarOpBusy}
-                    autofocus
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); void commitCalendarRename() }
-                      else if (e.key === 'Escape') { e.preventDefault(); cancelCalendarRename() }
-                    }}
-                    onblur={() => { if (renamingCalendarId) void commitCalendarRename() }}
-                  />
-                </div>
-              {:else}
-                <div
-                  class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-surface-200/60 dark:hover:bg-surface-700/40 text-sm cursor-default"
-                  role="listitem"
-                  oncontextmenu={(e) => openCalendarContextMenu(e, c)}
+    <!-- Days and hours scroll together, with the days pinned, so that both
+         have the same columns whatever the scrollbar does. -->
+    <div class="uk-scr" style="scrollbar-gutter: stable" {@attach startAtMorning}>
+      <div class="uk-cal sticky top-0 z-30 bg-(--uk-sheet) shadow-[0_-1px_0_var(--uk-line),0_1px_0_var(--uk-line2)]">
+        <span></span>
+        {#each weekBuckets as b (b.dayKey)}
+          <div class={['uk-cd', isToday(b.date) && 'td']}>
+            <span>{b.date.toLocaleDateString(getLocale(), { weekday: 'short' })}</span>
+            <b>{b.date.getDate()}</b>
+          </div>
+        {/each}
+        {#if weekBuckets.some((b) => b.allDay.length > 0)}
+          <span class="uk-m self-center pr-1.5 text-end text-[11px] leading-[14px] tracking-tight">{m.calendar_view_all_day()}</span>
+          {#each weekBuckets as b (b.dayKey)}
+            <div class="flex min-w-0 flex-col gap-0.5 px-1 pb-1 shadow-[inset_1px_0_0_var(--uk-line)]">
+              {#each allDayVisible(b.allDay) as ev (ev.id)}
+                <button
+                  type="button"
+                  class={['uk-ce block! truncate py-0!', userTentative(ev) && 'ten', userDeclined(ev) && 'no']}
+                  style="--k: {eventColor(ev)}; height: {ALL_DAY_ROW_HEIGHT_PX}px; line-height: {ALL_DAY_ROW_HEIGHT_PX}px"
+                  title={`${ev.summary || m.event_untitled()}, ${m.calendar_view_all_day()}${ev.location ? `, ${ev.location}` : ''}`}
+                  onclick={() => openEditor(ev)}
                 >
-                  <!-- Swatch doubles as a one-click event-visibility toggle
-                       (Layer 2). Filled = events visible, outlined = muted. -->
-                  <button
-                    class="w-3 h-3 rounded-sm shrink-0 border transition-colors cursor-pointer"
-                    style={c.muted
-                      ? `background-color: transparent; border-color: ${c.color ?? '#2bb0ed'};`
-                      : `background-color: ${c.color ?? '#2bb0ed'}; border-color: ${c.color ?? '#2bb0ed'};`}
-                    title={c.muted ? m.calendar_view_show_events() : m.calendar_view_hide_events()}
-                    aria-label={c.muted ? m.calendar_view_show_events() : m.calendar_view_hide_events()}
-                    onclick={(e) => { e.stopPropagation(); void toggleCalendarMuted(c) }}
-                  ></button>
-                  <span
-                    class="flex-1 truncate {c.muted ? 'text-surface-400 dark:text-surface-500' : ''}"
-                    title={c.display_name}
-                  >
-                    {c.display_name}
-                  </span>
-                </div>
+                  {ev.summary || m.event_untitled()}
+                </button>
+              {/each}
+              {#if allDayOverflow(b.allDay) > 0}
+                <span class="uk-m px-2 text-xs">{m.calendar_view_more({ count: allDayOverflow(b.allDay) })}</span>
               {/if}
-            </li>
-            {/each}
-          {/each}
-          {#if sidebarCalendars.length === 0 && calendars.length > 0}
-            <li class="px-2 py-1 text-xs text-surface-500">
-              {m.calendar_view_all_hidden()}
-            </li>
-          {:else if calendars.length === 0}
-            <li class="px-2 py-1 text-xs text-surface-500">
-              {m.calendar_view_none()}
-            </li>
-          {/if}
-        </ul>
-        {#if calendarOpError}
-          <p class="mt-2 px-1 text-xs text-error-500 wrap-break-word">{calendarOpError}</p>
-        {/if}
-        </div>
-      </aside>
-
-      <!-- Main grid area. Both header and time grid live in a single
-           scrollable container with the header pinned via `sticky` so
-           their column tracks share the same width and stay perfectly
-           aligned no matter what the scrollbar does. `scrollbar-gutter:
-           stable` reserves the scrollbar slot up front so the grid
-           never reflows when content height crosses the viewport. -->
-      <div class="flex-1 flex flex-col min-w-0">
-        <!-- Week navigation, centered above the table.  Pinned at the
-             top of the grid column so it sits between the section
-             header and the day-of-week strip without scrolling away
-             with the events. -->
-        <div class="flex items-center justify-center gap-2 px-3 py-2 border-b border-surface-200 dark:border-surface-700">
-          <button
-            class="p-1.5 rounded-lg text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
-            onclick={prevWeek}
-            aria-label={m.calendar_view_previous_week()}
-            title={m.calendar_view_previous_week()}
-          >
-            <Icon name="nav-backward" size={18} />
-          </button>
-          <button
-            class="p-1.5 rounded-lg text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
-            onclick={goToToday}
-            aria-label={m.calendar_view_today()}
-            title={m.calendar_view_today()}
-          >
-            <Icon name="today" size={18} />
-          </button>
-          <button
-            class="p-1.5 rounded-lg text-surface-600 dark:text-surface-300 hover:bg-primary-500/10 transition-colors"
-            onclick={nextWeek}
-            aria-label={m.calendar_view_next_week()}
-            title={m.calendar_view_next_week()}
-          >
-            <Icon name="nav-forward" size={18} />
-          </button>
-          <span class="text-sm font-medium ml-2 text-surface-700 dark:text-surface-300">{weekRangeLabel()}</span>
-        </div>
-        <div
-          class="flex-1 overflow-y-auto"
-          style="scrollbar-gutter: stable;"
-        >
-          <!-- Sticky day-of-week header. Each day cell carries the
-               weekday label, the date number, and the all-day pills
-               for that day stacked directly underneath — the standard
-               "all-day events live with their date" layout. -->
-          <div
-            class="grid sticky top-0 z-10 border-b glass-panel"
-            style="grid-template-columns: 56px repeat(7, minmax(0, 1fr));"
-          >
-            <div></div>
-            {#each weekBuckets as b (b.dayKey)}
-              {const today = $derived(isToday(b.date))}
-              {const past = $derived(isPast(b.date))}
-              <div
-                class="px-2 py-2 text-center text-xs font-medium border-l border-surface-200 dark:border-surface-700 flex flex-col gap-1"
-              >
-                <div
-                  class={['uppercase tracking-wider', past ? 'text-surface-400' : 'text-surface-500']}
-                >
-                  {b.date.toLocaleDateString(getLocale(), { weekday: 'short' })}
-                </div>
-                <!--
-                  Today's date number sits inside a red circle, the
-                  common calendar-app convention. For past and future
-                  days we drop the badge — past days additionally get
-                  a muted text colour so the visited-vs-upcoming split
-                  is obvious at a glance. We render the digit inside
-                  an inline-flex'd span with fixed dimensions so the
-                  badge stays a perfect circle regardless of digit
-                  width (1 vs 31).
-                -->
-                <div class="flex justify-center leading-none">
-                  {#if today}
-                    <span
-                      class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-red-500 text-white text-base font-semibold"
-                      aria-label={m.date_field_today()}
-                    >
-                      {b.date.getDate()}
-                    </span>
-                  {:else}
-                    <span
-                      class={['text-lg font-semibold', past && 'text-surface-400']}
-                    >
-                      {b.date.getDate()}
-                    </span>
-                  {/if}
-                </div>
-                {#if b.allDay.length > 0}
-                  <div class="flex flex-col gap-0.5 mt-1 text-left">
-                    {#each allDayVisible(b.allDay) as ev (ev.id)}
-                      <button
-                        type="button"
-                        class="ev-block ev-allday text-[11px] truncate rounded-sm px-1.5 text-left {userTentative(ev) ? 'ev-tentative' : ''} {userDeclined(ev) ? 'ev-declined' : ''}"
-                        style="--ev-color: {eventColor(ev)}; height: {ALL_DAY_ROW_HEIGHT_PX}px; line-height: {ALL_DAY_ROW_HEIGHT_PX}px;"
-                        title={`${ev.summary || m.event_untitled()} — ${m.calendar_view_all_day()}${ev.location ? ` @ ${ev.location}` : ''}`}
-                        onclick={() => openEditor(ev)}
-                      >
-                        {ev.summary || m.event_untitled()}
-                      </button>
-                    {/each}
-                    {#if allDayOverflow(b.allDay) > 0}
-                      <div class="text-[10px] text-surface-500">
-                        {m.calendar_view_more({ count: allDayOverflow(b.allDay) })}
-                      </div>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
-
-          <!-- 24-hour time grid. -->
-          <div
-            class="relative grid"
-            style="grid-template-columns: 56px repeat(7, minmax(0, 1fr)); height: {HOUR_HEIGHT_PX * 24}px;"
-          >
-            <!-- Hours axis. -->
-            <div class="relative border-r border-surface-200 dark:border-surface-700">
-              {#each Array.from({ length: 24 }, (_, i) => i) as h}
-                <div
-                  class="absolute left-0 right-0 text-[11px] text-surface-400 pr-2 text-right"
-                  style="top: {h * HOUR_HEIGHT_PX}px;"
-                >
-                  {String(h).padStart(2, '0')}:00
-                </div>
-              {/each}
             </div>
+          {/each}
+        {/if}
+      </div>
 
-            <!-- Seven day columns. Each one is its own relative container
-                 so event blocks can absolutely-position against the
-                 24-hour axis without interfering with each other. -->
-            {#each weekBuckets as b (b.dayKey)}
-              {const overlay = $derived(dragOverlay(b))}
-              {const todayCol = $derived(isToday(b.date))}
+      <div class="uk-cal" style="height: {HOUR_HEIGHT_PX * 24}px">
+        <div class="relative">
+          {#each { length: 23 } as _, h (h)}
+            <span class="uk-m absolute right-2 text-xs leading-4" style="top: {(h + 1) * HOUR_HEIGHT_PX - 8}px">{h + 1}</span>
+          {/each}
+        </div>
+
+        {#each weekBuckets as b (b.dayKey)}
+          {const overlay = $derived(dragOverlay(b))}
+          <div
+            class={['uk-cc select-none', (b.date.getDay() === 0 || b.date.getDay() === 6) && 'we']}
+            style="background-size: 100% {HOUR_HEIGHT_PX}px"
+            role="presentation"
+            onmousedown={(ev) => onDayMouseDown(ev, b)}
+            onmousemove={(ev) => onDayMouseMove(ev, b)}
+            onmouseup={(ev) => onDayMouseUp(ev, b)}
+            onmouseleave={onDayMouseLeave}
+          >
+            {#if isToday(b.date)}
+              <div class="pointer-events-none absolute inset-x-0 z-20 h-0.5 bg-(--uk-new)" style="top: {nowMinutes * PX_PER_MINUTE - 1}px">
+                <span class="absolute -left-[5px] -top-1 size-2.5 rounded-full bg-(--uk-new)"></span>
+              </div>
+            {/if}
+            {#if overlay}
               <div
+                class="pointer-events-none absolute inset-x-1 z-10 rounded-lg bg-(--uk-soft2) shadow-[inset_0_0_0_1.5px_var(--uk-acc)]"
+                style="top: {overlay.topPx}px; height: {overlay.heightPx}px"
+              ></div>
+            {/if}
+
+            <!-- What doesn't fit is left out, and the tooltip has all of it:
+                 first the place goes, then the time (#236). -->
+            {#each b.timed as p (p.event.id)}
+              {const title = $derived(p.event.summary || m.event_untitled())}
+              {const place = $derived(displayLocation(p.event))}
+              {const joinUrl = $derived(meetingUrl(p.event))}
+              {const height = $derived(p.heightPx - 2)}
+              {const lines = $derived(Math.max(1, Math.floor((height - 8) / 17)))}
+              {const past = $derived(new Date(p.event.end) < now)}
+              <div
+                data-event-id={p.event.id}
                 class={[
-                  'relative border-l border-surface-200 dark:border-surface-700 cursor-crosshair select-none',
-                  isPast(b.date) && 'bg-surface-100 dark:bg-surface-800',
+                  'uk-ce absolute cursor-pointer',
+                  height < 25 && 'justify-center py-0!',
+                  past && 'past',
+                  userTentative(p.event) && 'ten',
+                  userDeclined(p.event) && 'no',
                 ]}
-                onmousedown={(ev) => onDayMouseDown(ev, b)}
-                onmousemove={(ev) => onDayMouseMove(ev, b)}
-                onmouseup={(ev) => onDayMouseUp(ev, b)}
-                onmouseleave={onDayMouseLeave}
-                role="presentation"
+                style="--k: {eventColor(p.event)}; top: {p.topPx + 1}px; height: {height}px; left: calc({(p.lane / p.laneCount) * 100}% + 4px); width: calc({(1 / p.laneCount) * 100}% - {p.laneCount > 1 ? 6 : 8}px)"
+                title={`${title}, ${fmtTime(p.event.start)}–${fmtTime(p.event.end)}${p.event.location ? `, ${p.event.location}` : ''}`}
+                role="button"
+                tabindex="0"
+                onkeydown={(ev) => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault()
+                    openEditor(p.event)
+                  }
+                }}
               >
-                <!-- Today: gray out the portion of the day that has
-                     already happened, matching the full-column
-                     background applied to past days.  Painted
-                     *before* the gridlines so the hour rules still
-                     show through it.  Pointer-events-none so the
-                     user can still click-drag to create events in
-                     the past part of today (they may want to log
-                     something they just did). -->
-                {#if todayCol}
-                  <div
-                    class="absolute left-0 right-0 top-0 bg-surface-100 dark:bg-surface-800 pointer-events-none"
-                    style="height: {nowMinutes * PX_PER_MINUTE}px;"
-                  ></div>
-                {/if}
-
-                <!-- Hour gridlines — pure visual rhythm.  Drawn
-                     after the past-today overlay so the lines run
-                     uninterrupted across the full 24 hours and the
-                     greyed and ungreyed halves of today match. -->
-                {#each Array.from({ length: 24 }, (_, i) => i) as h}
-                  <div
-                    class="absolute left-0 right-0 border-t border-surface-200/60 dark:border-surface-700/60"
-                    style="top: {h * HOUR_HEIGHT_PX}px;"
-                  ></div>
-                {/each}
-
-                {#if todayCol}
-                  <!-- Current-time line. Red-500 + small leading
-                       dot — the standard calendar-app indicator the
-                       eye picks up immediately. -->
-                  <div
-                    class="absolute left-0 right-0 z-20 pointer-events-none"
-                    style="top: {nowMinutes * PX_PER_MINUTE}px;"
+                <b class={lines > 3 ? 'line-clamp-2 whitespace-normal!' : ''}>{title}</b>
+                {#if lines >= 2}<span class="uk-el flex-none">{fmtTime(p.event.start)}–{fmtTime(p.event.end)}</span>{/if}
+                {#if place && lines >= 3}<span class="uk-el flex-none">{place}</span>{/if}
+                {#if joinUrl && inJoinWindow(p.event)}
+                  <!-- From five minutes before the start until five after -->
+                  <button
+                    type="button"
+                    class="uk-btn pri sml absolute! bottom-1 right-1 h-6! gap-1! px-2! text-xs!"
+                    title={m.event_join_title({ url: joinUrl })}
+                    onmousedown={(ev) => ev.stopPropagation()}
+                    onmouseup={(ev) => ev.stopPropagation()}
+                    onclick={(ev) => {
+                      ev.stopPropagation()
+                      void api.system.openUrl({ url: joinUrl }).catch((err) => console.warn('open_url failed', err))
+                    }}
                   >
-                    <div class="absolute -left-1 -top-1 w-2 h-2 rounded-full bg-red-500"></div>
-                    <div class="border-t border-red-500"></div>
-                  </div>
+                    {m.event_join()}
+                  </button>
                 {/if}
-
-                <!-- In-progress drag overlay — translucent rectangle
-                     that follows the pointer between mousedown and
-                     mouseup so the user can see the range they're
-                     about to create. -->
-                {#if overlay}
-                  <div
-                    class="absolute left-0.5 right-0.5 rounded-lg bg-primary-500/40 border border-primary-500 pointer-events-none"
-                    style="top: {overlay.topPx}px; height: {overlay.heightPx}px;"
-                  ></div>
-                {/if}
-
-                <!--
-                  Event blocks. We keep the title (`<title>` tooltip) in
-                  a "Name — HH:MM–HH:MM" shape so the time range is always
-                  one hover away even when the block is short or the lane
-                  is narrow. The visible label wraps onto multiple lines
-                  (`break-words` + `whitespace-normal`) and we cap the
-                  number of visible lines to whatever the block height
-                  comfortably allows — short blocks get 1 line, taller
-                  blocks get 2-3 — so the title shows as much as it can
-                  without overflowing the block.
-                -->
-                {#each b.timed as p (p.event.id)}
-                  {const titleLineCap = $derived(p.heightPx >= 80
-                    ? 4
-                    : p.heightPx >= 50
-                      ? 2
-                      : 1)}
-                  {const locationLabel = $derived(displayLocation(p.event))}
-                  {const meetingUrl = $derived(extractMeetingUrl(p.event))}
-                  {const showJoin = $derived(!!meetingUrl && inJoinWindow(p.event))}
-                  <!-- Per-row visibility (#236): hide elements
-                       that wouldn't fit instead of letting them
-                       overflow.  Title always shows (line-
-                       clamped), time shows when there's a second
-                       row of space, and the location goes
-                       through three states: full (pin + text),
-                       pin-only as a hint that there *is* a
-                       location worth expanding for, and hidden
-                       when there's no room left at all.
-                       Tile content top-aligns by default — the
-                       tile reads as a normal calendar entry with
-                       the title at the top.  Only when something
-                       had to be hidden (time or location won't
-                       fit) do we centre what's left, so a tiny
-                       sliver shows its title in the middle of
-                       the box rather than mashed against the
-                       top edge. -->
-                  {const showTime = $derived(p.heightPx >= 32)}
-                  {const showLocationFull = $derived(!!locationLabel && p.heightPx >= 50)}
-                  {const showLocationIcon =
-                    $derived(!!locationLabel && p.heightPx >= 38 && p.heightPx < 50)}
-                  {const compactCentered =
-                    $derived(!showTime || (!!locationLabel && !showLocationFull))}
-                  <div
-                    data-event-id={p.event.id}
-                    class="ev-block ev-timed absolute rounded-lg text-[11px] overflow-hidden px-1.5 py-1 cursor-pointer leading-tight flex flex-col {compactCentered ? 'justify-center' : 'justify-start'} {userTentative(p.event) ? 'ev-tentative' : ''} {userDeclined(p.event) ? 'ev-declined' : ''}"
-                    style="--ev-color: {eventColor(p.event)}; top: {p.topPx}px; height: {p.heightPx}px; left: calc({(p.lane / p.laneCount) * 100}% + 2px); width: calc({(1 / p.laneCount) * 100}% - 4px);"
-                    title={`${p.event.summary || m.event_untitled()} — ${fmtTime(p.event.start)}–${fmtTime(p.event.end)}${p.event.location ? ` @ ${p.event.location}` : ''}`}
-                    role="button"
-                    tabindex="0"
-                    onkeydown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEditor(p.event) } }}
-                  >
-                    <div
-                      class="font-medium wrap-break-word"
-                      style="display: -webkit-box; -webkit-line-clamp: {titleLineCap}; -webkit-box-orient: vertical; overflow: hidden;"
-                    >
-                      {p.event.summary || m.event_untitled()}
-                    </div>
-                    {#if showTime}
-                      <div class="opacity-90 truncate">
-                        {fmtTime(p.event.start)} – {fmtTime(p.event.end)}
-                      </div>
-                    {/if}
-                    {#if showLocationFull}
-                      <!-- Location line — sits directly under
-                           the time so the "where" answer is
-                           always one glance below the "when".
-                           URL-shaped locations collapse to
-                           "Online" so a 200-character Zoom
-                           link doesn't trash a tight column.
-                           Pin glyph leads the line as a quick
-                           visual anchor (the common calendar-app
-                           convention). -->
-                      <div class="opacity-90 truncate flex items-center gap-1">
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          class="w-3 h-3 shrink-0"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 1 1 18 0z" />
-                          <circle cx="12" cy="10" r="3" />
-                        </svg>
-                        <span class="truncate">{locationLabel}</span>
-                      </div>
-                    {:else if showLocationIcon}
-                      <!-- Pin-only fallback when the text won't
-                           fit but a sliver of vertical space is
-                           still available.  Hover tooltip on the
-                           parent block carries the full location,
-                           so this is a "there's a location worth
-                           expanding for" hint rather than a
-                           dead-end glyph. -->
-                      <div class="opacity-90 leading-none">
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          class="w-3 h-3"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 1 1 18 0z" />
-                          <circle cx="12" cy="10" r="3" />
-                        </svg>
-                      </div>
-                    {/if}
-                    {#if meetingUrl && showJoin}
-                      <!-- Join button — only visible during the
-                           ±5-minute window around the event's
-                           start.  Sits at the bottom-right corner
-                           so it doesn't crowd the title.  Stops
-                           propagation so a click on the camera
-                           opens the meeting URL instead of the
-                           event editor. -->
-                      <button
-                        type="button"
-                        class="absolute bottom-1 right-1 w-6 h-6 rounded-lg flex items-center justify-center bg-primary-500 text-white shadow hover:bg-primary-600 z-10"
-                        title={m.event_join_title({ url: meetingUrl })}
-                        aria-label={m.event_join()}
-                        onmousedown={(ev) => ev.stopPropagation()}
-                        onclick={(ev) => {
-                          ev.stopPropagation()
-                          void api.system.openUrl({ url: meetingUrl }).catch((err) =>
-                            console.warn('open_url failed', err),
-                          )
-                        }}
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          class="w-3.5 h-3.5"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2.2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M23 7l-7 5 7 5V7z" />
-                          <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-                        </svg>
-                      </button>
-                    {/if}
-                  </div>
-                {/each}
               </div>
             {/each}
           </div>
-        </div>
-
-        {#if syncErrors.length > 0}
-          <div
-            class="mx-6 my-2 p-3 rounded-lg border border-error-200 dark:border-error-700 bg-error-50 dark:bg-error-950 text-xs text-error-700 dark:text-error-200 shrink-0"
-          >
-            <p class="font-semibold mb-1">{m.calendar_view_sync_errors()}</p>
-            <ul class="list-disc list-inside space-y-0.5">
-              {#each syncErrors as msg}
-                <li>{msg}</li>
-              {/each}
-            </ul>
-          </div>
-        {/if}
+        {/each}
       </div>
     </div>
   {/if}
-</div>
+</main>
 
 {#if creatingDraft}
   <!-- Only pass the *visible* calendars to the editor — the
@@ -1702,14 +1405,14 @@
      at the click point, z-60 so it sits above modal overlays. -->
 {#if calendarContextMenu}
   <div
-    class="fixed z-60 min-w-44 rounded-xl glass-float py-1 text-sm"
+    class="uk-menu fixed! z-60!"
     style="left: {calendarContextMenu.x}px; top: {calendarContextMenu.y}px;"
     role="menu"
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
   >
     <button
-      class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 disabled:opacity-50 disabled:hover:bg-transparent"
+      class="uk-mi"
       disabled={calendarOpBusy}
       onclick={() => {
         const c = calendarContextMenu!.calendar
@@ -1719,7 +1422,7 @@
       }}
     >{m.calendar_menu_rename()}</button>
     <button
-      class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 disabled:opacity-50 disabled:hover:bg-transparent"
+      class="uk-mi"
       disabled={calendarOpBusy}
       onclick={() => {
         const c = calendarContextMenu!.calendar
@@ -1728,7 +1431,7 @@
       }}
     >{m.calendar_menu_color()}</button>
     <button
-      class="w-full text-left px-3 py-1.5 hover:bg-error-500/10 text-error-600 dark:text-error-400 disabled:opacity-50 disabled:hover:bg-transparent"
+      class="uk-mi d"
       disabled={calendarOpBusy}
       onclick={() => {
         const c = calendarContextMenu!.calendar
@@ -1739,391 +1442,187 @@
   </div>
 {/if}
 
-<!-- New calendar modal. Name + color swatch grid + optional NC
-     account picker (only rendered when the user has >1 connected). -->
+{#snippet swatches(chosen: string, onpick: (color: string) => void)}
+  <div class="flex flex-wrap gap-2">
+    {#each COLOR_PRESETS as swatch (swatch)}
+      <button
+        type="button"
+        class={[
+          'size-7 rounded-full',
+          chosen === swatch && 'shadow-[0_0_0_2px_var(--uk-sheet),0_0_0_4px_var(--uk-acc)]',
+        ]}
+        style="background-color: {swatch}"
+        title={swatch}
+        aria-label={m.calendar_color_swatch({ color: swatch })}
+        aria-pressed={chosen === swatch}
+        onclick={() => onpick(swatch)}
+      ></button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet opError()}
+  {#if calendarOpError}
+    <div class="uk-note err" role="alert"><span class="uk-tx wrap-break-word">{calendarOpError}</span></div>
+  {/if}
+{/snippet}
+
 {#if newCalendarForm}
+  {const form = $derived(newCalendarForm)}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="new-cal-title"
     tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget) newCalendarForm = null }}
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget) newCalendarForm = null
+    }}
   >
-    <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-3">{m.calendar_new_title()}</h3>
-
-      <!-- Account picker: only meaningful with more than one
-           connected NC account.  Hidden when there's a single
-           account (the form's `ncId` is already pre-seeded with
-           it on open). -->
+    <div class="uk-dlg">
+      <h2 class="uk-h2" id="new-cal-title">{m.calendar_new_title()}</h2>
       {#if accounts.length > 1}
-        <label class="block text-xs text-surface-500 mb-1" for="new-cal-account">{m.calendar_new_account()}</label>
-        <div class="mb-3">
+        <div class="uk-lab">
+          <span>{m.calendar_new_account()}</span>
           <Select
-            id="new-cal-account"
+            class="w-full"
             ariaLabel={m.calendar_new_account()}
             bind:value={newCalendarForm.ncId}
             disabled={calendarOpBusy}
             options={accounts.map((a) => ({
               value: a.id,
-              label: `${a.display_name || a.username} — ${ncHostname(a.server_url)}`,
+              label: `${a.display_name || a.username}, ${ncHostname(a.server_url)}`,
             }))}
           />
         </div>
       {/if}
-
-      <label class="block text-xs text-surface-500 mb-1" for="new-cal-name">{m.calendar_new_name()}</label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
-        id="new-cal-name"
-        type="text"
-        class="input w-full text-sm px-2 py-1.5 rounded-lg mb-3"
-        placeholder={m.calendar_new_name_placeholder()}
-        bind:value={newCalendarForm.displayName}
-        disabled={calendarOpBusy}
-        autofocus
-        onkeydown={(e) => {
-          if (e.key === 'Enter' && newCalendarForm?.displayName.trim()) {
-            e.preventDefault()
-            void commitNewCalendar()
-          }
-        }}
-      />
-
-      <!-- Color grid. Click-to-select; the chosen swatch shows a
-           ring. Kept as a fixed palette — matches what Nextcloud
-           web offers, and `MKCALENDAR` accepts any hex anyway if a
-           user wants a custom tone (there's a native color input
-           in the "Change color" flow for that). -->
-      <div class="text-xs text-surface-500 mb-1">{m.calendar_color()}</div>
-      <div class="flex flex-wrap gap-1.5 mb-4">
-        {#each COLOR_PRESETS as swatch (swatch)}
-          <button
-            type="button"
-            class="w-7 h-7 rounded-full transition-shadow duration-150 ease-out
-                   {newCalendarForm.color === swatch
-                     ? 'ring-2 ring-offset-2 ring-offset-surface-50 dark:ring-offset-surface-900 ring-primary-500'
-                     : 'hover:ring-2 hover:ring-offset-2 hover:ring-offset-surface-50 dark:hover:ring-offset-surface-900 hover:ring-primary-500/40'}"
-            style="background-color: {swatch};"
-            title={swatch}
-            aria-label={m.calendar_color_swatch({ color: swatch })}
-            onclick={() => { newCalendarForm!.color = swatch }}
-          ></button>
-        {/each}
-      </div>
-
-      {#if calendarOpError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{calendarOpError}</p>
-      {/if}
-
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn preset-outlined-surface-500"
-          disabled={calendarOpBusy}
-          onclick={() => (newCalendarForm = null)}
-        >{m.calendar_cancel()}</button>
-        <button
-          class="btn preset-filled-primary-500"
-          disabled={calendarOpBusy || !newCalendarForm.displayName.trim()}
-          onclick={() => void commitNewCalendar()}
-        >{calendarOpBusy ? m.calendar_new_creating() : m.calendar_new_create()}</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Color picker modal. Presets + a native `<input type="color">`
-     for anything outside the palette. -->
-{#if colorPicker}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget) colorPicker = null }}
-  >
-    <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.calendar_color_title()}</h3>
-      <p class="text-xs text-surface-500 mb-4">
-        {m.calendar_color_for({ name: colorPicker.calendar.display_name })}
-      </p>
-
-      <div class="flex flex-wrap gap-1.5 mb-4">
-        {#each COLOR_PRESETS as swatch (swatch)}
-          <button
-            type="button"
-            class="w-7 h-7 rounded-full transition-shadow duration-150 ease-out
-                   {colorPicker.color === swatch
-                     ? 'ring-2 ring-offset-2 ring-offset-surface-50 dark:ring-offset-surface-900 ring-primary-500'
-                     : 'hover:ring-2 hover:ring-offset-2 hover:ring-offset-surface-50 dark:hover:ring-offset-surface-900 hover:ring-primary-500/40'}"
-            style="background-color: {swatch};"
-            title={swatch}
-            aria-label={m.calendar_color_swatch({ color: swatch })}
-            onclick={() => { colorPicker!.color = swatch }}
-          ></button>
-        {/each}
-      </div>
-
-      <div class="flex items-center gap-2 mb-4">
-        <label class="text-xs text-surface-500 shrink-0" for="color-picker-custom">{m.calendar_color_custom()}</label>
+      <label class="uk-lab">
+        <span>{m.calendar_new_name()}</span>
+        <!-- svelte-ignore a11y_autofocus -->
         <input
-          id="color-picker-custom"
-          type="color"
-          class="w-10 h-8 border border-surface-300 dark:border-surface-600 rounded-lg"
-          bind:value={colorPicker.color}
+          type="text"
+          class="uk-fld"
+          placeholder={m.calendar_new_name_placeholder()}
+          bind:value={newCalendarForm.displayName}
           disabled={calendarOpBusy}
-        />
-        <span class="text-xs text-surface-500 font-mono">{colorPicker.color}</span>
-      </div>
-
-      {#if calendarOpError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{calendarOpError}</p>
-      {/if}
-
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn preset-outlined-surface-500"
-          disabled={calendarOpBusy}
-          onclick={() => (colorPicker = null)}
-        >{m.calendar_cancel()}</button>
-        <button
-          class="btn preset-filled-primary-500"
-          disabled={calendarOpBusy}
-          onclick={() => void commitColorChange()}
-        >{calendarOpBusy ? m.calendar_color_saving() : m.calendar_color_save()}</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Delete-calendar confirm. Destructive ops always pass through
-     an explicit confirm because the server-side DELETE is
-     irreversible on most Nextcloud setups. -->
-{#if deleteCalendarConfirm}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget) deleteCalendarConfirm = null }}
-  >
-    <div class="glass-float rounded-2xl w-96 max-w-full p-5">
-      <h3 class="text-base font-semibold mb-2">{m.calendar_delete_title()}</h3>
-      <p class="text-sm text-surface-700 dark:text-surface-300 mb-4">
-        {m.calendar_delete_body({ name: deleteCalendarConfirm.display_name })}
-      </p>
-      {#if calendarOpError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{calendarOpError}</p>
-      {/if}
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn preset-outlined-surface-500"
-          disabled={calendarOpBusy}
-          onclick={() => (deleteCalendarConfirm = null)}
-        >{m.calendar_cancel()}</button>
-        <button
-          class="btn preset-filled-error-500"
-          disabled={calendarOpBusy}
-          onclick={() => void confirmCalendarDelete()}
-        >{calendarOpBusy ? m.calendar_delete_busy() : m.calendar_delete_submit()}</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Import-events modal (#518) — pick an .ics file + target calendar,
-     run the import, then show the report in place so the user sees
-     what was skipped and why before closing. Same shape as the
-     ContactsView import modal. -->
-{#if importForm}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget && !importBusy) importForm = null }}
-  >
-    <div class="glass-float rounded-2xl w-md max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.calendar_import_title()}</h3>
-      <p class="text-xs text-on-glass-muted mb-4">{m.calendar_import_intro()}</p>
-
-      <label class="label mb-3">
-        <span>{m.calendar_import_label_calendar()}</span>
-        <Select
-          value={importForm.calendarId}
-          options={importableCalendars.map((c) => ({
-            value: c.id,
-            label: c.display_name,
-          }))}
-          onchange={(v) => { if (importForm) importForm.calendarId = v }}
+          autofocus
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && form.displayName.trim()) {
+              e.preventDefault()
+              void commitNewCalendar()
+            }
+          }}
         />
       </label>
-
-      <div class="text-xs text-surface-500 mb-1">{m.calendar_import_label_file()}</div>
-      <div class="flex items-center gap-2 mb-4">
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center gap-1.5"
-          disabled={importBusy}
-          onclick={() => void pickImportFile()}
-        >
-          <Icon name="attachment" size={14} />
-          {m.calendar_import_choose_file()}
-        </button>
-        <span class="text-sm truncate min-w-0 {importForm.path ? '' : 'text-on-glass-muted'}">
-          {importForm.path ? importFileName(importForm.path) : m.calendar_import_no_file()}
-        </span>
+      <div class="uk-lab">
+        <span>{m.calendar_color()}</span>
+        {@render swatches(form.color, (color) => (form.color = color))}
       </div>
-
-      {#if importReport}
-        <div class="mb-3">
-          <div
-            class="inline-flex items-center gap-1 text-xs text-success-500"
-            aria-live="polite"
-          >
-            <Icon name="success" size={14} />
-            <span>{m.calendar_import_summary({
-              imported: importReport.imported,
-              total: importReport.total,
-              skipped: importReport.skipped_duplicates,
-            })}</span>
-          </div>
-          {#if importReport.errors.length > 0}
-            <p class="text-xs text-surface-500 mt-2 mb-1">{m.calendar_import_errors_label()}</p>
-            <ul class="text-xs text-error-500 max-h-32 overflow-y-auto space-y-0.5">
-              {#each importReport.errors as err}
-                <li class="wrap-break-word">{err}</li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-      {/if}
-
-      {#if importError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{importError}</p>
-      {/if}
-
-      <div class="flex justify-end gap-2">
-        {#if importReport}
-          <button
-            class="btn preset-filled-primary-500"
-            onclick={() => (importForm = null)}
-          >{m.calendar_import_close()}</button>
-        {:else}
-          <button
-            class="btn preset-outlined-surface-500"
-            disabled={importBusy}
-            onclick={() => (importForm = null)}
-          >{m.calendar_import_cancel()}</button>
-          <button
-            class="btn preset-filled-primary-500 inline-flex items-center gap-1.5"
-            disabled={importBusy || !importForm.path || !importForm.calendarId}
-            onclick={() => void runImport()}
-          >
-            {#if importBusy}<Icon name="loading" size={14} />{/if}
-            {importBusy ? m.calendar_import_running() : m.calendar_import_run()}
-          </button>
-        {/if}
+      {@render opError()}
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => (newCalendarForm = null)}>{m.calendar_cancel()}</button>
+        <button class="uk-btn pri" disabled={calendarOpBusy || !form.displayName.trim()} onclick={() => void commitNewCalendar()}>
+          {calendarOpBusy ? m.calendar_new_creating() : m.calendar_new_create()}
+        </button>
       </div>
     </div>
   </div>
 {/if}
 
-<style>
-  /*
-   * Modern event block: a translucent tint of the calendar colour
-   * with a solid accent bar on the leading edge and saturated text
-   * in the same hue. The background always uses the same CSS
-   * custom property, so each event just sets `--ev-color: <hex>`
-   * inline and the rest falls out.
-   *
-   * Why this shape:
-   * - `color-mix(... <n>%, transparent)` gives us a tint that
-   *   lets the grid lines underneath show through; adjacent events
-   *   (even of the same colour) stay visibly distinct because the
-   *   accent bar and saturated text make each block's edge
-   *   unambiguous.
-   * - We use full saturation for the accent bar and for the text,
-   *   so Nextcloud-assigned colours read the same way they do in
-   *   every other calendar client — yellow stays yellow, teal
-   *   stays teal.
-   * - The tint % is higher in dark mode (28 vs. 18) because
-   *   `color-mix(..., transparent)` loses punch against a near-black
-   *   surface; 18% looks ghostly in `[data-mode='dark']`.
-   *
-   * Browser support: `color-mix()` is shipping in Chrome 111+,
-   * Safari 16.2+, Firefox 113+ — all well within Tauri 2's system
-   * webview requirements.
-   */
-  .ev-block {
-    background-color: color-mix(in srgb, var(--ev-color) 18%, transparent);
-    color: var(--ev-color);
-    border: 1px solid color-mix(in srgb, var(--ev-color) 35%, transparent);
-    /* The inset box-shadow is the coloured left accent bar — the
-       primary visual separator between stacked events, and why
-       adjacent blocks of the same colour no longer blur together. */
-    box-shadow: inset 3px 0 0 0 var(--ev-color);
-    padding-left: 8px;
-  }
+{#if colorPicker}
+  {const picker = $derived(colorPicker)}
+  <div
+    class="uk-veil dim"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="cal-color-title"
+    tabindex="-1"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget) colorPicker = null
+    }}
+  >
+    <div class="uk-dlg">
+      <div class="uk-col gap-0.5">
+        <h2 class="uk-h2" id="cal-color-title">{m.calendar_color_title()}</h2>
+        <p class="uk-m">{picker.calendar.display_name}</p>
+      </div>
+      {@render swatches(picker.color, (color) => (picker.color = color))}
+      <label class="uk-r">
+        <span class="uk-s2">{m.calendar_color_custom()}</span>
+        <input type="color" class="h-8 w-12 rounded-lg" bind:value={colorPicker.color} disabled={calendarOpBusy} />
+        <span class="uk-mono uk-m">{picker.color}</span>
+      </label>
+      {@render opError()}
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => (colorPicker = null)}>{m.calendar_cancel()}</button>
+        <button class="uk-btn pri" disabled={calendarOpBusy} onclick={() => void commitColorChange()}>
+          {calendarOpBusy ? m.calendar_color_saving() : m.calendar_color_save()}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
-  /* Dark mode: bump the tint so the block reads clearly against a
-     near-black surface. Text + accent stay saturated in both modes
-     — the full-colour hue is already high-contrast against a dark
-     background. */
-  :global([data-mode='dark']) .ev-block {
-    background-color: color-mix(in srgb, var(--ev-color) 28%, transparent);
-    border-color: color-mix(in srgb, var(--ev-color) 45%, transparent);
-  }
+<!-- Most servers can't bring a calendar back. -->
+{#if deleteCalendarConfirm}
+  <div
+    class="uk-veil dim"
+    role="alertdialog"
+    aria-modal="true"
+    aria-labelledby="cal-delete-title"
+    tabindex="-1"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget) deleteCalendarConfirm = null
+    }}
+  >
+    <div class="uk-dlg">
+      <h2 class="uk-h2" id="cal-delete-title">{m.calendar_delete_title()}</h2>
+      <p class="uk-s2">{m.calendar_delete_body({ name: deleteCalendarConfirm.display_name })}</p>
+      {@render opError()}
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => (deleteCalendarConfirm = null)}>{m.calendar_cancel()}</button>
+        <button class="uk-btn dng" disabled={calendarOpBusy} onclick={() => void confirmCalendarDelete()}>
+          {calendarOpBusy ? m.calendar_delete_busy() : m.calendar_delete_submit()}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
-  /* Subtle hover lift signals clickability without the old shadow
-     that used to make adjacent blocks blur together. */
-  .ev-block.ev-timed:hover,
-  .ev-block.ev-allday:hover {
-    background-color: color-mix(in srgb, var(--ev-color) 28%, transparent);
-  }
-  :global([data-mode='dark']) .ev-block.ev-timed:hover,
-  :global([data-mode='dark']) .ev-block.ev-allday:hover {
-    background-color: color-mix(in srgb, var(--ev-color) 38%, transparent);
-  }
-
-  /* Tentative events (TRANSP=TRANSPARENT — set by the RSVP card
-     when the user picks Tentative on an inbound invite, and by
-     anything else that opts into the "this slot might still be
-     free" semantic).  Diagonal stripe pattern, layered on top of
-     the regular tinted background, so the block is still readable
-     but visually marked as "soft commitment".  Rendered via a
-     repeating-linear-gradient on top of the base color-mix fill;
-     the `8%` stripe is faint enough on light backgrounds and
-     comes through subtly in dark mode too. */
-  .ev-block.ev-tentative {
-    background-image: repeating-linear-gradient(
-      45deg,
-      transparent 0,
-      transparent 6px,
-      color-mix(in srgb, var(--ev-color) 35%, transparent) 6px,
-      color-mix(in srgb, var(--ev-color) 35%, transparent) 8px
-    );
-  }
-
-  /* Declined events — the user RSVPed "no" but the meeting is
-     still on the calendar (Apple Calendar's behaviour).  No
-     fill so the block doesn't look like a real commitment, but
-     a fully-coloured border so it's still readable + the
-     calendar's identity colour stays visible.  Text de-emphasis
-     (lower opacity + line-through) makes the "I'm not going"
-     state unambiguous at a glance. */
-  .ev-block.ev-declined {
-    background: transparent !important;
-    background-image: none !important;
-    border: 1.5px solid var(--ev-color);
-    color: color-mix(in srgb, var(--ev-color) 80%, currentColor);
-    text-decoration: line-through;
-    opacity: 0.85;
-  }
-  .ev-block.ev-declined:hover {
-    background-color: color-mix(in srgb, var(--ev-color) 12%, transparent) !important;
-    opacity: 1;
-  }
-  :global([data-mode='dark']) .ev-block.ev-declined:hover {
-    background-color: color-mix(in srgb, var(--ev-color) 22%, transparent) !important;
-  }
-</style>
+{#if importForm}
+  {const form = $derived(importForm)}
+  <FileImportDialog
+    title={m.calendar_import_title()}
+    intro={m.calendar_import_intro()}
+    fileName={form.path ? importFileName(form.path) : ''}
+    ready={!!form.path && !!form.calendarId}
+    busy={importBusy}
+    error={importError}
+    result={importReport
+      ? {
+          summary: m.calendar_import_summary({
+            imported: importReport.imported,
+            total: importReport.total,
+            skipped: importReport.skipped_duplicates,
+          }),
+          errors: importReport.errors,
+        }
+      : undefined}
+    onpickfile={() => void pickImportFile()}
+    onrun={() => void runImport()}
+    onclose={() => (importForm = null)}
+  >
+    <div class="uk-lab">
+      <span>{m.calendar_import_label_calendar()}</span>
+      <Select
+        class="w-full"
+        ariaLabel={m.calendar_import_label_calendar()}
+        value={form.calendarId}
+        options={importableCalendars.map((c) => ({ value: c.id, label: c.display_name }))}
+        onchange={(v) => {
+          if (importForm) importForm.calendarId = v
+        }}
+      />
+    </div>
+  </FileImportDialog>
+{/if}

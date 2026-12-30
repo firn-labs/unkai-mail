@@ -33,9 +33,9 @@
   import RichTextEditor, {
     type EditorApi,
     type ContactSuggestion,
-    type ExtraTab,
   } from './RichTextEditor.svelte'
-  import AddressAutocomplete from './AddressAutocomplete.svelte'
+  import RecipientField from './RecipientField.svelte'
+  import Toggle from './Toggle.svelte'
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
   import { type ShareLink } from './NextcloudShareDialog.svelte'
   import Icon from './Icon.svelte'
@@ -397,8 +397,8 @@
    *
    * Triple-redundant after multiple attempts that should have
    * worked but didn't.  Root cause: when Compose opens, focus
-   * stays on whichever button triggered it (compose button on
-   * the IconRail / context-menu item / etc.) — that element
+   * stays on whichever button triggered it (compose button,
+   * context-menu item, etc.) — that element
    * is *outside* Compose's wrapper, so the keydown event's
    * propagation path never crosses the wrapper.  Wrapper-
    * bound listeners (whether bubble or capture) silently
@@ -663,44 +663,6 @@
       : `${prefix}${recipients.slice(0, max - prefix.length - 1)}…`
   })
 
-  /** Extra tabs we contribute to the editor's ribbon (#103
-   *  follow-up).  Wrapped in a `$derived` because the snippet
-   *  symbols aren't bound until after the template has parsed —
-   *  declaring this as a plain `let` would capture `undefined`. */
-  let composeExtraTabs = $derived<ExtraTab[]>([
-    {
-      id: 'attach',
-      label: m.compose_tab_attach(),
-      iconName: 'attachment',
-      content: attachTabContent,
-    },
-    {
-      id: 'meetings',
-      label: m.compose_tab_meetings(),
-      iconName: 'meetings',
-      content: meetingsTabContent,
-    },
-    // #57 — End-to-end encryption tab.  Houses the encrypt toggle,
-    // passphrase prompt, and the per-account key status hint so the
-    // user can manage encryption in a dedicated surface instead of
-    // crowding the Send actions row.
-    {
-      id: 'encryption',
-      label: m.compose_tab_encryption(),
-      iconName: 'encrypted',
-      content: encryptionTabContent,
-    },
-    // #416 — per-send options tab.  Currently just the read-receipt
-    // request toggle; future per-send switches land here rather
-    // than crowding the Send actions row.
-    {
-      id: 'options',
-      label: m.compose_tab_options(),
-      iconName: 'settings',
-      content: optionsTabContent,
-    },
-  ])
-
   /** Shares minted from this Compose during the current draft.
    *  We hold onto each one's `id` + `ncId` so when the recipient
    *  fields change *after* the share has been created, an effect
@@ -814,7 +776,8 @@
     try {
       const doc = new DOMParser().parseFromString(html, 'text/html')
       doc
-        .querySelectorAll('div[data-unkai-block="quoted-history"], blockquote')
+        // Cards too: a meeting can hold the text of the mail it answers.
+        .querySelectorAll('div[data-unkai-block], blockquote')
         .forEach((el) => el.remove())
       // Inject `\n` at block-element boundaries before grabbing
       // textContent, so a paragraph break in the source HTML
@@ -1028,7 +991,7 @@
 
       Two storage shapes are supported (#248):
       - **HTML** — produced by the rich-text signature editor in
-        AccountSettings.  Passes through verbatim with the
+        the settings.  Passes through verbatim with the
         separator on its own line so the recipient's mail client
         can collapse the trailing block as a quoted reply.
       - **Plain text** — the legacy shape from before #248.  We
@@ -1355,6 +1318,56 @@
   const recipientsWithoutKey = $derived<string[]>(
     encryptionRecipients.filter((a) => recipientKeyStatus.get(a) === 'no-key'),
   )
+  /** Whether an encrypted mail can go to this address, for its chip. */
+  function keyMark(address: string) {
+    const status = recipientKeyStatus.get(address)
+    if (status === 'has-key') return { icon: 'verified' as const, title: m.compose_key_there(), tone: 'text-ok' }
+    if (status === 'no-key') return { icon: 'warning' as const, title: m.compose_key_missing(), tone: 'text-warn' }
+    return null
+  }
+
+  // ── Menus of the row at the bottom ──────────────────────────
+  let menu = $state<'insert' | 'options' | null>(null)
+  let showFormatting = $state(true)
+  let fileInput = $state<HTMLInputElement | null>(null)
+  $effect(() => {
+    if (!menu) return
+    const close = () => (menu = null)
+    const timer = setTimeout(() => document.addEventListener('mousedown', close), 0)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('mousedown', close)
+    }
+  })
+  function pick(action: () => unknown) {
+    menu = null
+    void action()
+  }
+
+  /** Encrypting signs the mail too, so only one of the two is on. */
+  function toggleEncrypt() {
+    encryptEnabled = !encryptEnabled
+    if (encryptEnabled) signOnlyEnabled = false
+    else pgpPassphrase = ''
+  }
+  function toggleSign() {
+    signOnlyEnabled = !signOnlyEnabled
+    if (signOnlyEnabled) encryptEnabled = false
+    else pgpPassphrase = ''
+  }
+  function chooseStack(stack: 'pgp' | 'smime') {
+    if (cryptoStack === stack) return
+    cryptoStack = stack
+    // It belongs to the other key.
+    pgpPassphrase = ''
+  }
+
+  const title = $derived.by(() => {
+    if (initial?.draftSource) return m.compose_title_draft()
+    if (initial?.repliedTo) return m.mail_view_reply()
+    return m.compose_title()
+  })
+
   // `initialError` seeds the banner when Compose is re-opened
   // after a background send failure (#156).  Cleared by the next
   // `send()` validation pass — the user retrying is the implicit
@@ -1479,7 +1492,7 @@
   /** Capability snapshot of the account `ensureNextcloudAccount`
       picked — the Forms app is optional on a Nextcloud server, so
       the button explains itself instead of failing on the create
-      call.  Same gate the IconRail applies to the Forms view. */
+      call.  Same gate the Files view applies to Forms. */
   // svelte-ignore state_referenced_locally
   let ncHasForms = carriedOver?.ncHasForms ?? false
   let formTitle = $state('')
@@ -2691,618 +2704,334 @@
   }
 </script>
 
-<!-- In standalone-window mode we drop the modal overlay + the fixed
-     resizable card and let Compose fill the whole window.  The OS
-     window itself is the resizable container.  The body of the form
-     is shared via the `composeBody` snippet so we don't duplicate
-     several hundred lines of template across the two branches. -->
-{#if inStandaloneWindow}
-  <div
-    bind:this={wrapperEl}
-    class="h-full w-full flex flex-col bg-surface-50 dark:bg-surface-900 outline-none"
-    role="dialog"
-    aria-modal="false"
-    tabindex="-1"
-    onkeydowncapture={onComposeKeydownCapture}
-  >
-    {@render composeBody()}
-  </div>
-{:else}
-  <!-- `minimized` flips the wrapper to display:none so the
-       Compose instance can sit alongside any number of other
-       Composes without their backdrops stacking.  The Tiptap
-       editor, attachments, Talk-room token, and share-link
-       bookkeeping all live in component state so they survive
-       the round-trip without re-mount (#292). -->
-  <div
-    bind:this={wrapperEl}
-    class={[
-      'fixed inset-0 z-50 flex items-center justify-center bg-black/50 outline-none',
-      minimized && 'hidden',
-    ]}
-    role="dialog"
-    aria-modal="true"
-    aria-hidden={minimized}
-    tabindex="-1"
-    onkeydowncapture={onComposeKeydownCapture}
-  >
-    <!-- Resizable via native CSS `resize: both`. We seed a comfortable
-         720 × 80vh default and then constrain:
-           min-w/h — keep the form usable once labels and toolbar fit;
-           max-w/h — always leave 5vw of breathing room around the edges
-                     so the dialog doesn't clip under the title bar.
-         `overflow: hidden` is required for the resize handle to appear
-         (browsers only show it on overflow-managed elements); the inner
-         flex-column already scrolls the body region, so the modal
-         itself never needs to scroll. -->
-    <div
-      class="compose-modal glass-float rounded-2xl flex flex-col"
-      style="resize: both; overflow: hidden; width: 720px; height: 80vh; min-width: 480px; min-height: 420px; max-width: 95vw; max-height: 95vh;"
+<!-- In a window of its own Compose fills it; else it docks to the right
+     over the open view, which stays usable next to it. -->
+<div
+  bind:this={wrapperEl}
+  class={inStandaloneWindow ? 'flex h-full w-full flex-col bg-(--uk-sheet) outline-none' : ['uk-cmp outline-none', minimized && 'hidden!']}
+  role="dialog"
+  aria-label={title}
+  aria-hidden={minimized}
+  tabindex="-1"
+  onkeydowncapture={onComposeKeydownCapture}
+>
+  <header class="uk-r h-[52px] flex-none gap-0.5! pl-5 pr-2.5">
+    <h2 class="uk-grow uk-el text-base font-semibold leading-[22px]">{title}</h2>
+    {#if !inStandaloneWindow}
+      {#if onminimize}
+        <!-- Also saves the draft: "later" may be on another device. -->
+        <button
+          class="uk-ib"
+          title={m.compose_button_minimize_title()}
+          aria-label={m.compose_button_minimize_aria_label()}
+          onclick={() => void minimizeAndSave()}
+        >
+          <Icon name="minimize" size={18} />
+        </button>
+      {/if}
+      <button class="uk-ib" title={m.compose_popout_title()} aria-label={m.compose_popout_title()} onclick={() => void popoutCompose()}>
+        <Icon name="open-on-desktop" size={18} />
+      </button>
+    {/if}
+    <button
+      class="uk-ib"
+      title={m.compose_button_close_aria_label()}
+      aria-label={m.compose_button_close_aria_label()}
+      onclick={cancel}
     >
-      {@render composeBody()}
-    </div>
+      <Icon name="close" size={18} />
+    </button>
+  </header>
+
+  <div class="uk-cr">
+    <label for="compose-from">{m.mail_header_from()}</label>
+    {#if accounts.length > 1}
+      <Select
+        id="compose-from"
+        class="uk-grow"
+        bare
+        bind:value={fromAccountId}
+        options={accounts.map((a) => ({ value: a.id, label: `${a.person_name || a.display_name || a.email}, ${a.email}` }))}
+      />
+    {:else}
+      <span id="compose-from" class="uk-el">{fromAccount?.person_name ?? fromAccount?.display_name ?? ''}, {fromAddress}</span>
+    {/if}
   </div>
-{/if}
-
-{#snippet composeBody()}
-    <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2 min-w-0">
-        <h2 class="text-base font-semibold whitespace-nowrap">{m.compose_title()}</h2>
-        <!-- #57 / #341 / #338 — crypto-mode indicator promoted out of
-             the ribbon so the user sees the state from anywhere in the
-             window, not just from the send-actions row.  Encrypt
-             takes precedence over sign-only because picking both
-             toggles is mutually exclusive (encrypt already implies
-             a signature inside the envelope).  Stack-neutral: the
-             label reads the same whether the selected stack is PGP or
-             S/MIME. -->
-        {#if encryptEnabled}
-          <span
-            class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-primary-100 text-primary-800 dark:bg-primary-900/40 dark:text-primary-200"
-            title={m.compose_crypto_encrypt_title()}
-          >
-            <Icon name="encrypted" size={14} />
-            <span>{m.compose_crypto_encrypt_active()}</span>
-          </span>
-        {:else if signOnlyEnabled}
-          <span
-            class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-surface-200 text-surface-800 dark:bg-surface-700 dark:text-surface-200"
-            title={m.compose_crypto_sign_title()}
-          >
-            <Icon name="lock" size={14} />
-            <span>{m.compose_crypto_sign_active()}</span>
-          </span>
-        {/if}
-      </div>
-      <div class="flex items-center gap-2">
-        {#if !inStandaloneWindow}
-          <!-- Pop the modal out into its own resizable window (#110).
-               Hidden inside the standalone window itself — there's
-               nothing to pop out of when you're already a window. -->
-          <button
-            class="btn btn-sm preset-outlined-surface-500 text-xs inline-flex items-center gap-1.5"
-            onclick={() => void popoutCompose()}
-            title={m.compose_popout_title()}
-          ><Icon name="full-screen" size={14} /> {m.compose_popout()}</button>
-        {/if}
-        {#if !inStandaloneWindow && onminimize}
-          <!-- Minimise this draft into the shrunken-composes bar
-               (#292).  Routes through `minimizeAndSave` rather than
-               `onminimize` directly so the in-flight draft also
-               lands in the user's Drafts folder — minimise is the
-               "park this for later" gesture, and "later" might be
-               a different device.  Hidden in standalone-window mode
-               because the OS window itself is the minimise surface
-               there. -->
-          <button
-            class="text-on-glass-muted hover:text-on-glass px-1 text-lg leading-none"
-            onclick={() => void minimizeAndSave()}
-            aria-label={m.compose_button_minimize_aria_label()}
-            title={m.compose_button_minimize_title()}
-          ><Icon name="minimize" size={18} /></button>
-        {/if}
-        <button class="text-on-glass-muted hover:text-on-glass" onclick={cancel} aria-label={m.compose_button_close_aria_label()}><Icon name="close" size={18} /></button>
-      </div>
-    </header>
-
-    <!-- Body is a flex column so the RichTextEditor slot can claim
-         `flex-1` and grow as the user resizes the modal taller.
-         `min-h-0` is the usual incantation that lets a flex child
-         actually shrink below its content size; without it the editor
-         would never release height back to the container. We drop the
-         outer `overflow-y-auto` because the editor manages its own
-         internal scroll, and swap `space-y-3` (margins don't play well
-         with `flex-1` siblings) for `gap-3`. -->
-    <div class="flex-1 min-h-0 flex flex-col p-5 gap-3">
-      <!-- From: picker. Shown as a dropdown when the user has
-           more than one account, otherwise collapsed to a static label
-           so single-account users see no extra chrome. -->
-      <div class="flex items-center gap-2">
-        <label class="text-xs w-14 text-on-glass-muted" for="compose-from">{m.mail_header_from()}</label>
-        {#if accounts.length > 1}
-          <Select
-            id="compose-from"
-            class="flex-1"
-            bind:value={fromAccountId}
-            options={accounts.map((a) => ({
-              value: a.id,
-              label: `${a.display_name || a.email} <${a.email}>`,
-            }))}
-          />
-        {:else}
-          <span id="compose-from" class="text-sm text-on-glass">
-            {(fromAccount?.person_name ?? fromAccount?.display_name) || ''} &lt;{fromAddress}&gt;
-          </span>
-        {/if}
-      </div>
-
-      <div class="flex items-center gap-2">
-        <label class="text-xs w-14 text-on-glass-muted" for="compose-to">{m.mail_header_to()}</label>
-        <AddressAutocomplete
-          id="compose-to"
-          bind:value={to}
-          placeholder={m.compose_to_placeholder()}
-        />
-        {#if !showCcBcc}
-          <button class="text-xs text-primary-500 hover:underline" onclick={() => (showCcBcc = true)}>{m.compose_show_cc_bcc()}</button>
-        {/if}
-      </div>
-
-      {#if showCcBcc}
-        <div class="flex items-center gap-2">
-          <label class="text-xs w-14 text-on-glass-muted" for="compose-cc">{m.mail_header_cc()}</label>
-          <AddressAutocomplete id="compose-cc" bind:value={cc} />
-        </div>
-        <div class="flex items-center gap-2">
-          <label class="text-xs w-14 text-on-glass-muted" for="compose-bcc">{m.mail_header_bcc()}</label>
-          <AddressAutocomplete id="compose-bcc" bind:value={bcc} />
-        </div>
-      {/if}
-
-      <div class="flex items-center gap-2">
-        <label class="text-xs w-14 text-on-glass-muted" for="compose-subject">{m.mail_header_subject()}</label>
-        <input id="compose-subject" class="input flex-1 px-3 py-2 text-sm rounded-lg" bind:value={subject} />
-      </div>
-
-      {#if hasInviteCard}
-        <div class="flex items-center gap-2" role="group" aria-label={m.compose_card_language()}>
-          <span class="text-xs text-on-glass-muted">{m.compose_card_language()}</span>
-          <div class="inline-flex rounded-lg border border-surface-300 dark:border-surface-600 overflow-hidden text-xs">
-            {#each locales as language (language)}
-              <button
-                type="button"
-                class="px-2.5 py-1 transition-colors {cardLanguage === language
-                  ? 'bg-primary-500 text-white'
-                  : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
-                aria-pressed={cardLanguage === language}
-                title={LOCALE_LABELS[language]}
-                aria-label={LOCALE_LABELS[language]}
-                disabled={sending}
-                onclick={() => changeCardLanguage(language)}
-              >{language.toUpperCase()}</button>
-            {/each}
-          </div>
-        </div>
-      {/if}
-
-      <!-- `flex-1 min-h-0` makes this the stretchy slot in the body
-           column; the editor inside uses `h-full` to fill it.
-
-           The trailing-actions snippet hands the editor toolbar
-           our Attach / Talk / Files / Send / Save Draft / Discard
-           buttons so they share one toolbar row with the rich-text
-           controls instead of living in a separate footer (#103). -->
-      <div class="flex-1 min-h-0 flex flex-col">
-        <RichTextEditor
-          content={bodyHtml}
-          showRemoteImages={initial?.remoteImagesShown}
-          foreignContent={!!(initial?.skipSignatureInsert || initial?.draftSource)}
-          onchange={(html) => { bodyHtml = html }}
-          onready={(api) => { editorApi = api }}
-          onrequestncimage={() => { showNcImagePicker = true }}
-          oncontactquery={contactQuery}
-          oncontactpicked={onContactPicked}
-          attachmentsForRef={attachments
-            .filter((a): a is Attachment & { content_id: string } => !!a.content_id)
-            .map((a) => ({
-              content_id: a.content_id,
-              filename: a.filename,
-              content_type: a.content_type,
-              data: a.data,
-            }))}
-          actionsTrailing={sendActions}
-          extraTabs={composeExtraTabs}
-          defaultActiveTab={initial?.encryptByDefault ? 'encryption' : undefined}
-        />
-      </div>
-
-      <!-- #341 — no-cached-PGP-key warning.  Surfaces *before* the
-           user finishes the body so they don't type a long reply
-           only to hit "no key for X" at Send.  Listing each
-           affected address by name (rather than a generic count)
-           keeps the chip diagnostic when a multi-recipient reply
-           has only one missing key.  Hidden whenever every
-           recipient has a key, or encryption is off. -->
-      {#if cryptoStack === 'pgp' && encryptEnabled && recipientsWithoutKey.length > 0}
-        <div
-          class="flex items-start gap-3 px-3 py-2 rounded-lg border border-warning-500/40 bg-warning-500/10 text-sm text-warning-700 dark:text-warning-300"
-          role="alert"
-        >
-          <span class="shrink-0 mt-0.5"><Icon name="warning" size={16} /></span>
-          <div class="flex-1 min-w-0">
-            <p class="font-medium">{m.compose_pgp_recipient_no_key_title()}</p>
-            <p class="text-xs mt-0.5">
-              {m.compose_pgp_recipient_no_key_body({
-                addresses: recipientsWithoutKey.join(', '),
-              })}
-            </p>
-          </div>
-        </div>
-      {/if}
-
-      <!-- #250 — gentle "you mentioned an attachment but didn't
-           attach a file" warning.  Hides itself the moment any
-           file is attached; user can also dismiss it explicitly
-           if their mention is intentional (e.g. "as we discussed
-           in the attached PDF I sent earlier"). -->
-      {#if showAttachmentMentionWarning}
-        <div
-          class="flex items-start gap-3 px-3 py-2 rounded-lg border border-warning-500/40 bg-warning-500/10 text-sm text-warning-700 dark:text-warning-300"
-          role="alert"
-        >
-          <span class="inline-flex shrink-0 mt-0.5" aria-hidden="true"><Icon name="warning" size={16} /></span>
-          <div class="flex-1 min-w-0">
-            <p class="font-medium">{m.compose_attachment_warning_title()}</p>
-            <p class="text-xs mt-0.5">{m.compose_attachment_warning_body()}</p>
-          </div>
-          <button
-            type="button"
-            class="btn btn-sm preset-outlined-warning-500 shrink-0"
-            onclick={() => (attachmentMentionDismissed = true)}
-          >{m.compose_attachment_warning_dismiss()}</button>
-        </div>
-      {/if}
-
-      {#if attachments.length > 0}
-        <div class="flex flex-wrap gap-2">
-          {#each attachments as att, i (i)}
-            <!-- #162 — chip is clickable; opens the file in
-                 the same viewer the receive side uses (Office /
-                 PDF / Markdown in a webview, everything else in
-                 the OS default app).  The ✕ remove button keeps
-                 its own click handler with stopPropagation so
-                 hitting it doesn't also trigger the preview. -->
-            <span class="inline-flex items-center gap-2 px-2 py-1 rounded-lg bg-surface-200 dark:bg-surface-800 text-xs">
-              <button
-                type="button"
-                class="inline-flex items-center gap-2 cursor-pointer text-left"
-                onclick={() => void previewAttachment(att)}
-                title={m.compose_attachment_preview({ name: att.filename })}
-              >
-                <AttachmentThumb
-                  bytes={att.data}
-                  contentType={att.content_type}
-                  filename={att.filename}
-                  cacheKey={att.content_id}
-                  class="w-7 h-7"
-                />
-                <span>{att.filename}</span>
-              </button>
-              <button
-                class="text-surface-500 hover:text-error-500"
-                onclick={(e) => {
-                  e.stopPropagation()
-                  removeAttachment(i)
-                }}
-                aria-label={m.compose_attachment_remove_aria_label()}
-              ><Icon name="close" size={12} /></button>
-            </span>
-          {/each}
-        </div>
-      {/if}
-
-      {#if error}
-        <p class="text-sm text-error-500">{error}</p>
-      {/if}
+  <div class="uk-cr">
+    <label for="compose-to">{m.mail_header_to()}</label>
+    <RecipientField id="compose-to" bind:value={to} placeholder={m.compose_to_placeholder()} mark={keyMark} />
+    {#if !showCcBcc}
+      <button class="uk-btn sml q" onclick={() => (showCcBcc = true)}>{m.compose_show_cc_bcc()}</button>
+    {/if}
+  </div>
+  {#if showCcBcc}
+    <div class="uk-cr">
+      <label for="compose-cc">{m.mail_header_cc()}</label>
+      <RecipientField id="compose-cc" bind:value={cc} placeholder={m.compose_to_placeholder()} mark={keyMark} />
     </div>
-
-{/snippet}
-
-<!--
-  Compose's contribution to the editor's tab strip + tab-content
-  area (#103).  We register an "Attach" tab so Attach / Files /
-  Talk / Event live alongside the editor's Format / Insert /
-  Layout tabs in the same ribbon, AND a tab-strip-trailing snippet
-  for the Save / Discard / Send actions which stay visible
-  regardless of which tab is open (the standard "always-on
-  primary actions in the ribbon header" pattern).
--->
-
-<!-- Attach tab panel — local + Nextcloud file pickers.  Same
-     `.rt-btn` styling the editor's panels use so each Compose tab
-     reads as visually indistinguishable from a built-in. -->
-{#snippet attachTabContent()}
-  <label class="rt-btn cursor-pointer" title={m.compose_attach_title()}>
-    <span class="rt-btn-icon"><Icon name="attachment" size={20} /></span>
-    <span class="rt-btn-label">{m.compose_attach()}</span>
-    <input type="file" multiple class="hidden" onchange={onPickFiles} />
-  </label>
-  <button
-    type="button"
-    class="rt-btn"
-    title={m.compose_nextcloud_title()}
-    onclick={() => (showNcPicker = true)}
-  >
-    <span class="rt-btn-icon"><Icon name="cloud" size={20} /></span>
-    <span class="rt-btn-label">{m.compose_nextcloud()}</span>
-  </button>
-  <!-- #572 — Nextcloud Forms: mint a form + public link, drop the
-       invite card into the body, and open the Forms editor in an
-       in-app window for the questions. -->
-  <button
-    type="button"
-    class="rt-btn"
-    title={m.compose_form_button_title()}
-    onclick={() => void openFormModal()}
-  >
-    <span class="rt-btn-icon"><Icon name="forms" size={20} /></span>
-    <span class="rt-btn-label">{m.compose_form_button()}</span>
-  </button>
-{/snippet}
-
-<!-- Meetings tab panel — Nextcloud Talk + calendar-event creation.
-     Split out from Attach so picking a meeting feature isn't
-     buried in a "files" context. -->
-{#snippet meetingsTabContent()}
-  <button
-    type="button"
-    class="rt-btn"
-    title={m.compose_talk_title()}
-    onclick={openTalkModal}
-  >
-    <span class="rt-btn-icon"><Icon name="meetings" size={20} /></span>
-    <span class="rt-btn-label">Talk</span>
-  </button>
-  <!-- #152 — Event button: opens EventEditor in stage mode.  The
-       calendar event itself isn't created until the user
-       successfully sends the mail; an unsent draft leaves no
-       orphaned event.  When the user opts into "Make it a Talk
-       conversation" inside the editor the Talk room IS minted up
-       front (the URL has to land in the body), and Compose's
-       cancel-time Talk cleanup deletes that room if the mail is
-       discarded. -->
-  <button
-    type="button"
-    class="rt-btn"
-    title={m.compose_event_title()}
-    disabled={!!stagedEvent}
-    onclick={() => void openEventEditor()}
-  >
-    <span class="rt-btn-icon"><Icon name="calendar" size={20} /></span>
-    <span class="rt-btn-label">{m.compose_event()}</span>
-  </button>
-{/snippet}
-
-<!-- Options tab panel — per-send options (#416 / #461).  Same
-     `.rt-btn` shape as the Attach / Meetings panels.  The
-     read-receipt toggle asks the recipient's client to confirm
-     display; the delivery-confirmation toggle asks the *server* to
-     confirm the mail reached the mailbox (RFC 3461 DSN).  Both
-     tooltips manage expectations up front — receipts are advisory
-     (clients decline or ignore them) and delivery reports need the
-     server to support DSN. -->
-{#snippet optionsTabContent()}
-  <button
-    type="button"
-    class={['rt-btn', requestReadReceipt && 'is-active']}
-    title={requestReadReceipt
-      ? m.compose_read_receipt_title_active()
-      : m.compose_read_receipt_title()}
-    aria-pressed={requestReadReceipt}
-    onclick={() => (requestReadReceipt = !requestReadReceipt)}
-  >
-    <span class="rt-btn-icon"><Icon name="read" size={20} /></span>
-    <span class="rt-btn-label">
-      {requestReadReceipt ? m.compose_read_receipt_active() : m.compose_read_receipt()}
-    </span>
-  </button>
-  <button
-    type="button"
-    class={['rt-btn', requestDeliveryReceipt && 'is-active']}
-    title={requestDeliveryReceipt
-      ? m.compose_delivery_receipt_title_active()
-      : m.compose_delivery_receipt_title()}
-    aria-pressed={requestDeliveryReceipt}
-    onclick={() => (requestDeliveryReceipt = !requestDeliveryReceipt)}
-  >
-    <span class="rt-btn-icon"><Icon name="success" size={20} /></span>
-    <span class="rt-btn-label">
-      {requestDeliveryReceipt ? m.compose_delivery_receipt_active() : m.compose_delivery_receipt()}
-    </span>
-  </button>
-{/snippet}
-
-<!-- Always-visible Save / Send actions in the tab-strip trailing
-     slot.  Save stays compact (stacked icon + label) on the left;
-     Send is the primary action and gets the wider, horizontally-
-     laid-out rectangle treatment so it reads as the obvious
-     commit button.  Discard moved off the toolbar entirely (the
-     window's Esc / close path still cancels the draft, with the
-     same Talk-room / share-link rollback that the menu button
-     used to trigger). -->
-{#snippet sendActions()}
-  <button
-    type="button"
-    class="ctb"
-    disabled={sending}
-    title={m.compose_save_title()}
-    onclick={saveDraft}
-  >
-    <span class="ctb-icon"><Icon name="save-draft" size={20} /></span>
-    <span class="ctb-label">{m.compose_save()}</span>
-  </button>
-  <!-- #57 — the Encrypted indicator pill lives next to the
-       "New Message" title in the header (see Compose's modal
-       header below).  Send-actions row stays focused on the two
-       commit buttons. -->
-  <button
-    type="button"
-    class="ctb-send"
-    disabled={sending || (needsPassphrase && !pgpPassphrase && !autoUnlockForCompose)}
-    title={needsPassphrase && !pgpPassphrase && !autoUnlockForCompose
-      ? m.compose_crypto_send_needs_passphrase()
-      : m.compose_send_tooltip()}
-    onclick={send}
-  >
-    <span>{sending ? m.compose_sending() : m.compose_send()}</span>
-    <Icon name="sent" size={18} />
-  </button>
-{/snippet}
-
-<!-- Encryption tab panel — toggle + passphrase + account-key status
-     (#57).  Mirrors the visual style of the Attach / Meetings tab
-     panels above so it reads as another peer of the ribbon, not a
-     bolted-on dialog.  Lives on its own tab specifically so the
-     passphrase field isn't crowded into the Send actions row where
-     it doesn't fit. -->
-{#snippet encryptionTabContent()}
-  <!-- #338 — crypto-stack switch.  Only shown when the From account
-       has BOTH a PGP key and an S/MIME certificate; a single-stack
-       account never sees it (the Encrypt / Sign toggles silently
-       drive whichever one is configured).  Switching stacks clears
-       any typed passphrase since the two stacks unlock different
-       private keys. -->
-  {#if bothStacksAvailable}
-    <div class="flex items-center gap-2 px-2" role="group" aria-label={m.compose_crypto_stack_label()}>
-      <span class="text-xs text-surface-500 whitespace-nowrap">{m.compose_crypto_stack_label()}</span>
-      <div class="inline-flex rounded-lg border border-surface-300 dark:border-surface-600 overflow-hidden text-xs">
-        <button
-          type="button"
-          class="px-2.5 py-1 transition-colors {cryptoStack === 'pgp'
-            ? 'bg-primary-500 text-white'
-            : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
-          aria-pressed={cryptoStack === 'pgp'}
-          onclick={() => {
-            if (cryptoStack !== 'pgp') {
-              cryptoStack = 'pgp'
-              pgpPassphrase = ''
-            }
-          }}
-        >
-          {m.compose_crypto_stack_pgp()}
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1 transition-colors {cryptoStack === 'smime'
-            ? 'bg-primary-500 text-white'
-            : 'text-surface-600 dark:text-surface-300 hover:bg-primary-500/10'}"
-          aria-pressed={cryptoStack === 'smime'}
-          onclick={() => {
-            if (cryptoStack !== 'smime') {
-              cryptoStack = 'smime'
-              pgpPassphrase = ''
-            }
-          }}
-        >
-          {m.compose_crypto_stack_smime()}
-        </button>
-      </div>
+    <div class="uk-cr">
+      <label for="compose-bcc">{m.mail_header_bcc()}</label>
+      <RecipientField id="compose-bcc" bind:value={bcc} placeholder={m.compose_bcc_placeholder()} mark={keyMark} />
     </div>
   {/if}
-  <!-- Primary toggle: a `rt-btn` so the encrypt toggle is visually
-       a sibling to the Attach / NC Files / Talk / Event buttons
-       in the other panels.  Stack-neutral — drives PGP or S/MIME
-       depending on `cryptoStack`. -->
-  <button
-    type="button"
-    class={['rt-btn', encryptEnabled && 'is-active']}
-    title={encryptEnabled
-      ? m.compose_crypto_encrypt_title_active()
-      : m.compose_crypto_encrypt_title()}
-    aria-pressed={encryptEnabled}
-    onclick={() => {
-      encryptEnabled = !encryptEnabled
-      // Encrypt and Sign-only are mutually exclusive — encrypt
-      // already implies a signature inside the envelope, so
-      // leaving both on would be redundant and would force the
-      // UI to clarify which mode wins.  Flipping encrypt on
-      // therefore clears sign-only.
-      if (encryptEnabled) {
-        signOnlyEnabled = false
-      } else if (!signOnlyEnabled) {
-        pgpPassphrase = ''
-      }
-    }}
-  >
-    <span class="rt-btn-icon">
-      <Icon name={encryptEnabled ? 'encrypted' : 'lock'} size={20} />
-    </span>
-    <span class="rt-btn-label">
+  <div class="uk-cr">
+    <label for="compose-subject">{m.mail_header_subject()}</label>
+    <input id="compose-subject" class="uk-bare h-9 font-semibold" bind:value={subject} />
+  </div>
+  {#if hasInviteCard}
+    <div class="uk-cr" role="group" aria-label={m.compose_card_language()}>
+      <span class="uk-sm uk-m">{m.compose_card_language()}</span>
+      <span class="uk-seg">
+        {#each locales as language (language)}
+          <button
+            type="button"
+            class={[cardLanguage === language && 'on']}
+            aria-pressed={cardLanguage === language}
+            disabled={sending}
+            onclick={() => changeCardLanguage(language)}
+          >
+            {LOCALE_LABELS[language]}
+          </button>
+        {/each}
+      </span>
+    </div>
+  {/if}
+
+  {#if error || recipientsWithoutKey.length > 0 || showAttachmentMentionWarning}
+    <div class="uk-col flex-none gap-2 px-5 pt-3">
+      {#if error}
+        <div class="uk-note err" role="alert"><span class="uk-tx wrap-anywhere">{error}</span></div>
+      {/if}
+      {#if cryptoStack === 'pgp' && encryptEnabled && recipientsWithoutKey.length > 0}
+        <!-- #341: now, not after the whole mail is written -->
+        <div class="uk-note warn" role="alert">
+          <span class="text-warn"><Icon name="passphrase" size={18} /></span>
+          <span class="uk-tx">
+            <b class="font-semibold">{m.compose_pgp_recipient_no_key_title()}</b>
+            {m.compose_pgp_recipient_no_key_body({ addresses: recipientsWithoutKey.join(', ') })}
+          </span>
+        </div>
+      {/if}
+      {#if showAttachmentMentionWarning}
+        <!-- #250 -->
+        <div class="uk-note warn" role="alert">
+          <span class="text-warn"><Icon name="attachment" size={18} /></span>
+          <span class="uk-tx">{m.compose_attachment_warning_title()}</span>
+          <button type="button" class="uk-btn sml" onclick={() => fileInput?.click()}>{m.compose_attach_file()}</button>
+          <button type="button" class="uk-btn sml q" onclick={() => (attachmentMentionDismissed = true)}>
+            {m.compose_attachment_warning_dismiss()}
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  <div class="uk-compose-text min-h-0 flex-1">
+    <RichTextEditor
+      content={bodyHtml}
+      showRemoteImages={initial?.remoteImagesShown}
+      foreignContent={!!(initial?.skipSignatureInsert || initial?.draftSource)}
+      onchange={(html) => {
+        bodyHtml = html
+      }}
+      onready={(api) => {
+        editorApi = api
+      }}
+      onrequestncimage={() => {
+        showNcImagePicker = true
+      }}
+      oncontactquery={contactQuery}
+      oncontactpicked={onContactPicked}
+      attachmentsForRef={attachments
+        .filter((a): a is Attachment & { content_id: string } => !!a.content_id)
+        .map((a) => ({
+          content_id: a.content_id,
+          filename: a.filename,
+          content_type: a.content_type,
+          data: a.data,
+        }))}
+      toolbar={showFormatting ? 'bottom' : 'none'}
+      below={attachmentList}
+    />
+  </div>
+
+  {#if needsPassphrase && !autoUnlockForCompose}
+    <!-- Only if the chosen protection needs the own key.  With "Unlock
+         automatically" (#341) it comes from the keychain. -->
+    <div class="uk-r flex-none bg-(--uk-raised) px-5 py-2.5">
+      <Icon name="passphrase" size={18} />
+      <label for="pgp-passphrase-input" class="uk-grow uk-sm">
+        {cryptoStack === 'smime' ? m.compose_crypto_passphrase_label_smime() : m.compose_crypto_passphrase_label_pgp()}
+      </label>
+      <PasswordInput
+        id="pgp-passphrase-input"
+        class="w-[280px] max-w-[55%]"
+        inputClass="uk-fld h-8!"
+        placeholder={m.compose_crypto_passphrase_placeholder()}
+        bind:value={pgpPassphrase}
+        disabled={sending}
+      />
+    </div>
+  {/if}
+
+  <footer class="uk-r uk-cft relative min-h-[60px] flex-none gap-0.5! px-3.5 shadow-[inset_0_1px_0_var(--uk-line)]">
+    <input bind:this={fileInput} type="file" multiple class="hidden" onchange={onPickFiles} />
+    <button
+      class={['uk-ib', showFormatting && 'on']}
+      aria-pressed={showFormatting}
+      title={m.editor_toolbar()}
+      aria-label={m.editor_toolbar()}
+      onclick={() => (showFormatting = !showFormatting)}
+    >
+      <Icon name="text-color" size={18} />
+    </button>
+    <button
+      class="uk-btn sml q"
+      aria-haspopup="menu"
+      aria-expanded={menu === 'insert'}
+      onmousedown={(e) => menu === 'insert' && e.stopPropagation()}
+      onclick={() => (menu = menu === 'insert' ? null : 'insert')}
+    >
+      <Icon name="attachment" size={16} />
+      {m.compose_insert()}
+    </button>
+    <button
+      class={['uk-btn sml', encryptEnabled ? 'sel' : 'q']}
+      aria-pressed={encryptEnabled}
+      title={encryptEnabled ? m.compose_crypto_encrypt_title_active() : m.compose_crypto_encrypt_title()}
+      onclick={toggleEncrypt}
+    >
+      <Icon name="encrypted" size={16} />
       {encryptEnabled ? m.compose_crypto_encrypt_active() : m.compose_crypto_encrypt()}
-    </span>
-  </button>
-  <!-- #341 — sign-only sibling toggle.  Same `rt-btn` shape so it
-       reads as a peer of the Encrypt toggle; mutually exclusive
-       with Encrypt (see the onclick comment above for why).  The
-       body stays in cleartext; the recipient verifies origin via
-       the detached signature in the second body part. -->
-  <button
-    type="button"
-    class={['rt-btn', signOnlyEnabled && 'is-active']}
-    title={signOnlyEnabled
-      ? m.compose_crypto_sign_title_active()
-      : m.compose_crypto_sign_title()}
-    aria-pressed={signOnlyEnabled}
-    onclick={() => {
-      signOnlyEnabled = !signOnlyEnabled
-      if (signOnlyEnabled) {
-        encryptEnabled = false
-      } else if (!encryptEnabled) {
-        pgpPassphrase = ''
-      }
-    }}
-  >
-    <span class="rt-btn-icon">
-      <Icon name="lock" size={20} />
-    </span>
-    <span class="rt-btn-label">
+    </button>
+    <button
+      class={['uk-btn sml', signOnlyEnabled ? 'sel' : 'q']}
+      aria-pressed={signOnlyEnabled}
+      title={signOnlyEnabled ? m.compose_crypto_sign_title_active() : m.compose_crypto_sign_title()}
+      onclick={toggleSign}
+    >
+      <Icon name="verified" size={16} />
       {signOnlyEnabled ? m.compose_crypto_sign_active() : m.compose_crypto_sign()}
-    </span>
-  </button>
-  <!-- Passphrase entry only when the selected mode needs our private
-       key (any PGP mode, or S/MIME sign-only) AND the account hasn't
-       opted into "Unlock automatically" (#341).  S/MIME *encrypt*
-       needs no passphrase (recipient certs only), so the row stays
-       hidden there.  When the opt-in is on the passphrase ships from
-       the OS keychain at send time, so we render a small "auto-unlock"
-       affordance in place of the input. -->
-  {#if needsPassphrase}
-    {#if autoUnlockForCompose}
-      <div class="flex items-center gap-2 px-2 text-xs text-surface-500">
-        <Icon name="lock" size={16} />
-        <span>
-          {cryptoStack === 'smime'
-            ? m.compose_smime_auto_unlock_active()
-            : m.compose_pgp_auto_unlock_active()}
-        </span>
+    </button>
+    <button
+      class={['uk-ib', (menu === 'options' || requestReadReceipt || requestDeliveryReceipt) && 'on']}
+      title={m.compose_tab_options()}
+      aria-label={m.compose_tab_options()}
+      aria-haspopup="menu"
+      aria-expanded={menu === 'options'}
+      onmousedown={(e) => menu === 'options' && e.stopPropagation()}
+      onclick={() => (menu = menu === 'options' ? null : 'options')}
+    >
+      <Icon name="more" size={18} />
+    </button>
+    <span class="uk-grow"></span>
+    <button class="uk-btn sml q" disabled={sending} title={m.compose_save_title()} onclick={saveDraft}>{m.compose_save()}</button>
+    <button
+      class="uk-btn pri"
+      disabled={sending || (needsPassphrase && !pgpPassphrase && !autoUnlockForCompose)}
+      title={needsPassphrase && !pgpPassphrase && !autoUnlockForCompose
+        ? m.compose_crypto_send_needs_passphrase()
+        : m.compose_send_tooltip()}
+      onclick={send}
+    >
+      <Icon name={sending ? 'loading' : 'sent'} size={16} />
+      {sending ? m.compose_sending() : m.compose_send()}
+    </button>
+
+    {#if menu === 'insert'}
+      <div class="uk-menu bottom-14 left-[50px] w-[292px]" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
+        <button class="uk-mi" role="menuitem" onclick={() => pick(() => fileInput?.click())}>
+          <Icon name="attachment" size={18} />
+          {m.compose_insert_file()}
+        </button>
+        <button class="uk-mi" role="menuitem" onclick={() => pick(() => (showNcPicker = true))}>
+          <Icon name="cloud" size={18} />
+          {m.compose_insert_nextcloud()}
+        </button>
+        <div class="uk-ms"></div>
+        <button class="uk-mi" role="menuitem" title={m.compose_talk_title()} onclick={() => pick(openTalkModal)}>
+          <Icon name="meetings" size={18} />
+          {m.compose_insert_talk()}
+        </button>
+        <!-- #152: the event is only created once the mail was sent. -->
+        <button class="uk-mi" role="menuitem" title={m.compose_event_title()} disabled={!!stagedEvent} onclick={() => pick(openEventEditor)}>
+          <Icon name="calendar" size={18} />
+          {m.compose_insert_event()}
+        </button>
+        <!-- #572 -->
+        <button class="uk-mi" role="menuitem" title={m.compose_form_button_title()} onclick={() => pick(openFormModal)}>
+          <Icon name="forms" size={18} />
+          {m.compose_insert_form()}
+        </button>
       </div>
-    {:else}
-      <div class="flex items-center gap-2 px-2">
-        <label for="pgp-passphrase-input" class="text-xs text-surface-500 whitespace-nowrap">
-          {cryptoStack === 'smime'
-            ? m.compose_crypto_passphrase_label_smime()
-            : m.compose_crypto_passphrase_label_pgp()}
-        </label>
-        <PasswordInput
-          id="pgp-passphrase-input"
-          class="w-56"
-          inputClass="text-xs px-2 py-1 rounded-lg"
-          placeholder={m.compose_crypto_passphrase_placeholder()}
-          bind:value={pgpPassphrase}
-          disabled={sending}
-        />
+    {:else if menu === 'options'}
+      <div
+        class="uk-menu bottom-14 left-[210px] w-[312px] px-4! py-2!"
+        role="dialog"
+        tabindex="-1"
+        aria-label={m.compose_tab_options()}
+        onmousedown={(e) => e.stopPropagation()}
+      >
+        {#if bothStacksAvailable}
+          <!-- #338: only an account with both kinds of key has a choice. -->
+          <div class="uk-sr gap-3!">
+            <span class="uk-tx"><b>{m.compose_crypto_stack_label()}</b></span>
+            <span class="uk-seg" role="group" aria-label={m.compose_crypto_stack_label()}>
+              <button class={[cryptoStack === 'pgp' && 'on']} aria-pressed={cryptoStack === 'pgp'} onclick={() => chooseStack('pgp')}>
+                {m.compose_crypto_stack_pgp()}
+              </button>
+              <button class={[cryptoStack === 'smime' && 'on']} aria-pressed={cryptoStack === 'smime'} onclick={() => chooseStack('smime')}>
+                {m.compose_crypto_stack_smime()}
+              </button>
+            </span>
+          </div>
+        {/if}
+        <div class="uk-sr gap-3!" title={m.compose_read_receipt_title()}>
+          <span class="uk-tx"><b>{m.compose_read_receipt()}</b><span>{m.compose_read_receipt_hint()}</span></span>
+          <Toggle checked={requestReadReceipt} label={m.compose_read_receipt()} onchange={(on) => (requestReadReceipt = on)} />
+        </div>
+        <div class="uk-sr gap-3!" title={m.compose_delivery_receipt_title()}>
+          <span class="uk-tx"><b>{m.compose_delivery_receipt()}</b><span>{m.compose_delivery_receipt_hint()}</span></span>
+          <Toggle checked={requestDeliveryReceipt} label={m.compose_delivery_receipt()} onchange={(on) => (requestDeliveryReceipt = on)} />
+        </div>
       </div>
     {/if}
+  </footer>
+</div>
+
+{#snippet attachmentList()}
+  {#if attachments.length > 0}
+    <ul class="uk-r flex-wrap items-stretch! px-5 pb-6">
+      {#each attachments as att, i (i)}
+        <li class="uk-att">
+          <!-- #162: opens it like a received one -->
+          <button
+            type="button"
+            class="uk-r uk-grow gap-2.5!"
+            title={m.compose_attachment_preview({ name: att.filename })}
+            onclick={() => void previewAttachment(att)}
+          >
+            <AttachmentThumb
+              bytes={att.data}
+              contentType={att.content_type}
+              filename={att.filename}
+              cacheKey={att.content_id}
+              class="h-10 w-[34px]"
+            />
+            <span class="uk-grow uk-el font-medium">{att.filename}</span>
+          </button>
+          <button
+            type="button"
+            class="uk-ib t"
+            title={m.compose_attachment_remove_aria_label()}
+            aria-label={m.compose_attachment_remove_aria_label()}
+            onclick={() => removeAttachment(i)}
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </li>
+      {/each}
+    </ul>
   {/if}
 {/snippet}
 
@@ -3370,54 +3099,34 @@
 {/if}
 
 {#if showFormModal && ncAccountId}
-  <!-- Form title prompt (#572).  Title only — the questions belong
-       to the Nextcloud editor that opens right after. -->
+  <!-- #572: only the title.  The questions belong to the Nextcloud editor
+       that opens right after. -->
   <div
-    class="fixed inset-0 flex items-center justify-center bg-black/50"
-    style="z-index: 60"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
+    aria-label={m.compose_form_modal_title()}
     tabindex="-1"
     onkeydown={onFormModalKeydown}
     onmousedown={(e) => {
       if (e.target === e.currentTarget && !creatingForm) showFormModal = false
     }}
   >
-    <div class="glass-float rounded-2xl w-[28rem] max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.compose_form_modal_title()}</h3>
-      <p class="text-xs text-on-glass-muted mb-3">{m.compose_form_modal_hint()}</p>
-      <label class="block text-xs text-on-glass-muted mb-1" for="compose-form-title">
-        {m.compose_form_name_label()}
+    <div class="uk-dlg">
+      <h3 class="uk-h2">{m.compose_form_modal_title()}</h3>
+      <p class="uk-s2">{m.compose_form_modal_hint()}</p>
+      <label class="uk-lab">
+        <span>{m.compose_form_name_label()}</span>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="uk-fld" placeholder={m.compose_form_name_placeholder()} bind:value={formTitle} disabled={creatingForm} autofocus />
       </label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
-        id="compose-form-title"
-        class="input w-full text-sm px-2 py-1.5 rounded-lg mb-3"
-        placeholder={m.compose_form_name_placeholder()}
-        bind:value={formTitle}
-        disabled={creatingForm}
-        autofocus
-      />
-      {#if formError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{formError}</p>
-      {/if}
-      <!-- Icon-only footer (project button vocabulary): `close`
-           cancels, `plus` (filled primary) creates + inserts. -->
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-          disabled={creatingForm}
-          onclick={() => (showFormModal = false)}
-          title={m.compose_form_cancel()}
-          aria-label={m.compose_form_cancel()}
-        ><Icon name="close" size={14} /></button>
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={creatingForm}
-          onclick={() => void createFormFromCompose()}
-          title={m.compose_form_submit()}
-          aria-label={m.compose_form_submit()}
-        ><Icon name={creatingForm ? 'loading' : 'plus'} size={14} /></button>
+      {#if formError}<p class="uk-sm wrap-anywhere text-err" role="alert">{formError}</p>{/if}
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={creatingForm} onclick={() => (showFormModal = false)}>{m.compose_form_cancel()}</button>
+        <button class="uk-btn pri" disabled={creatingForm} onclick={() => void createFormFromCompose()}>
+          {#if creatingForm}<Icon name="loading" size={16} />{/if}
+          {m.compose_form_submit()}
+        </button>
       </div>
     </div>
   </div>
@@ -3449,76 +3158,8 @@
 {/if}
 
 <style>
-  /* Compose-toolbar buttons (#103).  Stacked icon + tiny label so
-     each action stays compact in the unified toolbar row.  The
-     `:global` is needed because these buttons render inside the
-     RichTextEditor's `actionsTrailing` snippet — Svelte scopes
-     parent styles to the parent's DOM, but snippet contents land
-     in the child component's tree.
-     The Save button uses `.ctb` (compact stacked icon + label).
-     Send has its own `.ctb-send` rule below — wider rectangle,
-     icon + label in a row, primary-filled. */
-  :global(.ctb) {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.15rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.5rem;
-    line-height: 1;
-    color: var(--text-on-glass);
-    cursor: pointer;
-    transition: background-color 150ms ease-out, color 150ms ease-out;
-  }
-  /* Theme-derived translucent hover (#451) — matches the
-     hover:bg-primary-500/10 accent the Tailwind chrome uses. */
-  :global(.ctb:hover:not(:disabled)) {
-    background: color-mix(in oklab, var(--color-primary-500) 10%, transparent);
-  }
-  :global(.ctb:disabled) {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  /* #152: bumped from 16px / 10px to 22px / 12px so the
-     trailing send / discard / save trio reads at the same
-     visual weight as the resized ribbon panel buttons. */
-  :global(.ctb-icon) {
-    font-size: 1.375rem;
-  }
-  :global(.ctb-label) {
-    font-size: 0.75rem;
-    line-height: 1;
-    white-space: nowrap;
-  }
-  /* Send button — primary action, gets the rectangular pill
-     treatment so it reads as the obvious commit button.  Icon
-     and label are centered as a cluster but with a generous gap
-     between them — sits halfway between the original tight-
-     cluster look and the full edge-to-edge `space-between`
-     spread. */
-  :global(.ctb-send) {
-    display: inline-flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    gap: 1.25rem;
-    min-width: 7.5rem;
-    padding: 0.625rem 1.25rem;
-    border-radius: 0.5rem;
-    font-size: 0.9375rem;
-    font-weight: 600;
-    line-height: 1;
-    border: none;
-    cursor: pointer;
-    color: white;
-    background: var(--color-primary-500, #3b82f6);
-    transition: background-color 100ms ease;
-  }
-  :global(.ctb-send:hover:not(:disabled)) {
-    background: var(--color-primary-600, #2563eb);
-  }
-  :global(.ctb-send:disabled) {
-    opacity: 0.5;
-    cursor: not-allowed;
+  /* The text starts where the fields above it start. */
+  .uk-compose-text :global(.tiptap) {
+    padding: 18px 20px 24px;
   }
 </style>

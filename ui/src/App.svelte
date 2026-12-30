@@ -6,7 +6,7 @@
    *   - 0 accounts → show the AccountSetup wizard
    *   - 1+ accounts → show the main inbox (3-panel layout)
    *
-   * The user can also navigate to AccountSettings from the sidebar.
+   * The user can also navigate to SettingsView from the sidebar.
    * This is a simple state-based "router" — no URL routing needed
    * since this is a desktop app, not a website.
    */
@@ -29,13 +29,14 @@
   import ForwardAttachmentsDialog from './lib/ForwardAttachmentsDialog.svelte'
   import { setMailtoHandler } from './lib/links'
   import Icon from './lib/Icon.svelte'
-  import IconRail, { type RailView } from './lib/IconRail.svelte'
+  import TopBar, { type ShellView } from './lib/TopBar.svelte'
+  import DayHorizon from './lib/DayHorizon.svelte'
   import { initUpdater, type AppSettingsUpdater } from './lib/updaterStore.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import MailList from './lib/MailList.svelte'
   import MailView from './lib/MailView.svelte'
   import AccountSetup from './lib/AccountSetup.svelte'
-  import AccountSettings, { type SettingsCategory } from './lib/AccountSettings.svelte'
+  import SettingsView, { type SettingsCategory } from './lib/SettingsView.svelte'
   import WelcomeTour from './lib/WelcomeTour.svelte'
   import LockScreen from './lib/LockScreen.svelte'
   import FullscreenState from './lib/FullscreenState.svelte'
@@ -45,7 +46,6 @@
     type ComposeInitial,
     type SendFailurePayload,
   } from './lib/Compose.svelte'
-  import ShrunkenComposesBar from './lib/ShrunkenComposesBar.svelte'
   import ContactsView from './lib/ContactsView.svelte'
   import { contactsStore } from './lib/contactsStore.svelte'
   import { accountsStore } from './lib/accountsStore.svelte'
@@ -58,7 +58,7 @@
   import CalendarView from './lib/CalendarView.svelte'
   import { openMailFileInStandaloneWindow } from './lib/standaloneMailFileWindow'
   import OutboxList, { type OutboxRowDto } from './lib/OutboxList.svelte'
-  import OutboxView from './lib/OutboxView.svelte'
+  import type { FilesArea } from './lib/FilesNav.svelte'
   import FilesView from './lib/FilesView.svelte'
   import SharesView from './lib/SharesView.svelte'
   import FormsView from './lib/FormsView.svelte'
@@ -81,23 +81,24 @@
     type OpenMail,
     type ReplyableMail,
   } from './lib/mailAnswers'
-  import { type MeetingDraft, meetingFromIcsFile, meetingFromMail } from './lib/meetingDraft'
+  import { type MeetingDraft, meetingFromIcsFile, meetingFromMail, meetingWithPerson } from './lib/meetingDraft'
   import {
     createTaskFromMail,
     type MailRefWithSubject,
     saveMailAsNote,
   } from './lib/mailToNextcloud'
   import { ExternalOpens } from './lib/externalOpens'
+  import { removals } from './lib/undo.svelte'
   import {
     DesktopNotifications,
     type MessageReminder,
     type NewMail,
   } from './lib/notifications'
   import { parseMailtoUrl, type MailtoParsed } from './lib/mailtoUrl'
-  import SearchBar, {
+  import SearchPanel, {
     type SearchScope,
     type SearchFilters,
-  } from './lib/SearchBar.svelte'
+  } from './lib/SearchPanel.svelte'
   import SearchResults from './lib/SearchResults.svelte'
   import {
     applyTheme,
@@ -173,12 +174,12 @@
   const mailAccountId = $derived(activeArchiveId ?? activeAccountId)
 
   // ── Nextcloud capability snapshot (#189) ────────────────────
-  // Drives which integration icons (Contacts / Calendar / Files /
-  // Talk / Notes) the IconRail surfaces at all.  Aggregated from
+  // Drives which tabs (Contacts / Calendar / Files / Talk / Notes)
+  // the top bar shows at all.  Aggregated from
   // every connected NC account: a feature is "available" if any
   // one account exposes it.  Refreshed on the same `loadAppPrefs`
   // tick that hydrates the rest of the shell so a user adding a
-  // Nextcloud account in Settings sees the rail update on close.
+  // Nextcloud account in Settings sees the tabs update on close.
   interface NextcloudAccountWithCaps {
     id: string
     capabilities?: {
@@ -192,7 +193,7 @@
     } | null
   }
   // Settings category persistence (#318) — lifted out of
-  // AccountSettings so a remount (e.g. user clicks a freshly-revealed
+  // SettingsView so a remount (e.g. user clicks a freshly-revealed
   // Nextcloud integration icon and then comes back to Settings) keeps
   // the user on the category they were last viewing instead of
   // snapping back to General.
@@ -419,13 +420,6 @@
    *  `outbox-updated` so the list reloads even when no other
    *  state change would have triggered its `$effect`. */
   let outboxRefreshToken = $state(0)
-  /** Currently-previewed Outbox row (#276 follow-up).  Carries
-   *  the full row snapshot so the right-pane `OutboxView` can
-   *  render straight from it without a second round-trip to
-   *  the backend; falls back to the latest `list_outbox`
-   *  response if the row is updated by a retry / failure
-   *  recording while the user has it open. */
-  let selectedOutboxRow = $state<OutboxRowDto | null>(null)
   // The per-Compose edit-from-outbox snapshot now lives on each
   // ComposeEntry (see `openedAsEditOfOutbox` in `composes` above),
   // captured at open time and consumed by `onsentenqueued` via a
@@ -467,14 +461,14 @@
    *  `${account_id}::${folder}::${uid}`. */
   let mailListThreadMembers = $state<Map<string, MailListEnvelope[]>>(new Map())
 
-  // Network-refresh state for the IconRail's active-account
-  // avatar spinner (#161).  Each child component (MailList,
+  // Network-refresh state for the sync display at the bottom
+  // left (#161).  Each child component (MailList,
   // MailView) flips its own flag while a post-cache fetch is
   // in flight; we OR them so a refresh in either pane lights
   // the same indicator.
   let mailListRefreshing = $state(false)
   let mailViewRefreshing = $state(false)
-  // Set true while an IconRail-click-driven `check_mail_now`
+  // Set true while a `check_mail_now` from a click on an account
   // poll is in flight (#196 follow-up). The MailList /
   // MailView flags only flip when those panes do their own
   // fetch; clicking the *already-active* account avatar
@@ -569,19 +563,11 @@
   }
 
   // ── Search state ────────────────────────────────────────────
-  // `searchQuery` drives the mail-list column: non-empty query OR
-  // any active filter swaps MailList out for SearchResults.
+  // What the search panel shows.  Stays when the panel closes, so that
+  // the user can go on with the next hit.
   let searchQuery = $state('')
   let searchScope = $state<SearchScope>({})
   let searchFilters = $state<SearchFilters>({})
-  // Derived: are we in "search mode"?
-  const searchActive = $derived(
-    searchQuery.trim().length > 0 ||
-      !!searchFilters.unreadOnly ||
-      !!searchFilters.flaggedOnly ||
-      !!searchFilters.hasAttachment,
-  )
-
   function onSearch(q: string, scope: SearchScope, filters: SearchFilters) {
     searchQuery = q
     searchScope = scope
@@ -596,6 +582,8 @@
     // The unified views have no folder of their own to follow.
     if (!unifiedMode) selectedFolder = mail.folder
     selectedMessage = mail
+    currentView = 'inbox'
+    searchOpen = false
   }
 
   // ── Check for existing accounts on startup ──────────────────
@@ -640,7 +628,7 @@
   $effect(() => {
     const p = currentProfile
     const multi = profileStore.profiles.length > 1
-    const style = appPrefs?.logo_style ?? 'storm'
+    const style = appPrefs?.logo_style ?? 'cloud'
     if (!p) return
     const title = profileWindowTitle(p, multi)
     const badge = multi ? p.icon : null
@@ -671,6 +659,7 @@
     start_minimized: boolean
     theme_name: string
     theme_mode: ThemeMode
+    day_horizon_enabled?: boolean
     mail_html_white_background: boolean
     auto_load_remote_images: boolean
     auto_advance_after_remove: boolean
@@ -780,8 +769,8 @@
     // Refresh the Nextcloud capability snapshot in parallel with
     // the settings load (#189).  Doesn't depend on settings — it
     // queries `get_nextcloud_accounts` which has its own state —
-    // so kicking it off as a side-fire keeps the IconRail's
-    // available-feature flags in sync after Settings closes,
+    // so kicking it off as a side-fire keeps the tabs of
+    // the top bar in sync after Settings closes,
     // without slowing the main settings round-trip.
     void refreshNextcloudCapabilities()
 
@@ -940,7 +929,6 @@
         if (outboxCount === 0 && onOutbox) {
           selectedFolder = 'INBOX'
           selectedMessage = null
-          selectedOutboxRow = null
         }
         // OutboxList itself re-runs `list_outbox` on this same
         // event and emits `onselect(updatedRow | null)` —
@@ -1217,8 +1205,8 @@
    *  (`activeAccountId`, message selection).
    *
    *  `keepView` (#421): the Settings panel calls this the moment an
-   *  account is deleted so the always-mounted IconRail drops the
-   *  avatar immediately — but the user is still *in* Settings, so
+   *  account is deleted so the sidebar drops the
+   *  account immediately — but the user is still *in* Settings, so
    *  that path must not yank them back to the inbox the way the
    *  startup / setup-complete callers want. An empty list still
    *  routes to the setup wizard regardless — with zero accounts
@@ -1247,9 +1235,9 @@
       // Keep the current selection if it still exists (e.g. after
       // adding another account); otherwise fall back to the
       // visually-first account.  `list` is in insertion order; the
-      // IconRail and sidebar render by `sort_order`, so we sort
+      // sidebar renders by `sort_order`, so we sort
       // here to match — otherwise the auto-picked account isn't
-      // the one the user sees at the top of the rail (#161).
+      // the one the user sees at the top (#161).
       if (!activeAccountId || !list.some((a) => a.id === activeAccountId)) {
         const sorted = [...list].sort((a, b) => {
           const ao = a.sort_order ?? 0
@@ -1288,7 +1276,7 @@
   function goToInbox() {
     currentView = 'inbox'
     // The user may have added / removed accounts in settings; re-read
-    // the list so the IconRail avatars and the active selection
+    // the list so the sidebar and the active selection
     // reflect the current state.
     void checkAccounts()
   }
@@ -1308,16 +1296,15 @@
    * id automatically turns unified mode off.
    */
   function selectAccount(id: string) {
-    // Picking an account from the IconRail always means "show me
+    // Picking an account always means "show me
     // mail for this account" — even from calendar / contacts /
-    // settings, where the rail is still visible.  Flip the view
+    // settings.  Flip the view
     // before any of the early-return paths so a click from
     // another view always lands you in the inbox (#161).
     const wasOnMail = currentView === 'inbox'
     if (currentView !== 'inbox') currentView = 'inbox'
 
-    // Refresh on every IconRail click (#196): the user clicking
-    // an account avatar is an explicit "check this now" gesture,
+    // Refresh on every click (#196): picking an account is an explicit "check this now" gesture,
     // even when that avatar is already selected (early-return
     // paths below skip the state reset, but the poll still
     // fires). New envelopes flow in via the existing `new-mail`
@@ -1332,7 +1319,7 @@
     accountClickRefreshing = true
     void api.mail.checkMailNow()
       .catch((e) => {
-        console.warn('check_mail_now from IconRail click failed', e)
+        console.warn('check_mail_now after picking an account failed', e)
       })
       .finally(() => {
         accountClickRefreshing = false
@@ -1366,6 +1353,38 @@
     searchScope = {}
     searchFilters = {}
   }
+
+  /** A folder in the tree of an account that isn't the open one. */
+  function selectAccountFolder(accountId: string, folder: string) {
+    if (isArchive(accountId)) {
+      activeArchiveId = accountId
+    } else {
+      activeArchiveId = null
+      activeAccountId = accountId
+    }
+    unifiedMode = false
+    currentView = 'inbox'
+    resetMessageSelection()
+    selectFolder(folder)
+    refreshToken++
+    sideOpen = false
+  }
+
+  function setConversationView(on: boolean) {
+    if (!appPrefs) return
+    appPrefs = { ...appPrefs, conversation_view_enabled: on }
+    void changeAppSettings((settings) => (settings.conversation_view_enabled = on)).catch((e) =>
+      console.warn('saving the conversation view failed', e),
+    )
+  }
+
+  /** The horizon reads the calendars again after the user was in one of
+   *  the views that change them, or saved an event. */
+  let horizonToken = $state(0)
+  $effect(() => {
+    void currentView
+    untrack(() => horizonToken++)
+  })
 
   /** Show a mail archive (#658).  Its folder names are its own, so the
    *  folder to start with has to be looked up first. */
@@ -1450,7 +1469,7 @@
   }
 
   // ── Switch-in-place (#535) ──────────────────────────────────
-  // The rail switcher's "Switch here": the backend remaps this
+  // "Switch here" in the profile menu: the backend remaps this
   // window's registry entry to the target profile, then every
   // piece of per-profile view state is reset and the stores
   // reload against the new profile's cache.  Open composes are
@@ -1484,10 +1503,10 @@
       cancelAnimationFrame(raf2)
     }
   })
-  /** Bumped on every completed remap — keys the IconRail remount
+  /** Bumped on every completed remap — keys the top bar remount
    *  so its per-profile subscriptions re-seed.  A counter instead
    *  of `profileStore.currentId` so the boot-time null→id
-   *  resolution doesn't remount the rail (double unread IPC +
+   *  resolution doesn't remount it (double unread IPC +
    *  Talk polls) when no switch happened. */
   let profileSwitchEpoch = $state(0)
   async function switchProfile(id: string) {
@@ -1500,6 +1519,7 @@
       profileSwitching = false
       return
     }
+    failure = ''
     // Raise the transition screen (#536) before the remap so the
     // old profile's UI never paints mid-teardown.  The dismissal
     // effect above drops it once the new shell has its first frame.
@@ -1538,7 +1558,6 @@
       searchScope = {}
       searchFilters = {}
       calendarFocusEventId = null
-      selectedOutboxRow = null
       outboxCountByAccount = {}
       mailListEnvelopes = []
       mailListThreadMembers = new Map()
@@ -1634,15 +1653,89 @@
     refreshToken++
   }
 
-  /** IconRail nav click. Maps the rail's view enum directly to the
-   *  router's `currentView` — the old `onSelectIntegration` took
-   *  string labels like "Contacts" / "Nextcloud Talk" because the
-   *  Sidebar rendered those display names verbatim; the rail uses
-   *  a typed `RailView` instead so this handler is just a
-   *  structural pass-through with no case map. */
-  function onSelectView(view: RailView) {
+  /** A tab in the top bar. */
+  function onSelectView(view: ShellView) {
     currentView = view
+    sideOpen = false
   }
+
+  /** Between files, share links and forms. */
+  let newFolderAsked = $state(false)
+  function goToFiles(area: FilesArea, newFolder = false) {
+    newFolderAsked = newFolder
+    onSelectView(area)
+  }
+
+  /** The sidebar of a view lies over it in a narrow window. */
+  let sideOpen = $state(false)
+
+  // ── Light and dark ──────────────────────────────────────────
+  let systemDark = $state(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
+  $effect(() => {
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (!media) return
+    const onChange = () => (systemDark = media.matches)
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  })
+  const dark = $derived(
+    appPrefs?.theme_mode === 'dark' || (appPrefs?.theme_mode !== 'light' && systemDark),
+  )
+  /** The button in the top bar.  It pins a mode; the settings can go back
+   *  to following the system. */
+  function toggleMode() {
+    if (!appPrefs) return
+    const theme_mode: ThemeMode = dark ? 'light' : 'dark'
+    appPrefs = { ...appPrefs, theme_mode }
+    void changeAppSettings((settings) => (settings.theme_mode = theme_mode)).catch((e) =>
+      console.warn('saving the mode failed', e),
+    )
+  }
+
+  /** The key of the local store is only read at launch, so locking means
+   *  starting again.  Unsaved work is saved or asked about first. */
+  function lock() {
+    void api.system.restartApp().catch((e) => console.warn('restart_app failed', e))
+  }
+
+  // ── When mail was last checked ──────────────────────────────
+  let syncedAt = $state<Date | null>(null)
+  let unreachable = $state<string[]>([])
+  $effect(() => {
+    let unlisten: UnlistenFn | null = null
+    void api
+      .onAppEvent('mail-checked', (e) => {
+        unreachable = accounts
+          .filter((a) => e.payload.includes(a.id))
+          .map((a) => a.display_name || a.email)
+        if (unreachable.length === 0) syncedAt = new Date()
+      })
+      .then((fn) => (unlisten = fn))
+    return () => unlisten?.()
+  })
+  function syncNow() {
+    if (accountClickRefreshing) return
+    accountClickRefreshing = true
+    refreshToken++
+    void api.mail
+      .checkMailNow()
+      .catch((e) => console.warn('check_mail_now failed', e))
+      .finally(() => (accountClickRefreshing = false))
+  }
+
+  // ── Search panel ────────────────────────────────────────────
+  let searchOpen = $state(false)
+  $effect(() => {
+    // Not the webview's own page search
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        if (currentView !== 'loading' && currentView !== 'setup') searchOpen = true
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
 
   /** Fire a `check_mail_now` whenever the user transitions into the
    *  mail view. The background sync loop already runs on its own
@@ -1660,7 +1753,7 @@
     }
   })
 
-  async function onSetupComplete() {
+  async function onSetupComplete(importMail = false) {
     addAccountOpen = false
     // Whether this wizard run was the true first launch (no account
     // existed before it) — captured before `checkAccounts()` mutates
@@ -1671,15 +1764,17 @@
     // up the new account's ID, then switch to the inbox.
     await checkAccounts()
     // The wizard can also connect a Nextcloud account now (#413) —
-    // re-aggregate capabilities so the IconRail lights up the
-    // integration icons straight away instead of after a restart.
+    // re-aggregate capabilities so the top bar shows the new
+    // areas straight away instead of after a restart.
     await refreshNextcloudCapabilities()
     currentView = 'inbox'
     // Guided welcome tour (#420): fires once, right after the very
     // first setup completes.  Awaiting the capability refresh above
-    // matters — the tour's Nextcloud step spotlights the rail icons,
-    // which only mount once `ncCaps` is populated.
+    // matters — the tour frames the tabs in the top bar, which
+    // depend on `ncCaps`.
     if (wasFirstRun && !tourCompleted()) showTour = true
+    // On top of the tour, which goes on after it.
+    if (importMail) mailImportOpen = true
   }
 
   // ── Guided welcome tour (#420) ──────────────────────────────
@@ -1729,14 +1824,6 @@
   function selectFolder(name: string) {
     selectedFolder = name
     selectedMessage = null
-    // Clear the Outbox preview when switching away — the
-    // right-pane routing is folder-conditional, but the
-    // selectedOutboxRow value would otherwise linger and
-    // re-show the preview the next time the user lands back
-    // on the Outbox folder.
-    if (name !== OUTBOX_FOLDER) {
-      selectedOutboxRow = null
-    }
   }
 
   // MailView fires this after it successfully marks a message \Seen
@@ -1766,6 +1853,10 @@
   // ones MailList mutates optimistically, so `$derived` re-fires on
   // every toggle.
   const selectedListState = $derived(listRow(selectedMessage))
+  /** The conversation of the open mail. */
+  const selectedThread = $derived(
+    selectedMessage ? (mailListThreadMembers.get(messageKey(selectedMessage)) ?? []) : [],
+  )
 
   // MailView's flag / pin / priority toggles (#414).  Same shape as
   // `onMessageRead`: mutate the bound envelope in place — no
@@ -1775,6 +1866,11 @@
   function onMessageFlagChanged(mail: MessageRef, flagged: boolean) {
     const row = listRow(mail)
     if (row) row.is_starred = flagged
+  }
+  function onMessageReminderChanged(mail: MessageRef, when: number | null) {
+    const row = listRow(mail)
+    if (row) row.reminder_at = when
+    horizonToken++
   }
   function onMessagePinChanged(mail: MessageRef, pinned: boolean) {
     const row = listRow(mail)
@@ -1807,6 +1903,12 @@
    *  empty, when we can't find the removed UID in the current
    *  rendered list, or when the user has explicitly opted out via
    *  `appPrefs.auto_advance_after_remove`. */
+  function nextShown(from: number, step: 1 | -1) {
+    let i = from + step
+    while (mailListEnvelopes[i] && removals.hides(refOf(mailListEnvelopes[i]))) i += step
+    return mailListEnvelopes[i]
+  }
+
   function onMessageRemoved(removed: MessageRef) {
     const idx = mailListEnvelopes.findIndex((e) => isSameMessage(refOf(e), removed))
 
@@ -1820,7 +1922,7 @@
       // next older mail; at the bottom we step up instead.
       const next =
         idx >= 0 && (appPrefs?.auto_advance_after_remove ?? true)
-          ? (mailListEnvelopes[idx + 1] ?? mailListEnvelopes[idx - 1])
+          ? (nextShown(idx, 1) ?? nextShown(idx, -1))
           : undefined
       selectedMessage = next ? refOf(next) : null
     }
@@ -1838,6 +1940,45 @@
     // feel laggy because the second click hits a list mid-
     // network-refresh.  Background sync's `new-mail` event drives
     // the genuine refresh path; this one's purely local.
+  }
+
+  // ── Undo and messages at the bottom ─────────────────────────
+  /** Something that went wrong after the mail was already off screen. */
+  let failure = $state('')
+  $effect(() => {
+    if (!failure) return
+    const timer = setTimeout(() => (failure = ''), 12_000)
+    return () => clearTimeout(timer)
+  })
+
+  /** Archive or delete with a moment to take it back, see
+   *  `undo.svelte.ts`. */
+  function removeMails(
+    mails: MessageRef[],
+    text: string,
+    run: () => Promise<unknown>,
+    failed: string,
+  ) {
+    const isRemoved = (e: { account_id: string; folder: string; uid: number }) =>
+      mails.some((mail) => isSameMessage(refOf(e), mail))
+    const rows = mailListEnvelopes.filter(isRemoved)
+    const reopen = mails.find((mail) => isSameMessage(selectedMessage, mail)) ?? null
+    const place = () => `${unifiedMode} ${mailAccountId} ${selectedFolder}`
+    const from = place()
+    for (const mail of mails) onMessageRemoved(mail)
+    removals.start({
+      mails,
+      text,
+      run,
+      restore: () => {
+        // Another folder reads its mails from the cache anyway.
+        if (place() !== from) return
+        const others = mailListEnvelopes.filter((e) => !isRemoved(e))
+        mailListEnvelopes = [...others, ...rows].sort((a, b) => b.date.localeCompare(a.date))
+        if (reopen) selectedMessage = reopen
+      },
+      onfailed: (e) => (failure = m.mail_view_remove_failed({ error: formatError(e) || failed })),
+    })
   }
 
   /** A Compose has told us it's about to expunge a Drafts UID —
@@ -2058,45 +2199,14 @@
     }
   }
 
-  /** Fires when Compose's send invoke succeeds with the new
-   *  outbox row's id (#276 follow-up).  Distinct from `onclose`
-   *  because the modal closes immediately on Send (#156's
-   *  instant-close UX) — relying on `onclose` alone makes
-   *  cancel and send indistinguishable.
-   *
-   *  When the just-sent Compose started life as an
-   *  edit-from-outbox, look up the new row in the queue and
-   *  surface it as the selected Outbox preview.  Three
-   *  outcomes:
-   *
-   *    * Healthy network: the drain task may have already
-   *      removed the row by the time this lookup runs — the
-   *      list comes back without the id, and we leave the
-   *      selection cleared (the empty-Outbox auto-route in
-   *      `outbox-updated` then takes over).
-   *    * Failed send: the row is still in the queue with a
-   *      `last_error`; we select it so the user can see what
-   *      went wrong without manually clicking the row.
-   *    * Mid-flight: row exists with no error yet — same
-   *      select behaviour, the row's status updates in place
-   *      via the `outbox-updated` listener as the drain
-   *      finishes. */
-  async function onComposeSentEnqueued(
-    entry: ComposeEntry,
-    newRowId: number,
-  ) {
+  /** Compose has put the mail into the outbox.  One that came from there
+   *  goes back there, so that the user sees whether it works this time;
+   *  once the outbox is empty, `outbox-updated` leaves it. */
+  function onComposeSentEnqueued(entry: ComposeEntry) {
     if (!entry.openedAsEditOfOutbox) return
-    // Stay on the Outbox folder (the user was here when they
-    // clicked Edit; switching away would be confusing).
     activeArchiveId = null
     selectedFolder = OUTBOX_FOLDER
     selectedMessage = null
-    try {
-      const rows = await api.compose.listAllOutbox()
-      selectedOutboxRow = rows.find((r) => r.id === newRowId) ?? null
-    } catch (e) {
-      console.warn('list_outbox after edit-send failed', e)
-    }
   }
 
   /** Decrypts the mail the user answers, forwards or edits (#341). */
@@ -2313,6 +2423,10 @@
     if (meeting) meetingDraft = meeting
   }
 
+  async function meetWith(person: string) {
+    meetingDraft = await meetingWithPerson(person)
+  }
+
   /** #304 — popped-out variant of `onRespondWithMeeting`.  The
    *  editor opens in its own webview window so the user stays on
    *  the popout surface they were already looking at.  The
@@ -2416,8 +2530,8 @@
    *  from another app is a fresh, top-of-funnel send and the
    *  user's "primary" identity is the right default — matching
    *  the order they curated in Settings → Accounts (drag-to-
-   *  reorder writes the `sort_order` field, same one IconRail
-   *  reads). */
+   *  reorder writes the `sort_order` field, same one the
+   *  sidebar reads). */
   function openComposeFromMailtoUrl(url: string) {
     if (accounts.length === 0) {
       // Empty-state.  We could buffer and replay after the user
@@ -2475,125 +2589,129 @@
   <!-- Brief flash while we wait for `database_status` to land —
        prevents the loading view from poking the cache before we
        know whether it's locked. -->
-  <FullscreenState label={m.shell_starting()} logoStyle={appPrefs?.logo_style ?? 'storm'} />
+  <FullscreenState label={m.shell_starting()} />
 {:else if currentView === 'loading'}
   <!-- Loading / Setup both run before the user has an account, so
-       the IconRail (which is keyed by accounts) isn't mounted. -->
-  <FullscreenState label={m.shell_loading()} logoStyle={appPrefs?.logo_style ?? 'storm'} />
+       the shell isn't mounted. -->
+  <FullscreenState label={m.shell_loading()} />
 {:else if currentView === 'setup'}
   <!-- First launch: there is no way around the wizard. -->
   <AccountSetup oncomplete={onSetupComplete} />
 {:else}
-  <!-- Post-setup shell: IconRail is mounted *once* outside the
-       currentView branches, so switching between Mail, Contacts,
-       Calendar, Files, Talk, or Settings never remounts the rail
-       (keeps the Talk unread poll warm, avatars stable, ring
-       transitions smooth). Every view below sits inside the same
-       flex row so the rail is always on the far left.
-
-       Compose is also mounted here — it's an overlay modal, so it
-       stacks on top of whichever view the user came from without
-       the view needing to know about it. -->
-  <div class="h-full flex" inert={mailImportOpen || addAccountOpen}>
-    <!-- Keyed on the switch epoch (#535): a switch-in-place
-         remounts the rail so its per-profile subscriptions
-         (unread-by-account, Talk poll) re-seed against the new
-         profile instead of painting stale counts — while the
-         boot-time profile-id resolution doesn't remount it. -->
+  <!-- The shell: top bar, one view, day horizon.  Both bars are mounted
+       *once* around the views, so changing the area never remounts them.
+       A view brings its own sidebar (`uk-side`) and its page
+       (`uk-sheet`). -->
+  <div
+    class={['uk-app', sideOpen && 'uk-side-open']}
+    inert={mailImportOpen || addAccountOpen}
+  >
+    <!-- Keyed on the switch epoch (#535): a switch-in-place remounts the
+         bar so its per-profile subscriptions (unread mail, Talk poll)
+         start again with the new profile. -->
     {#key profileSwitchEpoch}
-      <IconRail
-        accounts={accounts}
-        accountId={activeAccountId}
-        archives={archivesStore.list}
-        archiveId={activeArchiveId}
-        onselectarchive={(id) => void selectArchive(id)}
-        onaddarchive={() => (mailImportOpen = true)}
-        onmanagearchives={openArchiveSettings}
-        onopenimports={() => (mailImportsDialogOpen = true)}
-        unified={unifiedMode}
-        currentView={currentView}
-        mailRefreshing={mailRefreshing}
-        ncCaps={ncCaps}
-        onselectaccount={selectAccount}
+      <TopBar
+        {currentView}
+        {ncCaps}
+        {dark}
+        canLock={(dbStatus?.methods.length ?? 0) > 0}
         onselectview={onSelectView}
+        onopensearch={() => (searchOpen = true)}
+        ontogglemode={toggleMode}
+        ontoggleside={() => (sideOpen = !sideOpen)}
+        onlock={lock}
         onswitchprofile={(id) => void switchProfile(id)}
         onmanageprofiles={openProfileSettings}
         onopenupdates={openUpdatesSettings}
-      />
+        onopenimports={() => (mailImportsDialogOpen = true)}
+      >
+        {#snippet search()}
+          {#if searchOpen && mailAccountId}
+            <SearchPanel
+              accountId={mailAccountId}
+              currentFolder={onOutbox ? 'INBOX' : selectedFolder}
+              initialQuery={searchQuery}
+              initialAllFolders={!searchScope.folder && !!searchQuery}
+              onsearch={onSearch}
+              onclose={() => (searchOpen = false)}
+            >
+              {#snippet results()}
+                <SearchResults
+                  accountId={mailAccountId}
+                  currentFolder={selectedFolder}
+                  query={searchQuery}
+                  scope={searchScope}
+                  filters={searchFilters}
+                  selected={selectedMessage}
+                  onselect={onSelectSearchHit}
+                />
+              {/snippet}
+            </SearchPanel>
+          {/if}
+        {/snippet}
+      </TopBar>
     {/key}
 
+    <div class="uk-main">
     {#key viewEpoch}
     {#if !activeAccountId || !mailAccountId}
-      <div class="flex-1 flex items-center justify-center bg-surface-50 dark:bg-surface-900">
-        <p class="text-surface-500">{m.mail_no_account()}</p>
-      </div>
+      <main class="uk-sheet ml-3 items-center justify-center">
+        <p class="uk-m">{m.mail_no_account()}</p>
+      </main>
     {:else if currentView === 'settings'}
-      <div class="flex-1 min-w-0 overflow-auto">
-        <AccountSettings
-          onclose={goToInbox}
-          onaddaccount={goToSetup}
-          onaddarchive={() => (mailImportOpen = true)}
-          onopenimported={(target) => void onMailImported(target)}
-          onarchiveschanged={() => checkAccounts({ keepView: true })}
-          onaccountschanged={() => void checkAccounts({ keepView: true })}
-          onappprefschanged={(p) => (appPrefs = p)}
-          onnextcloudchanged={refreshNextcloudCapabilities}
-          onreplaytour={replayTour}
-          bind:activeCategory={settingsCategory}
-        />
-      </div>
+      <SettingsView
+        onclose={goToInbox}
+        onaddaccount={goToSetup}
+        onaddarchive={() => (mailImportOpen = true)}
+        onopenimported={(target) => void onMailImported(target)}
+        onarchiveschanged={() => checkAccounts({ keepView: true })}
+        onaccountschanged={() => void checkAccounts({ keepView: true })}
+        onappprefschanged={(p) => (appPrefs = p)}
+        onnextcloudchanged={refreshNextcloudCapabilities}
+        onreplaytour={replayTour}
+        bind:activeCategory={settingsCategory}
+      />
     {:else if currentView === 'contacts'}
-      <div class="flex-1 min-w-0">
-        <ContactsView />
-      </div>
+      <ContactsView onmail={(to) => openCompose({ to })} onmeet={(person) => void meetWith(person)} />
     {:else if currentView === 'calendar'}
-      <div class="flex-1 min-w-0">
-        <CalendarView
-          focusEventId={calendarFocusEventId}
-          oneventfocused={() => (calendarFocusEventId = null)}
-        />
-      </div>
+      <CalendarView
+        focusEventId={calendarFocusEventId}
+        oneventfocused={() => (calendarFocusEventId = null)}
+      />
     {:else if currentView === 'files'}
-      <div class="flex-1 min-w-0">
-        <FilesView oncompose={openCompose} />
-      </div>
+      <FilesView oncompose={openCompose} areas={ncCaps} ongo={goToFiles} newFolder={newFolderAsked} />
     {:else if currentView === 'shares'}
-      <div class="flex-1 min-w-0">
-        <SharesView />
-      </div>
+      <SharesView areas={ncCaps} ongo={goToFiles} />
     {:else if currentView === 'forms'}
-      <div class="flex-1 min-w-0">
-        <FormsView oncompose={openCompose} />
-      </div>
+      <FormsView oncompose={openCompose} areas={ncCaps} ongo={goToFiles} />
     {:else if currentView === 'talk'}
-      <div class="flex-1 min-w-0">
-        <TalkView oncompose={openCompose} />
-      </div>
+      <TalkView oncompose={openCompose} />
     {:else if currentView === 'notes'}
-      <div class="flex-1 min-w-0">
-        <NotesView
-          oncompose={openCompose}
-          mailAccountId={activeAccountId}
-          onopenmail={openMailRef}
-          autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
-        />
-      </div>
+      <NotesView
+        oncompose={openCompose}
+        mailAccountId={activeAccountId}
+        onopenmail={openMailRef}
+        autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
+      />
     {:else if currentView === 'tasks'}
-      <div class="flex-1 min-w-0">
-        <TasksView onopenmail={openMailRef} />
-      </div>
+      <TasksView onopenmail={openMailRef} />
     {:else}
-      <!-- Mail view: Sidebar (folders) + mail-list column + MailView.
-           Sidebar is now much leaner — just Compose + folder tree —
-           since the shell chrome lives on the rail. -->
+      <!-- Mail: the folder tree, and on the sheet the list and the reader. -->
       <Sidebar
-        accounts={activeArchiveId ? archivesStore.list : accounts}
+        {accounts}
+        archives={archivesStore.list}
         accountId={mailAccountId}
-        selectedFolder={selectedFolder}
-        refreshToken={refreshToken}
+        {selectedFolder}
+        {refreshToken}
         unified={unifiedMode}
-        outboxCount={activeArchiveId ? 0 : outboxCount}
+        outboxCounts={outboxCountByAccount}
+        refreshing={mailRefreshing}
+        onselectaccount={selectAccount}
+        onselectarchive={(id) => void selectArchive(id)}
+        onaddarchive={() => (mailImportOpen = true)}
+        onmanagearchives={openArchiveSettings}
         onselectfolder={selectFolder}
+        onselectaccountfolder={selectAccountFolder}
         oncompose={() => openCompose()}
         onaccountschanged={checkAccounts}
         onmessagemoved={onMessageRemoved}
@@ -2611,58 +2729,24 @@
           mailListResetToken++
         }}
       />
-      <!-- Mail-list column: SearchBar on top, then either MailList
-           or SearchResults depending on whether the user is
-           searching. Search isn't wired for unified mode yet —
-           searching while unified is enabled scopes back to the
-           active account, which is the safer default than silently
-           returning nothing. -->
-      <div
-        class="flex flex-col shrink-0 border-r border-surface-200 dark:border-surface-700"
+      <main class={['uk-sheet', selectedMessage && !onOutbox && 'uk-rd']}>
+      {#if onOutbox}
+        <OutboxList
+          accountId={activeAccountId ?? ''}
+          unified={unifiedMode}
+          accounts={accounts}
+          refreshToken={outboxRefreshToken}
+          onedit={onEditOutbox}
+          autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
+          linkCheckEnabled={appPrefs?.link_check_enabled ?? true}
+        />
+      {:else}
+      <section
+        class="uk-list"
+        aria-label={m.maillist_label()}
         data-tour="mail-list"
-        {@attach resizableSidebar({ key: 'mail.listColumn', defaultWidth: 320, min: 240, max: 600 })}
+        {@attach resizableSidebar({ key: 'shell.mailList', defaultWidth: 384, min: 280, max: 600 })}
       >
-        {#if !onOutbox}
-          <!-- Hide the search input when the user is sitting on the
-               local-only Outbox folder (#276) — there's nothing
-               IMAP-side to search there, and the queue's own
-               status banner / row text already reads what the
-               user needs.  Mounting the search bar would just
-               imply a feature that doesn't exist yet. -->
-          <SearchBar
-            accountId={mailAccountId}
-            currentFolder={selectedFolder}
-            onsearch={onSearch}
-          />
-        {/if}
-        <div class="flex-1 min-h-0 flex">
-          {#if searchActive}
-            <SearchResults
-              accountId={mailAccountId}
-              currentFolder={selectedFolder}
-              query={searchQuery}
-              scope={searchScope}
-              filters={searchFilters}
-              selected={selectedMessage}
-              onselect={onSelectSearchHit}
-            />
-          {:else if onOutbox}
-            <!-- #276: Outbox is a local-only folder so we mount a
-                 dedicated component instead of feeding synthetic
-                 envelopes through MailList.  Same column width;
-                 the row template, status banner, and per-row
-                 retry/edit/delete actions all live in
-                 OutboxList.  Selecting any other folder swaps
-                 back to MailList automatically. -->
-            <OutboxList
-              accountId={activeAccountId ?? ''}
-              unified={unifiedMode}
-              accounts={accounts}
-              refreshToken={outboxRefreshToken}
-              selectedId={selectedOutboxRow?.id ?? null}
-              onselect={(row) => (selectedOutboxRow = row)}
-            />
-          {:else}
             <MailList
               accounts={accounts}
               accountId={mailAccountId}
@@ -2672,32 +2756,16 @@
               refreshToken={refreshToken}
               resetToken={mailListResetToken}
               conversationView={appPrefs?.conversation_view_enabled ?? true}
+              onconversationview={setConversationView}
               folderRole={folderRolesStore.roleOf(mailAccountId, selectedFolder)}
               onselect={selectMessage}
               bind:envelopes={mailListEnvelopes}
               bind:refreshing={mailListRefreshing}
               bind:threadMembersByEnv={mailListThreadMembers}
               onmessagemoved={onMessageRemoved}
+              onremove={removeMails}
             />
-          {/if}
-        </div>
-      </div>
-      {#if onOutbox && selectedOutboxRow !== null}
-        <!-- #276 follow-up: clicking a queued row routes the
-             right pane to OutboxView, which renders the
-             message's headers + sanitised body so the user can
-             see what's about to be sent.  Read-only — the
-             retry / edit / delete actions stay on the row in
-             OutboxList. -->
-        <div class="flex-1 min-w-0">
-          <OutboxView
-            row={selectedOutboxRow}
-            autoLoadRemoteImages={appPrefs?.auto_load_remote_images ?? false}
-            linkCheckEnabled={appPrefs?.link_check_enabled ?? true}
-            onedit={onEditOutbox}
-          />
-        </div>
-      {:else}
+      </section>
         <MailView
           accountId={selectedMessage?.accountId ?? mailAccountId}
           folder={messageFolder}
@@ -2707,6 +2775,9 @@
           linkCheckEnabled={appPrefs?.link_check_enabled ?? true}
           threadMemberUids={currentThreadMemberUids}
           listState={selectedListState}
+          threadMembers={selectedThread}
+          onopenthreadmail={(mail) => (selectedMessage = mail)}
+          onreminderchanged={onMessageReminderChanged}
           onread={onMessageRead}
           onflagchanged={onMessageFlagChanged}
           onpinchanged={onMessagePinChanged}
@@ -2718,30 +2789,37 @@
           onrespondwithmeeting={onRespondWithMeeting}
           onsavenote={onSaveMailAsNote}
           oncreatetask={ncCaps.tasks ? onCreateTaskFromMail : undefined}
+          onback={() => (selectedMessage = null)}
           isDraftsFolder={isDraftsFolder}
           isSentFolder={isSentFolder}
           oneditdraft={onEditDraft}
           onmessageremoved={onMessageRemoved}
+          onremove={removeMails}
           bind:refreshing={mailViewRefreshing}
         />
       {/if}
-
-      <!-- Shrunken-composes bar (#292).  Lives inside the mail-view
-           branch so it disappears the moment the user navigates to
-           Calendar / Contacts / Settings etc.  The minimised
-           Compose components themselves remain mounted at the
-           app-level overlay below, so the user can still find
-           their drafts on return. -->
-      {#if composes.some((c) => c.id !== activeComposeId)}
-        <ShrunkenComposesBar
-          items={composes
-            .filter((c) => c.id !== activeComposeId)
-            .map((c) => ({ id: c.id, subject: c.currentSubject }))}
-          onrestore={restoreCompose}
-          onclose={closeComposeFromBar}
-        />
-      {/if}
+      </main>
     {/if}
+    {/key}
+    </div>
+
+    {#key profileSwitchEpoch}
+      <DayHorizon
+        enabled={(appPrefs?.day_horizon_enabled ?? true) && ncCaps.hasAny}
+        syncing={mailRefreshing}
+        {syncedAt}
+        {unreachable}
+        drafts={composes
+          .filter((c) => c.id !== activeComposeId)
+          .map((c) => ({ id: c.id, subject: c.currentSubject }))}
+        refreshToken={horizonToken}
+        onsync={syncNow}
+        onopencalendar={() => onSelectView('calendar')}
+        onopentasks={() => onSelectView('tasks')}
+        onopenmail={openMailInMainView}
+        onrestoredraft={restoreCompose}
+        ondiscarddraft={closeComposeFromBar}
+      />
     {/key}
 
     <!-- Compose overlays (#292).  Every open Compose stays mounted —
@@ -2762,7 +2840,7 @@
         onminimize={() => minimizeCompose(c.id)}
         onclose={() => closeCompose(c.id)}
         onsendfailed={(p) => onComposeSendFailed(c.openedAsEditOfOutbox, p)}
-        onsentenqueued={(rowId) => onComposeSentEnqueued(c, rowId)}
+        onsentenqueued={() => onComposeSentEnqueued(c)}
         onsubjectchange={(s) => (c.currentSubject = s)}
         oncancelref={(fn) => (c.cancelFn = fn)}
         onaddattachmentsref={(fn) => c.resolveAddAttachments(fn)}
@@ -2772,7 +2850,7 @@
     {/each}
 
     <!-- Guided welcome tour (#420).  Mounted inside the post-setup
-         shell so its anchors (rail, sidebar, mail-list column) are
+         shell so its anchors (tabs, sidebar, mail list, ...) are
          guaranteed to exist while it's up.  It covers the viewport
          and swallows pointer events, so the app is inert until the
          user finishes or skips. -->
@@ -2799,7 +2877,7 @@
     </div>
   {/if}
   {#if addAccountOpen}
-    <div class="fixed inset-0 z-50 bg-surface-50 dark:bg-surface-900">
+    <div class="fixed inset-0 z-50 bg-chrome">
       <AccountSetup
         oncomplete={onSetupComplete}
         canCancel
@@ -2817,7 +2895,7 @@
      Escape dismiss is treated as "Forward without" — matches
      the UX choice locked in when this feature shipped.  Sized
      and styled after the language-restart prompt in
-     AccountSettings so the visual treatment of confirm-style
+     SettingsView so the visual treatment of confirm-style
      overlays stays consistent across the app. -->
 {#if pendingForwardPrompt}
   <ForwardAttachmentsDialog
@@ -2827,6 +2905,25 @@
 {/if}
 
 <DecryptPromptDialog prompt={decryptPrompt} />
+
+{#if failure || removals.waiting}
+  <div class="uk-toast" role="status">
+    <span class="uk-el">{failure || removals.waiting?.text}</span>
+    {#if !failure}
+      <button onclick={() => removals.undo()}>{m.undo_button()}</button>
+    {/if}
+    <button
+      title={m.undo_close()}
+      aria-label={m.undo_close()}
+      onclick={() => {
+        if (failure) failure = ''
+        else void removals.flush()
+      }}
+    >
+      <Icon name="close" size={16} />
+    </button>
+  </div>
+{/if}
 
 <!-- "Respond with meeting" event editor — mounted at the app level
      so it can overlay any view. Driven entirely by `meetingDraft`:
@@ -2857,14 +2954,14 @@
   <div
     role="menu"
     tabindex="-1"
-    class="fixed z-50 min-w-44 rounded-xl glass-float py-1 text-sm"
+    class="uk-menu fixed!"
     style="left: {appContextMenu.x}px; top: {appContextMenu.y}px"
     onmousedown={(e) => e.stopPropagation()}
   >
     <button
       type="button"
       role="menuitem"
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
+      class="uk-mi"
       onclick={refreshFromContextMenu}
     >
       <Icon name="sync" size={16} />
@@ -2883,6 +2980,5 @@
     label={m.profiles_transition_switching({ name: profileTransition.to.name })}
     fromIcon={profileTransition.from?.icon ?? null}
     toIcon={profileTransition.to.icon}
-    logoStyle={appPrefs?.logo_style ?? 'storm'}
   />
 {/if}

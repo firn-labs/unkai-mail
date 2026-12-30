@@ -5,15 +5,15 @@
    */
 
   import type { ImportUploadReport, MailImportJob } from './api'
-  import Icon from './Icon.svelte'
   import { canResume, mailImportsStore, percentDone } from './mailImportsStore.svelte'
   import Notice from './Notice.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   let { job }: { job: MailImportJob } = $props()
 
   const percent = $derived(percentDone(job))
-  const count = (n: number) => n.toLocaleString()
+  const count = (n: number) => n.toLocaleString(getLocale())
 </script>
 
 <!-- Anything but mail; `what` is the plural. -->
@@ -51,15 +51,12 @@
   <Notice icon="time" text={m.mail_import_waiting()} />
 {:else if job.state === 'running'}
   {const progress = $derived(job.progress)}
-  <div class="mb-4">
-    <div class="h-1.5 rounded-full bg-surface-200 dark:bg-surface-700 overflow-hidden">
-      <div
-        class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out"
-        style="width: {percent}%"
-      ></div>
+  <div class="uk-col gap-1.5">
+    <div class="h-1.5 overflow-hidden rounded-full bg-(--uk-raised)" role="progressbar" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
+      <div class="h-full origin-left rounded-full bg-(--uk-acc) transition-transform" style="transform: scaleX({percent / 100})"></div>
     </div>
-    <div class="flex justify-between gap-4 text-xs text-surface-500 mt-1 tabular-nums">
-      <span class="truncate">
+    <div class="uk-sm uk-m flex justify-between gap-4 tabular-nums">
+      <span class="uk-el">
         {#if progress.stage === 'contacts'}
           {m.mail_import_stage_contacts()}
         {:else if progress.stage === 'events'}
@@ -75,7 +72,7 @@
         {/if}
       </span>
       {#if progress.total > 0}
-        <span class="shrink-0">
+        <span class="flex-none">
           {m.mail_import_progress({ done: count(progress.done), total: count(progress.total) })}
         </span>
       {/if}
@@ -123,12 +120,7 @@
     {/if}
   {/if}
   {#if canResume(job)}
-    <button
-      type="button"
-      class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center gap-1.5 mb-4"
-      onclick={() => void mailImportsStore.resume(job.importId)}
-    >
-      <Icon name="sync" size={14} />
+    <button type="button" class="uk-btn sml self-start" onclick={() => void mailImportsStore.resume(job.importId)}>
       {m.mail_import_resume()}
     </button>
   {/if}

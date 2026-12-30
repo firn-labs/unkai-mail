@@ -10,43 +10,38 @@
 
 {#if downloads.visible}
   <!-- No scrollbar: it grows, so that every file stays visible. -->
-  <div class="px-5 py-2 border-t border-surface-200 dark:border-surface-700 space-y-1.5">
+  <div class="uk-col flex-none gap-2 px-5 py-3 shadow-[inset_0_1px_0_var(--uk-line)]">
     {#each downloads.rows as [path, status] (path)}
-      <div class="text-xs">
-        <div class="flex items-center gap-2">
-          <span class="shrink-0 w-4 h-4 flex items-center justify-center">
-            {#if status.kind === 'pending'}
-              <span class="w-2 h-2 rounded-full bg-surface-400"></span>
-            {:else if status.kind === 'downloading'}
-              <span class="text-primary-500"><Icon name="loading" size={14} /></span>
-            {:else if status.kind === 'done'}
-              <span class="text-success-500"><Icon name="success" size={14} /></span>
-            {:else}
-              <span class="text-error-500"><Icon name="error" size={14} /></span>
-            {/if}
-          </span>
-          <span class="flex-1 truncate text-surface-700 dark:text-surface-300">{basename(path)}</span>
-          {#if status.kind === 'failed'}
-            <span class="shrink-0 text-error-500 truncate max-w-[180px]" title={status.message}>{status.message}</span>
-          {:else if status.kind === 'done'}
-            <span class="shrink-0 text-success-500">{m.nextcloud_file_picker_done()}</span>
-          {:else if status.kind === 'downloading'}
-            <span class="shrink-0 text-primary-500">{m.files_view_send_attachment_downloading()}</span>
-          {:else}
-            <span class="shrink-0 text-surface-500">{m.nextcloud_file_picker_queued()}</span>
-          {/if}
-        </div>
+      <div class="uk-sm uk-r">
+        <span
+          class={[
+            'grid w-4 flex-none place-items-center',
+            status.kind === 'done' ? 'text-ok' : status.kind === 'failed' ? 'text-err' : 'uk-m',
+          ]}
+        >
+          {#if status.kind === 'done'}<Icon name="success" size={16} />
+          {:else if status.kind === 'failed'}<Icon name="error" size={16} />
+          {:else if status.kind === 'downloading'}<Icon name="loading" size={16} />
+          {:else}<Icon name="time" size={16} />{/if}
+        </span>
+        <span class="uk-el w-[40%] flex-none">{basename(path)}</span>
         <!-- The backend returns a file in one piece, so there is no
              percentage to show. -->
-        <div class="mt-1 ml-6 h-1 rounded-full overflow-hidden bg-surface-200 dark:bg-surface-700 relative">
+        <span class="relative h-1.5 flex-1 overflow-hidden rounded-full bg-(--uk-raised)">
           {#if status.kind === 'downloading'}
-            <span class="nc-indeterminate absolute inset-y-0 left-0 w-1/3 bg-primary-500 rounded-full"></span>
+            <span class="nc-indeterminate absolute inset-y-0 left-0 w-1/3 rounded-full bg-(--uk-acc)"></span>
           {:else if status.kind === 'done'}
-            <span class="absolute inset-0 bg-success-500"></span>
+            <span class="absolute inset-0 bg-(--uk-ok)"></span>
           {:else if status.kind === 'failed'}
-            <span class="absolute inset-0 bg-error-500"></span>
+            <span class="absolute inset-0 bg-(--uk-err)"></span>
           {/if}
-        </div>
+        </span>
+        <span class={['uk-el max-w-[220px] flex-none', status.kind === 'failed' ? 'text-err' : 'uk-m']} title={status.kind === 'failed' ? status.message : undefined}>
+          {#if status.kind === 'failed'}{status.message}
+          {:else if status.kind === 'done'}{m.nextcloud_file_picker_done()}
+          {:else if status.kind === 'downloading'}{m.files_view_send_attachment_downloading()}
+          {:else}{m.nextcloud_file_picker_queued()}{/if}
+        </span>
       </div>
     {/each}
   </div>

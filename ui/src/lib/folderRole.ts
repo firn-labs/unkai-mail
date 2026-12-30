@@ -27,7 +27,7 @@ interface RoleRule {
 
 /** In the order folder lists show them. */
 const RULES: RoleRule[] = [
-  { role: 'inbox', icon: 'global-inbox', attributes: ['inbox'], names: ['inbox'] },
+  { role: 'inbox', icon: 'inbox', attributes: ['inbox'], names: ['inbox'] },
   {
     role: 'drafts',
     icon: 'drafts',

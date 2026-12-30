@@ -26,7 +26,7 @@
   /** Optional icon adornment for an option.  Renders before the
    *  label both in the trigger face and in the dropdown rows.
    *  `colorClass` is a Tailwind color token (e.g.
-   *  `text-success-500`) applied to the icon wrapper so callers
+   *  `text-ok`) applied to the icon wrapper so callers
    *  can colour-code semantic options like RSVP states. */
   type Option<V> = {
     value: V
@@ -43,6 +43,7 @@
     ariaLabel,
     title,
     size = 'md',
+    bare = false,
     class: className = '',
     disabled = false,
     onchange,
@@ -56,6 +57,8 @@
     title?: string
     /** `md` for forms, `sm` for settings rows, `xs` for sidebars. */
     size?: 'md' | 'sm' | 'xs'
+    /** Without a frame, for a row that already has a line. */
+    bare?: boolean
     /** Layout classes for the outer element (width, flex, margin). */
     class?: string
     disabled?: boolean
@@ -67,9 +70,9 @@
   } = $props()
 
   const SIZE_CLASS = {
-    md: 'px-3 py-2 text-sm',
-    sm: 'px-2 py-1 text-sm',
-    xs: 'px-2 py-1 text-xs',
+    md: 'uk-fld',
+    sm: 'uk-fld h-8!',
+    xs: 'uk-fld h-7! text-[13px]!',
   }
   const uid = $props.id()
   /** Webviews without the popover API get a plain anchored list. */
@@ -224,13 +227,11 @@
     aria-controls="{uid}-list"
     aria-activedescendant={open ? `${uid}-${activeIndex}` : undefined}
     {disabled}
-    class="input w-full {SIZE_CLASS[
-      size
-    ]} rounded-lg text-left flex items-center justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+    class="{bare ? 'uk-bare h-9 pr-1.5!' : SIZE_CLASS[size]} flex items-center justify-between gap-2 text-start disabled:cursor-default disabled:opacity-50"
     onclick={() => void toggle()}
     onkeydown={onKey}
   >
-    <span class="truncate flex items-center gap-1.5 {selectedOption ? '' : 'text-on-glass-muted'}">
+    <span class="truncate flex items-center gap-1.5 {selectedOption ? '' : 'uk-m'}">
       {#if selectedOption?.iconName}
         <span class={selectedOption.iconColorClass ?? ''}>
           <Icon name={selectedOption.iconName} size={14} />
@@ -238,34 +239,18 @@
       {/if}
       <span class="truncate">{displayLabel}</span>
     </span>
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      class="w-4 h-4 text-on-glass-muted shrink-0 transition-transform {open
-        ? 'rotate-180'
-        : ''}"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <polyline points="6 9 12 15 18 9" />
-    </svg>
+    <Icon name="caret-down" size={14} class="uk-m shrink-0 transition-transform {open ? 'rotate-180' : ''}" />
   </button>
 
   {#if open}
-    <!-- `text-on-glass` is required: the browser gives popover elements
-         their own default text colour, which ignores the theme. -->
+    <!-- `text-ink` is required: the browser gives popover elements their own
+         text colour, which ignores the theme. -->
     <ul
       bind:this={listEl}
       id="{uid}-list"
       popover={hasTopLayer ? 'manual' : undefined}
       style={listStyle}
-      class="overflow-y-auto popover-opaque text-on-glass rounded-xl {hasTopLayer
-        ? ''
-        : 'absolute z-50 mt-1 w-full max-h-72'}"
+      class="uk-menu min-w-0! overflow-y-auto text-ink {hasTopLayer ? '' : 'mt-1 max-h-72 w-full'}"
       role="listbox"
     >
       {#each options as opt, i (`${i}-${String(opt.value)}`)}
@@ -276,13 +261,7 @@
           role="option"
           aria-selected={isSelected}
           data-idx={i}
-          class="{size === 'xs'
-            ? 'px-2 py-1.5 text-xs'
-            : 'px-3 py-2 text-sm'} cursor-pointer flex items-center justify-between gap-2 {isSelected
-            ? 'bg-primary-500 text-primary-contrast-500'
-            : isActive
-              ? 'bg-primary-500/15'
-              : ''} {isSelected && isActive ? 'ring-2 ring-inset ring-primary-contrast-500/40' : ''}"
+          class={['uk-mi cursor-pointer justify-between', size === 'xs' && 'min-h-8! text-[13px]', isActive && 'bg-(--uk-hover)', isSelected && 'font-medium']}
           onmousedown={(e) => {
             e.preventDefault()
             pick(opt)
@@ -291,27 +270,13 @@
         >
           <span class="truncate flex items-center gap-1.5">
             {#if opt.iconName}
-              <span class={isSelected ? '' : (opt.iconColorClass ?? '')}>
+              <span class={opt.iconColorClass ?? ''}>
                 <Icon name={opt.iconName} size={14} />
               </span>
             {/if}
             <span class="truncate">{opt.label}</span>
           </span>
-          {#if isSelected}
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-4 h-4 shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-          {/if}
+          {#if isSelected}<Icon name="check" size={16} />{/if}
         </li>
       {/each}
     </ul>

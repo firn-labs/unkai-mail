@@ -32,6 +32,8 @@
    */
 
   import * as api from './api'
+  import Avatar from './Avatar.svelte'
+  import Icon from './Icon.svelte'
   import { initials } from './names'
   import { formatAddress, lastAddress } from './fromHeader'
   import { onDestroy } from 'svelte'
@@ -77,13 +79,25 @@
     /** Class for the underlying `<input>` — override when the field
      *  sits in a denser layout than the compose form. */
     inputClass?: string
+    /** Class of the box around it.  The suggestions are as wide as the
+     *  nearest box with a position. */
+    boxClass?: string
+    /** Name for screen readers, if the placeholder isn't one. */
+    label?: string
+    /** Keys the suggestions have no use for. */
+    onkeydown?: (e: KeyboardEvent) => void
+    onleave?: () => void
   }
   let {
     value = $bindable(''),
     placeholder = '',
     id = '',
     pickMode = 'append-rfc',
-    inputClass = 'input w-full px-3 py-2 text-sm rounded-lg',
+    inputClass = 'uk-fld',
+    boxClass = 'relative flex-1',
+    label,
+    onkeydown,
+    onleave,
   }: Props = $props()
 
   // ── Dropdown state ─────────────────────────────────────────
@@ -318,17 +332,23 @@
   })
 </script>
 
-<div class="relative flex-1">
+<div class={boxClass}>
   <input
     {id}
     {placeholder}
     bind:this={inputEl}
     bind:value
     class={inputClass}
-    aria-label={placeholder}
+    aria-label={label ?? placeholder}
     oninput={onInput}
-    onkeydown={onKeydown}
-    onblur={onBlur}
+    onkeydown={(e) => {
+      onKeydown(e)
+      onkeydown?.(e)
+    }}
+    onblur={() => {
+      onBlur()
+      onleave?.()
+    }}
     onfocus={() => {
       if (suggestions.length > 0) open = true
     }}
@@ -336,22 +356,15 @@
   />
 
   {#if open && suggestions.length > 0}
-    <ul
-      class="absolute left-0 right-0 top-full mt-1 z-50 max-h-72 overflow-y-auto
-             popover-opaque rounded-xl"
-      role="listbox"
-    >
+    <ul class="uk-menu inset-x-0 top-full mt-1 max-h-72 overflow-y-auto" role="listbox">
       {#each suggestions as s, i (s.kind === 'contact' ? `${s.contact.id}::${s.email.value}` : s.list.id)}
         <li
           role="option"
           aria-selected={i === activeIndex}
-          class="flex items-center gap-3 px-3 py-2 cursor-pointer text-sm
-                 {i === activeIndex ? 'bg-primary-500/15' : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
+          class={['uk-mi min-h-11! cursor-pointer', i === activeIndex && 'bg-(--uk-hover)']}
           onmousedown={(e) => {
-            // stopPropagation: pick() unmounts this row synchronously,
-            // so any document-level outside-click listener (the mail
-            // search's advanced panel) would later see a detached
-            // target and misread the pick as an outside click.
+            // `pick()` removes this row at once, so a listener for clicks
+            // outside (the search panel) would take it for one.
             e.preventDefault()
             e.stopPropagation()
             pick(s)
@@ -359,53 +372,24 @@
           onmouseenter={() => (activeIndex = i)}
         >
           {#if s.kind === 'contact'}
-            {const c = $derived(s.contact)}
-            {const url = $derived(photoUrl(c))}
-            {#if url}
-              <img
-                src={url}
-                alt=""
-                loading="lazy"
-                class="w-8 h-8 rounded-full object-cover flex-shrink-0"
-              />
-            {:else}
-              <div class="w-8 h-8 rounded-full bg-surface-300 dark:bg-surface-700
-                          flex items-center justify-center text-xs font-semibold flex-shrink-0">
-                {initials(c.display_name)}
-              </div>
-            {/if}
-            <div class="flex-1 min-w-0">
-              <p class="font-medium truncate">{c.display_name}</p>
-              <p class="text-xs text-surface-500 truncate flex items-center gap-1.5">
-                <EmailKindChip kind={s.email.kind} />
-                <span class="truncate">{s.email.value}</span>
-                {#if c.organization}<span class="shrink-0">· {c.organization}</span>{/if}
-              </p>
-            </div>
+            <Avatar photo={photoUrl(s.contact)} displayName={s.contact.display_name} size={28} />
+            <span class="uk-grow uk-el">
+              {s.contact.display_name}
+              <span class="uk-m">{s.email.value}</span>
+            </span>
+            <EmailKindChip kind={s.email.kind} />
+            {#if s.contact.organization}<span class="uk-sm uk-m uk-el max-w-[30%]">{s.contact.organization}</span>{/if}
           {:else}
-            {const list = $derived(s.list)}
-            {const sendable = $derived(list.members.filter((mm) => mm.email).length)}
-            {const pillCls = $derived(list.source === 'category'
-              ? 'bg-primary-500/20 text-primary-600 dark:text-primary-300'
-              : list.source === 'team'
-                ? 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-200'
-                : 'bg-success-500/20 text-success-600 dark:text-success-300')}
-            {const icon = $derived(list.emoji || (list.source === 'category' ? '🏷️' : list.source === 'team' ? '⚡' : '📨'))}
-            <div class="w-8 h-8 rounded-full bg-primary-500/20 text-primary-600 dark:text-primary-300
-                        flex items-center justify-center text-base font-semibold flex-shrink-0">
-              {icon}
-            </div>
-            <div class="flex-1 min-w-0">
-              <p class="font-medium truncate flex items-center gap-2">
-                <span class="truncate">{list.name}</span>
-                <span class="text-[10px] uppercase tracking-wider font-semibold px-1 py-px rounded-sm {pillCls}">
-                  {listSource[list.source]()}
-                </span>
-              </p>
-              <p class="text-xs text-surface-500 truncate">
-                {m.address_autocomplete_list_members({ count: sendable })}
-              </p>
-            </div>
+            <span class="uk-av size-7!">
+              {#if s.list.emoji}{s.list.emoji}{:else}<Icon name="contacts" size={14} />{/if}
+            </span>
+            <span class="uk-grow uk-el">
+              {s.list.name}
+              <span class="uk-m">
+                {m.address_autocomplete_list_members({ count: s.list.members.filter((mm) => mm.email).length })}
+              </span>
+            </span>
+            <span class="uk-sm uk-m">{listSource[s.list.source]()}</span>
           {/if}
         </li>
       {/each}

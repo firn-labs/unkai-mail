@@ -18,6 +18,7 @@
    * straight into TasksView's reminder serialiser.
    */
 
+  import Icon from './Icon.svelte'
   import { onMount, tick } from 'svelte'
   import { m } from '../paraglide/messages'
 
@@ -127,6 +128,32 @@
   })
 </script>
 
+{#snippet column(label: string, values: string[], chosen: string, pick: (value: string) => void, bind: (el: HTMLUListElement | undefined) => void)}
+  <div class="flex flex-col">
+    <div class="uk-m pb-1 text-center text-xs">{label}</div>
+    <ul class="max-h-56 w-16 overflow-y-auto" role="listbox" aria-label={label} {@attach (el) => { bind(el as HTMLUListElement); return () => bind(undefined) }}>
+      {#each values as value (value)}
+        {const on = $derived(!isUnset && value === chosen)}
+        <li
+          role="option"
+          aria-selected={on}
+          data-slot={value}
+          class={[
+            'cursor-pointer rounded-lg px-3 py-1 text-center text-sm',
+            on ? 'bg-(--uk-acc) font-semibold text-(--uk-acc-ink)' : 'hover:bg-(--uk-hover)',
+          ]}
+          onmousedown={(e) => {
+            e.preventDefault()
+            pick(value)
+          }}
+        >
+          {value}
+        </li>
+      {/each}
+    </ul>
+  </div>
+{/snippet}
+
 <div class="relative" bind:this={anchor}>
   <input
     {id}
@@ -140,97 +167,18 @@
     aria-expanded={open}
     aria-controls={popoverId}
     autocomplete="off"
-    class="input w-full px-3 py-2 text-sm rounded-lg pr-9"
+    class="uk-fld pr-9!"
     bind:value
     onfocus={() => (open = true)}
     onclick={() => (open = true)}
     onkeydown={onInputKey}
   />
-  <!-- Trailing clock icon — purely decorative, hints that the
-       field is a time picker.  Sits inside the input's
-       padding-right so the value text doesn't overlap. -->
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    class="w-4 h-4 text-surface-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 7v5l3 2" />
-  </svg>
+  <span class="uk-m pointer-events-none absolute top-1/2 right-3 -translate-y-1/2"><Icon name="time" size={16} /></span>
 
   {#if open}
-    <div
-      id={popoverId}
-      class="absolute z-50 mt-1 popover-opaque rounded-xl p-2 flex gap-1"
-      role="dialog"
-      data-picker
-      aria-label={m.time_field_pick()}
-    >
-      <!-- Hours column.  Fixed width so the two columns stay
-           visually balanced; `min-w-0` on the lists keeps a long
-           hover state from stretching the popover. -->
-      <div class="flex flex-col items-stretch">
-        <div class="text-[10px] uppercase tracking-wide text-surface-500 text-center pb-1">
-          {m.time_field_hours()}
-        </div>
-        <ul
-          bind:this={hourListEl}
-          class="w-16 max-h-56 overflow-y-auto rounded-lg"
-          role="listbox"
-          aria-label={m.time_field_hours()}
-        >
-          {#each HOURS as h (h)}
-            <li
-              role="option"
-              aria-selected={!isUnset && h === selectedH}
-              data-slot={h}
-              class="px-3 py-1 text-sm text-center cursor-pointer rounded-sm {!isUnset && h === selectedH
-                ? 'bg-primary-500 text-white'
-                : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-              onmousedown={(e) => {
-                e.preventDefault()
-                pickHour(h)
-              }}
-            >
-              {h}
-            </li>
-          {/each}
-        </ul>
-      </div>
-      <div class="flex flex-col items-stretch">
-        <div class="text-[10px] uppercase tracking-wide text-surface-500 text-center pb-1">
-          {m.time_field_minutes_short()}
-        </div>
-        <ul
-          bind:this={minuteListEl}
-          class="w-16 max-h-56 overflow-y-auto rounded-lg"
-          role="listbox"
-          aria-label={m.time_field_minutes()}
-        >
-          {#each MINUTES as minute (minute)}
-            <li
-              role="option"
-              aria-selected={!isUnset && minute === selectedM}
-              data-slot={minute}
-              class="px-3 py-1 text-sm text-center cursor-pointer rounded-sm {!isUnset && minute === selectedM
-                ? 'bg-primary-500 text-white'
-                : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-              onmousedown={(e) => {
-                e.preventDefault()
-                pickMinute(minute)
-              }}
-            >
-              {minute}
-            </li>
-          {/each}
-        </ul>
-      </div>
+    <div id={popoverId} class="uk-menu z-50! mt-1 flex! min-w-0! flex-row! gap-1 p-2!" role="dialog" data-picker aria-label={m.time_field_pick()}>
+      {@render column(m.time_field_hours(), HOURS, selectedH, pickHour, (el) => (hourListEl = el))}
+      {@render column(m.time_field_minutes_short(), MINUTES, selectedM, pickMinute, (el) => (minuteListEl = el))}
     </div>
   {/if}
 </div>

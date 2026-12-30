@@ -5,7 +5,7 @@
    * register the `<emoji-picker>` custom element, then mount it
    * inside our own card surface so the popover keeps the same
    * shape, theming, and prop contract every existing call site
-   * (`AccountSettings`, `ContactsView`, `RichTextEditor`) was
+   * (`MailAccountSettings`, `ContactsView`, `RichTextEditor`) was
    * built against.  All the search / categories / skin-tone /
    * recents UX comes from the underlying element — none of it
    * is our code to maintain anymore.
@@ -82,21 +82,11 @@
   })
 </script>
 
-<!-- Deliberately opaque, not .glass-float: the picker renders inside
-     glass modals (Sidebar's icon picker, Compose via RichTextEditor),
-     and stacking a second backdrop-filter layer there is off-limits. -->
-<div
-  class="{widthClass} popover-opaque rounded-xl flex flex-col"
->
+<div class="{widthClass} flex flex-col overflow-hidden rounded-xl bg-(--uk-menu) shadow-[inset_0_0_0_1px_var(--uk-line2)]">
   {#if allowClear}
-    <div class="px-2 pt-2 pb-1 border-b border-surface-200 dark:border-surface-700">
-      <button
-        type="button"
-        class="btn btn-sm preset-outlined-surface-500 w-full text-xs"
-        onclick={() => onpick(null)}
-        disabled={value === null}
-      >
-        ∅ {m.emoji_picker_none()}
+    <div class="px-2 pt-2 pb-1">
+      <button type="button" class="uk-btn sml w-full" onclick={() => onpick(null)} disabled={value === null}>
+        {m.emoji_picker_none()}
       </button>
     </div>
   {/if}
@@ -112,25 +102,18 @@
      above).  The web component exposes its theming via CSS
      custom properties — keep this list in sync with Skeleton's
      surface tokens so the picker tracks the active theme. */
-  /* Skeleton v3 exposes theme tokens as full color values (oklch /
-     hex), not rgb-triplets, so we forward them straight to the
-     web component's CSS-variable surface — no wrapping needed. */
   emoji-picker {
     width: 100%;
     --background: transparent;
     --border-size: 0;
-    --button-active-background: color-mix(in oklab, var(--color-primary-500) 15%, transparent);
-    --button-hover-background: var(--color-surface-200);
+    --button-active-background: var(--uk-soft);
+    --button-hover-background: var(--uk-hover);
     --emoji-padding: 0.25rem;
-    --indicator-color: var(--color-primary-500);
-    --input-border-color: var(--color-surface-300);
+    --indicator-color: var(--uk-acc);
+    --input-border-color: var(--uk-line2);
     --input-border-radius: 0.5rem;
     --input-padding: 0.375rem 0.5rem;
     --num-columns: 8;
-    --outline-color: var(--color-primary-500);
-  }
-  :global(.dark) emoji-picker {
-    --button-hover-background: var(--color-surface-800);
-    --input-border-color: var(--color-surface-600);
+    --outline-color: var(--uk-acc);
   }
 </style>

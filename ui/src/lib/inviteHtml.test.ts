@@ -19,7 +19,7 @@ test('the meeting card shows what is there', () => {
   expect(html).toContain('Room 5 &amp; annex')
   expect(html).toContain('Agenda:<br />1. &lt;Plans&gt;')
   expect(html).toContain('href="https://cloud.example.com/call/xyz"')
-  expect(html).toContain('Join Talk meeting →')
+  expect(html).toContain('Join Talk meeting')
   // Mail programs drop these.
   expect(html).not.toMatch(/<style|<img|class=/)
   // Nothing is left to fill in but the title's own braces.
@@ -52,7 +52,7 @@ test('a card is in one language, with its date', () => {
   }
   const de = meetingInviteHtml(invite, 'de')
   expect(de).toContain('Dienstag, 5. Mai · 14:00 – 15:00')
-  expect(de).toContain('An Talk-Besprechung teilnehmen →')
+  expect(de).toContain('An Talk-Besprechung teilnehmen')
   expect(de).not.toMatch(/When|Join|Accept|Tuesday/)
   const en = meetingInviteHtml(invite, 'en')
   expect(en).toContain('Tuesday')

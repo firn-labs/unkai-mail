@@ -4,8 +4,7 @@
    * see `profileIcon.ts` for the canvas half).  Renders a
    * profile's identity — emoji or named icon from the shared
    * `Icon.svelte` registry — at a given pixel size.  Every surface
-   * showing a profile icon (rail bubble, switcher popover rows,
-   * the transition screen) goes through this component, so the
+   * showing a profile icon (top bar, profile menu, the transition screen) goes through this component, so the
    * emoji-vs-named-icon branch exists exactly once.
    *
    * Colour comes from the surrounding text colour (named icons

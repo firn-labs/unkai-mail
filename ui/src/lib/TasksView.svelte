@@ -1,38 +1,13 @@
 <script lang="ts">
   /**
-   * TasksView — rail-routed Nextcloud Tasks browser + editor (#92).
+   * TasksView — the tasks in Nextcloud (#92).
    *
-   * Stacked view header (#522/#525): title above the icon-only
-   * New task + Sync actions, docked left per the integration-view
-   * shell.  Below it, a three-column layout mirroring NotesView:
+   * They are VTODO components in CalDAV collections.  Reading comes from
+   * the local cache, so the view is there at once; a change goes to the
+   * server first, so that a conflict shows before anything local changes.
    *
-   *   Sidebar → virtual buckets (All / Today / Overdue / Completed)
-   *             plus one row per task list (CalDAV collection that
-   *             supports VTODO).  Counts live on the rows.
-   *   List    → tasks filtered by the sidebar selection AND the
-   *             search query, sorted by due (asc) then modified
-   *             (desc).  Each row: checkbox + summary + due chip
-   *             + optional priority + optional source-mail chip.
-   *   Editor  → summary + description + due + priority +
-   *             completion + source-mail link.  Inline auto-save
-   *             with a "Saving / Saved / Save failed" status.
-   *
-   * # Backend model
-   *
-   * Tasks are VTODO components stored in CalDAV collections.  Reads
-   * are served from the local cache (`list_nextcloud_tasks`,
-   * `list_nextcloud_task_lists`) so the view paints instantly;
-   * writes go to the server first (so a 412 etag mismatch surfaces
-   * before we touch local state) and then upsert the cache.
-   *
-   * # mail:// source links
-   *
-   * When the user creates a task from a mail (Compose header
-   * button), the task's `URL` property is set to
-   * `mail://<account>/<folder>/<uid>`.  Clicking the "Source mail"
-   * chip on a task row routes through the same `onopenmail`
-   * handler NotesView uses, so the two integration views share one
-   * mail-ref handler.
+   * A task made from a mail has a `mail://` link to it, which opens the
+   * mail through the same handler as in the notes.
    */
 
   import * as api from './api'
@@ -41,12 +16,12 @@
   import { formatError } from './errors'
   import { parseMailLink, type MessageRef } from './messageRef'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
   import DateField from './DateField.svelte'
   import Icon from './Icon.svelte'
   import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import TimeField from './TimeField.svelte'
-  import { resizableSidebar } from './resizableSidebar'
 
   /** Mirrors `unkai_core::models::TaskList`. */
   interface TaskList {
@@ -588,10 +563,8 @@
   let newTaskListId = $state('')
   let newSummary = $state('')
   let newDescription = $state('')
-  /** YYYY-MM-DD — DateField bound value. */
-  let newReminderDate = $state('')
-  /** HH:MM — TimeField bound value. */
-  let newReminderTime = $state('')
+  /** `YYYY-MM-DD` and `HH:MM`, as the fields have them. */
+  let newReminder = $state({ date: '', time: '' })
   /** Same numeric scale `Task.priority` uses: 0 = none,
    *  1 = high, 5 = medium, 9 = low.  Round-trips through
    *  `create_nextcloud_task` unchanged. */
@@ -623,8 +596,8 @@
     // into the next "New task" click.
     newSummary = ''
     newDescription = ''
-    newReminderDate = ''
-    newReminderTime = ''
+    newReminder.date = ''
+    newReminder.time = ''
     newPriority = 0
     creatingInFlight = false
     creating = true
@@ -635,8 +608,8 @@
     creating = false
     newSummary = ''
     newDescription = ''
-    newReminderDate = ''
-    newReminderTime = ''
+    newReminder.date = ''
+    newReminder.time = ''
     newPriority = 0
   }
 
@@ -651,8 +624,8 @@
       // time without a date has no instant to save, so we'd drop
       // it silently otherwise.
       const dateForSave =
-        newReminderDate || (newReminderTime ? todayLocalDate() : '')
-      const dueUnix = localSplitToUnixSecs(dateForSave, newReminderTime)
+        newReminder.date || (newReminder.time ? todayLocalDate() : '')
+      const dueUnix = localSplitToUnixSecs(dateForSave, newReminder.time)
       const created = await api.tasks.createNextcloudTask({
         ncId: accountId,
         listId: newTaskListId,
@@ -672,8 +645,8 @@
       creating = false
       newSummary = ''
       newDescription = ''
-      newReminderDate = ''
-      newReminderTime = ''
+      newReminder.date = ''
+      newReminder.time = ''
       newPriority = 0
     } catch (e) {
       error = formatError(e) || m.tasks_view_err_create()
@@ -701,16 +674,8 @@
     if (diffDays === 0) return m.tasks_view_due_today()
     if (diffDays === 1) return m.tasks_view_due_tomorrow()
     if (diffDays === -1) return m.tasks_view_due_yesterday()
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
-  }
-
-  function dueClasses(t: Task): string {
-    if (isCompleted(t)) return 'text-surface-400'
-    const ms = dueMs(t)
-    if (ms == null) return 'text-surface-500'
-    if (ms < startOfTodayUtcMs) return 'text-error-500'
-    if (ms < endOfTodayUtcMs) return 'text-warning-500'
-    return 'text-surface-500'
+    const soon = diffDays > 0 && diffDays < 7
+    return d.toLocaleDateString(getLocale(), soon ? { weekday: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' })
   }
 
   function priorityLabel(p: number): string {
@@ -720,16 +685,9 @@
     return ''
   }
 
-  function priorityClasses(p: number): string {
-    if (p >= 1 && p <= 4) return 'bg-error-500/15 text-error-500'
-    if (p === 5) return 'bg-warning-500/15 text-warning-500'
-    if (p >= 6 && p <= 9) return 'bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300'
-    return ''
-  }
-
   function listColor(id: string): string {
     const list = lists.find((l) => l.id === id)
-    return list?.color || '#6b7280'
+    return list?.color || 'var(--uk-muted)'
   }
 
   function listName(id: string): string {
@@ -744,476 +702,286 @@
       newSummaryInput.select()
     }
   })
+
+  /** Overdue, today, later, without a date, done: the heading above the
+   *  first task of each. */
+  const headed = $derived.by(() => {
+    const group = (t: Task) => {
+      if (isCompleted(t)) return m.tasks_view_completed()
+      const due = dueMs(t)
+      if (due == null) return m.tasks_view_group_no_date()
+      if (due < startOfTodayUtcMs) return m.tasks_view_overdue()
+      return due < endOfTodayUtcMs ? m.tasks_view_today() : m.tasks_view_group_later()
+    }
+    let last = ''
+    return filteredTasks.map((task) => {
+      const name = group(task)
+      const heading = name === last ? null : name
+      last = name
+      return { task, heading }
+    })
+  })
+
+  const buckets = $derived([
+    { kind: 'all' as const, icon: 'tasks' as const, label: m.tasks_view_all_open(), count: allCount },
+    { kind: 'today' as const, icon: 'today' as const, label: m.tasks_view_today(), count: todayCount },
+    { kind: 'overdue' as const, icon: 'important' as const, label: m.tasks_view_overdue(), count: overdueCount },
+    { kind: 'completed' as const, icon: 'success' as const, label: m.tasks_view_completed(), count: 0 },
+  ])
+  const title = $derived(
+    selection.kind === 'list' ? listName(selection.listId) : (buckets.find((b) => b.kind === selection.kind)?.label ?? ''),
+  )
 </script>
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522) — the standard integration-view shell:
-       title above its icon-only actions, docked LEFT so the
-       controls stay in the viewing angle near the columns they act
-       on.  No header search — the list column carries its own
-       SearchInput directly above the rows it filters (the
-       master-detail variant, same as ContactsView / NotesView).
-       The header renders even with zero accounts (actions just
-       disable) so its height never changes. -->
-  <div class="flex items-center gap-3 px-6 py-3 border-b glass-panel">
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.tasks_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
+{#snippet when(id: string, value: { date: string; time: string })}
+  <div class="uk-lab">
+    <span>{m.tasks_view_reminder()}</span>
+    <div class="grid grid-cols-[minmax(0,1fr)_112px_auto] gap-2">
+      <DateField id="{id}-date" ariaLabel={m.tasks_view_reminder_date()} bind:value={value.date} />
+      <TimeField id="{id}-time" ariaLabel={m.tasks_view_reminder_time()} bind:value={value.time} />
+      {#if value.date || value.time}
         <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={!accountId || lists.length === 0}
-          onclick={startCreate}
-          title={m.tasks_view_new_task()}
-          aria-label={m.tasks_view_new_task()}
-        ><Icon name="plus" size={14} /></button>
-        <button
-          class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-          disabled={!accountId || syncing}
-          onclick={() => void manualSync()}
-          title={syncing ? m.tasks_view_syncing() : m.tasks_view_sync_title()}
-          aria-label={syncing ? m.tasks_view_syncing() : m.tasks_view_sync()}
-        ><Icon name={syncing ? 'loading' : 'sync'} size={14} /></button>
-      </div>
+          type="button"
+          class="uk-ib"
+          title={m.tasks_view_clear_reminder()}
+          aria-label={m.tasks_view_clear_reminder()}
+          onclick={() => Object.assign(value, { date: '', time: '' })}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      {/if}
     </div>
   </div>
+{/snippet}
 
-  <div class="flex-1 min-h-0 flex">
-  {#if accounts.length === 0 && !loading}
-    <div class="flex-1 flex items-center justify-center text-sm text-surface-500 p-8 text-center">
-      {m.tasks_view_no_account()}
-    </div>
-  {:else}
-    <!-- Sidebar: virtuals + task lists.  The New task CTA lives in
-         the view header's action slot (#522), so the column starts
-         with navigation like the other integration views. -->
-    <aside
-      class="shrink-0 border-r glass-panel flex flex-col text-sm"
-      {@attach resizableSidebar({ key: 'tasks.navSidebar', defaultWidth: 224, min: 160, max: 480 })}
-    >
-      <div class="flex-1 min-h-0 overflow-y-auto py-2">
-        <button
-          class="tasks-side-row {selectionMatches(selection, { kind: 'all' }) ? 'is-active' : ''}"
-          onclick={() => (selection = { kind: 'all' })}
-        >
-          <span class="tasks-side-icon"><Icon name="tasks" size={16} /></span>
-          <span class="flex-1 truncate text-left">{m.tasks_view_all_open()}</span>
-          <span class="tasks-side-count">{allCount}</span>
-        </button>
-        <button
-          class="tasks-side-row {selectionMatches(selection, { kind: 'today' }) ? 'is-active' : ''}"
-          onclick={() => (selection = { kind: 'today' })}
-        >
-          <span class="tasks-side-icon text-warning-500"><Icon name="today" size={16} /></span>
-          <span class="flex-1 truncate text-left">{m.tasks_view_today()}</span>
-          <span class="tasks-side-count">{todayCount}</span>
-        </button>
-        <button
-          class="tasks-side-row {selectionMatches(selection, { kind: 'overdue' }) ? 'is-active' : ''}"
-          onclick={() => (selection = { kind: 'overdue' })}
-        >
-          <span class="tasks-side-icon text-error-500"><Icon name="warning" size={16} /></span>
-          <span class="flex-1 truncate text-left">{m.tasks_view_overdue()}</span>
-          <span class="tasks-side-count">{overdueCount}</span>
-        </button>
-        <button
-          class="tasks-side-row {selectionMatches(selection, { kind: 'completed' }) ? 'is-active' : ''}"
-          onclick={() => (selection = { kind: 'completed' })}
-        >
-          <span class="tasks-side-icon text-success-500"><Icon name="success" size={16} /></span>
-          <span class="flex-1 truncate text-left">{m.tasks_view_completed()}</span>
-          <span class="tasks-side-count">{completedCount}</span>
-        </button>
+{#snippet check(t: Task)}
+  {const done = $derived(isCompleted(t))}
+  <button
+    type="button"
+    class="uk-cb"
+    role="checkbox"
+    aria-checked={done}
+    title={done ? m.tasks_view_mark_not_done() : m.tasks_view_mark_done()}
+    aria-label={done ? m.tasks_view_mark_not_done() : m.tasks_view_mark_done()}
+    onclick={() => void toggleCompletion(t)}
+  >
+    <Icon name="check" size={14} />
+  </button>
+{/snippet}
 
-        <div class="my-2 border-t border-surface-200 dark:border-surface-700"></div>
+<aside class="uk-side" aria-label={m.tasks_view_title()}>
+  <button class="uk-btn pri flex-none" disabled={!accountId || lists.length === 0} onclick={startCreate}>
+    <Icon name="plus" size={18} />
+    {m.tasks_view_new_task()}
+  </button>
+  <div class="uk-col gap-1 pt-1">
+    {#each buckets as b (b.kind)}
+      <button class={['uk-nr', selection.kind === b.kind && 'on']} onclick={() => (selection = { kind: b.kind })}>
+        <Icon name={b.icon} size={18} />
+        <span class="uk-el">{b.label}</span>
+        {#if b.count > 0}<span class="uk-n">{b.count}</span>{/if}
+      </button>
+    {/each}
+  </div>
 
-        <!-- Skip lists the user has flagged hidden in
-             NextcloudSettings → Task lists visibility.  The cache
-             row keeps its `hidden` column so a list reappears the
-             moment the user re-enables it — no re-sync needed.
-             Swatch on each row doubles as a Layer-2 mute toggle
-             (same idiom as CalendarView's mute swatch): filled =
-             counted in the virtuals, outlined = muted + greyed. -->
-        {#each sidebarLists as l (l.id)}
-          {const isMuted = $derived(l.muted === true)}
-          <div
-            class="tasks-side-row group {selectionMatches(selection, { kind: 'list', listId: l.id }) ? 'is-active' : ''}"
-            role="listitem"
-          >
-            <button
-              class="tasks-side-swatch tasks-side-swatch-button shrink-0"
-              style={isMuted
-                ? `background-color: transparent; border-color: ${l.color || '#6b7280'};`
-                : `background-color: ${l.color || '#6b7280'}; border-color: ${l.color || '#6b7280'};`}
-              title={isMuted ? m.tasks_view_unmute_title() : m.tasks_view_mute_title()}
-              aria-label={isMuted ? m.tasks_view_unmute() : m.tasks_view_mute()}
-              onclick={(e) => {
-                e.stopPropagation()
-                void toggleListMuted(l)
-              }}
-            ></button>
-            <button
-              class="flex-1 min-w-0 flex items-center gap-1 text-left {isMuted ? 'text-surface-400 dark:text-surface-500' : ''}"
-              onclick={() => (selection = { kind: 'list', listId: l.id })}
-            >
-              <span class="flex-1 truncate">{l.display_name || l.name}</span>
-              <span class="tasks-side-count">{listOpenCount(l.id)}</span>
-            </button>
-          </div>
-        {/each}
-        {#if lists.length === 0 && !loading}
-          <p class="px-4 py-3 text-xs text-surface-500">
-            {m.tasks_view_no_lists()}
-          </p>
-        {/if}
-      </div>
-    </aside>
-
-    <!-- List pane: header (search + new) → optional account picker
-         → task rows. -->
-    <div
-      class="shrink-0 border-r border-surface-200 dark:border-surface-700 flex flex-col"
-      {@attach resizableSidebar({ key: 'tasks.listColumn', defaultWidth: 320, min: 240, max: 600 })}
-    >
-      <div class="border-b border-surface-200 dark:border-surface-700 p-2">
-        <SearchInput bind:value={searchQuery} placeholder={m.tasks_view_search_placeholder()} />
-      </div>
-
-      {#if accounts.length > 1}
-        <div class="px-3 py-1.5 border-b border-surface-200 dark:border-surface-700">
-          <Select
-            size="xs"
-            class="w-full"
-            bind:value={() => accountId, (v) => void selectAccount(v)}
-            options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
-          />
-        </div>
-      {/if}
-
-      <div class="flex-1 min-h-0 overflow-y-auto">
-        {#if loading && tasks.length === 0}
-          <div class="p-6 text-center text-sm text-surface-500">{m.tasks_view_loading()}</div>
-        {:else if error && tasks.length === 0}
-          <div class="p-4 text-sm text-error-500">{error}</div>
-        {:else if tasks.length === 0}
-          <div class="p-6 text-center text-sm text-surface-500">
-            {m.tasks_view_empty()}
-          </div>
-        {:else if filteredTasks.length === 0}
-          <div class="p-6 text-center text-sm text-surface-500">
-            {#if searchQuery.trim()}
-              {m.tasks_view_no_match({ query: searchQuery.trim() })}
-            {:else}
-              {m.tasks_view_empty_view()}
-            {/if}
-          </div>
-        {:else}
-          {#each filteredTasks as t (taskKey(t))}
-            {const completed = $derived(isCompleted(t))}
-            {const sourceMail = $derived(parseMailLink(t.url))}
-            <div
-              class="relative group border-b border-surface-100 dark:border-surface-800"
-              role="listitem"
-            >
-              <div class="flex items-start gap-2 px-3 py-2.5
-                  {selectedKey === taskKey(t) ? 'bg-primary-500/10' : 'hover:bg-primary-500/10'}">
-                <!-- Checkbox lives outside the row's main button
-                     so a click on it doesn't also open the editor.
-                     This is the standard pattern for task UIs:
-                     the box is a separate target from the body. -->
-                <button
-                  type="button"
-                  class="mt-0.5 w-4 h-4 rounded border border-surface-400 dark:border-surface-500
-                         inline-flex items-center justify-center shrink-0
-                         {completed ? 'bg-success-500 border-success-500 text-white' : 'hover:border-primary-500'}"
-                  title={completed ? m.tasks_view_mark_not_done() : m.tasks_view_mark_done()}
-                  aria-label={completed ? m.tasks_view_mark_not_done() : m.tasks_view_mark_done()}
-                  aria-pressed={completed}
-                  onclick={(e) => {
-                    e.stopPropagation()
-                    void toggleCompletion(t)
-                  }}
-                >
-                  {#if completed}
-                    <Icon name="success" size={12} />
-                  {/if}
-                </button>
-                <button
-                  class="flex-1 text-left min-w-0"
-                  onclick={() => openTask(t)}
-                >
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span
-                      class="text-sm truncate flex-1
-                             {completed ? 'line-through text-surface-400' : 'text-surface-900 dark:text-surface-100'}"
-                    >
-                      {t.summary || m.tasks_view_untitled()}
-                    </span>
-                    {#if t.due}
-                      <span class="text-xs shrink-0 {dueClasses(t)}">{fmtDue(t.due)}</span>
-                    {/if}
-                  </div>
-                  <div class="mt-1 flex flex-wrap items-center gap-1.5">
-                    <!-- List swatch chip: the row's list color +
-                         display name, so when "All open" is the
-                         active view the user can tell at a glance
-                         which list each task belongs to. -->
-                    {#if selection.kind !== 'list'}
-                      <span class="inline-flex items-center gap-1 text-[10px] text-surface-500">
-                        <span
-                          class="w-2 h-2 rounded-full"
-                          style:background-color={listColor(t.task_list_id)}
-                          aria-hidden="true"
-                        ></span>
-                        <span class="truncate max-w-32">{listName(t.task_list_id)}</span>
-                      </span>
-                    {/if}
-                    {#if priorityLabel(t.priority)}
-                      <span class="text-[10px] px-1.5 py-0.5 rounded-sm {priorityClasses(t.priority)}">
-                        {priorityLabel(t.priority)}
-                      </span>
-                    {/if}
-                    {#if sourceMail}
-                      <span class="text-[10px] inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-primary-500/10 text-primary-500">
-                        <Icon name="email-envelope" size={11} />
-                        <span>{m.tasks_view_mail_chip()}</span>
-                      </span>
-                    {/if}
-                  </div>
-                </button>
-              </div>
-
-              <!-- Quick actions cluster — same shape NotesView /
-                   MailList use.  Pointer-events disabled when
-                   hidden so the row's primary click still hits. -->
-              <div
-                class="absolute right-1 top-1.5 flex items-center gap-0.5 opacity-0 pointer-events-none transition-opacity
-                       group-hover:opacity-100 group-hover:pointer-events-auto
-                       focus-within:opacity-100 focus-within:pointer-events-auto"
-              >
-                {#if sourceMail}
-                  <button
-                    type="button"
-                    class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm"
-                    title={m.tasks_view_open_source_mail()}
-                    aria-label={m.tasks_view_open_source_mail()}
-                    onclick={(e) => {
-                      e.stopPropagation()
-                      openSourceMail(t)
-                    }}
-                  >
-                    <Icon name="email-envelope" size={14} />
-                  </button>
-                {/if}
-                <button
-                  type="button"
-                  class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn quick-action-btn-danger shadow-sm"
-                  title={m.tasks_view_delete()}
-                  aria-label={m.tasks_view_delete()}
-                  onclick={(e) => {
-                    e.stopPropagation()
-                    void deleteTask(t)
-                  }}
-                >
-                  <Icon name="trash" size={14} />
-                </button>
-              </div>
-            </div>
-          {/each}
-        {/if}
-      </div>
-    </div>
-
-    <!-- Editor pane -->
-    <div class="flex-1 min-w-0 flex flex-col">
-      {#if !draft}
-        <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
-          {m.tasks_view_editor_empty()}
-        </div>
-      {:else}
-        {const open = $derived(tasks.find((t) => taskKey(t) === selectedKey))}
-        {#if open}
-          {const sourceMail = $derived(parseMailLink(open.url))}
-          <div class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-            <input
-              class="input flex-1 text-base font-semibold px-3 py-2 rounded-lg"
-              placeholder={m.tasks_view_title_placeholder()}
-              bind:value={draft.values.summary}
-            />
-            {#if draft.status === 'saving'}
-              <span class="text-xs text-surface-400">{m.tasks_view_saving()}</span>
-            {:else if draft.status === 'saved'}
-              <span class="text-xs text-success-500">{m.tasks_view_saved()}</span>
-            {:else if draft.status === 'error'}
-              <span class="text-xs text-error-500">{m.tasks_view_save_failed()}</span>
-            {/if}
-            <button
-              class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-              onclick={() => void toggleCompletion(open)}
-              title={isCompleted(open) ? m.tasks_view_mark_not_done() : m.tasks_view_mark_done()}
-              aria-label={isCompleted(open) ? m.tasks_view_mark_not_done() : m.tasks_view_mark_done()}
-              aria-pressed={isCompleted(open)}
-            >
-              <!-- Icon shows the action the button performs.  When
-                   the task is not yet done, the button reads "Mark
-                   as done" and shows a plain checkmark.  Once
-                   completed, the button flips to "Mark as not
-                   done" and shows the same checkmark with a
-                   diagonal slash through it — visually "undo this
-                   check". -->
-              <Icon name={isCompleted(open) ? 'not-done' : 'success'} size={14} />
-            </button>
-            <!-- Delete keeps the shared outlined base and turns red
-                 only on hover — the destructive variant from the
-                 CLAUDE.md button vocabulary. -->
-            <button
-              class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-              onclick={deleteSelected}
-              title={m.tasks_view_delete_task()}
-              aria-label={m.tasks_view_delete_task()}
-            >
-              <Icon name="trash" size={14} />
-            </button>
-            <button
-              class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-              onclick={clearSelection}
-              title={m.tasks_view_close_editor()}
-              aria-label={m.tasks_view_close_editor()}
-            >
-              <Icon name="close" size={14} />
-            </button>
-          </div>
-
-          <!-- `.tasks-form` scopes the #522 outline-only field
-               treatment (see the style block): transparent fills at
-               SearchInput's slim height for the inputs, textarea,
-               select, and the DateField / TimeField triggers alike.
-               The editor sits on the plain canvas, so the
-               transparent treatment applies — the New-task modal
-               below deliberately does NOT get the class because it
-               sits on glass, where the #453 contrast calibration
-               depends on the translucent fill. -->
-          <div class="tasks-form flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-sm">
-            <div>
-              <span class="block text-xs text-surface-500 mb-1">{m.tasks_view_reminder()}</span>
-              <!-- Shared DateField + TimeField pair (#126) — same
-                   calendar-grid + slot-list pickers EventEditor
-                   renders for VEVENT start / end, so a user
-                   switching between the Tasks and Calendar views
-                   gets the same date/time UX in both places.
-                   Native `<input type="datetime-local">` was
-                   replaced for that consistency reason — the
-                   browser-supplied picker varies wildly across
-                   platforms and doesn't match the rest of the
-                   form vocabulary.
-                   Both pickers render unconditionally — the user
-                   can pick a time first and we'll auto-fill the
-                   date to today (handled by the auto-default
-                   `$effect` further up), so the field reads as a
-                   single "Reminder" unit rather than a sequential
-                   date-then-time gate. -->
-              <div class="flex items-center gap-2">
-                <div class="flex-1 min-w-0 max-w-48">
-                  <DateField
-                    id="tasks-editor-reminder-date"
-                    ariaLabel={m.tasks_view_reminder_date()}
-                    bind:value={draft.values.date}
-                  />
-                </div>
-                <div class="w-28">
-                  <TimeField
-                    id="tasks-editor-reminder-time"
-                    ariaLabel={m.tasks_view_reminder_time()}
-                    bind:value={draft.values.time}
-                  />
-                </div>
-                {#if draft.values.date || draft.values.time}
-                  <button
-                    class="ml-1 text-xs text-surface-500 hover:text-surface-900 dark:hover:text-surface-100 underline"
-                    onclick={() => Object.assign(draft!.values, { date: '', time: '' })}
-                  >{m.tasks_view_clear_reminder()}</button>
-                {/if}
-              </div>
-            </div>
-
-            <div>
-              <label class="block text-xs text-surface-500 mb-1" for="tasks-editor-priority">{m.tasks_view_priority()}</label>
-              <Select
-                id="tasks-editor-priority"
-                size="sm"
-                class="w-36"
-                bind:value={draft.values.priority}
-                options={priorityOptions}
-              />
-            </div>
-
-            <div>
-              <label class="block text-xs text-surface-500 mb-1" for="tasks-editor-desc">{m.tasks_view_description()}</label>
-              <textarea
-                id="tasks-editor-desc"
-                class="textarea w-full text-sm px-2 py-1 rounded-lg"
-                rows="6"
-                placeholder={m.tasks_view_description_placeholder()}
-                bind:value={draft.values.description}
-              ></textarea>
-            </div>
-
-            {#if sourceMail}
-              <div>
-                <p class="block text-xs text-surface-500 mb-1">{m.tasks_view_source()}</p>
-                <button
-                  class="inline-flex items-center gap-1.5 text-sm px-2 py-1 rounded-lg
-                         bg-primary-500/10 text-primary-500 hover:bg-primary-500/20"
-                  onclick={() => openSourceMail(open)}
-                  title={m.tasks_view_source_mail_title()}
-                >
-                  <Icon name="email-envelope" size={14} />
-                  <span>{m.tasks_view_open_source_mail()}</span>
-                </button>
-              </div>
-            {:else if open.url}
-              <div>
-                <p class="block text-xs text-surface-500 mb-1">{m.tasks_view_url()}</p>
-                <a
-                  class="text-sm text-primary-500 hover:underline break-all"
-                  href={open.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >{open.url}</a>
-              </div>
-            {/if}
-
-            <div class="text-xs text-surface-500">
-              <span>{m.tasks_view_list_label()}</span>
-              <span
-                class="inline-flex items-center gap-1 ml-1"
-              >
-                <span
-                  class="w-2 h-2 rounded-full"
-                  style:background-color={listColor(open.task_list_id)}
-                  aria-hidden="true"
-                ></span>
-                <span>{listName(open.task_list_id)}</span>
-              </span>
-            </div>
-          </div>
-        {/if}
-      {/if}
+  {#if accounts.length > 1}
+    <div class="pt-4">
+      <Select
+        size="sm"
+        class="w-full"
+        ariaLabel={m.tasks_view_account()}
+        bind:value={() => accountId, (v) => void selectAccount(v)}
+        options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
+      />
     </div>
   {/if}
-  </div>
-</div>
+  <div class="uk-nh"><span>{m.tasks_view_lists()}</span></div>
+  <!-- Lists hidden in the settings are left out.  The swatch only takes a
+       list out of the four groups above. -->
+  {#each sidebarLists as l (l.id)}
+    {const muted = $derived(l.muted === true)}
+    {const colour = $derived(l.color || 'var(--uk-muted)')}
+    <div class="uk-nw" role="listitem">
+      <button
+        class={['uk-nr pl-[35px]!', selection.kind === 'list' && selection.listId === l.id && 'on', muted && 'text-(--uk-muted)!']}
+        onclick={() => (selection = { kind: 'list', listId: l.id })}
+      >
+        <span class="uk-el">{l.display_name || l.name}</span>
+        {#if listOpenCount(l.id) > 0}<span class="visible! uk-n">{listOpenCount(l.id)}</span>{/if}
+      </button>
+      <button
+        class="absolute left-1 grid size-7 place-items-center rounded-lg"
+        aria-pressed={!muted}
+        title={muted ? m.tasks_view_unmute_title() : m.tasks_view_mute_title()}
+        aria-label={muted ? m.tasks_view_unmute() : m.tasks_view_mute()}
+        onclick={() => void toggleListMuted(l)}
+      >
+        <span class="uk-sq" style="background: {muted ? 'transparent' : colour}; box-shadow: inset 0 0 0 1.5px {colour}"></span>
+      </button>
+    </div>
+  {:else}
+    {#if !loading}<p class="uk-sm uk-m px-2.5">{m.tasks_view_no_lists()}</p>{/if}
+  {/each}
+</aside>
 
-<!-- New-task modal — CLAUDE.md modal idiom: backdrop +
-     centered card, Escape and outside-click dismiss.  Collects
-     every field the editor exposes so a freshly-created task
-     can be filled in without an immediate follow-up edit pass.
-     Mounted at the document-root level (outside the view's
-     flex shell) so the fixed-positioned backdrop sits over
-     every column at once. -->
+<main class={['uk-sheet', draft && 'uk-rd']}>
+  <section class="uk-list w-auto! min-w-[320px] flex-[1.07]!" aria-label={title}>
+    <div class="uk-lh">
+      <h2 class="uk-grow uk-el">{title}</h2>
+      <SearchInput bind:value={searchQuery} placeholder={m.tasks_view_search_placeholder()} class="w-[200px] max-w-[50%]" />
+      <button
+        class="uk-ib t"
+        disabled={!accountId || syncing}
+        title={syncing ? m.tasks_view_syncing() : m.tasks_view_sync_title()}
+        aria-label={syncing ? m.tasks_view_syncing() : m.tasks_view_sync()}
+        onclick={() => void manualSync()}
+      >
+        <Icon name={syncing ? 'loading' : 'sync'} size={16} />
+      </button>
+    </div>
+    {#if error}
+      <div class="uk-note err mx-3.5 mb-1" role="alert"><span class="uk-tx">{error}</span></div>
+    {/if}
+    <div class="uk-scr pb-3">
+      {#if accounts.length === 0 && !loading}
+        <p class="uk-empty">{m.tasks_view_no_account()}</p>
+      {:else if loading && tasks.length === 0}
+        <p class="uk-empty">{m.tasks_view_loading()}</p>
+      {:else if tasks.length === 0}
+        <p class="uk-empty">{m.tasks_view_empty()}</p>
+      {:else}
+        {#each headed as { task: t, heading } (taskKey(t))}
+          {const mail = $derived(parseMailLink(t.url))}
+          {const done = $derived(isCompleted(t))}
+          {const due = $derived(dueMs(t))}
+          {#if heading}<h3 class="uk-gh">{heading}</h3>{/if}
+          <div class={['uk-mr min-h-12! gap-2.5 pl-3 pr-3', selectedKey === taskKey(t) && 'on']} role="listitem">
+            {@render check(t)}
+            <button class="uk-r min-w-0 flex-1 self-stretch gap-2.5! rounded-lg" onclick={() => openTask(t)}>
+              <span class={['uk-grow uk-el', selectedKey === taskKey(t) && 'font-semibold', done && 'uk-m line-through']}>
+                {t.summary || m.tasks_view_untitled()}
+              </span>
+              {#if t.priority >= 1 && t.priority <= 4}
+                <span class="text-err" title={priorityLabel(t.priority)}><Icon name="important" size={14} /></span>
+              {:else if t.priority}
+                <span class="uk-sm uk-m">{priorityLabel(t.priority)}</span>
+              {/if}
+              {#if mail}
+                <span class="uk-m" title={m.tasks_view_mail_chip()}><Icon name="email-envelope" size={16} /></span>
+              {/if}
+              {#if selection.kind !== 'list'}
+                <span class="uk-sq size-2.5!" style="background: {listColor(t.task_list_id)}" title={listName(t.task_list_id)}></span>
+              {/if}
+              <span class={['uk-sm min-w-[64px] text-end', !done && due != null && due < startOfTodayUtcMs ? 'text-err' : 'uk-m']}>
+                {fmtDue(t.due)}
+              </span>
+            </button>
+            <div class="uk-qa">
+              {#if mail}
+                <button
+                  type="button"
+                  class="uk-ib t"
+                  title={m.tasks_view_open_source_mail()}
+                  aria-label={m.tasks_view_open_source_mail()}
+                  onclick={() => openSourceMail(t)}
+                >
+                  <Icon name="email-envelope" size={16} />
+                </button>
+              {/if}
+              <button type="button" class="uk-ib t d" title={m.tasks_view_delete()} aria-label={m.tasks_view_delete()} onclick={() => void deleteTask(t)}>
+                <Icon name="trash" size={16} />
+              </button>
+            </div>
+          </div>
+        {:else}
+          <p class="uk-empty">
+            {searchQuery.trim() ? m.tasks_view_no_match({ query: searchQuery.trim() }) : m.tasks_view_empty_view()}
+          </p>
+        {/each}
+      {/if}
+    </div>
+  </section>
+
+  <section class="uk-read">
+    {#if draft}
+      {const open = $derived(tasks.find((t) => taskKey(t) === selectedKey))}
+      {#if open}
+        {const mail = $derived(parseMailLink(open.url))}
+        <div class="uk-bar">
+          <button class="uk-ib uk-only-s" title={m.mail_view_back()} aria-label={m.mail_view_back()} onclick={clearSelection}>
+            <Icon name="arrow-left" size={18} />
+          </button>
+          <span class={['uk-sm uk-grow pl-1.5', draft.status === 'error' ? 'text-err' : 'uk-m']} aria-live="polite">
+            {draft.status === 'saving'
+              ? m.tasks_view_saving()
+              : draft.status === 'saved'
+                ? m.tasks_view_saved()
+                : draft.status === 'error'
+                  ? m.tasks_view_save_failed()
+                  : ''}
+          </span>
+          <button class="uk-ib d" title={m.tasks_view_delete_task()} aria-label={m.tasks_view_delete_task()} onclick={deleteSelected}>
+            <Icon name="trash" size={18} />
+          </button>
+          <button class="uk-ib uk-hide-s" title={m.tasks_view_close_editor()} aria-label={m.tasks_view_close_editor()} onclick={clearSelection}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <div class="uk-scr">
+          <div class="uk-col gap-4 p-7 pt-5">
+            <div class="uk-r gap-3!">
+              {@render check(open)}
+              <input
+                class={['uk-bare h-9 text-lg font-semibold', isCompleted(open) && 'uk-m line-through']}
+                placeholder={m.tasks_view_title_placeholder()}
+                aria-label={m.tasks_view_title_placeholder()}
+                bind:value={draft.values.summary}
+              />
+            </div>
+            {@render when('tasks-editor-reminder', draft.values)}
+            <div class="grid grid-cols-2 gap-3.5">
+              <div class="uk-lab">
+                <span>{m.tasks_view_field_list()}</span>
+                <!-- A task can't be moved to another list. -->
+                <span class="uk-r h-9">
+                  <span class="uk-sq" style="background: {listColor(open.task_list_id)}"></span>
+                  <span class="uk-el">{listName(open.task_list_id)}</span>
+                </span>
+              </div>
+              <div class="uk-lab">
+                <span>{m.tasks_view_priority()}</span>
+                <Select ariaLabel={m.tasks_view_priority()} bind:value={draft.values.priority} options={priorityOptions} />
+              </div>
+            </div>
+            <label class="uk-lab">
+              <span>{m.tasks_view_description()}</span>
+              <textarea class="uk-fld min-h-[120px]" placeholder={m.tasks_view_description_placeholder()} bind:value={draft.values.description}></textarea>
+            </label>
+            {#if mail}
+              <button class="uk-prev h-[52px]!" title={m.tasks_view_source_mail_title()} onclick={() => openSourceMail(open)}>
+                <Icon name="email-envelope" size={18} />
+                <span class="uk-grow uk-el">{m.tasks_view_open_source_mail()}</span>
+                <Icon name="nav-forward" size={16} />
+              </button>
+            {:else if open.url}
+              <div class="uk-lab">
+                <span>{m.tasks_view_url()}</span>
+                <a class="uk-lnk wrap-anywhere" href={open.url} target="_blank" rel="noopener noreferrer">{open.url}</a>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    {:else}
+      <p class="uk-empty">{m.tasks_view_editor_empty()}</p>
+    {/if}
+  </section>
+</main>
+
 {#if creating}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
     aria-label={m.tasks_view_new_task()}
@@ -1228,202 +996,43 @@
       }
     }}
   >
-    <div class="glass-float rounded-2xl w-lg max-w-full max-h-[90vh] overflow-y-auto p-5">
-      <h2 class="text-base font-semibold mb-3">{m.tasks_view_new_task()}</h2>
-
-      <div class="space-y-3 text-sm">
-        <div>
-          <label class="block text-xs text-surface-500 mb-1" for="new-task-summary">{m.tasks_view_field_title()}</label>
-          <input
-            id="new-task-summary"
-            bind:this={newSummaryInput}
-            bind:value={newSummary}
-            type="text"
-            class="input w-full text-sm px-3 py-2 rounded-lg"
-            placeholder={m.tasks_view_new_title_placeholder()}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && newSummary.trim() && newTaskListId && !creatingInFlight) {
-                e.preventDefault()
-                void commitCreate()
-              }
-            }}
-          />
-        </div>
-
-        {#if sidebarLists.length > 0}
-          <div>
-            <label class="block text-xs text-surface-500 mb-1" for="new-task-list">{m.tasks_view_field_list()}</label>
-            <!-- Only non-hidden lists are offered as create
-                 targets — matches the sidebar filter.  Muted
-                 lists DO show: muting is "stop counting these
-                 in the virtuals", not "stop using". -->
-            <Select
-              id="new-task-list"
-              size="sm"
-              class="w-full"
-              bind:value={newTaskListId}
-              options={sidebarLists.map((l) => ({ value: l.id, label: l.display_name || l.name }))}
-            />
-          </div>
-        {/if}
-
-        <div>
-          <span class="block text-xs text-surface-500 mb-1">{m.tasks_view_reminder()}</span>
-          <div class="flex items-center gap-2">
-            <div class="flex-1 min-w-0 max-w-48">
-              <DateField
-                id="new-task-reminder-date"
-                ariaLabel={m.tasks_view_reminder_date()}
-                bind:value={newReminderDate}
-              />
-            </div>
-            <div class="w-28">
-              <TimeField
-                id="new-task-reminder-time"
-                ariaLabel={m.tasks_view_reminder_time()}
-                bind:value={newReminderTime}
-              />
-            </div>
-            {#if newReminderDate || newReminderTime}
-              <button
-                class="ml-1 text-xs text-surface-500 hover:text-surface-900 dark:hover:text-surface-100 underline"
-                onclick={() => {
-                  newReminderDate = ''
-                  newReminderTime = ''
-                }}
-              >{m.tasks_view_clear()}</button>
-            {/if}
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-xs text-surface-500 mb-1" for="new-task-priority">{m.tasks_view_priority()}</label>
+    <form
+      class="uk-dlg w-[min(520px,calc(100%-32px))]!"
+      onsubmit={(e) => {
+        e.preventDefault()
+        if (newSummary.trim() && newTaskListId && !creatingInFlight) void commitCreate()
+      }}
+    >
+      <h2 class="uk-h2">{m.tasks_view_new_task()}</h2>
+      <label class="uk-lab">
+        <span>{m.tasks_view_field_title()}</span>
+        <input bind:this={newSummaryInput} bind:value={newSummary} class="uk-fld font-semibold" placeholder={m.tasks_view_new_title_placeholder()} />
+      </label>
+      {@render when('new-task-reminder', newReminder)}
+      <div class="grid grid-cols-2 gap-3.5">
+        <div class="uk-lab">
+          <span>{m.tasks_view_field_list()}</span>
           <Select
-            id="new-task-priority"
-            size="sm"
-            class="w-full"
-            bind:value={newPriority}
-            options={priorityOptions}
+            ariaLabel={m.tasks_view_field_list()}
+            bind:value={newTaskListId}
+            options={sidebarLists.map((l) => ({ value: l.id, label: l.display_name || l.name }))}
           />
         </div>
-
-        <div>
-          <label class="block text-xs text-surface-500 mb-1" for="new-task-description">{m.tasks_view_description()}</label>
-          <textarea
-            id="new-task-description"
-            bind:value={newDescription}
-            rows="4"
-            class="textarea w-full text-sm px-2 py-1.5 rounded-lg"
-            placeholder={m.tasks_view_description_placeholder()}
-          ></textarea>
+        <div class="uk-lab">
+          <span>{m.tasks_view_priority()}</span>
+          <Select ariaLabel={m.tasks_view_priority()} bind:value={newPriority} options={priorityOptions} />
         </div>
       </div>
-
-      <!-- Icon-only confirm / cancel — same pair AND order as the
-           inline-form convention: commit (`save-draft`, with the
-           `loading` swap) on the left, cancel (`close`) on the
-           right, tooltips + aria carrying the labels. -->
-      <div class="flex items-center justify-end gap-2 mt-5">
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          onclick={() => void commitCreate()}
-          disabled={!newSummary.trim() || !newTaskListId || creatingInFlight}
-          title={creatingInFlight ? m.tasks_view_creating() : m.tasks_view_create()}
-          aria-label={creatingInFlight ? m.tasks_view_creating() : m.tasks_view_create()}
-        ><Icon name={creatingInFlight ? 'loading' : 'save-draft'} size={14} /></button>
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-          onclick={cancelCreate}
-          disabled={creatingInFlight}
-          title={m.tasks_view_cancel()}
-          aria-label={m.tasks_view_cancel()}
-        ><Icon name="close" size={14} /></button>
+      <label class="uk-lab">
+        <span>{m.tasks_view_description()}</span>
+        <textarea class="uk-fld min-h-[96px]" placeholder={m.tasks_view_description_placeholder()} bind:value={newDescription}></textarea>
+      </label>
+      <div class="uk-r justify-end">
+        <button type="button" class="uk-btn q" disabled={creatingInFlight} onclick={cancelCreate}>{m.tasks_view_cancel()}</button>
+        <button class="uk-btn pri" disabled={!newSummary.trim() || !newTaskListId || creatingInFlight}>
+          {creatingInFlight ? m.tasks_view_creating() : m.tasks_view_create()}
+        </button>
       </div>
-    </div>
+    </form>
   </div>
 {/if}
-
-<style>
-  /* Outline-only form controls (#522, via #525).  Same treatment as
-     ContactsView's `.contact-form`: inside the editor the central
-     `.input` / `.textarea` / `.select` fill goes transparent — the
-     1px border alone carries the "type here" signal — and
-     `padding-block` unifies every control (raw inputs, textarea,
-     select, and the DateField / TimeField triggers that carry the
-     `.input` class) at SearchInput's slim py-1.5 height.  Being
-     unlayered, these rules deliberately win over the per-control
-     Tailwind padding utilities.  Scoped to the editor pane only:
-     the New-task modal sits on glass, where fields keep the
-     translucent fill (#453 contrast calibration). */
-  :global(.tasks-form .input),
-  :global(.tasks-form .textarea),
-  :global(.tasks-form .select) {
-    background-color: transparent;
-    padding-block: 0.375rem;
-  }
-
-  /* Sidebar rows match NotesView's `.notes-side-row` shape so the
-     two integration views speak the same visual language.  Defined
-     here rather than imported from NotesView to keep this view
-     self-contained — same trade-off NotesView itself made. */
-  :global(.tasks-side-row) {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.375rem 0.625rem;
-    color: inherit;
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    text-align: left;
-  }
-  :global(.tasks-side-row:hover) {
-    background: var(--color-surface-100);
-  }
-  :global([data-mode='dark'] .tasks-side-row:hover) {
-    background: var(--color-surface-800);
-  }
-  :global(.tasks-side-row.is-active) {
-    background: rgba(var(--color-primary-500) r g b / 0.15);
-    color: var(--color-primary-600);
-    font-weight: 500;
-  }
-  :global([data-mode='dark'] .tasks-side-row.is-active) {
-    color: var(--color-primary-300);
-  }
-  :global(.tasks-side-icon) {
-    flex-shrink: 0;
-    width: 1.125rem;
-    text-align: center;
-  }
-  :global(.tasks-side-count) {
-    flex-shrink: 0;
-    font-size: 0.6875rem;
-    color: var(--color-surface-500);
-    padding-left: 0.25rem;
-  }
-  :global(.tasks-side-swatch) {
-    flex-shrink: 0;
-    width: 0.875rem;
-    height: 0.875rem;
-    border-radius: 0.25rem;
-    border: 1px solid var(--color-surface-300);
-  }
-  :global([data-mode='dark'] .tasks-side-swatch) {
-    border-color: var(--color-surface-700);
-  }
-  /* Clickable variant — same shape, but rendered as a button so
-     the swatch can carry the Layer-2 mute toggle.  No padding /
-     no shadow so it stays visually identical to the static
-     swatch; the colour state (filled vs outlined, driven inline
-     via `style`) carries the on / off signal. */
-  :global(.tasks-side-swatch-button) {
-    padding: 0;
-    cursor: pointer;
-    transition: opacity 80ms ease;
-  }
-  :global(.tasks-side-swatch-button:hover) {
-    opacity: 0.75;
-  }
-</style>
