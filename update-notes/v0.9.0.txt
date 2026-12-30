@@ -1,0 +1,17 @@
+A new design for the whole app
+
+New
+- Tabs at the top lead to mail, calendar, contacts, tasks, notes, Talk and files
+- Your day at the bottom: meetings, due tasks and mail reminders, with a button to join the next call. You can switch it off in the settings
+- Undo after archiving and deleting
+- New messages open next to the list, in the size you like
+- See when all participants are free while you plan an event
+- Six colours, in light and dark. Your own theme and app icon stay as they are
+- A shorter setup and simpler settings
+- JMAP accounts need only their JMAP server, also with an API token
+
+Fixed
+- Unread numbers are the same everywhere and match the server
+- Self-signed Nextcloud and DAV servers can be trusted
+
+After this update, don't go back to an older version: it can't read everything the new one stores.
