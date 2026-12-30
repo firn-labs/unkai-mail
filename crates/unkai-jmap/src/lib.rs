@@ -22,4 +22,4 @@ mod client;
 mod search;
 mod types;
 
-pub use client::{JmapClient, Keywords, RawMessage, Submission};
+pub use client::{JmapClient, Keywords, LoginScheme, RawMessage, Submission};

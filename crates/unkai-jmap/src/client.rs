@@ -9,7 +9,6 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{info, warn};
 use unkai_core::error::UnkaiError;
@@ -116,13 +115,16 @@ impl JmapClient {
     ///
     /// `base_url` is the server root, e.g. `https://mail.example.com`.
     /// `password` can also be an API token: some servers take nothing
-    /// else.  What it is shows when signing in, see [`Login`].
+    /// else.  What it is shows when signing in.  `scheme` is what
+    /// [`Self::login_scheme`] said last time and is tried first: servers
+    /// block those who have too many failed logins.
     /// `trusted_certs` are the certificates the user accepted for this
     /// account, as for IMAP.
     pub async fn connect(
         base_url: &str,
         username: &str,
         password: &str,
+        scheme: LoginScheme,
         trusted_certs: &[TrustedCert],
     ) -> Result<Self, UnkaiError> {
         info!("Discovering JMAP session at {base_url}");
@@ -134,7 +136,7 @@ impl JmapClient {
         ensure_https(well_known.as_str())?;
 
         let http = http_client(trusted_certs)?;
-        let (login, response) = Login::find(&http, &well_known, username, password).await?;
+        let (login, response) = Login::find(&http, &well_known, username, password, scheme).await?;
         let session: Session = response.json().await.map_err(|e| {
             UnkaiError::Protocol(format!("Failed to parse JMAP session response: {e}"))
         })?;
@@ -155,6 +157,11 @@ impl JmapClient {
             account_id,
             base_url: base,
         })
+    }
+
+    /// How this server wanted the password or token.
+    pub fn login_scheme(&self) -> LoginScheme {
+        self.login.scheme
     }
 
     /// Fill in a URL template from the session (RFC 6570, level 1).
@@ -375,16 +382,27 @@ impl JmapClient {
     /// How many messages are in a mailbox, and the state of their list.
     /// As long as the state is the same, so are the messages.
     pub async fn list_state(&self, mailbox_id: &str) -> Result<(Option<u64>, String), UnkaiError> {
-        let filter = json!({ "inMailbox": mailbox_id });
-        let result = self.query(&filter, 0, 1).await?;
+        self.state_of(&json!({ "inMailbox": mailbox_id })).await
+    }
+
+    async fn state_of(&self, filter: &Value) -> Result<(Option<u64>, String), UnkaiError> {
+        let result = self.query(filter, 0, 1).await?;
         Ok((result.total, result.query_state))
     }
 
     /// The IDs of all unread messages in a mailbox.
-    pub async fn unread_ids(&self, mailbox_id: &str) -> Result<Vec<String>, UnkaiError> {
-        self.all_matching(json!({ "inMailbox": mailbox_id, "notKeyword": "$seen" }))
-            .await
-            .map(|(ids, _state)| ids)
+    ///
+    /// Also returns the state of the list, for [`Self::unread_state`].
+    pub async fn unread_ids(&self, mailbox_id: &str) -> Result<(Vec<String>, String), UnkaiError> {
+        self.all_matching(unread(mailbox_id)).await
+    }
+
+    /// As [`Self::list_state`], for the unread messages.
+    pub async fn unread_state(
+        &self,
+        mailbox_id: &str,
+    ) -> Result<(Option<u64>, String), UnkaiError> {
+        self.state_of(&unread(mailbox_id)).await
     }
 
     /// The IDs of all messages in a mailbox that match, newest first.
@@ -877,7 +895,14 @@ impl JmapClient {
         password: &str,
         trusted_certs: &[TrustedCert],
     ) -> Result<String, UnkaiError> {
-        let client = Self::connect(base_url, username, password, trusted_certs).await?;
+        let client = Self::connect(
+            base_url,
+            username,
+            password,
+            LoginScheme::default(),
+            trusted_certs,
+        )
+        .await?;
         let account_name = client
             .session
             .accounts
@@ -905,16 +930,22 @@ fn http_client(trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
         .map_err(|e| network_error("Failed to build HTTP client", e))
 }
 
+/// The filter for the unread messages in a mailbox.
+fn unread(mailbox_id: &str) -> Value {
+    json!({ "inMailbox": mailbox_id, "notKeyword": "$seen" })
+}
+
 /// How a request proves who it is from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scheme {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LoginScheme {
     /// Username and password.
+    #[default]
     Basic,
     /// An API token.
     Bearer,
 }
 
-impl Scheme {
+impl LoginScheme {
     fn other(self) -> Self {
         match self {
             Self::Basic => Self::Bearer,
@@ -941,34 +972,25 @@ impl Scheme {
 
 /// What the user entered, and how this server wants it.
 ///
-/// Nobody has to say whether it is a password or a token: it is tried as
-/// a password first, and as a token if the server offers that.
+/// Nobody has to say whether it is a password or a token: if one way is
+/// refused and the server offers the other, that is tried too.
 struct Login {
     username: String,
     secret: String,
-    scheme: Scheme,
-}
-
-/// Server and username of the logins that turned out to use a token.
-/// Without this every new connection would start with a failed login, and
-/// servers block those who have too many.  Holds no secrets.
-static TOKEN_LOGINS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-
-fn token_logins() -> MutexGuard<'static, Vec<(String, String)>> {
-    TOKEN_LOGINS.lock().unwrap_or_else(|e| e.into_inner())
+    scheme: LoginScheme,
 }
 
 impl Login {
     fn add_to(&self, request: RequestBuilder) -> RequestBuilder {
         match self.scheme {
-            Scheme::Basic => request.basic_auth(&self.username, Some(&self.secret)),
-            Scheme::Bearer => request.bearer_auth(&self.secret),
+            LoginScheme::Basic => request.basic_auth(&self.username, Some(&self.secret)),
+            LoginScheme::Bearer => request.bearer_auth(&self.secret),
         }
     }
 
     /// Whether the secret can be a token.  Others don't fit in the header.
-    fn may_use(&self, scheme: Scheme) -> bool {
-        scheme == Scheme::Basic || self.secret.bytes().all(|b| b.is_ascii_graphic())
+    fn may_use(&self, scheme: LoginScheme) -> bool {
+        scheme == LoginScheme::Basic || self.secret.bytes().all(|b| b.is_ascii_graphic())
     }
 
     /// Sign in at `url` and return the server's answer.
@@ -977,17 +999,13 @@ impl Login {
         url: &Url,
         username: &str,
         secret: &str,
+        scheme: LoginScheme,
     ) -> Result<(Self, Response), UnkaiError> {
         const WHAT: &str = "session discovery";
-        let key = (url.origin().ascii_serialization(), username.to_string());
         let mut login = Self {
             username: username.to_string(),
             secret: secret.to_string(),
-            scheme: if token_logins().contains(&key) {
-                Scheme::Bearer
-            } else {
-                Scheme::Basic
-            },
+            scheme,
         };
         if !login.may_use(login.scheme) {
             login.scheme = login.scheme.other();
@@ -1016,12 +1034,6 @@ impl Login {
             )));
         }
         let response = check(response, WHAT).await?;
-        let mut known = token_logins();
-        known.retain(|login| *login != key);
-        if login.scheme == Scheme::Bearer {
-            known.push(key);
-        }
-        drop(known);
         Ok((login, response))
     }
 }
@@ -1248,15 +1260,15 @@ mod tests {
             headers
         };
         let token = headers(&["Bearer resource_metadata=\"https://example.com/basic\""]);
-        assert!(Scheme::Bearer.is_offered(&token));
-        assert!(!Scheme::Basic.is_offered(&token));
+        assert!(LoginScheme::Bearer.is_offered(&token));
+        assert!(!LoginScheme::Basic.is_offered(&token));
         for both in [
             headers(&["Basic realm=\"mail\", bearer"]),
             headers(&["Basic realm=\"mail\"", "Bearer"]),
         ] {
-            assert!(Scheme::Bearer.is_offered(&both));
-            assert!(Scheme::Basic.is_offered(&both));
+            assert!(LoginScheme::Bearer.is_offered(&both));
+            assert!(LoginScheme::Basic.is_offered(&both));
         }
-        assert!(!Scheme::Bearer.is_offered(&headers(&[])));
+        assert!(!LoginScheme::Bearer.is_offered(&headers(&[])));
     }
 }
