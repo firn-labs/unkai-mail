@@ -354,6 +354,7 @@ fn main() {
             commands::accounts::set_account_password,
             commands::mail::set_folder_icon,
             commands::accounts::discover_account_settings,
+            commands::accounts::discover_jmap_server,
             commands::accounts::list_provider_presets,
             commands::nextcloud::add_dav_account,
             commands::nextcloud::add_local_dav_account,

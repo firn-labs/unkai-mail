@@ -16,7 +16,6 @@ use unkai_core::models::Email;
 use unkai_core::models::EmailEnvelope;
 use unkai_core::models::Folder;
 use unkai_core::search::MailQuery;
-use unkai_smtp::SmtpClient;
 use unkai_store::Cache;
 use unkai_store::SharedCache;
 use unkai_store::account_store;
@@ -789,11 +788,6 @@ pub async fn fetch_message(
 /// `automatic-action` so the sender knows a policy, not the reader,
 /// confirmed).
 ///
-/// The receipt goes out via SMTP with a null reverse-path regardless
-/// of the account's retrieval protocol — JMAP's structured
-/// submission object can't express the `multipart/report` shape, and
-/// every account carries SMTP submission settings.
-///
 /// `mdn_handled` is stamped only after the send succeeded, so a
 /// failed send leaves the banner up for a retry.
 pub async fn respond_mdn_request(
@@ -830,17 +824,7 @@ pub async fn respond_mdn_request(
         automatic,
     };
 
-    let password = credentials::get_imap_password(&account_id)?;
-    let mut smtp = SmtpClient::connect(
-        &account.smtp_host,
-        account.smtp_port,
-        &account.email,
-        &password,
-        &account.trusted_certs,
-    )
-    .await?;
-    smtp.send_mdn(&reply).await?;
-    smtp.quit().await;
+    crate::compose::send_receipt(&account, cache, &reply).await?;
 
     cache.set_mdn_handled(&account_id, &folder, uid, "sent")?;
     Ok(())
@@ -2786,18 +2770,9 @@ fn decode_urlhaus_export(
     Ok(rows)
 }
 
-/// An error with its causes, minus the request URL reqwest attaches:
-/// ours contains the key.
+/// Leaves out the request URL reqwest attaches: ours contains the key.
 fn describe_without_url(e: reqwest::Error) -> String {
-    let e = e.without_url();
-    let mut text = e.to_string();
-    let mut source = std::error::Error::source(&e);
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
+    unkai_core::http::describe(&e.without_url())
 }
 
 /// Hand-rolled minimal CSV parser for the URLhaus

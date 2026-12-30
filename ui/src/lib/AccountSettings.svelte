@@ -8,7 +8,10 @@
    */
 
   import * as api from './api'
-  import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
+  import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
+  import { probeCertificates, type MailServers } from './probeCertificates'
+  import { serverOrigin } from './serverUrl'
+  import JmapServerFields from './JmapServerFields.svelte'
   import type { Account, FolderIconRule, ProbedCert } from './api'
   import { accountsStore, changeAccount } from './accountsStore.svelte'
   import { isNextcloudSource } from './ncSources'
@@ -807,16 +810,12 @@
   let trustBusy = $state(false)
   let trustError = $state('')
 
-  async function startRetrust(account: Account) {
+  /** Asks the servers in the open dialog, which may not be saved yet. */
+  async function startRetrust(account: Account, draft: MailServers) {
     trustError = ''
     trustBusy = true
     try {
-      const servers = await api.accounts.probeMailCertificates({
-        imapHost: account.imap_host,
-        imapPort: account.imap_port,
-        smtpHost: account.smtp_host,
-        smtpPort: account.smtp_port,
-      })
+      const servers = await probeCertificates(draft)
       trustPrompt = { account, servers }
     } catch (e: any) {
       trustError = formatError(e) || m.account_settings_cert_probe_failed()
@@ -997,17 +996,12 @@
   // stays compact.  Drafts are kept in a local map so the user can
   // tweak fields without writing to the Account struct (which
   // would mutate the row above the form).
-  interface ServerDraft {
-    imap_host: string
-    imap_port: number
-    smtp_host: string
-    smtp_port: number
-  }
   // The modal renders against this account; null = closed.
   let serverEditAccount = $state<Account | null>(null)
-  let serverDrafts = $state<Record<string, ServerDraft>>({})
+  let serverDrafts = $state<Record<string, MailServers>>({})
   let serverSaveStatus = $state<Record<string, '' | 'saving' | 'saved' | 'error'>>({})
   let passwordDrafts = $state<Record<string, string>>({})
+  let serverSaveError = $state('')
 
   function openServerEdit(account: Account) {
     serverDrafts[account.id] = {
@@ -1015,7 +1009,11 @@
       imap_port: account.imap_port,
       smtp_host: account.smtp_host,
       smtp_port: account.smtp_port,
+      // Without an address the account uses IMAP.
+      use_jmap: !!account.use_jmap && !!account.jmap_url,
+      jmap_url: account.jmap_url ?? '',
     }
+    serverSaveError = ''
     passwordDrafts[account.id] = ''
     serverSaveStatus[account.id] = ''
     serverEditAccount = account
@@ -1033,17 +1031,26 @@
   async function saveConnectionSettings(account: Account) {
     const draft = serverDrafts[account.id]
     if (!draft) return
-    if (!draft.imap_host.trim() || !draft.smtp_host.trim()) {
+    serverSaveError = ''
+    const jmapServer = serverOrigin(draft.jmap_url)
+    if (draft.use_jmap ? !jmapServer : !draft.imap_host.trim() || !draft.smtp_host.trim()) {
+      if (draft.use_jmap) serverSaveError = m.account_settings_jmap_server_missing()
       serverSaveStatus[account.id] = 'error'
       return
     }
     serverSaveStatus[account.id] = 'saving'
+    if (draft.use_jmap && !(await jmapLoginWorks(account, draft, jmapServer ?? ''))) {
+      serverSaveStatus[account.id] = 'error'
+      return
+    }
     try {
       await changeAccount(account.id, {
         imap_host: draft.imap_host.trim(),
         imap_port: draft.imap_port,
         smtp_host: draft.smtp_host.trim(),
         smtp_port: draft.smtp_port,
+        use_jmap: draft.use_jmap,
+        jmap_url: jmapServer,
       })
 
       const newPassword = passwordDrafts[account.id] ?? ''
@@ -1059,6 +1066,27 @@
     } catch (e) {
       console.warn('failed to save connection settings', e)
       serverSaveStatus[account.id] = 'error'
+    }
+  }
+
+  /** Try a JMAP login before saving it. Asks about the certificate if that
+   *  is the problem. */
+  async function jmapLoginWorks(account: Account, draft: MailServers, jmapUrl: string) {
+    // The dialog keeps the account as it was when it opened.
+    const { trusted_certs } = accounts.find((a) => a.id === account.id) ?? account
+    try {
+      await api.accounts.testJmapConnection({
+        jmapUrl,
+        username: account.email,
+        password: passwordDrafts[account.id] || null,
+        accountId: account.id,
+        trustedCerts: trusted_certs ?? null,
+      })
+      return true
+    } catch (e) {
+      serverSaveError = formatError(e)
+      if (looksLikeCertError(serverSaveError)) void startRetrust(account, draft)
+      return false
     }
   }
 
@@ -2060,10 +2088,11 @@
                   <p class="font-semibold">{account.display_name}</p>
                   <p class="text-sm text-surface-500">{account.email}</p>
                   <div class="text-xs text-surface-400 mt-2 space-y-0.5">
-                    <p>IMAP: {account.imap_host}:{account.imap_port}</p> <!-- i18n-ignore: names of protocols, also the next line -->
-                    <p>SMTP: {account.smtp_host}:{account.smtp_port}</p>
-                    {#if account.use_jmap}
-                      <p class="text-primary-500">{m.account_settings_jmap_enabled()}</p>
+                    {#if account.use_jmap && account.jmap_url}
+                      <p>JMAP: {account.jmap_url}</p> <!-- i18n-ignore: names of protocols, also the next lines -->
+                    {:else}
+                      <p>IMAP: {account.imap_host}:{account.imap_port}</p> <!-- i18n-ignore: as above -->
+                      <p>SMTP: {account.smtp_host}:{account.smtp_port}</p> <!-- i18n-ignore: as above -->
                     {/if}
                   </div>
                 </div>
@@ -2466,44 +2495,56 @@
             class="btn btn-sm preset-outlined-surface-500 inline-flex items-center gap-1.5"
             disabled={trustBusy}
             title={m.account_settings_cert_fetch_title()}
-            onclick={() => void startRetrust(acc)}
+            onclick={() => void startRetrust(acc, draft)}
           ><Icon name="lock" size={16} /> {trustBusy ? '…' : m.account_settings_cert_fetch()}</button>
         </div>
       </div>
 
+      <div>
+        <JmapServerFields
+          bind:useJmap={draft.use_jmap}
+          bind:url={draft.jmap_url}
+          email={acc.email}
+          mailHost={draft.imap_host}
+          compact
+        />
+      </div>
+
       <div class="grid grid-cols-[1fr_6rem] gap-3">
-        <label class="block">
-          <span class="text-xs text-surface-500">{m.account_setup_imap_server_label()}</span>
-          <input
-            type="text"
-            bind:value={draft.imap_host}
-            class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
-          />
-        </label>
-        <label class="block">
-          <span class="text-xs text-surface-500">{m.account_setup_port_label()}</span>
-          <input
-            type="number"
-            bind:value={draft.imap_port}
-            class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
-          />
-        </label>
-        <label class="block">
-          <span class="text-xs text-surface-500">{m.account_setup_smtp_server_label()}</span>
-          <input
-            type="text"
-            bind:value={draft.smtp_host}
-            class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
-          />
-        </label>
-        <label class="block">
-          <span class="text-xs text-surface-500">{m.account_setup_port_label()}</span>
-          <input
-            type="number"
-            bind:value={draft.smtp_port}
-            class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
-          />
-        </label>
+        {#if !draft.use_jmap}
+          <label class="block">
+            <span class="text-xs text-surface-500">{m.account_setup_imap_server_label()}</span>
+            <input
+              type="text"
+              bind:value={draft.imap_host}
+              class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
+            />
+          </label>
+          <label class="block">
+            <span class="text-xs text-surface-500">{m.account_setup_port_label()}</span>
+            <input
+              type="number"
+              bind:value={draft.imap_port}
+              class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
+            />
+          </label>
+          <label class="block">
+            <span class="text-xs text-surface-500">{m.account_setup_smtp_server_label()}</span>
+            <input
+              type="text"
+              bind:value={draft.smtp_host}
+              class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
+            />
+          </label>
+          <label class="block">
+            <span class="text-xs text-surface-500">{m.account_setup_port_label()}</span>
+            <input
+              type="number"
+              bind:value={draft.smtp_port}
+              class="input w-full text-sm px-3 py-2 rounded-lg mt-1"
+            />
+          </label>
+        {/if}
         <label class="block col-span-2">
           <span class="text-xs text-surface-500">{m.account_setup_password_label()}</span>
           <PasswordInput
@@ -2516,8 +2557,15 @@
           <span class="block text-xs text-surface-400 mt-1">
             {m.account_settings_password_hint()}
           </span>
+          {#if draft.use_jmap}
+            <span class="block text-xs text-surface-400 mt-1">{m.account_setup_jmap_token_hint()}</span>
+          {/if}
         </label>
       </div>
+
+      {#if serverSaveError}
+        <p class="text-xs text-error-500 wrap-break-word" role="alert">{serverSaveError}</p>
+      {/if}
 
       <div class="flex justify-end gap-2 pt-2 border-t border-surface-200 dark:border-surface-700">
         <button

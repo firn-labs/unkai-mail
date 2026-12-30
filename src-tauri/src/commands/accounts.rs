@@ -26,6 +26,14 @@ pub async fn discover_account_settings(
     cmds::accounts::discover_account_settings(email).await
 }
 
+#[tauri::command]
+pub async fn discover_jmap_server(
+    email: String,
+    mail_host: Option<String>,
+) -> Result<Option<unkai_discovery::JmapServer>, UnkaiError> {
+    cmds::accounts::discover_jmap_server(email, mail_host).await
+}
+
 #[tauri::command(async)]
 pub fn get_accounts(
     window: tauri::Window,
@@ -85,10 +93,12 @@ pub async fn test_connection(
 pub async fn test_jmap_connection(
     jmap_url: String,
     username: String,
-    password: String,
+    password: Option<String>,
+    account_id: Option<String>,
     trusted_certs: Option<Vec<unkai_core::models::TrustedCert>>,
 ) -> Result<String, UnkaiError> {
-    cmds::accounts::test_jmap_connection(jmap_url, username, password, trusted_certs).await
+    cmds::accounts::test_jmap_connection(jmap_url, username, password, account_id, trusted_certs)
+        .await
 }
 
 #[tauri::command]

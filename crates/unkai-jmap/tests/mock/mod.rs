@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Result as Answer;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -70,6 +71,9 @@ pub struct Server {
     pub refuse_submission: bool,
     /// Entries per `Email/query`, however many were asked for.
     pub page_size: Option<usize>,
+    /// Takes only this API token, and no password.
+    pub token: Option<&'static str>,
+    pub refused_logins: usize,
 }
 
 impl Server {
@@ -316,17 +320,24 @@ impl Server {
 
 type Shared = State<Arc<Mutex<Server>>>;
 
-fn signed_in(headers: &HeaderMap) -> Result<(), StatusCode> {
-    // me@example.com:secret
-    let expected = "Basic bWVAZXhhbXBsZS5jb206c2VjcmV0";
+fn signed_in(server: &Shared, headers: &HeaderMap) -> Answer<()> {
+    let mut server = server.lock().unwrap();
+    let (scheme, expected) = match server.token {
+        Some(token) => ("Bearer", format!("Bearer {token}")),
+        // me@example.com:secret
+        None => ("Basic", "Basic bWVAZXhhbXBsZS5jb206c2VjcmV0".into()),
+    };
     match headers.get("authorization") {
-        Some(value) if value == expected => Ok(()),
-        _ => Err(StatusCode::UNAUTHORIZED),
+        Some(value) if *value == *expected => Ok(()),
+        _ => {
+            server.refused_logins += 1;
+            Err((StatusCode::UNAUTHORIZED, [("www-authenticate", scheme)]).into())
+        }
     }
 }
 
-async fn session(State(server): Shared, headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
-    signed_in(&headers)?;
+async fn session(server: Shared, headers: HeaderMap) -> Answer<Json<Value>> {
+    signed_in(&server, &headers)?;
     let base = format!("http://127.0.0.1:{}", server.lock().unwrap().port);
     Ok(Json(json!({
         "apiUrl": "/api",
@@ -344,11 +355,11 @@ async fn session(State(server): Shared, headers: HeaderMap) -> Result<Json<Value
 }
 
 async fn api(
-    State(server): Shared,
+    server: Shared,
     headers: HeaderMap,
     Json(request): Json<Value>,
-) -> Result<Json<Value>, StatusCode> {
-    signed_in(&headers)?;
+) -> Answer<Json<Value>> {
+    signed_in(&server, &headers)?;
     let mut server = server.lock().unwrap();
     let mut responses = Vec::new();
     for call in request["methodCalls"].as_array().unwrap() {
@@ -362,22 +373,18 @@ async fn api(
 }
 
 async fn download(
-    State(server): Shared,
+    server: Shared,
     headers: HeaderMap,
     Path((_, blob, _)): Path<(String, String, String)>,
-) -> Result<Vec<u8>, StatusCode> {
-    signed_in(&headers)?;
+) -> Answer<Vec<u8>> {
+    signed_in(&server, &headers)?;
     let server = server.lock().unwrap();
     let mail = server.mails.get(blob.trim_start_matches("blob-"));
-    mail.map(|m| m.raw.clone()).ok_or(StatusCode::NOT_FOUND)
+    Ok(mail.map(|m| m.raw.clone()).ok_or(StatusCode::NOT_FOUND)?)
 }
 
-async fn upload(
-    State(server): Shared,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>, StatusCode> {
-    signed_in(&headers)?;
+async fn upload(server: Shared, headers: HeaderMap, body: Bytes) -> Answer<Json<Value>> {
+    signed_in(&server, &headers)?;
     let mut server = server.lock().unwrap();
     let id = format!("upload-{}", server.blobs.len());
     server.blobs.insert(id.clone(), body.to_vec());

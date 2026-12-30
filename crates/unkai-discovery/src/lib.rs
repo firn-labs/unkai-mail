@@ -22,15 +22,20 @@
 //! the first hit. Callers (the account-setup wizard) prefill the form
 //! with whatever it finds and let the user override anything they
 //! disagree with.
+//!
+//! JMAP servers are looked up separately ([`jmap`]), and only if the user
+//! wants to use one.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::debug;
 
 pub mod autoconfig;
+pub mod jmap;
 pub mod presets;
 pub mod srv;
 
+pub use jmap::JmapServer;
 pub use presets::{PresetHint, ProviderPreset};
 
 #[derive(Debug, Error)]
@@ -84,6 +89,14 @@ pub enum DiscoverySource {
     Preset,
 }
 
+fn domain_of(email: &str) -> Result<String, DiscoveryError> {
+    email
+        .split_once('@')
+        .map(|(_, d)| d.trim().to_lowercase())
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| DiscoveryError::Parse(format!("not an email: {email:?}")))
+}
+
 /// Try every discovery method for `email`'s domain. Returns the
 /// first match, or `Err(NotFound)` if nothing works.
 ///
@@ -92,11 +105,7 @@ pub enum DiscoverySource {
 /// another route still works. Only when *all* routes fail do we
 /// return an error.
 pub async fn discover(email: &str) -> Result<DiscoveredAccount, DiscoveryError> {
-    let domain = email
-        .split_once('@')
-        .map(|(_, d)| d.trim().to_lowercase())
-        .filter(|d| !d.is_empty())
-        .ok_or_else(|| DiscoveryError::Parse(format!("not an email: {email:?}")))?;
+    let domain = domain_of(email)?;
 
     debug!("Autodiscover starting for domain '{domain}'");
 

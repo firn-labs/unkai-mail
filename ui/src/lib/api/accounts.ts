@@ -11,6 +11,7 @@ import { call } from './core'
 import type {
   Account,
   DiscoveredAccount,
+  JmapServer,
   ProbedCert,
   ProviderPreset,
   TrustedCert,
@@ -42,6 +43,14 @@ export function discoverAccountSettings(args: {
   return call('discover_account_settings', args)
 }
 
+/** `null` if none was found and the user has to enter it. */
+export function discoverJmapServer(args: {
+  email: string
+  mailHost: string | null
+}): Promise<JmapServer | null> {
+  return call('discover_jmap_server', args)
+}
+
 export function listProviderPresets(): Promise<ProviderPreset[]> {
   return call('list_provider_presets')
 }
@@ -69,10 +78,13 @@ export function testConnection(args: {
   return call('test_connection', args)
 }
 
+/** `password` can be an API token. `null` takes the one saved for
+ *  `accountId`. */
 export function testJmapConnection(args: {
   jmapUrl: string
   username: string
-  password: string
+  password: string | null
+  accountId?: string
   trustedCerts?: TrustedCert[] | null
 }): Promise<string> {
   return call('test_jmap_connection', args)

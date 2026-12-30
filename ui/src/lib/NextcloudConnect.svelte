@@ -26,8 +26,9 @@
 
   import * as api from './api'
   import type { ProbedCert, TrustedCert } from './api'
-  import { mergeTrustedCerts, toTrustedCerts } from './certTrust'
+  import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { formatError } from './errors'
+  import { serverHostPort } from './serverUrl'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
 
@@ -87,38 +88,8 @@
   // Cleanup: cancel any in-flight polling if the component unmounts.
   $effect(() => () => void (login += 1))
 
-  /** Heuristic: does `msg` look like a TLS-trust failure?  Same
-   *  fingerprint-style match `AccountSetup.svelte` uses for IMAP. */
-  function looksLikeCertError(msg: string): boolean {
-    const lowered = msg.toLowerCase()
-    return (
-      lowered.includes('certificate') ||
-      lowered.includes('cert ') ||
-      lowered.includes('unknownissuer') ||
-      lowered.includes('untrustedissuer') ||
-      lowered.includes('badcertificate') ||
-      lowered.includes('tls handshake') ||
-      lowered.includes('invalid peer certificate')
-    )
-  }
-
-  /** Pull host (and explicit port if any) out of a server URL so
-   *  we can hand it to `probe_server_certificate`.  Defaults to
-   *  443 — the only port Nextcloud realistically serves on. */
-  function hostPortFromUrl(url: string): { host: string; port: number } | null {
-    try {
-      const u = new URL(url)
-      return {
-        host: u.hostname,
-        port: u.port ? Number.parseInt(u.port, 10) : 443,
-      }
-    } catch {
-      return null
-    }
-  }
-
   function hostOf(url: string): string {
-    const target = hostPortFromUrl(url)
+    const target = serverHostPort(url)
     return target ? `${target.host}:${target.port}` : ''
   }
 
@@ -126,7 +97,7 @@
     pendingCert = null
     const url = serverInput.trim()
     const normalised = /^https?:\/\//.test(url) ? url : `https://${url}`
-    const target = hostPortFromUrl(normalised)
+    const target = serverHostPort(normalised)
     if (!target) {
       error = m.nextcloud_connect_error_parse_url()
       return

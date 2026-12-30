@@ -258,6 +258,12 @@ export type OutgoingEmail = any
 export type ParticipantSource = any
 export type PgpKeyStatus = any
 export type PgpPublicKeyDto = any
+/** Where an address has its mail over JMAP. */
+export interface JmapServer {
+  url: string
+  /** Ask the user first: DNS named a server outside of the mail domain. */
+  confirm: boolean
+}
 export interface ProbedCert {
   host: string
   /** What the server presented, its own certificate first. */

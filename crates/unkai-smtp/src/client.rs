@@ -117,10 +117,7 @@ impl SmtpClient {
     /// loop-breaker (same mechanism delivery status notifications
     /// use).
     pub async fn send_mdn(&mut self, reply: &MdnReply) -> Result<(), UnkaiError> {
-        let rcpt: Mailbox = sanitise_recipient(&reply.to)
-            .parse()
-            .map_err(|e| UnkaiError::Protocol(format!("Invalid receipt address: {e}")))?;
-        let envelope = Envelope::new(None, vec![rcpt.email])
+        let envelope = Envelope::new(None, vec![reply.recipient()?])
             .map_err(|e| UnkaiError::Protocol(format!("build MDN envelope: {e}")))?;
 
         let bytes = build_mdn_report_bytes(reply)?;
@@ -1227,6 +1224,16 @@ pub struct MdnReply {
     /// `false` = the user explicitly clicked "Send receipt"
     /// (`manual-action/MDN-sent-manually`).
     pub automatic: bool,
+}
+
+impl MdnReply {
+    /// The bare address of [`Self::to`].
+    pub fn recipient(&self) -> Result<Address, UnkaiError> {
+        sanitise_recipient(&self.to)
+            .parse::<Mailbox>()
+            .map(|mailbox| mailbox.email)
+            .map_err(|e| UnkaiError::Protocol(format!("Invalid receipt address: {e}")))
+    }
 }
 
 /// Pure-function builder for the `multipart/report;
