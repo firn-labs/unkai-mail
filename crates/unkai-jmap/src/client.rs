@@ -1183,16 +1183,22 @@ fn envelope(email: JmapEmail) -> EmailEnvelope {
 
 /// Build a full hierarchical folder name by walking up parent_id links.
 ///
-/// E.g. if "Work" has parent "INBOX", the result is "INBOX/Work".
+/// E.g. if "Work" has parent "INBOX", the result is "INBOX/Work".  The
+/// inbox is always "INBOX", whatever the server calls it: the cache would
+/// otherwise keep its mail twice, under both names.
 fn build_full_name(mbox: &JmapMailbox, by_id: &HashMap<&str, &JmapMailbox>) -> String {
-    let mut parts = vec![mbox.name.as_str()];
+    let name = |m: &'_ JmapMailbox| match (m.role.as_deref(), &m.parent_id) {
+        (Some("inbox"), None) => "INBOX".to_string(),
+        _ => m.name.clone(),
+    };
+    let mut parts = vec![name(mbox)];
     let mut seen = HashSet::from([mbox.id.as_str()]);
     let mut current = mbox.parent_id.as_deref();
     // A broken server might send a circle.
     while let Some(parent) = current.and_then(|id| by_id.get(id))
         && seen.insert(&parent.id)
     {
-        parts.push(&parent.name);
+        parts.push(name(parent));
         current = parent.parent_id.as_deref();
     }
     parts.reverse();

@@ -138,7 +138,9 @@ async fn flags_go_both_ways() {
     mock.server().deliver("m", "in", 0, &mail("m"));
     let mut jmap = backend(&mock, &cache).await;
     let uid = sync(&mut jmap, &cache, 50).await[0].0;
+    assert_eq!(jmap.list_unread_uids("Inbox").await.unwrap(), [uid]);
     jmap.set_read("Inbox", uid, true).await.unwrap();
+    assert!(jmap.list_unread_uids("Inbox").await.unwrap().is_empty());
     jmap.mark_as_answered("Inbox", uid).await.unwrap();
     let flags = jmap.fetch_flags("Inbox", &[uid, 999]).await.unwrap();
     assert_eq!(flags.len(), 1);
@@ -469,7 +471,7 @@ async fn all_folders_are_searched_as_one() {
     let mut jmap = backend(&mock, &cache).await;
     let mut folders = jmap.list_folders().await.unwrap();
     // The mock has two that are inside each other.
-    folders.retain(|f| ["Inbox", "Inbox/Work", "Sent", "Drafts"].contains(&f.name.as_str()));
+    folders.retain(|f| ["INBOX", "INBOX/Work", "Sent", "Drafts"].contains(&f.name.as_str()));
     let query = MailQuery::parse("body");
 
     for limit in [1000, 60, 7] {
@@ -503,11 +505,11 @@ async fn mail_that_is_not_cached_is_found_and_marked_as_answered() {
     mock.server().deliver("wanted", "work", 0, &raw("wanted@x"));
     let mut jmap = backend(&mock, &cache).await;
     let mut folders = jmap.list_folders().await.unwrap();
-    folders.retain(|f| ["Inbox", "Inbox/Work", "Sent", "Drafts"].contains(&f.name.as_str()));
+    folders.retain(|f| ["INBOX", "INBOX/Work", "Sent", "Drafts"].contains(&f.name.as_str()));
 
     let found = find_by_message_id(&mut jmap, &folders, "wanted@x").await;
     let (folder, uid) = found.unwrap().unwrap();
-    assert_eq!(folder, "Inbox/Work");
+    assert_eq!(folder, "INBOX/Work");
     jmap.mark_as_answered(&folder, uid).await.unwrap();
     let batch = jmap.fetch_envelopes(&folder, 10, None).await.unwrap();
     assert!(batch.envelopes[0].is_answered);

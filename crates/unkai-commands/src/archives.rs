@@ -1511,12 +1511,14 @@ pub(crate) mod tests {
         let id = report.archive.unwrap().id;
         let cache = setup.archives.open(&id).unwrap();
         let folder = || "Folder 0".to_string();
-        let folders = mail::fetch_folders(id.clone(), &cache).await.unwrap();
+        let folders = mail::fetch_folders(id.clone(), &cache, setup.ui.as_ref())
+            .await
+            .unwrap();
         assert_eq!(folders.len(), 2);
         assert_eq!(folders[0].unread_count, Some(299));
 
         // Walk the whole folder the way the mail list does.
-        let first = mail::fetch_envelopes(id.clone(), folder(), 100, &cache)
+        let first = mail::fetch_envelopes(id.clone(), folder(), 100, &cache, setup.ui.as_ref())
             .await
             .unwrap();
         assert_eq!(first[0].subject, "Mail 1");

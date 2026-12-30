@@ -74,8 +74,9 @@ pub async fn fetch_envelopes(
     folder: String,
     limit: u32,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
-    match fetch_envelopes_inner(&account_id, &folder, limit, cache).await {
+    match fetch_envelopes_inner(&account_id, &folder, limit, cache, ui).await {
         Ok(envs) => Ok(envs),
         Err(e) => {
             tracing::error!("fetch_envelopes failed: {e}");
@@ -89,10 +90,12 @@ pub async fn fetch_envelopes_inner(
     folder: &str,
     limit: u32,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let account = load_account(cache, account_id)?;
     if !BackendKind::of(&account).is_local() {
         poll_folder(&account, folder, limit, cache).await?;
+        refresh_unread_badge(cache, ui);
     }
     // The poll helper already wrote through to the cache and updated
     // the sync bookmark; we return the newest `limit` from the cache
@@ -302,6 +305,7 @@ pub async fn fetch_unified_envelopes(
     folder: String,
     limit: u32,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
     // All at once, so that a slow server doesn't hold up the others.
@@ -311,6 +315,7 @@ pub async fn fetch_unified_envelopes(
         }
     });
     futures::future::join_all(polls).await;
+    refresh_unread_badge(cache, ui);
     cache
         .get_unified_envelopes(&folder, limit)
         .map_err(Into::into)
@@ -364,6 +369,7 @@ pub async fn fetch_unified_special_envelopes(
     special: String,
     limit: u32,
     cache: &Cache,
+    ui: &dyn UiNotifier,
 ) -> Result<Vec<EmailEnvelope>, UnkaiError> {
     let role = unified_role(&special)?;
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
@@ -379,6 +385,7 @@ pub async fn fetch_unified_special_envelopes(
         }
     });
     futures::future::join_all(polls).await;
+    refresh_unread_badge(cache, ui);
     cache
         .get_unified_envelopes_by_pairs(&pairs, limit)
         .map_err(Into::into)
@@ -460,12 +467,24 @@ pub async fn poll_folder(
     limit: u32,
     cache: &Cache,
 ) -> Result<FolderPollOutcome, UnkaiError> {
-    let account_id = &account.id;
+    let mut client = connect(account, cache).await?;
+    let result = sync_folder(client.as_mut(), &account.id, folder, limit, cache).await;
+    let _ = client.logout().await;
+    result
+}
+
+/// [`poll_folder`] over a connection that is already open.
+async fn sync_folder(
+    client: &mut dyn MailBackend,
+    account_id: &str,
+    folder: &str,
+    limit: u32,
+    cache: &Cache,
+) -> Result<FolderPollOutcome, UnkaiError> {
     let prior = cache.get_sync_state(account_id, folder).ok().flatten();
     let prior_highest = prior.as_ref().and_then(|s| s.highest_uid_seen);
 
-    let kind = BackendKind::of(account);
-    let mut client = connect(account, cache).await?;
+    let kind = client.kind();
     let mut batch = client.fetch_envelopes(folder, limit, prior_highest).await?;
 
     // UIDVALIDITY check. If the server has rotated it, every cached UID
@@ -585,7 +604,7 @@ pub async fn poll_folder(
         if new_encrypted.is_empty() {
             Vec::new()
         } else {
-            background_decrypt_new(client.as_mut(), account_id, folder, &new_encrypted, cache).await
+            background_decrypt_new(client, account_id, folder, &new_encrypted, cache).await
         }
     };
 
@@ -617,8 +636,6 @@ pub async fn poll_folder(
             }
         }
     }
-
-    let _ = client.logout().await;
 
     let mut removed = 0u32;
     if let Some(server_uids) = server_uids {
@@ -682,15 +699,6 @@ pub async fn poll_folder(
             .collect()
     };
 
-    // Bump the folder badge by the count of newly-arrived unread
-    // envelopes so the sidebar reflects new mail without a `STATUS`
-    // round trip. After a UIDVALIDITY rotation
-    // `new_envelopes` is empty so `delta` is 0 and this is a no-op.
-    let new_unread = new_envelopes.iter().filter(|e| !e.is_read).count() as i64;
-    if let Err(e) = cache.bump_folder_unread(account_id, folder, new_unread) {
-        tracing::warn!("cache.bump_folder_unread failed: {e}");
-    }
-
     let new_highest = batch
         .envelopes
         .iter()
@@ -708,14 +716,14 @@ pub async fn poll_folder(
         tracing::warn!("cache.set_sync_state failed: {e}");
     }
 
-    // Apply the flag snapshot we collected before logout.  Done
+    // Apply the flag snapshot we collected above.  Done
     // here (after the envelope upsert) so a UID that was both new
     // *and* re-flagged won't be flickered between the two writes —
     // the upsert lands its envelope-derived flags first, the
     // reconcile then runs against everything else.  `replied_kind`
     // is preserved by `reconcile_envelope_flags` (Unkai-only
     // metadata that IMAP can't carry).
-    let flag_changes = if flag_snapshots.is_empty() {
+    let mut flag_changes = if flag_snapshots.is_empty() {
         0
     } else {
         let tuples: Vec<(u32, bool, bool, bool)> = flag_snapshots
@@ -729,6 +737,18 @@ pub async fn poll_folder(
                 0
             })
     };
+    // Which messages are unread, for the whole folder: the snapshot above
+    // only covers the newest ones.  Asked last, so that little can change
+    // before it is stored.
+    if can_reconcile {
+        let unread = client.list_unread_uids(folder).await;
+        match unread.and_then(|uids| Ok(cache.set_unread(account_id, folder, &uids)?)) {
+            Ok(changed) => flag_changes += changed,
+            Err(e) => {
+                tracing::warn!("unread mail of '{account_id}'/'{folder}' not updated: {e}");
+            }
+        }
+    }
     if flag_changes > 0 {
         tracing::info!("Reconciled {flag_changes} flag change(s) for '{account_id}'/'{folder}'");
     }
@@ -1315,15 +1335,9 @@ pub async fn set_message_read(
     cache: &Cache,
     ui: &dyn UiNotifier,
 ) -> Result<(), UnkaiError> {
-    // Optimistic cache update — instant UI feedback. Both the
-    // `mark_envelope_*` helpers also adjust `folders.unread_count`
-    // so the sidebar badge moves with the change.
-    let cache_result = if read {
-        cache.mark_envelope_read(&account_id, &folder, uid)
-    } else {
-        cache.mark_envelope_unread(&account_id, &folder, uid)
-    };
-    if let Err(e) = cache_result {
+    // Optimistic cache update — instant UI feedback. It also adjusts
+    // `folders.unread_count` so the badges move with the change.
+    if let Err(e) = cache.set_read(&account_id, &folder, uid, read) {
         tracing::warn!("cache flag update failed: {e}");
     }
 
@@ -1333,9 +1347,32 @@ pub async fn set_message_read(
 
     let account = load_account(cache, &account_id)?;
     let mut client = connect(&account, cache).await?;
-    let result = client.set_read(&folder, uid, read).await;
+    let result = store_read(client.as_mut(), &account_id, &folder, uid, read, cache).await;
     let _ = client.logout().await;
-    result
+    if result? {
+        refresh_badge_after(&account_id, &folder, cache, ui);
+    }
+    Ok(())
+}
+
+/// Tell the server that a message was read, or not.  Returns whether the
+/// cache had to be corrected: a poll may have read the old state from the
+/// server meanwhile and brought it back.
+async fn store_read(
+    client: &mut dyn MailBackend,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    read: bool,
+    cache: &Cache,
+) -> Result<bool, UnkaiError> {
+    client.set_read(folder, uid, read).await?;
+    Ok(cache
+        .set_read(account_id, folder, uid, read)
+        .unwrap_or_else(|e| {
+            tracing::warn!("cache flag update failed: {e}");
+            false
+        }))
 }
 
 /// Toggle the flag state of a message (#414) — the mail-triage
@@ -1753,19 +1790,39 @@ pub fn emit_mail_flags_updated(ui: &dyn UiNotifier, account_id: &str, folder: &s
 /// List the account's mailboxes live from the server and write-through
 /// into the cache. Called by the Sidebar's refresh path after the
 /// cache-first render.
-pub async fn fetch_folders(account_id: String, cache: &Cache) -> Result<Vec<Folder>, UnkaiError> {
+pub async fn fetch_folders(
+    account_id: String,
+    cache: &Cache,
+    ui: &dyn UiNotifier,
+) -> Result<Vec<Folder>, UnkaiError> {
     let account = load_account(cache, &account_id)?;
 
     let mut client = connect(&account, cache).await?;
-    let folders = client.list_folders().await?;
+    let result = sync_folder_list(client.as_mut(), &account_id, cache).await;
     let _ = client.logout().await;
+    if !BackendKind::of(&account).is_local() {
+        refresh_unread_badge(cache, ui);
+    }
+    result
+}
+
+/// [`fetch_folders`] over a connection that is already open.
+async fn sync_folder_list(
+    client: &mut dyn MailBackend,
+    account_id: &str,
+    cache: &Cache,
+) -> Result<Vec<Folder>, UnkaiError> {
+    let before = cache.get_folders(account_id)?;
+    let folders = client.list_folders().await?;
 
     // Write-through — cache failures are non-fatal; the live list is
     // still returned so the UI can render something useful.
-    if let Err(e) = cache.upsert_folders(&account_id, &folders) {
-        tracing::warn!("cache.upsert_folders failed: {e}");
+    if let Err(e) = cache.refresh_folders(account_id, &folders, &before) {
+        tracing::warn!("cache.refresh_folders failed: {e}");
+        return Ok(folders);
     }
-    Ok(folders)
+    // Not the server's list: some counts in the cache may be newer.
+    Ok(cache.get_folders(account_id)?)
 }
 
 pub fn get_cached_folders(account_id: String, cache: &Cache) -> Result<Vec<Folder>, UnkaiError> {
@@ -2295,10 +2352,9 @@ fn refresh_counts_after_removal(account_id: &str, cache: &Cache, ui: &dyn UiNoti
 /// all of that lives in the [`UiNotifier`] implementation now — this
 /// function only decides *when* and *what*.
 ///
-/// Called from three places: the setup hook (paint the initial badge),
-/// `check_mail_now_inner` (after polling), and `mark_as_read` (so
-/// reading a message visibly drops the count without waiting for the
-/// next sync tick).
+/// Called whenever a count may have changed: at the start, after talking
+/// to the server about a folder, and when mail is read, moved or deleted
+/// here, without waiting for the next sync tick.
 pub fn refresh_unread_badge(cache: &Cache, ui: &dyn UiNotifier) {
     let total = match cache.total_unread_count() {
         Ok(t) => t,
@@ -3214,5 +3270,211 @@ mod move_cache_tests {
         hide_for_move(&cache, "acc", "INBOX", &[1, 3], "Archive");
         settle_move(&cache, "acc", "INBOX", &[1, 3], false);
         assert_eq!(visible(&cache), [1, 2, 3]);
+    }
+}
+
+/// Every number for unread mail against a small mail server in memory.
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::collections::BTreeMap;
+    use unkai_imap::{EnvelopeBatch, FlagSnapshot};
+
+    const ACC: &str = "acc";
+    const INBOX: &str = "INBOX";
+
+    struct Server {
+        /// UID, and whether it was read.
+        mails: BTreeMap<u32, bool>,
+        /// Read in this app while the server is still listing its folders.
+        read_meanwhile: Option<(Cache, u32)>,
+    }
+
+    impl Server {
+        fn new(mails: impl IntoIterator<Item = (u32, bool)>) -> Self {
+            Self {
+                mails: mails.into_iter().collect(),
+                read_meanwhile: None,
+            }
+        }
+
+        fn envelope(uid: u32, is_read: bool) -> EmailEnvelope {
+            serde_json::from_value(serde_json::json!({
+                "uid": uid,
+                "folder": INBOX,
+                "from": "a@example.com",
+                "subject": "s",
+                "date": chrono::DateTime::from_timestamp(i64::from(uid), 0),
+                "is_read": is_read,
+                "is_starred": false,
+                "account_id": ACC,
+            }))
+            .unwrap()
+        }
+    }
+
+    #[async_trait]
+    impl MailBackend for Server {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Imap
+        }
+        async fn list_folders(&mut self) -> Result<Vec<Folder>, UnkaiError> {
+            let unread = self.mails.values().filter(|read| !**read).count();
+            if let Some((cache, uid)) = &self.read_meanwhile {
+                cache.mark_envelope_read(ACC, INBOX, *uid)?;
+            }
+            Ok(vec![Folder {
+                name: INBOX.into(),
+                delimiter: Some("/".into()),
+                attributes: Vec::new(),
+                unread_count: Some(unread as u32),
+            }])
+        }
+        async fn fetch_envelopes(
+            &mut self,
+            _: &str,
+            limit: u32,
+            since_uid: Option<u32>,
+        ) -> Result<EnvelopeBatch, UnkaiError> {
+            let newest = self.mails.iter().rev();
+            Ok(EnvelopeBatch {
+                uidvalidity: Some(1),
+                envelopes: newest
+                    .filter(|(uid, _)| since_uid.is_none_or(|since| **uid > since))
+                    .take(limit as usize)
+                    .map(|(uid, read)| Self::envelope(*uid, *read))
+                    .collect(),
+            })
+        }
+        async fn fetch_message(&mut self, _: &str, _: u32, _: &str) -> Result<Email, UnkaiError> {
+            unreachable!()
+        }
+        async fn fetch_message_with_raw(
+            &mut self,
+            _: &str,
+            _: u32,
+            _: &str,
+        ) -> Result<(Email, Option<Vec<u8>>), UnkaiError> {
+            unreachable!()
+        }
+        async fn fetch_raw_message(&mut self, _: &str, _: u32) -> Result<Vec<u8>, UnkaiError> {
+            unreachable!()
+        }
+        async fn list_all_uids(&mut self, _: &str) -> Result<Vec<u32>, UnkaiError> {
+            Ok(self.mails.keys().copied().collect())
+        }
+        async fn list_unread_uids(&mut self, _: &str) -> Result<Vec<u32>, UnkaiError> {
+            let unread = self.mails.iter().filter(|(_, read)| !**read);
+            Ok(unread.map(|(uid, _)| *uid).collect())
+        }
+        async fn set_read(&mut self, _: &str, uid: u32, read: bool) -> Result<(), UnkaiError> {
+            self.mails.insert(uid, read);
+            Ok(())
+        }
+        async fn fetch_flags(
+            &mut self,
+            _: &str,
+            uids: &[u32],
+        ) -> Result<Vec<FlagSnapshot>, UnkaiError> {
+            let known = uids.iter().filter_map(|uid| self.mails.get_key_value(uid));
+            Ok(known
+                .map(|(&uid, &is_read)| FlagSnapshot {
+                    uid,
+                    is_read,
+                    is_starred: false,
+                    is_answered: false,
+                })
+                .collect())
+        }
+    }
+
+    async fn poll(server: &mut Server, cache: &Cache, limit: u32) -> FolderPollOutcome {
+        sync_folder(server, ACC, INBOX, limit, cache).await.unwrap()
+    }
+
+    async fn list(server: &mut Server, cache: &Cache) -> Vec<Folder> {
+        sync_folder_list(server, ACC, cache).await.unwrap()
+    }
+
+    /// Next to the folder, next to the account, and in the tray.
+    fn numbers(cache: &Cache) -> (u32, u32, u32) {
+        let accounts = cache.unread_counts_by_account().unwrap();
+        (
+            cache.get_folders(ACC).unwrap()[0].unread_count.unwrap(),
+            accounts.get(ACC).copied().unwrap_or(0),
+            cache.total_unread_count().unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_new_mail_counts_once() {
+        let cache = Cache::open_in_memory().unwrap();
+        let mut server = Server::new([(1, true)]);
+        list(&mut server, &cache).await;
+        poll(&mut server, &cache, 20).await;
+
+        // The folder list already includes the new mail when the poll
+        // finds it, as at every start of the app.
+        server.mails.insert(2, false);
+        list(&mut server, &cache).await;
+        poll(&mut server, &cache, 20).await;
+        cache.mark_envelope_read(ACC, INBOX, 2).unwrap();
+        assert_eq!(numbers(&cache), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn old_mail_read_on_another_device_stops_counting() {
+        let cache = Cache::open_in_memory().unwrap();
+        let mut server = Server::new((1..=30).map(|uid| (uid, uid != 1)));
+        list(&mut server, &cache).await;
+        poll(&mut server, &cache, 50).await;
+        assert_eq!(numbers(&cache), (1, 1, 1));
+
+        // It isn't among the messages whose flags are read again.
+        server.mails.insert(1, true);
+        let outcome = poll(&mut server, &cache, 20).await;
+        assert_eq!(numbers(&cache), (0, 0, 0));
+        assert_eq!(outcome.flag_changes, 1, "the mail list has to reload");
+    }
+
+    #[tokio::test]
+    async fn mail_that_was_never_loaded_counts_everywhere() {
+        let cache = Cache::open_in_memory().unwrap();
+        let mut server = Server::new((1..=30).map(|uid| (uid, uid != 1)));
+        list(&mut server, &cache).await;
+        poll(&mut server, &cache, 20).await;
+        assert_eq!(numbers(&cache), (1, 1, 1));
+
+        server.mails.remove(&1);
+        poll(&mut server, &cache, 20).await;
+        assert_eq!(numbers(&cache), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_poll_before_the_server_knows_does_not_bring_the_number_back() {
+        let cache = Cache::open_in_memory().unwrap();
+        let mut server = Server::new([(1, false)]);
+        list(&mut server, &cache).await;
+        poll(&mut server, &cache, 20).await;
+
+        cache.set_read(ACC, INBOX, 1, true).unwrap();
+        poll(&mut server, &cache, 20).await;
+        let corrected = store_read(&mut server, ACC, INBOX, 1, true, &cache).await;
+        assert!(corrected.unwrap());
+        assert_eq!(numbers(&cache), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_slow_folder_list_does_not_bring_the_number_back() {
+        let cache = Cache::open_in_memory().unwrap();
+        let mut server = Server::new([(1, false)]);
+        list(&mut server, &cache).await;
+        poll(&mut server, &cache, 20).await;
+
+        server.read_meanwhile = Some((cache.clone(), 1));
+        let folders = list(&mut server, &cache).await;
+        assert_eq!(folders[0].unread_count, Some(0));
+        assert_eq!(numbers(&cache), (0, 0, 0));
     }
 }

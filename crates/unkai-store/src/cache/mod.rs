@@ -630,8 +630,43 @@ impl Cache {
     /// diff. The folder list is small (dozens of rows at most) so this
     /// is effectively free.
     pub fn upsert_folders(&self, account_id: &str, folders: &[Folder]) -> Result<(), CacheError> {
+        self.replace_folders(account_id, folders, None)
+    }
+
+    /// [`Self::upsert_folders`] for a list that took a while to get.
+    ///
+    /// `before` is what [`Self::get_folders`] returned before asking the
+    /// server.  An unread count that changed since then is newer than the
+    /// server's answer and stays.
+    pub fn refresh_folders(
+        &self,
+        account_id: &str,
+        folders: &[Folder],
+        before: &[Folder],
+    ) -> Result<(), CacheError> {
+        self.replace_folders(account_id, folders, Some(before))
+    }
+
+    fn replace_folders(
+        &self,
+        account_id: &str,
+        folders: &[Folder],
+        before: Option<&[Folder]>,
+    ) -> Result<(), CacheError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
+        let mut newer: std::collections::HashMap<String, Option<u32>> = Default::default();
+        if let Some(before) = before {
+            newer = tx
+                .prepare("SELECT name, unread_count FROM folders WHERE account_id = ?1")?
+                .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for folder in before {
+                if newer.get(&folder.name) == Some(&folder.unread_count) {
+                    newer.remove(&folder.name);
+                }
+            }
+        }
         tx.execute("DELETE FROM folders WHERE account_id = ?1", [account_id])?;
         {
             let mut stmt = tx.prepare(
@@ -645,7 +680,7 @@ impl Cache {
                     f.name,
                     f.delimiter,
                     attrs,
-                    f.unread_count,
+                    newer.get(&f.name).copied().flatten().or(f.unread_count),
                 ])?;
             }
         }
@@ -1097,19 +1132,22 @@ impl Cache {
         folder: &str,
         uid: u32,
     ) -> Result<(), CacheError> {
-        self.set_read(account_id, folder, uid, true)
+        self.set_read(account_id, folder, uid, true)?;
+        Ok(())
     }
 
-    fn set_read(
+    /// Whether that changed anything.
+    pub fn set_read(
         &self,
         account_id: &str,
         folder: &str,
         uid: u32,
         read: bool,
-    ) -> Result<(), CacheError> {
+    ) -> Result<bool, CacheError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        if is_read(&tx, account_id, folder, uid)? == Some(!read) {
+        let changes = is_read(&tx, account_id, folder, uid)? == Some(!read);
+        if changes {
             tx.execute(
                 "UPDATE messages SET is_read = ?4
                  WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
@@ -1118,7 +1156,7 @@ impl Cache {
             change_unread(&tx, account_id, folder, if read { -1 } else { 1 })?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(changes)
     }
 
     /// Return every cached envelope UID for a folder — used by the
@@ -1377,7 +1415,8 @@ impl Cache {
         folder: &str,
         uid: u32,
     ) -> Result<(), CacheError> {
-        self.set_read(account_id, folder, uid, false)
+        self.set_read(account_id, folder, uid, false)?;
+        Ok(())
     }
 
     /// Reconcile the cached `is_read` / `is_starred` / `is_answered`
@@ -1799,17 +1838,45 @@ impl Cache {
         Ok(row)
     }
 
-    /// Bump a folder's `unread_count` by `delta` (positive to add,
-    /// negative to subtract). Treats a `NULL` stored count as `0`.
-    /// Used by the poll path to credit newly-arrived unread mail
-    /// against the badge without waiting for a fresh `STATUS` round-trip.
-    pub fn bump_folder_unread(
+    /// Take over from the server which messages in a folder are unread.
+    /// `unread` are the UIDs of all of them, also of those not cached.
+    ///
+    /// Sets the folder's count instead of adding to it, so a mistake never
+    /// lasts longer than until the next poll.  Returns how many cached
+    /// messages changed.
+    pub fn set_unread(
         &self,
         account_id: &str,
         folder: &str,
-        delta: i64,
-    ) -> Result<(), CacheError> {
-        Ok(change_unread(&*self.conn()?, account_id, folder, delta)?)
+        unread: &[u32],
+    ) -> Result<u32, CacheError> {
+        let unread: std::collections::HashSet<u32> = unread.iter().copied().collect();
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let cached: Vec<(u32, bool)> = tx
+            .prepare("SELECT uid, is_read FROM messages WHERE account_id = ?1 AND folder = ?2")?
+            .query_map(params![account_id, folder], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut changed = 0;
+        {
+            let mut update = tx.prepare(
+                "UPDATE messages SET is_read = ?4
+                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+            )?;
+            for (uid, was_read) in cached {
+                let read = !unread.contains(&uid);
+                if read != was_read {
+                    update.execute(params![account_id, folder, uid, read])?;
+                    changed += 1;
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE folders SET unread_count = ?3 WHERE account_id = ?1 AND name = ?2",
+            params![account_id, folder, unread.len() as i64],
+        )?;
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Total unread messages across all accounts' INBOX folders.
@@ -1819,14 +1886,7 @@ impl Cache {
     /// (Archive, Trash) aren't typically surfaced as "unread" to the
     /// user even when they technically have `is_read = 0` rows.
     pub fn total_unread_count(&self) -> Result<u32, CacheError> {
-        let conn = self.conn()?;
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM messages
-             WHERE folder = 'INBOX' AND is_read = 0 AND pending_action IS NULL",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(count as u32)
+        Ok(self.unread_counts_by_account()?.values().sum())
     }
 
     /// Per-account unread INBOX count, keyed by `account_id`
@@ -1835,13 +1895,23 @@ impl Cache {
     /// Accounts with zero unread messages are *omitted* from the
     /// map so the caller can `?? 0` without the row showing up
     /// as "0 unread" in the UI.
+    ///
+    /// This is the same number the sidebar shows next to the folder.
+    /// Only an account whose folders were never listed is counted from
+    /// its cached messages.
     pub fn unread_counts_by_account(
         &self,
     ) -> Result<std::collections::HashMap<String, u32>, CacheError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT account_id, COUNT(*) FROM messages
+            "WITH listed AS (
+                 SELECT account_id, unread_count FROM folders
+                 WHERE name = 'INBOX' AND unread_count IS NOT NULL)
+             SELECT account_id, unread_count FROM listed
+             UNION ALL
+             SELECT account_id, COUNT(*) FROM messages
              WHERE folder = 'INBOX' AND is_read = 0 AND pending_action IS NULL
+               AND account_id NOT IN (SELECT account_id FROM listed)
              GROUP BY account_id",
         )?;
         let rows = stmt.query_map([], |r| {

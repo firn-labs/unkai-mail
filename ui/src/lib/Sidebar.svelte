@@ -616,7 +616,7 @@
       unlisten = await api.onAppEvent('unread-count-updated', () => {
         void refreshUnifiedUnread()
         // Per-folder badges read from the cached `folders` table,
-        // which `mark_envelope_read` and `bump_folder_unread` keep in
+        // which reading mail and every poll of a folder keep in
         // sync with mail activity. Re-read the cache here so the
         // sidebar picks up those changes without a fetch_folders
         // round-trip per poll.
@@ -663,8 +663,8 @@
   })
 
   // Cache-only reload on every other refresh signal. The cache stays
-  // correct via `mark_envelope_read` (decrements on read) and
-  // `bump_folder_unread` (increments on poll), so re-reading from the
+  // correct when mail is read here and with every poll, which takes
+  // the count over from the server, so re-reading from the
   // cache picks up those changes without a network round-trip.
   $effect(() => {
     refreshToken

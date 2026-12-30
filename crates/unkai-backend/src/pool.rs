@@ -249,6 +249,11 @@ impl MailBackend for Lent {
         self.finish(result)
     }
 
+    async fn list_unread_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
+        let result = self.begin().list_unread_uids(folder).await;
+        self.finish(result)
+    }
+
     async fn fetch_flags(
         &mut self,
         folder: &str,
