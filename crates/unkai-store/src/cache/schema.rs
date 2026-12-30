@@ -1980,6 +1980,15 @@ const MIGRATIONS: &[&str] = &[
 
     DROP TABLE renames;
     "#,
+    // v57 → v58: the accounts whose JMAP server takes an API token instead
+    // of a password.  Without this every new connection would start with a
+    // failed login.
+    r#"
+    CREATE TABLE jmap_token_logins (
+        account_id TEXT PRIMARY KEY,
+        server     TEXT NOT NULL
+    );
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"

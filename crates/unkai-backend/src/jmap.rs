@@ -20,6 +20,11 @@ use crate::{BackendKind, MailBackend};
 /// protocol to the other, its folders must be loaded again.
 const UIDVALIDITY: u32 = u32::MAX;
 
+/// From how many unread messages on their list is only loaded again if it
+/// changed.  Finding that out takes a request too, so for a short list it
+/// isn't worth it.
+const LONG_LIST: usize = 500;
+
 /// Puts JMAP behind the interface of the other mail sources, which know
 /// a message by folder and number (see `unkai_store`'s `jmap_ids`).
 pub struct JmapBackend {
@@ -28,6 +33,9 @@ pub struct JmapBackend {
     account_id: String,
     /// Folder name to mailbox ID.
     mailboxes: HashMap<String, String>,
+    /// The last long list of unread messages of a mailbox, with the
+    /// server's state of it.  Connections are used again by the next poll.
+    unread: HashMap<String, (String, Vec<String>)>,
 }
 
 impl JmapBackend {
@@ -37,6 +45,7 @@ impl JmapBackend {
             cache: cache.clone(),
             account_id: account_id.to_string(),
             mailboxes: HashMap::new(),
+            unread: HashMap::new(),
         }
     }
 
@@ -364,7 +373,7 @@ impl MailBackend for JmapBackend {
 
     async fn mark_all_as_read(&mut self, folder: &str) -> Result<(), UnkaiError> {
         let mailbox = self.mailbox(folder).await?;
-        let unread = self.client.unread_ids(&mailbox).await?;
+        let (unread, _state) = self.client.unread_ids(&mailbox).await?;
         self.client.mark_read(&unread).await
     }
 
@@ -404,8 +413,28 @@ impl MailBackend for JmapBackend {
 
     async fn list_unread_uids(&mut self, folder: &str) -> Result<Vec<u32>, UnkaiError> {
         let mailbox = self.mailbox(folder).await?;
-        let ids = self.client.unread_ids(&mailbox).await?;
-        Ok(self.uids(&mailbox, &ids).await?.into_values().collect())
+        let mut listed = self.unread.remove(&mailbox);
+        if let Some((old, ids)) = &listed {
+            let (total, state) = self.client.unread_state(&mailbox).await?;
+            if state != *old || total != Some(ids.len() as u64) {
+                listed = None;
+            }
+        }
+        let (state, ids) = match listed {
+            Some(listed) => listed,
+            None => {
+                let (ids, state) = self.client.unread_ids(&mailbox).await?;
+                (state, ids)
+            }
+        };
+        // The IDs, not the UIDs: a message that left and came back has a
+        // new one.
+        let uids = self.uids(&mailbox, &ids).await?;
+        // Servers have to send a state, but not all of them may.
+        if ids.len() >= LONG_LIST && !state.is_empty() {
+            self.unread.insert(mailbox, (state, ids));
+        }
+        Ok(uids.into_values().collect())
     }
 
     async fn fetch_flags(
