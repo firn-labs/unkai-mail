@@ -19,6 +19,7 @@ use quick_xml::events::Event;
 use reqwest::Client;
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
 
 use crate::DavService;
@@ -124,7 +125,7 @@ async fn try_resolve_home(
     let xml = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("reading principal PROPFIND body: {e}")))?;
+        .map_err(|e| network_error("reading principal PROPFIND body", e))?;
     let Some(principal_href) = extract_nested_href(&xml, "current-user-principal") else {
         return Ok(None);
     };
@@ -146,7 +147,7 @@ async fn try_resolve_home(
     let xml = home_resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("reading home-set PROPFIND body: {e}")))?;
+        .map_err(|e| network_error("reading home-set PROPFIND body", e))?;
     Ok(extract_nested_href(&xml, service.home_set())
         .map(|href| absolute_url(&origin_of(&home_final).unwrap_or_default(), &href)))
 }

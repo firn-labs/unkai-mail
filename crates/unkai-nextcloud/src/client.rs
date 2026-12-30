@@ -5,7 +5,7 @@ use reqwest::Client;
 use std::time::Duration;
 
 use unkai_core::UnkaiError;
-use unkai_core::http::client_builder;
+use unkai_core::http::{client_builder, network_error};
 use unkai_core::models::TrustedCert;
 use unkai_core::url::ensure_https;
 
@@ -25,7 +25,7 @@ pub fn build(url: &str, trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiEr
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .build()
-        .map_err(|e| UnkaiError::Network(format!("failed to build HTTP client: {e}")))
+        .map_err(|e| network_error("failed to build HTTP client", e))
 }
 
 /// Strip a trailing `/` from a server URL so our `format!("{base}/foo")`

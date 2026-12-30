@@ -44,6 +44,7 @@
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
 
 use crate::client;
@@ -118,7 +119,7 @@ pub async fn start_login(
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("login/v2 request failed: {e}")))?;
+        .map_err(|e| network_error("login/v2 request failed", e))?;
 
     if !resp.status().is_success() {
         return Err(UnkaiError::Nextcloud(format!(
@@ -165,7 +166,7 @@ pub async fn poll_login(
         .form(&[("token", poll_token)])
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("login/v2 poll failed: {e}")))?;
+        .map_err(|e| network_error("login/v2 poll failed", e))?;
 
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {

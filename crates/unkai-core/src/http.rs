@@ -5,6 +5,7 @@ use std::sync::Arc;
 use reqwest::redirect::{Attempt, Policy};
 use reqwest::{Client, ClientBuilder, Response};
 
+use crate::error::UnkaiError;
 use crate::models::TrustedCert;
 use crate::tls::build_client_config;
 use crate::url::ensure_https;
@@ -54,6 +55,17 @@ pub fn describe(error: &reqwest::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+/// The error for a request that failed. `what` names it to the user.
+///
+/// The UI finds out from the causes that a certificate isn't trusted. The
+/// URL is left out, because a query can hold names and addresses.
+///
+/// Not for an answer that can't be parsed: that cause can quote the answer,
+/// which after a login holds the app password.
+pub fn network_error(what: &str, error: reqwest::Error) -> UnkaiError {
+    UnkaiError::Network(format!("{what}: {}", describe(&error.without_url())))
 }
 
 /// The body of an answer, or `None` if it is larger than `max` bytes.

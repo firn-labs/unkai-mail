@@ -6,7 +6,7 @@ use reqwest::{Client, ClientBuilder, Method, Response};
 use std::time::Duration;
 
 use unkai_core::UnkaiError;
-use unkai_core::http::client_builder;
+use unkai_core::http::{client_builder, network_error};
 use unkai_core::models::TrustedCert;
 use unkai_core::url::ensure_https;
 
@@ -39,7 +39,7 @@ fn finish(builder: ClientBuilder) -> Result<Client, UnkaiError> {
         .timeout(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(15))
         .build()
-        .map_err(|e| UnkaiError::Network(format!("failed to build DAV HTTP client: {e}")))
+        .map_err(|e| network_error("failed to build DAV HTTP client", e))
 }
 
 /// PROPFIND with a given depth and XML body.
@@ -64,7 +64,7 @@ pub async fn propfind(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("PROPFIND {url}: {e}")))
+        .map_err(|e| network_error(&format!("PROPFIND {url}"), e))
 }
 
 /// REPORT against a collection. `Depth: 1` is what every
@@ -86,7 +86,7 @@ pub async fn report(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("REPORT {url}: {e}")))
+        .map_err(|e| network_error(&format!("REPORT {url}"), e))
 }
 
 /// What has to be true for a PUT to go through. The server answers 412
@@ -121,7 +121,7 @@ pub async fn put(
     };
     req.send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("PUT {url}: {e}")))
+        .map_err(|e| network_error(&format!("PUT {url}"), e))
 }
 
 /// Etags travel quoted, the cache stores them without.
@@ -184,7 +184,7 @@ async fn delete_resource_inner(
     }
     req.send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("DELETE {url}: {e}")))
+        .map_err(|e| network_error(&format!("DELETE {url}"), e))
 }
 
 /// Strip a trailing `/` from a server URL.

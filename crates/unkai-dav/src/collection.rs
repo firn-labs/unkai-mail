@@ -4,6 +4,7 @@
 //! it. Only the real collections of the service are kept.
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 use unkai_core::models::TrustedCert;
 
 use crate::DavService;
@@ -63,7 +64,7 @@ pub async fn list_collections(
     let xml = resp
         .text()
         .await
-        .map_err(|e| UnkaiError::Network(format!("reading PROPFIND body: {e}")))?;
+        .map_err(|e| network_error("reading PROPFIND body", e))?;
     let found = parse_collections(service, &xml, &origin_of(home_url)?)?;
     tracing::info!("{label}: discovered {} collection(s)", found.len());
     Ok(found)

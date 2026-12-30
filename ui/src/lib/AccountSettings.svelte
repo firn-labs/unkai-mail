@@ -8,6 +8,7 @@
    */
 
   import * as api from './api'
+  import CertFingerprints from './CertFingerprints.svelte'
   import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { probeCertificates, type MailServers } from './probeCertificates'
   import { serverOrigin } from './serverUrl'
@@ -2599,20 +2600,7 @@
         {m.account_settings_cert_explainer()}
       </p>
 
-      {#each trustPrompt.servers as server}
-        <div class="text-xs text-surface-500 mb-1">
-          <span class="font-mono">{server.host}</span> ·
-          {m.account_setup_cert_fingerprint({ count: server.chain.length - 1 })}
-        </div>
-        <ul class="font-mono text-xs wrap-break-word p-2 rounded-lg bg-surface-100 dark:bg-surface-800 mb-3 space-y-1">
-          {#each server.chain as entry, i (entry.sha256)}
-            <li>
-              <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
-              {entry.sha256}
-            </li>
-          {/each}
-        </ul>
-      {/each}
+      <CertFingerprints servers={trustPrompt.servers} />
 
       {#if trustError}
         <p class="text-xs text-error-500 mb-3 wrap-break-word">{trustError}</p>

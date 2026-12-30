@@ -26,6 +26,7 @@
 
   import * as api from './api'
   import type { ProbedCert, TrustedCert } from './api'
+  import CertFingerprints from './CertFingerprints.svelte'
   import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
   import { formatError } from './errors'
   import { serverHostPort } from './serverUrl'
@@ -251,23 +252,7 @@
         <p class="text-xs text-surface-500 mb-3">
           {m.nextcloud_connect_cert_explainer()}
         </p>
-        <p class="text-xs mb-1">
-          <span class="text-surface-500">{m.nextcloud_connect_cert_host_label()}</span>
-          <span class="font-mono">{pendingCert.host}</span>
-        </p>
-        <div class="text-xs mb-3">
-          <p class="text-surface-500 mb-1">
-            {m.nextcloud_connect_cert_fingerprint({ count: pendingCert.chain.length - 1 })}
-          </p>
-          <ul class="space-y-1">
-            {#each pendingCert.chain as entry, i (entry.sha256)}
-              <li class="font-mono break-all">
-                <span class="text-surface-500">{i === 0 ? m.account_settings_cert_leaf() : m.account_settings_cert_intermediate({ n: i })}</span>
-                {entry.sha256}
-              </li>
-            {/each}
-          </ul>
-        </div>
+        <CertFingerprints servers={[pendingCert]} />
         <div class="flex gap-2">
           <button
             type="button"
