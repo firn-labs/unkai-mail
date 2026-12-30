@@ -18,7 +18,7 @@ use unkai_store::settings_sync;
 
 use crate::compose::try_drain_outbox_entry;
 use crate::mail::{
-    UrlhausError, check_mail_now_inner, fetch_message_inner, refresh_urlhaus_inner,
+    UrlhausError, check_mail_now_inner, fetch_folders, fetch_message_inner, refresh_urlhaus_inner,
     verify_pending_signatures,
 };
 use crate::notify::{EventReminderPayload, MessageReminderPayload};
@@ -31,6 +31,14 @@ use crate::system::UNKAI_TEMP_ROOT;
 /// Minimum enforced sync interval — guards against a hand-edited
 /// `app_settings.json` DOSing the user's mail server.
 pub const MIN_SYNC_INTERVAL_SECS: u64 = 30;
+
+/// The folder lists are first refreshed this long after the start, so the
+/// inbox and the folder on screen have the connection to themselves.
+const FOLDER_COUNTS_DELAY: Duration = Duration::from_secs(30);
+
+/// Pause between two refreshes of the folder lists.  IMAP needs a command
+/// per folder for it.
+const FOLDER_COUNTS_PAUSE: Duration = Duration::from_secs(15 * 60);
 
 /// How often the outbox is searched for mail whose next attempt is due.
 const OUTBOX_TICK_SECS: u64 = 30;
@@ -404,6 +412,39 @@ pub async fn prerender_inboxes_on_launch(ctx: &AppContext) {
     }
 }
 
+/// Whether the user wants background sync, and how often.
+async fn sync_settings(ctx: &AppContext) -> (bool, Duration) {
+    let s = ctx.settings.read().await;
+    (
+        s.background_sync_enabled,
+        Duration::from_secs(s.background_sync_interval_secs.max(MIN_SYNC_INTERVAL_SECS)),
+    )
+}
+
+/// Keeps the unread counts of all folders current (#742).  [`background_sync_loop`]
+/// only looks at the inbox, and the mail itself is loaded when a folder is
+/// opened.
+pub async fn folder_counts_loop(ctx: AppContext) {
+    tokio::time::sleep(FOLDER_COUNTS_DELAY).await;
+    loop {
+        let (enabled, interval) = sync_settings(&ctx).await;
+        if enabled {
+            refresh_folder_counts(&ctx).await;
+        }
+        // Who wants less traffic than this gets less.
+        tokio::time::sleep(interval.max(FOLDER_COUNTS_PAUSE)).await;
+    }
+}
+
+/// One account after the other, to keep it to one connection.
+async fn refresh_folder_counts(ctx: &AppContext) {
+    for account in account_store::load_accounts(&ctx.cache).unwrap_or_default() {
+        if let Err(e) = fetch_folders(account.id.clone(), &ctx.cache, ctx.ui.as_ref()).await {
+            tracing::warn!("folder counts of '{}' not refreshed: {e}", account.id);
+        }
+    }
+}
+
 /// Periodic poll. Re-reads the settings snapshot each tick so the user
 /// can toggle sync on/off or change the interval and have it take
 /// effect on the next cycle without restarting the loop.
@@ -419,13 +460,7 @@ pub async fn background_sync_loop(ctx: AppContext) {
     }
 
     loop {
-        let (enabled, interval) = {
-            let s = ctx.settings.read().await;
-            (
-                s.background_sync_enabled,
-                Duration::from_secs(s.background_sync_interval_secs.max(MIN_SYNC_INTERVAL_SECS)),
-            )
-        };
+        let (enabled, interval) = sync_settings(&ctx).await;
 
         tokio::time::sleep(interval).await;
 
