@@ -82,7 +82,7 @@ async fn probe(client: &Client, server: Url) -> Option<String> {
             None
         }
         Err(e) => {
-            debug!("no JMAP server at {server}: {}", describe(&e));
+            debug!("no JMAP server at {server}: {}", describe(e));
             None
         }
     }
