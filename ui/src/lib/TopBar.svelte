@@ -234,7 +234,7 @@
       profileMenuOpen = true
     }}
   >
-    <LogoMark size={28} lit={unreadMail > 0} />
+    <LogoMark size={28} />
     <span class="uk-grow uk-col">
       <span class="uk-el font-semibold leading-[18px]">{currentProfile?.name ?? 'Unkai Mail'}</span>
       <!-- i18n-ignore: the name of the app -->

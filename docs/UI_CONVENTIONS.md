@@ -80,7 +80,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 ### 8. Icons
 
 - Every icon comes from `Icon.svelte` (24×24, line 1.6, round ends, `currentColor`): 18 px next to text, 16 px in small buttons. Characters such as `✕` or `▸` are not icons, and neither are emoji. An emoji is only right where the user picked it for a folder, list, account or profile.
-- The logo is `LogoMark`. It lights up while there is new mail.
+- The logo is `LogoMark`. It shows the app icon the user picked.
 
 ### 9. Motion
 

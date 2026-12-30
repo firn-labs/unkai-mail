@@ -103,9 +103,9 @@ fn percent_decode(s: &str) -> String {
 
 /// Custom URI scheme handler for `unkai-logo://localhost/<style>`.
 /// Used by the Settings picker to render preview tiles via plain
-/// `<img src="unkai-logo://localhost/cloud">` — same trick the
+/// `<img src="unkai-logo://localhost/storm">` — same trick the
 /// `contact-photo` scheme uses for avatars.  Unknown style →
-/// the default (matches the runtime behaviour, so the preview
+/// storm fallback (matches the runtime behaviour, so the preview
 /// can't deceive the user).
 pub fn logo_protocol(
     _ctx: UriSchemeContext<'_, tauri::Wry>,

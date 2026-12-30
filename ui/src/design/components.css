@@ -1025,8 +1025,25 @@
     grid-template-rows: 56px minmax(0, 1fr) 56px;
     background: var(--uk-chrome);
   }
-  .uk-app.flat {
-    grid-template-rows: 56px minmax(0, 1fr) 12px;
+  /* Without the line of the day the page reaches down to the edge, and the
+     time of the last sync moves below the side. */
+  @media (min-width: 901px) {
+    .uk-app.flat {
+      position: relative;
+      grid-template-rows: 56px minmax(0, 1fr) 12px;
+    }
+    .uk-app.flat .uk-side {
+      margin-bottom: 44px;
+    }
+    .uk-app.flat .uk-hz {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 56px;
+    }
+    .uk-app.flat .uk-cmp {
+      --uk-cmp-b: 12px;
+    }
   }
   .uk-top {
     display: flex;
@@ -1292,9 +1309,11 @@
   .uk-cmp {
     position: fixed;
     right: 12px;
-    top: 56px;
-    bottom: 56px;
-    width: min(796px, calc(100% - 24px));
+    /* `--uk-cmp-w` and `-h` are what the user dragged it to. */
+    --uk-cmp-b: 56px;
+    top: max(56px, calc(100% - var(--uk-cmp-b) - var(--uk-cmp-h, 100vh)));
+    bottom: var(--uk-cmp-b);
+    width: min(var(--uk-cmp-w, 796px), calc(100% - 24px));
     z-index: 45;
     background: var(--uk-sheet);
     border-radius: 14px;

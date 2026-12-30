@@ -31,6 +31,7 @@
   import Icon from './lib/Icon.svelte'
   import TopBar, { type ShellView } from './lib/TopBar.svelte'
   import DayHorizon from './lib/DayHorizon.svelte'
+  import { logoStyle } from './lib/logoStyle.svelte'
   import { initUpdater, type AppSettingsUpdater } from './lib/updaterStore.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import MailList from './lib/MailList.svelte'
@@ -626,9 +627,12 @@
    *  render must never overwrite a newer profile's identity. */
   let windowIdentitySeq = 0
   $effect(() => {
+    if (appPrefs?.logo_style) logoStyle.current = appPrefs.logo_style
+  })
+  $effect(() => {
     const p = currentProfile
     const multi = profileStore.profiles.length > 1
-    const style = appPrefs?.logo_style ?? 'cloud'
+    const style = appPrefs?.logo_style ?? 'storm'
     if (!p) return
     const title = profileWindowTitle(p, multi)
     const badge = multi ? p.icon : null
@@ -717,6 +721,13 @@
 
   /** The settings as they were last loaded. */
   let appPrefs = $state<AppPrefs | null>(null)
+
+  const horizonOn = $derived((appPrefs?.day_horizon_enabled ?? true) && ncCaps.hasAny)
+  /** Shown in the bar at the bottom.  With the line off, the bar is only
+   *  there while it holds one of these; the page gets its place. */
+  const draftsAside = $derived(
+    composes.filter((c) => c.id !== activeComposeId).map((c) => ({ id: c.id, subject: c.currentSubject })),
+  )
 
   const notifications = new DesktopNotifications(() => appPrefs)
 
@@ -2603,7 +2614,7 @@
        A view brings its own sidebar (`uk-side`) and its page
        (`uk-sheet`). -->
   <div
-    class={['uk-app', sideOpen && 'uk-side-open']}
+    class={['uk-app', sideOpen && 'uk-side-open', !horizonOn && draftsAside.length === 0 && 'flat']}
     inert={mailImportOpen || addAccountOpen}
   >
     <!-- Keyed on the switch epoch (#535): a switch-in-place remounts the
@@ -2805,13 +2816,11 @@
 
     {#key profileSwitchEpoch}
       <DayHorizon
-        enabled={(appPrefs?.day_horizon_enabled ?? true) && ncCaps.hasAny}
+        enabled={horizonOn}
         syncing={mailRefreshing}
         {syncedAt}
         {unreachable}
-        drafts={composes
-          .filter((c) => c.id !== activeComposeId)
-          .map((c) => ({ id: c.id, subject: c.currentSubject }))}
+        drafts={draftsAside}
         refreshToken={horizonToken}
         onsync={syncNow}
         onopencalendar={() => onSelectView('calendar')}

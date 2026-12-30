@@ -45,8 +45,7 @@ export interface ThemeOption {
   custom?: boolean
 }
 
-/** The app's own themes: one design in six colours.  The colour also picks
- *  the app icon that goes with it, see `logoStyleOf`. */
+/** The app's own themes: one design in six colours. */
 export const UNKAI_THEMES: { id: string; label: () => string; color: string }[] = [
   { id: 'unkai', label: m.theme_color_unkai, color: '#37568a' },
   { id: 'unkai-copper', label: m.theme_color_copper, color: '#96481b' },
@@ -60,10 +59,23 @@ export function isUnkaiTheme(id: string): boolean {
   return UNKAI_THEMES.some((t) => t.id === id)
 }
 
-/** The app icon in the colour of a theme: `unkai-rose` → `cloud-rose`. */
-export function logoStyleOf(themeId: string): string {
-  return themeId.replace(/^unkai/, 'cloud')
-}
+/** The app icons.  The backend knows them by the same names (`tray.rs`). */
+export const LOGO_STYLES: { id: string; label: () => string }[] = [
+  { id: 'storm', label: m.settings_design_icon_storm },
+  { id: 'dawn', label: m.settings_design_icon_dawn },
+  { id: 'mint', label: m.settings_design_icon_mint },
+  { id: 'sky', label: m.settings_design_icon_sky },
+  { id: 'twilight', label: m.settings_design_icon_twilight },
+  { id: 'copper', label: m.settings_design_icon_copper },
+  { id: 'forest', label: m.settings_design_icon_forest },
+  { id: 'midnight', label: m.settings_design_icon_midnight },
+  { id: 'ocean', label: m.settings_design_icon_ocean },
+  { id: 'rose', label: m.settings_design_icon_rose },
+  { id: 'slate', label: m.settings_design_icon_slate },
+  { id: 'sunset', label: m.settings_design_icon_sunset },
+  { id: 'monochrome-black', label: m.settings_design_icon_monochrome_black },
+  { id: 'monochrome-white', label: m.settings_design_icon_monochrome_white },
+]
 
 /** The Skeleton themes and what the picker says about them. */
 const STOCK_DESCRIPTIONS: Record<string, () => string> = {

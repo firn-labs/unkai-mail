@@ -35,7 +35,7 @@ use unkai_core::UnkaiError;
 use crate::badge;
 use crate::registry::ProfileRegistry;
 use crate::toast;
-use crate::tray::{TrayBaseIcon, TrayIcons, logo_bytes_for};
+use crate::tray::{TrayBaseIcon, decode_logo_png, logo_bytes_for};
 
 /// Pushes one profile's application-layer notifications out over
 /// Tauri's IPC and into the native chrome.
@@ -104,11 +104,7 @@ impl TauriNotifier {
         let base = self.app.state::<TrayBaseIcon>();
         match base.0.lock() {
             Ok(guard) => {
-                let bitmap = if aggregate == 0 {
-                    guard.quiet.clone()
-                } else {
-                    guard.lit.clone()
-                };
+                let bitmap = guard.clone();
                 drop(guard);
                 let badged =
                     badge::render_tray_icon(&bitmap.rgba, bitmap.width, bitmap.height, aggregate);
@@ -271,9 +267,10 @@ impl UiNotifier for TauriNotifier {
         let bytes = logo_bytes_for(style);
 
         // Decode once up front so a bad slug fails before we touch any
-        // running state.  An unknown slug gives the default logo, so
-        // this should always succeed.
-        let icons = TrayIcons::for_style(style)?;
+        // running state.  `decode_logo_png` falls back to storm
+        // internally if the slug is unknown, so this should always
+        // succeed for reasonable inputs.
+        let bitmap = decode_logo_png(bytes)?;
 
         // Swap the tray base bitmap so the next badge re-render uses
         // the new style, then repaint immediately with the current
@@ -282,7 +279,7 @@ impl UiNotifier for TauriNotifier {
         if let Some(tray_state) = self.app.try_state::<TrayBaseIcon>()
             && let Ok(mut guard) = tray_state.0.lock()
         {
-            *guard = icons;
+            *guard = bitmap;
         }
         let aggregate = match self.app.try_state::<ProfileRegistry>() {
             Some(reg) => reg.unread_sum(),

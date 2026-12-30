@@ -45,6 +45,7 @@
   import AttachmentThumb, { prewarm as prewarmAttachmentThumb } from './AttachmentThumb.svelte'
   import { openAttachment } from './attachmentOpen'
   import { mentionsAttachment } from './attachmentMentions'
+  import { resizableCorner } from './resizableCorner'
   import { m } from '../paraglide/messages'
   import { getLocale, locales, type Locale } from '../paraglide/runtime'
   import { LOCALE_LABELS } from './i18n/localeLabels'
@@ -2714,6 +2715,7 @@
   aria-hidden={minimized}
   tabindex="-1"
   onkeydowncapture={onComposeKeydownCapture}
+  {@attach !inStandaloneWindow && resizableCorner()}
 >
   <header class="uk-r h-[52px] flex-none gap-0.5! pl-5 pr-2.5">
     <h2 class="uk-grow uk-el text-base font-semibold leading-[22px]">{title}</h2>

@@ -57,7 +57,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_old_defaults_move_to_the_new_look() {
+    fn only_the_old_default_moves_to_the_new_look() {
         let read = |json: &str| {
             let mut settings: AppSettings = serde_json::from_str(json).expect("deserialize");
             settings.adopt_new_look();
@@ -66,7 +66,7 @@ mod tests {
         let is = |theme: &str, logo: &str| (theme.to_string(), logo.to_string());
         assert_eq!(
             read(r#"{"theme_name":"cerberus","logo_style":"storm"}"#),
-            is("unkai", "cloud")
+            is("unkai", "storm")
         );
         assert_eq!(
             read(r#"{"theme_name":"pine","logo_style":"mint"}"#),

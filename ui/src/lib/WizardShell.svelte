@@ -53,7 +53,7 @@
     {#key step}
       <div class="uk-scr flex flex-col gap-6 px-10 pt-9 pb-6">
         <div class="uk-r gap-3!">
-          <LogoMark size={40} lit />
+          <LogoMark size={40} />
           <span class="uk-s2 uk-grow">{m.tour_step_of({ n: step + 1, total: steps.length })}</span>
           {#if oncancel}
             <button type="button" class="uk-ib" onclick={oncancel} aria-label={m.account_setup_close_label()} title={m.account_setup_close_title()}>

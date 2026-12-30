@@ -165,7 +165,9 @@ Skeleton provides the colour scales of the themes, nothing else: its classes (`b
 - **`App.svelte` puts together** `TopBar` (profile, tabs, search, mode, settings), the open view, `DayHorizon` at the bottom, open messages (`Compose`) and the message with "Undo". Which tabs exist depends on the Nextcloud capabilities.
 - **`DayHorizon` only reads the cache**: events, tasks due today and mail reminders (`list_message_reminders`). It must never cause a request. The arithmetic is in `dayHorizon.ts`. At its left is when mail was last fetched, from the `mail-checked` event.
 - **Every archive or delete of a mail goes through `removals`** (`undo.svelte.ts`). The mail leaves the screen at once, the server is asked some seconds later, and "Undo" only shows it again. A view hands over what to ask the server (`run`) and never does it itself.
-- **The logo is `LogoMark`**, lit while there is unread mail. The tray and the windows use the PNG files in `logos/unkai-logo-v3/`, picked by `logo_style`, which follows the colour the user chose.
+- **The logo is `LogoMark`**, in the style from `logoStyle.svelte.ts`. The backend serves the same pictures (`unkai-logo:`) that the tray and the windows use, picked by `logo_style`. The colour of the app doesn't change it.
+- **Compose is resized through `resizableCorner.ts`**, lists and sides through `resizableSidebar.ts`.
+- **With the line of the day switched off** the shell is `uk-app flat`: the page reaches down to the edge, and the time of the last sync sits below the side.
 
 ### Rows, menus and dialogs
 

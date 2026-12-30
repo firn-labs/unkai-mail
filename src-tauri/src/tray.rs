@@ -13,27 +13,11 @@ use unkai_core::UnkaiError;
 use crate::registry::ProfileRegistry;
 use crate::{farewell, windows};
 
-/// The *current* tray icon in raw RGBA, onto which the badge renderer
-/// overlays the unread count.  Wrapped in a `Mutex` so `set_logo_style`
-/// can hot-swap the bitmaps when the user picks a different style without
-/// restarting the app.
-pub struct TrayBaseIcon(pub std::sync::Mutex<TrayIcons>);
-
-/// One logo style: quiet, and lit while there is unread mail.
-#[derive(Clone)]
-pub struct TrayIcons {
-    pub quiet: TrayBaseIconBitmap,
-    pub lit: TrayBaseIconBitmap,
-}
-
-impl TrayIcons {
-    pub fn for_style(style: &str) -> Result<Self, UnkaiError> {
-        Ok(Self {
-            quiet: decode_logo_png(logo_bytes_for(style))?,
-            lit: decode_logo_png(lit_logo_bytes_for(style))?,
-        })
-    }
-}
+/// Raw RGBA of the *current* tray base icon — i.e. the icon the
+/// badge renderer overlays the unread count onto.  Wrapped in a
+/// `Mutex` so `set_logo_style` can hot-swap the bitmap when the
+/// user picks a different style without restarting the app.
+pub struct TrayBaseIcon(pub std::sync::Mutex<TrayBaseIconBitmap>);
 
 #[derive(Clone)]
 pub struct TrayBaseIconBitmap {
@@ -46,31 +30,9 @@ pub struct TrayBaseIconBitmap {
 /// compile time so the picker doesn't depend on runtime resources.
 /// 256 px is the right pick: large enough that downscales for the
 /// 32 px tray and the 16/32 px Windows window icon stay sharp,
-/// small enough that all styles together stay far below 1 MB.
+/// small enough that all 7 styles together add < 100 KB to the
+/// binary.
 pub mod logo_assets {
-    /// The current set: a cloud rising out of an envelope, quiet and lit.
-    macro_rules! cloud {
-        ($quiet:ident, $lit:ident, $folder:literal) => {
-            pub const $quiet: &[u8] = include_bytes!(concat!(
-                "../../logos/unkai-logo-v3/png/",
-                $folder,
-                "/unkai-256.png"
-            ));
-            pub const $lit: &[u8] = include_bytes!(concat!(
-                "../../logos/unkai-logo-v3/png/",
-                $folder,
-                "/unkai-lit-256.png"
-            ));
-        };
-    }
-    cloud!(CLOUD, CLOUD_LIT, "unkai");
-    cloud!(CLOUD_COPPER, CLOUD_COPPER_LIT, "copper");
-    cloud!(CLOUD_FOREST, CLOUD_FOREST_LIT, "forest");
-    cloud!(CLOUD_OCEAN, CLOUD_OCEAN_LIT, "ocean");
-    cloud!(CLOUD_ROSE, CLOUD_ROSE_LIT, "rose");
-    cloud!(CLOUD_SLATE, CLOUD_SLATE_LIT, "slate");
-
-    // ── The sets of earlier versions, for whoever picked one ─────
     pub const STORM: &[u8] = include_bytes!("../../logos/unkai-logo/png/storm/unkai-256.png");
     pub const DAWN: &[u8] = include_bytes!("../../logos/unkai-logo/png/dawn/unkai-256.png");
     pub const MINT: &[u8] = include_bytes!("../../logos/unkai-logo/png/mint/unkai-256.png");
@@ -96,17 +58,11 @@ pub mod logo_assets {
 }
 
 /// Map a style slug to the embedded PNG bytes.  Unknown slug →
-/// fall back to the default so a stray value (mistyped settings file,
+/// fall back to storm so a stray value (mistyped settings file,
 /// future-renamed style) can never leave the tray with no icon.
 pub fn logo_bytes_for(style: &str) -> &'static [u8] {
     match style {
-        "cloud-copper" => logo_assets::CLOUD_COPPER,
-        "cloud-forest" => logo_assets::CLOUD_FOREST,
-        "cloud-ocean" => logo_assets::CLOUD_OCEAN,
-        "cloud-rose" => logo_assets::CLOUD_ROSE,
-        "cloud-slate" => logo_assets::CLOUD_SLATE,
         // v1 styles (atmospheric set)
-        "storm" => logo_assets::STORM,
         "dawn" => logo_assets::DAWN,
         "mint" => logo_assets::MINT,
         "sky" => logo_assets::SKY,
@@ -121,21 +77,7 @@ pub fn logo_bytes_for(style: &str) -> &'static [u8] {
         "rose" => logo_assets::ROSE,
         "slate" => logo_assets::SLATE,
         "sunset" => logo_assets::SUNSET,
-        _ => logo_assets::CLOUD,
-    }
-}
-
-/// The same while there is unread mail: the cloud lights up.  The styles
-/// of earlier versions have only one picture.
-pub fn lit_logo_bytes_for(style: &str) -> &'static [u8] {
-    match style {
-        "cloud" => logo_assets::CLOUD_LIT,
-        "cloud-copper" => logo_assets::CLOUD_COPPER_LIT,
-        "cloud-forest" => logo_assets::CLOUD_FOREST_LIT,
-        "cloud-ocean" => logo_assets::CLOUD_OCEAN_LIT,
-        "cloud-rose" => logo_assets::CLOUD_ROSE_LIT,
-        "cloud-slate" => logo_assets::CLOUD_SLATE_LIT,
-        other => logo_bytes_for(other),
+        _ => logo_assets::STORM,
     }
 }
 
@@ -168,15 +110,15 @@ pub fn build(app: &mut App, logo_style: &str) -> Result<(), Box<dyn std::error::
         ],
     )?;
 
-    // Falls back to the default if decoding fails for any reason — keeps
+    // Falls back to "storm" if decoding fails for any reason — keeps
     // the tray from coming up blank on a malformed settings file.
     let style_bytes = logo_bytes_for(logo_style);
-    let initial_icons = TrayIcons::for_style(logo_style).unwrap_or_else(|e| {
+    let initial_bitmap = decode_logo_png(style_bytes).unwrap_or_else(|e| {
         tracing::warn!(
             "logo style '{logo_style}' failed to decode ({e}); \
-                     falling back to the default"
+                     falling back to storm"
         );
-        TrayIcons::for_style("cloud").expect("the default logo must always decode")
+        decode_logo_png(logo_assets::STORM).expect("storm logo PNG must always decode")
     });
 
     // Reflect the chosen style on the main window — the
@@ -192,9 +134,9 @@ pub fn build(app: &mut App, logo_style: &str) -> Result<(), Box<dyn std::error::
     // Tauri's `Image::from_bytes` decodes into owned RGBA
     // (`Image<'static>`), which is what `TrayIconBuilder`
     // wants.  Using `from_bytes` again here (instead of
-    // `Image::new(&initial_icons.quiet.rgba, ...)`) sidesteps a
+    // `Image::new(&initial_bitmap.rgba, ...)`) sidesteps a
     // borrow-vs-move conflict where we want to *also*
-    // hand `initial_icons` to the managed-state stash.
+    // hand `initial_bitmap` to the managed-state stash.
     let tray_icon = tauri::image::Image::from_bytes(style_bytes)
         .map_err(|e| UnkaiError::Other(format!("decode tray icon: {e}")))?;
 
@@ -202,7 +144,7 @@ pub fn build(app: &mut App, logo_style: &str) -> Result<(), Box<dyn std::error::
     // renderer (and `set_logo_style`) can re-composite
     // without re-reading the PNG on every unread-count
     // change or style swap.
-    app.manage(TrayBaseIcon(std::sync::Mutex::new(initial_icons)));
+    app.manage(TrayBaseIcon(std::sync::Mutex::new(initial_bitmap)));
 
     let tray_builder = TrayIconBuilder::with_id("unkai-main");
     #[cfg(target_os = "linux")]

@@ -127,8 +127,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
     /// User-selected app-icon style (taskbar / tray / window).  One
-    /// of the slugs known to the runtime (`cloud`, `cloud-copper`, …, and
-    /// the styles of earlier versions such as `storm`).
+    /// of the slugs known to the runtime (`storm`, `dawn`, `copper`, …).
     /// `set_logo_style` swaps the running tray and main-window icon
     /// to this style and persists it; on next boot the chosen icon
     /// is reapplied before the window is shown.  Note: the .exe icon
@@ -335,7 +334,7 @@ pub enum ShareOpenMode {
 }
 
 fn default_logo_style() -> String {
-    "cloud".to_string()
+    "storm".to_string()
 }
 
 /// The look this version ships with, see [`AppSettings::adopt_new_look`].
@@ -500,8 +499,8 @@ impl Default for AppSettings {
 impl AppSettings {
     /// Move settings from before the redesign to the new default look.
     ///
-    /// Only the old defaults change: whoever picked another theme or
-    /// another icon keeps it.  Runs once per file, so a user who goes
+    /// Only the old default changes: whoever picked another theme
+    /// keeps it.  Runs once per file, so a user who goes
     /// back to the old theme afterwards stays there.
     pub fn adopt_new_look(&mut self) {
         if self.look_version >= LOOK_VERSION {
@@ -509,9 +508,6 @@ impl AppSettings {
         }
         if self.theme_name == "cerberus" {
             self.theme_name = "unkai".to_string();
-        }
-        if self.logo_style == "storm" {
-            self.logo_style = default_logo_style();
         }
         self.look_version = LOOK_VERSION;
     }

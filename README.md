@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="logos/unkai-logo-v3/png/unkai/unkai-lit-256.png" alt="Unkai Mail" width="160" />
+<img src="https://raw.githubusercontent.com/firn-labs/unkai-mail/main/logos/unkai-logo/png/storm/unkai-256.png" alt="Unkai Mail" width="160" />
 
 # Unkai Mail
 
@@ -216,7 +216,7 @@ verification across IMAP, SMTP, and JMAP:
 
 ### 🎨 Themable, accessible, fast
 
-- Six colours made for Unkai, which the app icon follows, plus the 22
+- Six colours made for Unkai and 14 app icons, plus the 22
   [Skeleton](https://www.skeleton.dev) themes and your own CSS from the
   Skeleton Theme Generator.
 - Light, dark or like the system, on top of any theme.
@@ -442,11 +442,10 @@ Contacts, Office, Notes).
 ## Theming
 
 *Settings → Appearance* has six colours made for Unkai: Unkai, Copper,
-Forest, Ocean, Rose and Slate. The app icon in the tray, the window and
-the taskbar follows the colour, and its cloud lights up while there is
-unread mail. All of them come in light and dark.
+Forest, Ocean, Rose and Slate, all in light and dark. Below them you pick
+one of 14 icons for the tray, the window and the taskbar.
 
-Below that you can pick one of the 22 themes of
+You can also use one of the 22 themes of
 [Skeleton](https://www.skeleton.dev), or import a CSS file from its
 [Theme Generator](https://themes.skeleton.dev).
 
@@ -492,7 +491,7 @@ Tracked in [GitHub Issues](https://github.com/firn-labs/unkai-mail/issues).
 - Infinite scroll for older mails / search results
 - System tray + desktop notifications
 - Localization (English + German) via Paraglide
-- Own design in six colours with matching app icon, Skeleton themes + custom theme import
+- Own design in six colours, 14 app icons, Skeleton themes + custom theme import
 - Local MCP server for BYO AI agents ([#419](https://github.com/firn-labs/unkai-mail/issues/419),
   [docs/mcp.md](docs/mcp.md)) — per-tool permissions, no send tool
 - Profiles — fully separate mail universes with per-profile encrypted

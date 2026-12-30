@@ -26,7 +26,7 @@
     UNKAI_THEMES,
     applyTheme,
     isUnkaiTheme,
-    logoStyleOf,
+    LOGO_STYLES,
     type ThemeMode,
   } from './theme'
   import { applyUiScale, effectiveScale } from './uiScale'
@@ -201,8 +201,7 @@
     custom_themes?: CustomThemeRow[]
     /** Today's events and tasks at the bottom of the window. */
     day_horizon_enabled: boolean
-    /** The app icon for tray, window and taskbar.  Goes with the
-     *  colour, see `logoStyleOf`. */
+    /** The app icon, one of `LOGO_STYLES`. */
     logo_style?: string
     /** #191 manual UI-scale (0.7 .. 1.5). */
     ui_scale?: number
@@ -271,7 +270,7 @@
     auto_open_meetings: false,
     autostart_enabled: false,
     custom_themes: [],
-    logo_style: 'cloud',
+    logo_style: 'storm',
     day_horizon_enabled: true,
     ui_scale: 1.0,
     ui_scale_auto: true,
@@ -308,10 +307,7 @@
     trustedSenders = listTrustedSenders()
   }
 
-  /** The colours of the app itself: they pick the app icon too. */
-  async function pickColor(id: string) {
-    onThemeChange(id, appSettings.theme_mode)
-    const style = logoStyleOf(id)
+  async function pickLogo(style: string) {
     try {
       await api.settings.setLogoStyle({ style })
       appSettings.logo_style = style
@@ -863,15 +859,30 @@
                     on ? 'shadow-[inset_0_0_0_2px_var(--uk-acc)]' : 'shadow-[inset_0_0_0_1px_var(--uk-line)] hover:bg-(--uk-hover)',
                   ]}
                   aria-pressed={on}
-                  onclick={() => void pickColor(theme.id)}
+                  onclick={() => onThemeChange(theme.id, appSettings.theme_mode)}
                 >
-                  <span
-                    class="grid h-12 w-full max-w-[76px] place-items-center rounded-lg"
-                    style="background: {theme.color}; --uk-brand: transparent"
-                  >
-                    <LogoMark size={36} lit />
-                  </span>
+                  <span class="h-9 w-full max-w-[76px] rounded-lg" style="background: {theme.color}"></span>
                   <span class="uk-sm">{theme.label()}</span>
+                </button>
+              {/each}
+            </div>
+          </section>
+          <section>
+            <h2>{m.settings_design_icon()}</h2>
+            <p class="uk-sm uk-m pb-3">{m.settings_design_icon_hint()}</p>
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(80px,1fr))] gap-2">
+              {#each LOGO_STYLES as logo (logo.id)}
+                {const on = $derived(appSettings.logo_style === logo.id)}
+                <button
+                  class={[
+                    'uk-col items-center gap-1.5 rounded-xl px-1 py-2.5',
+                    on ? 'shadow-[inset_0_0_0_2px_var(--uk-acc)]' : 'shadow-[inset_0_0_0_1px_var(--uk-line)] hover:bg-(--uk-hover)',
+                  ]}
+                  aria-pressed={on}
+                  onclick={() => void pickLogo(logo.id)}
+                >
+                  <LogoMark size={36} style={logo.id} />
+                  <span class="uk-sm">{logo.label()}</span>
                 </button>
               {/each}
             </div>
@@ -884,7 +895,7 @@
                 ariaLabel={m.settings_design_theme()}
                 value={isUnkaiTheme(appSettings.theme_name) ? '' : appSettings.theme_name}
                 options={otherThemes}
-                onchange={(id) => (id ? onThemeChange(id, appSettings.theme_mode) : void pickColor('unkai'))}
+                onchange={(id) => onThemeChange(id || 'unkai', appSettings.theme_mode)}
               />
             </SettingRow>
             <SettingRow

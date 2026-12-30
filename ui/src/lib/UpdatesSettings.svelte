@@ -120,7 +120,7 @@
 
 <section class="uk-card uk-col gap-3.5 p-5">
   <div class="uk-r gap-4!">
-    <LogoMark size={48} lit={!!updater.available?.version} />
+    <LogoMark size={48} />
     <div class="uk-grow uk-col">
       <h2 class="mb-0! text-base!">
         {updater.available?.version
