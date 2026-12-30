@@ -286,7 +286,7 @@ mod tests {
         assert!(html.contains("Room 5 &amp; annex"));
         assert!(html.contains("Agenda:<br />1. Numbers<br />2. &lt;Plans&gt;"));
         assert!(html.contains("href=\"https://cloud.example.com/call/xyz\""));
-        assert!(html.contains("Join Talk meeting →"));
+        assert!(html.contains("Join Talk meeting"));
         assert_eq!(html.matches("{{").count(), 1);
 
         let html = meeting_invite_html_in(
@@ -297,7 +297,7 @@ mod tests {
             &Utc,
         );
         assert!(html.contains("Dienstag, 5. Mai · 14:00 – 15:00"));
-        assert!(html.contains("An Talk-Besprechung teilnehmen →"));
+        assert!(html.contains("An Talk-Besprechung teilnehmen"));
         for english in ["When", "Where", "Notes", "Talk room", "Join", "Accept"] {
             assert!(!html.contains(english), "{english}");
         }

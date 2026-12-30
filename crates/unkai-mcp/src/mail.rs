@@ -816,6 +816,7 @@ mod tests {
             priority_override: None,
             reminder_at: None,
             is_mdn_report: false,
+            has_attachments: false,
         }
     }
 

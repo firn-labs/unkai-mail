@@ -143,7 +143,7 @@ pub fn create_profile_window(
     let style = reg
         .context_for(profile_id)
         .and_then(|h| h.ctx.settings.try_read().map(|s| s.logo_style.clone()).ok())
-        .unwrap_or_else(|| "storm".to_string());
+        .unwrap_or_else(|| "cloud".to_string());
     if let Ok(img) = tauri::image::Image::from_bytes(logo_bytes_for(&style))
         && let Err(e) = win.set_icon(img)
     {
