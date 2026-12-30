@@ -1814,6 +1814,8 @@ async fn sync_folder_list(
 ) -> Result<Vec<Folder>, UnkaiError> {
     let before = cache.get_folders(account_id)?;
     let folders = client.list_folders().await?;
+    // Nothing may be stored for an account that was removed meanwhile.
+    load_account(cache, account_id)?;
 
     // Write-through — cache failures are non-fatal; the live list is
     // still returned so the UI can render something useful.
@@ -3289,6 +3291,24 @@ mod unread_tests {
         mails: BTreeMap<u32, bool>,
         /// Read in this app while the server is still listing its folders.
         read_meanwhile: Option<(Cache, u32)>,
+        /// The account is removed at that time.
+        removed_meanwhile: Option<Cache>,
+    }
+
+    fn cache() -> Cache {
+        let cache = Cache::open_in_memory().unwrap();
+        let account = serde_json::from_value(serde_json::json!({
+            "id": ACC,
+            "display_name": "Test",
+            "email": "test@example.com",
+            "imap_host": "imap.example.com",
+            "imap_port": 993,
+            "smtp_host": "smtp.example.com",
+            "smtp_port": 587,
+            "use_jmap": false,
+        }));
+        account_store::add_account(&cache, account.unwrap()).unwrap();
+        cache
     }
 
     impl Server {
@@ -3296,6 +3316,7 @@ mod unread_tests {
             Self {
                 mails: mails.into_iter().collect(),
                 read_meanwhile: None,
+                removed_meanwhile: None,
             }
         }
 
@@ -3323,6 +3344,10 @@ mod unread_tests {
             let unread = self.mails.values().filter(|read| !**read).count();
             if let Some((cache, uid)) = &self.read_meanwhile {
                 cache.mark_envelope_read(ACC, INBOX, *uid)?;
+            }
+            if let Some(cache) = &self.removed_meanwhile {
+                cache.wipe_account(ACC)?;
+                account_store::remove_account(cache, ACC)?;
             }
             Ok(vec![Folder {
                 name: INBOX.into(),
@@ -3409,7 +3434,7 @@ mod unread_tests {
 
     #[tokio::test]
     async fn a_new_mail_counts_once() {
-        let cache = Cache::open_in_memory().unwrap();
+        let cache = cache();
         let mut server = Server::new([(1, true)]);
         list(&mut server, &cache).await;
         poll(&mut server, &cache, 20).await;
@@ -3425,7 +3450,7 @@ mod unread_tests {
 
     #[tokio::test]
     async fn old_mail_read_on_another_device_stops_counting() {
-        let cache = Cache::open_in_memory().unwrap();
+        let cache = cache();
         let mut server = Server::new((1..=30).map(|uid| (uid, uid != 1)));
         list(&mut server, &cache).await;
         poll(&mut server, &cache, 50).await;
@@ -3440,7 +3465,7 @@ mod unread_tests {
 
     #[tokio::test]
     async fn mail_that_was_never_loaded_counts_everywhere() {
-        let cache = Cache::open_in_memory().unwrap();
+        let cache = cache();
         let mut server = Server::new((1..=30).map(|uid| (uid, uid != 1)));
         list(&mut server, &cache).await;
         poll(&mut server, &cache, 20).await;
@@ -3453,7 +3478,7 @@ mod unread_tests {
 
     #[tokio::test]
     async fn a_poll_before_the_server_knows_does_not_bring_the_number_back() {
-        let cache = Cache::open_in_memory().unwrap();
+        let cache = cache();
         let mut server = Server::new([(1, false)]);
         list(&mut server, &cache).await;
         poll(&mut server, &cache, 20).await;
@@ -3467,7 +3492,7 @@ mod unread_tests {
 
     #[tokio::test]
     async fn a_slow_folder_list_does_not_bring_the_number_back() {
-        let cache = Cache::open_in_memory().unwrap();
+        let cache = cache();
         let mut server = Server::new([(1, false)]);
         list(&mut server, &cache).await;
         poll(&mut server, &cache, 20).await;
@@ -3476,5 +3501,15 @@ mod unread_tests {
         let folders = list(&mut server, &cache).await;
         assert_eq!(folders[0].unread_count, Some(0));
         assert_eq!(numbers(&cache), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_removed_account_does_not_come_back() {
+        let cache = cache();
+        let mut server = Server::new([(1, false)]);
+        server.removed_meanwhile = Some(cache.clone());
+        assert!(sync_folder_list(&mut server, ACC, &cache).await.is_err());
+        assert!(cache.get_folders(ACC).unwrap().is_empty());
+        assert_eq!(cache.total_unread_count().unwrap(), 0);
     }
 }

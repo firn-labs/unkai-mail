@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::{AppHandle, State};
 use unkai_commands::background::{
-    background_sync_loop, outbox_loop, prerender_inboxes_on_launch, reminder_loop,
-    settings_sync_worker,
+    background_sync_loop, folder_counts_loop, outbox_loop, prerender_inboxes_on_launch,
+    reminder_loop, settings_sync_worker,
 };
 use unkai_commands::state::{
     AppContext, EventReminderState, ProfileInfo, SettingsSyncNotify, SharedLocalStorage,
@@ -453,6 +453,10 @@ pub fn build_profile_handle(
     let bg_ctx = ctx.clone();
     tasks.push(tauri::async_runtime::spawn(async move {
         background_sync_loop(bg_ctx).await;
+    }));
+    let counts_ctx = ctx.clone();
+    tasks.push(tauri::async_runtime::spawn(async move {
+        folder_counts_loop(counts_ctx).await;
     }));
 
     // Own fixed-cadence loop, deliberately NOT gated on the
