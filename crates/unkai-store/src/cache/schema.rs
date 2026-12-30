@@ -1833,6 +1833,153 @@ const MIGRATIONS: &[&str] = &[
         ON message_bodies (account_id)
         WHERE protection = 'signed' AND signature_status IS NULL;
     "#,
+    // v56 → v57: one name for the inbox of a JMAP account.
+    //
+    // It is always "INBOX" now (#740).  Before, the folder list used the
+    // server's name, such as "Inbox", while the poll already said "INBOX".
+    // So its mail can be here under both names, and a search finds it
+    // twice.  The UIDs are the same under both, see `jmap_ids.rs`.
+    //
+    // The old rows are merged, not deleted: reminders, pins and priorities
+    // exist only here.  `renames` is dropped again at the end; a temporary
+    // table could end up on the disk unencrypted.
+    r#"
+    PRAGMA defer_foreign_keys = ON;
+
+    CREATE TABLE renames (
+        account_id TEXT NOT NULL,
+        old        TEXT NOT NULL,
+        new        TEXT NOT NULL,
+        PRIMARY KEY (account_id, old)
+    );
+    -- The inbox by its role or, if the folder list was already refreshed,
+    -- by its name.  Then everything below it.
+    WITH known AS (
+        SELECT account_id, name FROM folders
+        UNION
+        SELECT DISTINCT account_id, folder FROM messages
+        UNION
+        SELECT account_id, folder FROM folder_sync_state
+    ),
+    inboxes AS (
+        SELECT k.account_id, k.name FROM known k
+        JOIN accounts a ON a.id = k.account_id AND a.use_jmap = 1
+        LEFT JOIN folders f ON f.account_id = k.account_id AND f.name = k.name
+        WHERE k.name <> 'INBOX'
+          AND instr(k.name, '/') = 0
+          AND (lower(k.name) = 'inbox'
+               OR EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE value = 'Inbox'))
+    )
+    INSERT OR IGNORE INTO renames (account_id, old, new)
+    SELECT k.account_id, k.name, 'INBOX' || substr(k.name, length(i.name) + 1)
+    FROM known k
+    JOIN inboxes i ON i.account_id = k.account_id
+     AND (k.name = i.name OR substr(k.name, 1, length(i.name) + 1) = i.name || '/');
+
+    -- Other UIDs than those of JMAP (always 4294967295) mean another
+    -- message, so such rows can't be merged.  The next sync would drop
+    -- them anyway.
+    DELETE FROM messages
+    WHERE EXISTS (
+        SELECT 1 FROM renames r
+        JOIN folder_sync_state s ON s.account_id = r.account_id
+         AND s.folder IN (r.old, r.new)
+        WHERE r.account_id = messages.account_id
+          AND s.folder = messages.folder
+          AND s.uidvalidity <> 4294967295
+    );
+    DELETE FROM folder_sync_state
+    WHERE uidvalidity <> 4294967295
+      AND EXISTS (
+        SELECT 1 FROM renames r
+        WHERE r.account_id = folder_sync_state.account_id
+          AND folder_sync_state.folder IN (r.old, r.new)
+    );
+
+    -- A message under both names: give both rows the same state ...
+    UPDATE messages
+    SET is_pinned         = MAX(messages.is_pinned, o.is_pinned),
+        priority_override = COALESCE(messages.priority_override, o.priority_override),
+        reminder_at       = COALESCE(messages.reminder_at, o.reminder_at),
+        mdn_handled       = COALESCE(messages.mdn_handled, o.mdn_handled),
+        replied_kind      = COALESCE(messages.replied_kind, o.replied_kind)
+    FROM renames r
+    JOIN messages o ON o.account_id = r.account_id AND o.folder = r.old
+    WHERE messages.account_id = r.account_id
+      AND messages.folder = r.new
+      AND messages.uid = o.uid;
+    UPDATE messages
+    SET is_read           = n.is_read,
+        is_starred        = n.is_starred,
+        is_answered       = n.is_answered,
+        pending_action    = n.pending_action,
+        is_pinned         = n.is_pinned,
+        priority_override = n.priority_override,
+        reminder_at       = n.reminder_at,
+        mdn_handled       = n.mdn_handled,
+        replied_kind      = n.replied_kind
+    FROM renames r
+    JOIN messages n ON n.account_id = r.account_id AND n.folder = r.new
+    WHERE messages.account_id = r.account_id
+      AND messages.folder = r.old
+      AND messages.uid = n.uid;
+    -- ... and keep the one whose text was already loaded.
+    DELETE FROM messages
+    WHERE EXISTS (
+        SELECT 1 FROM renames r
+        JOIN message_bodies b ON b.account_id = r.account_id
+         AND b.folder = r.old AND b.uid = messages.uid
+        WHERE r.account_id = messages.account_id AND r.new = messages.folder
+    )
+      AND NOT EXISTS (
+        SELECT 1 FROM message_bodies b
+        WHERE b.account_id = messages.account_id
+          AND b.folder = messages.folder
+          AND b.uid = messages.uid
+    );
+    DELETE FROM messages
+    WHERE EXISTS (
+        SELECT 1 FROM renames r
+        JOIN messages n ON n.account_id = r.account_id
+         AND n.folder = r.new AND n.uid = messages.uid
+        WHERE r.account_id = messages.account_id AND r.old = messages.folder
+    );
+
+    UPDATE messages SET folder = r.new FROM renames r
+    WHERE messages.account_id = r.account_id AND messages.folder = r.old;
+    UPDATE message_bodies SET folder = r.new FROM renames r
+    WHERE message_bodies.account_id = r.account_id AND message_bodies.folder = r.old;
+    UPDATE raw_messages SET folder = r.new FROM renames r
+    WHERE raw_messages.account_id = r.account_id AND raw_messages.folder = r.old;
+    UPDATE search_meta SET folder = r.new FROM renames r
+    WHERE search_meta.account_id = r.account_id AND search_meta.folder = r.old;
+    UPDATE attachment_previews SET folder = r.new FROM renames r
+    WHERE attachment_previews.account_id = r.account_id
+      AND attachment_previews.folder = r.old;
+
+    -- One row per folder: what is there under the new name is newer.
+    UPDATE OR IGNORE folder_sync_state SET folder = r.new FROM renames r
+    WHERE folder_sync_state.account_id = r.account_id
+      AND folder_sync_state.folder = r.old;
+    DELETE FROM folder_sync_state
+    WHERE (account_id, folder) IN (SELECT account_id, old FROM renames);
+    UPDATE OR IGNORE folders SET name = r.new FROM renames r
+    WHERE folders.account_id = r.account_id AND folders.name = r.old;
+    DELETE FROM folders
+    WHERE (account_id, name) IN (SELECT account_id, old FROM renames);
+
+    -- The icons the user picked for these folders.
+    UPDATE accounts
+    SET folder_icon_overrides_json = (
+        SELECT json_group_object(COALESCE(r.new, e.key), e.value)
+        FROM json_each(accounts.folder_icon_overrides_json) e
+        LEFT JOIN renames r ON r.account_id = accounts.id AND r.old = e.key
+    )
+    WHERE id IN (SELECT account_id FROM renames)
+      AND json_valid(folder_icon_overrides_json);
+
+    DROP TABLE renames;
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"
@@ -1927,6 +2074,123 @@ mod tests {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+    }
+
+    #[test]
+    fn v57_merges_the_two_names_of_a_jmap_inbox() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate_to(&mut conn, 56).unwrap();
+        // "listed": as v0.8.0 left it.  "renamed": the folder list was
+        // refreshed since.  "stale": the UIDs under one name are old.
+        // "imap" may have a folder of that name.
+        conn.execute_batch(
+            r#"INSERT INTO accounts (id, display_name, email, imap_host, imap_port,
+                                     smtp_host, smtp_port, created_at, use_jmap,
+                                     folder_icon_overrides_json) VALUES
+                   ('listed', '', '', '', 0, '', 0, 0, 1, '{"Inbox/Work":"W","Sent":"S"}'),
+                   ('renamed', '', '', '', 0, '', 0, 0, 1, '{}'),
+                   ('german', '', '', '', 0, '', 0, 0, 1, '{}'),
+                   ('stale', '', '', '', 0, '', 0, 0, 1, '{}'),
+                   ('imap', '', '', '', 0, '', 0, 0, 0, '{}');
+               INSERT INTO folders (account_id, name, attributes, unread_count) VALUES
+                   ('listed', 'Inbox', '["Inbox"]', 3), ('listed', 'Inbox/Work', '[]', 1),
+                   ('listed', 'Inboxes', '[]', 0),
+                   ('renamed', 'INBOX', '["Inbox"]', 2),
+                   ('german', 'Posteingang', '["Inbox"]', 0),
+                   ('stale', 'INBOX', '["Inbox"]', 0),
+                   ('imap', 'Inbox', '["Inbox"]', 0);
+               INSERT INTO folder_sync_state (account_id, folder, uidvalidity) VALUES
+                   ('listed', 'Inbox', 4294967295), ('listed', 'INBOX', 4294967295),
+                   ('renamed', 'Inbox', 4294967295),
+                   ('stale', 'Inbox', 0), ('stale', 'INBOX', 4294967295);
+               INSERT INTO messages (account_id, folder, uid, subject, is_read, is_pinned,
+                                     reminder_at, internal_date, cached_at) VALUES
+                   ('listed', 'Inbox', 1, 'alpha', 0, 1, 77, 0, 0),
+                   ('listed', 'INBOX', 1, 'alpha', 1, 0, NULL, 0, 0),
+                   ('listed', 'Inbox', 2, 'bravo', 0, 1, NULL, 0, 0),
+                   ('listed', 'INBOX', 2, 'bravo', 1, 0, 88, 0, 0),
+                   ('listed', 'Inbox', 3, 'charlie', 0, 0, NULL, 0, 0),
+                   ('listed', 'Inbox/Work', 4, 'delta', 0, 0, NULL, 0, 0),
+                   ('listed', 'Inboxes', 5, 'echo', 0, 0, NULL, 0, 0),
+                   ('renamed', 'Inbox', 6, 'foxtrot', 0, 0, NULL, 0, 0),
+                   ('renamed', 'INBOX', 6, 'foxtrot', 0, 0, NULL, 0, 0),
+                   ('german', 'Posteingang', 7, 'golf', 0, 0, NULL, 0, 0),
+                   ('stale', 'Inbox', 8, 'hotel', 0, 0, NULL, 0, 0),
+                   ('stale', 'INBOX', 9, 'hotel', 0, 0, NULL, 0, 0),
+                   ('imap', 'Inbox', 10, 'india', 0, 0, NULL, 0, 0);
+               INSERT INTO message_bodies (account_id, folder, uid, body_text, cached_at) VALUES
+                   ('listed', 'Inbox', 1, 'apple', 0),
+                   ('listed', 'INBOX', 2, 'banana', 0),
+                   ('listed', 'Inbox/Work', 4, 'date', 0);
+               INSERT INTO attachment_previews VALUES
+                   ('listed', 'Inbox', 1, 0, 'image/png', x'00', 0);"#,
+        )
+        .unwrap();
+        assert_eq!(found(&conn, "alpha"), [1, 1], "the bug this repairs");
+
+        run_migrations(&mut conn).unwrap();
+        let all = |sql: &str| -> Vec<String> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        for (word, uid) in [
+            ("alpha", 1),
+            ("apple", 1),
+            ("bravo", 2),
+            ("banana", 2),
+            ("charlie", 3),
+            ("delta", 4),
+            ("date", 4),
+            ("echo", 5),
+            ("foxtrot", 6),
+            ("golf", 7),
+            ("hotel", 9),
+            ("india", 10),
+        ] {
+            assert_eq!(found(&conn, word), [uid], "{word}");
+        }
+        assert_eq!(
+            all("SELECT account_id || ' ' || folder || ' ' || uid FROM messages ORDER BY uid"),
+            [
+                "listed INBOX 1",
+                "listed INBOX 2",
+                "listed INBOX 3",
+                "listed INBOX/Work 4",
+                "listed Inboxes 5",
+                "renamed INBOX 6",
+                "german INBOX 7",
+                "stale INBOX 9",
+                "imap Inbox 10",
+            ]
+        );
+        assert_eq!(
+            all("SELECT is_read || ' ' || is_pinned || ' ' || reminder_at
+                 FROM messages WHERE uid <= 2 ORDER BY uid"),
+            ["1 1 77", "1 1 88"]
+        );
+        assert_eq!(all("SELECT folder FROM attachment_previews"), ["INBOX"]);
+        assert_eq!(
+            all("SELECT account_id || ' ' || folder FROM folder_sync_state ORDER BY 1"),
+            ["listed INBOX", "renamed INBOX", "stale INBOX"]
+        );
+        assert_eq!(
+            all("SELECT name FROM folders WHERE account_id = 'listed' ORDER BY name"),
+            ["INBOX", "INBOX/Work", "Inboxes"]
+        );
+        let icons = all("SELECT folder_icon_overrides_json FROM accounts WHERE id = 'listed'");
+        let icons: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&icons[0]).unwrap();
+        let icons: Vec<_> = icons
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(icons, [("INBOX/Work", "W"), ("Sent", "S")]);
+        assert!(all("SELECT name FROM sqlite_master WHERE name = 'renames'").is_empty());
     }
 
     #[test]
