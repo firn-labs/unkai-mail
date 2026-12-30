@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/firn-labs/unkai-mail/main/logos/unkai-logo/png/storm/unkai-256.png" alt="Unkai Mail" width="160" />
+<img src="logos/unkai-logo-v3/png/unkai/unkai-lit-256.png" alt="Unkai Mail" width="160" />
 
 # Unkai Mail
 
@@ -36,16 +36,12 @@ Files, Contacts, and Calendar straight into the inbox so the rest of your
 collaboration stack isn't one tab away. Native, fast, encrypted at rest,
 and designed to feel like one app rather than five.
 
-<!--
-  SCREENSHOT: hero
-  Three-pane main window in dark mode. Left rail with the active-account
-  avatar + folder tree, middle column with the message list (a few
-  unread rows visible), right pane with an open message showing the
-  styled HTML body, an attachment chip strip, and the action toolbar.
-  Roughly 1600×1000, PNG, hosted in `docs/screenshots/`.
--->
+Tabs at the top lead to mail, calendar, contacts, tasks, notes, Talk and
+files. The line at the bottom is your day: meetings, due tasks and mail
+you want to be reminded of, with a button to join the next call.
+
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="Unkai Mail three-pane inbox" width="800" />
+  <img src="docs/screenshots/hero.png" alt="Unkai Mail with the inbox, an open message and the day at the bottom" width="800" />
 </p>
 
 ---
@@ -60,15 +56,9 @@ reading pane sandboxes HTML mail through DOMPurify, blocks remote images
 by default with per-sender trust, and renders attachments inline where
 it makes sense. Move messages between folders, and an offline outbox
 queues sends when you're disconnected with per-message retry (including
-re-prompting for encryption passphrases).
+re-prompting for encryption passphrases). Archiving and deleting can be
+undone for a few seconds.
 
-<!--
-  SCREENSHOT: compose
-  Compose window with rich-text editor open, a styled meeting invite
-  card visible in the body (the one inviteHtml.ts produces), the To/Cc
-  fields populated, and the toolbar showing the Insert tab. Roughly
-  1200×900.
--->
 <p align="center">
   <img src="docs/screenshots/compose.png" alt="Unkai Mail compose" width="800" />
   <br />
@@ -95,7 +85,7 @@ what Outlook had downloaded to that computer.
 
 Fully separate mail universes — Work, Private, a shared mailbox — each
 with its own accounts, encrypted cache, settings, and window. Switch in
-place from the rail switcher (with an animated transition), or open a
+place from the menu at the top left, or open a
 profile in its own window and run them side by side. Each profile
 window carries the profile's emoji/icon in its title and window icon so
 you can tell them apart at a glance.
@@ -141,13 +131,12 @@ you can tell them apart at a glance.
   the time, location, notes, and an optional Talk room. Event reminders
   fire as native notifications with snooze.
 
-<!--
-  GIF: nextcloud-talk
-  Animated capture of the "Respond with meeting" flow: open a thread →
-  click Respond with meeting → fill the EventEditor (auto-create Talk
-  room toggled) → save → Compose opens pre-filled with the invite card
-  pasted into the body. ~10 s, 800×600 webp/gif.
--->
+<p align="center">
+  <img src="docs/screenshots/calendar.png" alt="Unkai Mail calendar" width="800" />
+  <br />
+  <em>The week with calendars from Nextcloud and from this device</em>
+</p>
+
 <p align="center">
   <img src="docs/screenshots/nextcloud-talk.gif" alt="Unkai Mail respond with meeting" width="800" />
   <br />
@@ -172,7 +161,7 @@ you can tell them apart at a glance.
     is inserted.
   Mail references opened from a note pop out into a standalone
   reader window by default so the editor stays put; flip **"Open
-  mails in mail view"** in Settings → General if you'd rather the
+  linked emails in the mail view"** in Settings → General if you'd rather the
   main view jump to the message instead.
 
 <p align="center">
@@ -218,7 +207,7 @@ verification across IMAP, SMTP, and JMAP:
   The feed snapshot refreshes hourly and lookups happen locally — no
   per-click phoning home. abuse.ch requires a free personal
   [Auth-Key](https://auth.abuse.ch/) for the download: enter yours under
-  **Settings → E-Mail**. It is stored in the OS keychain and shared by all
+  **Settings → Reading & protection**. It is stored in the OS keychain and shared by all
   profiles on the computer. Without a list from the last 48 hours, links
   show as "not checked" instead of safe.
 - Signed in-app updates: release bundles are minisign-signed, and the
@@ -227,30 +216,26 @@ verification across IMAP, SMTP, and JMAP:
 
 ### 🎨 Themable, accessible, fast
 
-- 22 stock themes plus custom CSS imports via the
-  [Skeleton](https://www.skeleton.dev) Theme Generator.
-- Light / Dark / Follow-OS toggle on top of any theme.
+- Six colours made for Unkai, which the app icon follows, plus the 22
+  [Skeleton](https://www.skeleton.dev) themes and your own CSS from the
+  Skeleton Theme Generator.
+- Light, dark or like the system, on top of any theme.
+- Set in Atkinson Hyperlegible, a font made to be easy to read.
 - Native performance. Tauri shell wrapping a Rust core — not a packaged
   Electron app.
 
-<!--
-  SCREENSHOT: theming
-  Settings → Design panel with the theme picker grid visible (showing
-  several stock themes including Cerberus and a custom imported one
-  with the small "custom" tag), and the App-icon picker below it.
--->
 <div align="center">
   <table>
     <tr>
       <td align="center" width="50%">
-        <img src="docs/screenshots/theming.png" alt="Unkai Mail theme picker" width="400" />
+        <img src="docs/screenshots/theming.png" alt="Unkai Mail appearance settings" width="400" />
         <br />
-        <em>22 stock themes plus custom CSS imports</em>
+        <em>Six colours, 22 more themes, or your own</em>
       </td>
       <td align="center" width="50%">
-        <img src="docs/screenshots/theming-icon.png" alt="Unkai Mail app-icon picker" width="400" />
+        <img src="docs/screenshots/theming-color.png" alt="Unkai Mail in green" width="400" />
         <br />
-        <em>Swap the app icon to match your desktop</em>
+        <em>The app in Forest</em>
       </td>
     </tr>
   </table>
@@ -275,13 +260,6 @@ operator-prefixed syntax (`from:alice subject:invoice has:attachment`).
 haven't been opened on this machine yet, with infinite scroll over the
 results.
 
-<!--
-  SCREENSHOT: search
-  Search bar with a query like `from:alice subject:invoice` and the
-  results panel showing several hits with `<mark>`-highlighted
-  snippets. Capture the empty-state too (the prominent "Search server
-  too" CTA).
--->
 <p align="center">
   <img src="docs/screenshots/search.gif" alt="Unkai Mail searchbar" width="800" />
   <br />
@@ -297,7 +275,7 @@ results.
 | Core logic & protocols | Rust (workspace of focused crates) |
 | Desktop shell | [Tauri 2](https://tauri.app) — Rust backend + native webview |
 | Frontend | Svelte 5 + TypeScript + Vite |
-| UI components | [Skeleton UI v3](https://www.skeleton.dev) on Tailwind |
+| Styling | Tailwind CSS, own components, [Skeleton](https://www.skeleton.dev) themes |
 | Editor | [Tiptap](https://tiptap.dev) (ProseMirror) |
 | At-rest encryption | SQLCipher (AES-256) with vendored OpenSSL |
 | E2E mail encryption | OpenPGP via [rPGP](https://github.com/rpgp/rpgp) + S/MIME (X.509 / CMS) via OpenSSL |
@@ -463,16 +441,14 @@ Contacts, Office, Notes).
 
 ## Theming
 
-Unkai uses [Skeleton UI](https://www.skeleton.dev) for theming. You can
-pick any of Skeleton's 22 stock themes from *Settings → Design* plus a
-Light / Dark / Follow-OS toggle. Custom CSS themes from Skeleton's
-[Theme Generator](https://themes.skeleton.dev) (or any third-party
-Skeleton-shaped CSS file) can be imported via *+ Import theme…*.
+*Settings → Appearance* has six colours made for Unkai: Unkai, Copper,
+Forest, Ocean, Rose and Slate. The app icon in the tray, the window and
+the taskbar follows the colour, and its cloud lights up while there is
+unread mail. All of them come in light and dark.
 
-App-icon styles (Storm, Dawn, Mint, Sky, Twilight, monochrome black /
-white, plus the v2 Copper / Forest / Midnight / Ocean / Rose / Slate /
-Sunset set) live in the same panel — pick once, the tray, window
-titlebar, and Windows taskbar entry update immediately.
+Below that you can pick one of the 22 themes of
+[Skeleton](https://www.skeleton.dev), or import a CSS file from its
+[Theme Generator](https://themes.skeleton.dev).
 
 ---
 
@@ -516,8 +492,7 @@ Tracked in [GitHub Issues](https://github.com/firn-labs/unkai-mail/issues).
 - Infinite scroll for older mails / search results
 - System tray + desktop notifications
 - Localization (English + German) via Paraglide
-- Skeleton theme picker + custom theme import
-- App-icon picker (14 styles) with hot-swap
+- Own design in six colours with matching app icon, Skeleton themes + custom theme import
 - Local MCP server for BYO AI agents ([#419](https://github.com/firn-labs/unkai-mail/issues/419),
   [docs/mcp.md](docs/mcp.md)) — per-tool permissions, no send tool
 - Profiles — fully separate mail universes with per-profile encrypted

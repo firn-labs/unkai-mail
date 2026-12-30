@@ -1,125 +1,124 @@
 # Unkai UI Conventions — the hard rules
 
-**Audience:** AI agents (Claude, GPT, etc.) and human contributors touching anything under `ui/src/`.
-**Status:** Authoritative. When this document and existing code disagree, this document wins — the code is drift (see the ledger at the bottom). When this document and `CLAUDE.md` disagree, this document wins for visual/design questions; `CLAUDE.md` § "UI Conventions" and § "Sidebar-routed integration view shell" remain authoritative for the *behavioral* idioms (menu anchoring, outside-click dismissal, filter-reset, `on…ref` patterns, etc.).
+**Audience:** AI agents and human contributors touching anything under `ui/src/`.
+**Status:** Authoritative for everything you can see. When this document and existing code disagree, this document wins. `CLAUDE.md` has the behaviour: menus, anchoring, dismissal, saving.
 
 Read this before writing or editing any Svelte component. The companion spec for icons is [`icons/ICON_DESIGN_REFERENCE.md`](../icons/ICON_DESIGN_REFERENCE.md).
 
-## Why this document exists
+> **Rule 0 — Consistency beats improvement.** Before styling anything, find the block for it in `ui/src/design/components.css` and the nearest view that uses it, and copy that. If a new pattern is needed, add it there and here first, then use it.
 
-Unkai's design language is deliberate: a dense, quiet, native-feeling mail client — frosted-glass chrome over Skeleton theme tokens, hand-drawn 1.6-stroke icons, small type, one accent. The failure mode is not bad taste; it is **drift**: the same primitive (a popover, a badge, a destructive button, a close affordance) implemented four slightly different ways across tabs. Drift is what makes a UI read as machine-assembled. The cure is mechanical:
+## The design in one paragraph
 
-> **Rule 0 — Consistency beats improvement.** Before styling anything, find the nearest existing implementation of the same primitive and copy its class string exactly. Never "improve" a shape locally. If a genuinely new pattern is needed, edit this document first, then implement it — a pattern that isn't written here doesn't ship.
+*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the tabs, the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
 
-## The design language in one paragraph
+## Where it is defined
 
-Persistent chrome is `.glass-panel`; floating layers are `.glass-float`; text on glass uses the `.text-on-glass*` contrast tokens. All color routes through Skeleton semantic tokens (`primary / surface / success / warning / error` in oklch), so every stock and user-imported theme keeps working. Density is productivity-app density: `text-sm` body, `text-xs` meta, `px-3 py-2` rows, hairline borders. Hover and selection are translucent primary tints. Motion is `transition-colors duration-150 ease-out` and nothing else. Icons come from the in-repo registry at one stroke width. The app should feel closer to Apple Mail than to a SaaS landing page.
+| File | What is in it |
+|---|---|
+| `design/tokens.css` | Every colour, font and curve as `--uk-*`, mixed from the scales of the active Skeleton theme, and the same as Tailwind colours (`bg-sheet`, `text-muted`) |
+| `design/unkai-theme.css` | The app's own themes (`unkai`, `unkai-copper`, …) with exact values |
+| `design/components.css` | The blocks: buttons, fields, rows, lists, menus, dialogs, settings, tables |
+| `design/scene.css` | The mountain and the clouds (`CloudScene`) |
+
+The blocks are in the layer `components`, so a Tailwind utility at the call site wins. Use utilities for layout (width, gap, alignment), not to change the look of a block.
 
 ## Hard rules
 
-### 1. Color: semantic tokens only
+### 1. Colour: tokens only
 
-- App chrome uses **only** Skeleton token families: `surface-*`, `primary-*`, `success-*`, `warning-*`, `error-*` (plus `secondary-*`/`tertiary-*` where `Avatar.svelte`'s hash palette already uses them).
-- **Raw Tailwind palette names (`red-500`, `amber-400`, `violet-500`, `slate-*`, …) are banned in app chrome.** They don't follow the theme; in `crimson` or `nosh` they visibly diverge from the theme's own hues.
-- **Destructive is `error-*`, not `red-*`.** The destructive hover overlay is:
-  `hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40`
-  (This supersedes the older raw-red idiom. Migration is lazy — swap `red-*` → `error-*` whenever you're already touching a file; never add new `red-*`.)
-- Semantic colors mean semantics: `error` = destructive/failed, `warning` = caution, `success` = confirmed. Never decorative.
-- **Platform-convention literals** (documented, keep raw red): the calendar's today badge + now-line (`CalendarView`) and the unread/mention count badges (`IconRail`) — these mimic OS/calendar conventions that stay red regardless of accent, and are *not* error semantics.
-- **No gradients in app chrome.** No `bg-gradient-*`, no `linearGradient`, no gradient text (`bg-clip-text` + `text-transparent`). Documented exemptions: `inviteHtml.ts` (email cards live in foreign clients), functional `repeating-linear-gradient` hatch/dash patterns (calendar tentative-events, thread connector), the resize-cursor image.
-- Documented raw-color exemptions: `.email-html-body` renderer in `app.css` (email content must not follow the app theme), `AccountSettings` app-icon colorway swatches (literal previews), `FileTypeIcon.svelte` (extension-hash hues — under review, see Open decisions).
+- Use `--uk-*` tokens or their Tailwind names: `chrome`, `sheet`, `ink`, `ink2`, `muted`, `line`, `accent-text`, `new`, `ok`, `warn`, `err` and their `-bg`. Never a hex value, never a Tailwind palette name (`red-500`), and no `surface-*` / `primary-*` steps in a component: every theme, also an imported one, has to work.
+- `muted` is the weakest text. Nothing goes below it.
+- The accent (`--uk-acc`) is for the main action, the selection and focus. "Lantern" (`--uk-new`) is for unread, for today and for the line that shows now. Neither is decoration.
+- `ok`, `warn` and `err` mean something. A colour never carries a meaning alone: there is an icon or a word next to it.
+- No gradients outside `scene.css`, no glow, no transparency with blur.
+- Literal colours are right where the user or a server chose them (calendars, lists), in the logo tiles, in mail and invitation cards, and in `FileTypeIcon`, where the colour stands for the kind of file.
 
-### 2. Surfaces: two glass utilities, nothing hand-rolled
+### 2. Surfaces
 
-- Persistent chrome (rails, sidebars, headers, toolbars, nav columns) = `.glass-panel` + the structural border side you need.
-- **Every floating layer (modal, dropdown, popover, context menu, autocomplete panel) = `.glass-float` + its radius tier. Never re-add `border`, `shadow-*`, or a `bg-*` next to it.** The hand-rolled `bg-surface-50 dark:bg-surface-900 border … shadow-lg` recipe is banned; it is the single biggest source of "why does this popover look different from that one."
-- **Floating layers that render *inside* a glass surface stay opaque** (never stack blur — #451 performance rule) and use the second canonical utility, **`.popover-opaque`** (`app.css`): surface fill, 1px surface border, the same `--glass-shadow`. This covers everything anchored inside the Compose / EventEditor modals and the editor canvas — `EmojiPicker`, `Select`, `DateField`, `TimeField`, address/location autocompletes, the RichTextEditor menus. Two recipes total; anything else is a violation.
-- Text sitting on glass uses `.text-on-glass` / `.text-on-glass-muted`, never raw `text-surface-*` greys. Muted is the contrast floor — don't go weaker.
-- Shadows exist **only** via `--glass-shadow` inside `.glass-float`, plus `shadow-sm` on the opaque hover quick-action cluster (MailList/Notes/Tasks). No other `shadow-*`, no colored shadows, no glows.
+- Three levels: `chrome` for the window, `sheet` for the page on it, `--uk-raised` for a quiet area inside the page. No card inside a card.
+- What floats uses `.uk-menu` (menus, pickers), `.uk-dlg` in `.uk-veil.dim` (dialogs) or `.uk-toast`. They bring their shadow; nothing else has one.
+- Lines are `--uk-line`, drawn as an inset shadow or by the block. A border around a whole area is `.uk-card`, used for an account in the settings and similar.
+- HTML mail lies on `.uk-paper` when it is shown on white.
 
-### 3. Radius: four tiers, nothing else
+### 3. Radius
 
-| Tier | Class | Used for |
-|---|---|---|
-| Panel | `rounded-2xl` | modal cards, settings section cards |
-| Menu | `rounded-xl` | compact anchored menus / dropdowns / popovers |
-| Control | `rounded-lg` | buttons, inputs, list rows, selection highlights |
-| Micro | `rounded-sm` | elements ≤ ~32px where 8px corners would blob: color swatches, micro tags (`px-1 py-px` eyebrow tags), small thumbnails, calendar grid tiles, `w-5`/`w-6` micro icon buttons |
-| Pill | `rounded-full` | badges (via `Badge`), chips, avatars |
+The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, buttons and fields 9, small things 4–8. In a utility use `rounded-lg` for a small area and `rounded-full` for a round one.
 
-Bare `rounded`, `rounded-md`, `rounded-3xl` are **banned** in UI chrome.
+### 4. Type
 
-### 4. Type: small, uniform, weight-driven
+- 14 px with 20 px line height is the text of the app, `.uk-sm` (13 px) the second line, `text-xs` the smallest. A mail is read at 16 px (`.uk-body`).
+- Titles are `.uk-h2`. Inside a view there is one.
+- Weight 400 for text, 600 for what is unread, selected or a title. No capitals as a style, no wide spacing.
+- `.uk-mono` is for fingerprints, addresses of servers, tokens and keys.
+- Figures below each other use `tabular-nums`.
 
-- Body `text-sm`; metadata `text-xs`; view titles exactly `<h2 class="text-xl font-semibold truncate">`. Nothing larger than `text-xl` outside the first-run/lock surfaces (`AccountSetup`, `LockScreen`, `FullscreenState`).
-- Hierarchy comes from weight (`font-medium` / `font-semibold`), not size. `font-bold` is reserved for the setup wizard.
-- The eyebrow label (small uppercase section header) is **one** token: `text-[10px] uppercase tracking-wider text-surface-500` (on glass: `text-on-glass-muted`). The `text-[8px]`/`text-[9px]`/`text-[11px]`/`text-xs` variants in the tree are drift — converge on `text-[10px]`.
-- No custom fonts, no gradient text, no wide tracking outside the eyebrow token.
+### 5. Buttons
 
-### 5. Buttons: three shapes plus one overlay
+| Class | For |
+|---|---|
+| `uk-btn pri` | The one main action of a view or dialog. Says what happens ("Send", "New event") |
+| `uk-btn` | Every other button with a text |
+| `uk-btn q` | Quiet: Cancel, and actions in a bar |
+| `uk-btn dng` | Deletes or removes |
+| `uk-ib t` | Icon only, with `title` and `aria-label`. For actions everybody knows from the icon, and next to others of their kind |
 
-1. **Icon-only neutral** (the workhorse): `btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center` + `<Icon size={14} />` + `title=` + `aria-label=`.
-2. **Primary CTA**: `btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center`.
-3. **Secondary** (Refresh/Sync): `btn btn-sm preset-tonal-surface inline-flex items-center justify-center`.
+`sml` makes a text button smaller, for settings and rows. While something runs, the icon becomes `loading` and the button stays as wide as it is. In a dialog the buttons are at the right, Cancel first. A dangerous action is never the default: the safe one is `pri` (see the dialog for dangerous links).
 
-- **Destructive** = shape 1 + the `error-*` hover overlay from rule 1. Neutral at rest, colored only on hover.
-- **Primary-action hover** = shape 1 + `hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40` — the accent companion of the destructive overlay, for an icon button whose action is the surface's primary one (canonical ref: MailView's reader action bar). Same contract: neutral at rest.
-- No fourth shape, ever. `preset-filled-error-500` is allowed only as a modal's final destructive confirm button, not for row actions. (The opaque hover quick-action cluster on list rows uses the dedicated `.quick-action-btn` / `.quick-action-btn-danger` utilities from `app.css` — that pair is part of the system, not a violation.)
-- Labeled buttons (footers, wizards) are the same `btn-sm` shape with the label after the icon. Loading swaps the leading icon to `loading`, never the label.
+### 6. Fields
 
-### 6. Icons: registry or nothing
+- `uk-fld` for a field with a frame, `uk-bare` for one that is part of a page (title of a note, subject of a mail). `uk-lab` puts the label above it. A label is always visible, a placeholder is only an example.
+- `Select` for every dropdown, `DateField` and `TimeField` for dates, `PasswordInput` for passwords, `uk-cb` / `uk-rb` / `uk-sw` for boxes, radios and switches, `uk-seg` for two to four choices that are always visible.
+- A mistake is shown at the field or in `.uk-note.err` above the buttons, never only in a message that goes away.
 
-- Every glyph goes through [`ui/src/lib/Icon.svelte`](../ui/src/lib/Icon.svelte). Adding a new SVG requires checking the registry first and following `icons/ICON_DESIGN_REFERENCE.md` (24×24, stroke 1.6, round caps, `currentColor`).
-- **Emoji are banned as UI icons.** 🔒⚠️💾✉ etc. all have registered equivalents. Exemptions: user-settable folder/account/list emoji (a data feature, via `EmojiPicker`), OS-native notification text, email invite cards.
-- **Raw text glyphs are banned as affordances.** `✕` close buttons → `<Icon name="close" size={18} />`. `▸`/`▾` disclosure carets → registered caret icons (register them if missing). `⋯` overflow → `<Icon name="more" />`.
+### 7. Notes and empty places
 
-### 7. Motion: functional only
+- `.uk-note` says something about what is on screen, with an icon, a text (`.uk-tx`) and at most two buttons. `err`, `warn` and `ok` change the colour.
+- An empty list says whether there is nothing yet or whether the search found nothing. Two texts, two branches.
+- No emoji, no exclamation marks.
+- A small status on a row or a title is a `Badge`.
 
-- The house transition is `transition-colors duration-150 ease-out`. Scope other transitions to the single property that changes (`transition-transform` on Toggle, `transition-[width]` on progress).
-- **Banned:** `transition-all`, `hover:scale-*`, entrance/exit animations on routine UI, animated gradients.
-- Continuous animation only for genuine in-flight state (`animate-spin` sync, `animate-pulse` progress), gated `motion-safe:` where it's decorative, with `prefers-reduced-motion` handling for custom keyframes.
+### 8. Icons
 
-### 8. Density: this is a mail client
+- Every icon comes from `Icon.svelte` (24×24, line 1.6, round ends, `currentColor`): 18 px next to text, 16 px in small buttons. Characters such as `✕` or `▸` are not icons, and neither are emoji. An emoji is only right where the user picked it for a folder, list, account or profile.
+- The logo is `LogoMark`. It lights up while there is new mail.
 
-- Padding stays on the established scale: rows `px-3 py-2` (or tighter), headers `px-6 py-3`, modal/settings bodies `p-4`–`p-6`. `p-8`+, `py-12`+, hero spacing, and centered feature-card layouts are banned outside `FullscreenState`/`LockScreen`.
-- Layout is flat panes separated by 1px borders. The `card` class appears only as the modal card or the settings section card. **Never a card inside a card**, never a card grid.
+### 9. Motion
 
-### 9. Badges: one component
+- 140 ms with `--uk-ease` for colours, and named properties only. Never `transition-all`, never a size that animates.
+- What the user opens may fade in. Nothing moves on its own, except what is running.
+- `prefers-reduced-motion` switches all of it off.
 
-All pill badges (PGP/Signed/High/Low, email-kind chips, status chips) share one shape: `rounded-full px-2 py-[1px] text-[10px] font-semibold uppercase tracking-wide leading-tight`, colored with semantic-token tints (`bg-error-500/15 text-error-600 dark:text-error-400` style). Extract/extend a shared `Badge`/chip component rather than inlining a new variant (see ledger).
+### 10. Space and size
 
-### 10. Empty states: plain and two-state
+- Steps of 4 px. Rows are 32–36 px high, rows with two lines 56 px, the click area of an icon button at least 30 px.
+- The app has to work in a narrow window too. Below 900 px the left side becomes a drawer behind the menu button (`uk-only-s`), below 700 px a view shows its list or its page, not both.
 
-Plain muted text (`text-surface-500`), no illustration stack, no emoji, no exclamation marks. Always distinguish **genuine empty** ("No notes yet — create one with the + button") from **filter narrowed to zero** ("No notes match this search") — two strings, two branches. All new strings go through `ui/messages/en.json`.
+## The shape of a view
+
+```svelte
+<aside class="uk-side">            <!-- main button, then rows -->
+  <button class="uk-btn pri">…</button>
+  <button class="uk-nr" aria-current={…}>…</button>
+  <div class="uk-nh">Heading <button class="uk-ib t">+</button></div>
+</aside>
+<main class="uk-sheet">            <!-- "uk-rd" while something is open -->
+  <section class="uk-list">        <!-- uk-lh with title and actions, uk-scr with the rows -->
+  <article class="uk-read">        <!-- uk-bar with actions, then the content -->
+</main>
+```
+
+A view with a table instead of a list has `uk-bar`, then `uk-scr uk-tw` with a `table.uk-tb`. Notes, contacts and tasks are the references for the first shape, Talk and files for the second.
+
+Settings are `uk-set` sections made of `SettingRow` and `SettingToggle`: name and one short sentence at the left, the control at the right. What belongs to a switch is only there while the switch is on.
 
 ## Grep-able ban list
 
-If any of these matches inside `ui/src/` (outside the documented exemptions above), it's a violation:
+If any of these matches inside `ui/src/` (tests and the exemptions above aside), it's a violation:
 
 ```
-bg-gradient- | bg-clip-text | transition-all | hover:scale- | shadow-2xl | drop-shadow
-rounded-3xl | rounded-md
+bg-gradient- | bg-clip-text | transition-all | hover:scale- | backdrop-blur
+rounded-md | rounded-3xl | uppercase | tracking-wide
 (bg|text|border|ring)-(red|blue|green|purple|violet|indigo|pink|rose|cyan|sky|slate|emerald|orange|yellow)-
+(bg|text|border|ring)-(surface|primary|secondary|tertiary|success|warning|error)-[0-9]
+<select | preset- | glass-
 ```
-
-## Drift ledger
-
-Audited 2026-09-01; sweep applied 2026-09-01 (#568). Remaining items migrate lazily — fix when touching the file, never regress, tick off here when a file is clean.
-
-**Done (#568):** raw `red-*` → `error-*` (platform-convention literals documented above kept); hand-rolled popover recipes → `.glass-float` / `.popover-opaque`; raw `✕`/`▸`/`▾`/`⋯`/`–` glyphs and emoji-as-icon → registry (new v14 icons `caret-right`/`caret-down`/`minimize`); Settings shell onto the view-shell vocabulary; `Badge` component extracted and adopted (`EmailKindChip`, `MailList`, `NextcloudSettings` — whose six-color capability rainbow is gone); bare `rounded` mapped onto the tier table (micro tier legalized); MailView's primary-hover overlay registered under rule 5; raw-yellow search highlight → `warning` tokens.
-
-**Done (#571):** the oversized / label-only buttons the issue named moved onto the rule-5 shapes — Sidebar Compose (`btn-sm`, labeled, i18n); EventEditor footer (`btn-sm`, house order Delete · spacer · Cancel · Create/Save, loading swaps the icon); settings panels: Sync now / Check mail / Refresh now → secondary icon-only, Disconnect / Remove key → destructive overlay + `trash`, Add key / Add rule / passphrase Save·Cancel / New profile / Add another account → icon-only, Import theme / Import certificate / Import private key → icon-only `upload` in the title row, Backup & Sync + Connect → labeled `btn-sm` with a leading icon. The shade-less `preset-filled-primary` class (not a Skeleton 5 utility — the import-form submit buttons rendered unstyled) is gone.
-
-**Open:**
-
-1. **`.text-on-glass*` under-adopted** (~22 files put raw `text-surface-*` on glass surfaces). Contrast-calibrated (#453) — migrate deliberately, checking themes, not mechanically.
-2. **`FileTypeIcon` 9-hue rainbow** — see Open decisions.
-3. **Hand-written `border-surface-N dark:border-surface-M` pairs** (~121, three variants) where a glass utility would supply the border.
-4. **CSS pseudo-element `▸` disclosure markers** (`ContactsView` `.contact-form-section-title::before`; the quoted-mail markers in `app.css` are email-renderer exempt) — CSS `content` can't render a registry icon; needs a markup or mask-image approach when the form is next touched.
-5. **Skeleton `chip` class in `SearchBar`** (×3) — fold into `Badge` when SearchBar is next touched.
-6. **`ShrunkenComposesBar` / toast one-off shadows** (`shadow-md` docked bar, `AccountSettings` error toast) — decide a docked/toast tier or fold into existing utilities.
-7. **Full-size `btn` / label-only footers** still in `ProfilesSettings` (delete confirm), `Sidebar` (folder modals), `AccountSettings` (server-edit / remove confirms), `CreateTalkRoomModal`, plus the `preset-outlined-primary-500` Find-time / planner buttons in `EventEditor` — same `btn-sm` + leading-icon treatment as the #571 footers when next touched.
-
-## Open decisions
-
-- **`FileTypeIcon` palette:** the violet/purple/pink/cyan extension-hash rainbow is the one genuinely "auto-generated-looking" palette in the app. Options: curate down to ~5 hues derived from semantic tokens, or keep (distinct file-type hues are an established desktop convention — Finder, Nextcloud Files do it). Undecided; don't touch until decided.
