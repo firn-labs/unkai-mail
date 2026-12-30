@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{info, warn};
 use unkai_core::error::UnkaiError;
-use unkai_core::http::{client_builder, describe};
+use unkai_core::http::{client_builder, network_error};
 use unkai_core::models::{EmailEnvelope, Folder, TrustedCert, priority_from_headers};
 use unkai_core::search::MailQuery;
 use unkai_core::url::{ensure_https, percent_encode};
@@ -547,7 +547,7 @@ impl JmapClient {
             .await?
             .bytes()
             .await
-            .map_err(|e| UnkaiError::Network(format!("JMAP download failed: {e}")))?;
+            .map_err(|e| failed("download", e))?;
         let keywords = Keywords::of(&email);
         Ok(RawMessage {
             bytes: bytes.to_vec(),
@@ -902,7 +902,7 @@ fn http_client(trusted_certs: &[TrustedCert]) -> Result<Client, UnkaiError> {
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(120))
         .build()
-        .map_err(|e| UnkaiError::Network(format!("Failed to build HTTP client: {e}")))
+        .map_err(|e| network_error("Failed to build HTTP client", e))
 }
 
 /// How a request proves who it is from.
@@ -996,7 +996,7 @@ impl Login {
             let request = http.get(url.clone()).timeout(CALL_TIMEOUT);
             login.add_to(request).send()
         };
-        let mut response = attempt(&login).await.map_err(|e| failed(WHAT, &e))?;
+        let mut response = attempt(&login).await.map_err(|e| failed(WHAT, e))?;
         let other = login.scheme.other();
         if response.status() == StatusCode::UNAUTHORIZED
             && response.url().origin() == url.origin()
@@ -1004,7 +1004,7 @@ impl Login {
             && login.may_use(other)
         {
             login.scheme = other;
-            response = attempt(&login).await.map_err(|e| failed(WHAT, &e))?;
+            response = attempt(&login).await.map_err(|e| failed(WHAT, e))?;
         }
         // On the way to another server the login is left out.  Its address
         // has to come from the user, as it gets the password.
@@ -1026,14 +1026,13 @@ impl Login {
     }
 }
 
-/// With the causes: only they tell that a certificate isn't trusted.
-fn failed(what: &str, error: &reqwest::Error) -> UnkaiError {
-    UnkaiError::Network(format!("JMAP {what} failed: {}", describe(error)))
+fn failed(what: &str, error: reqwest::Error) -> UnkaiError {
+    network_error(&format!("JMAP {what} failed"), error)
 }
 
 /// Send a request and turn everything but a success into an error.
 async fn send(request: RequestBuilder, what: &str) -> Result<Response, UnkaiError> {
-    let response = request.send().await.map_err(|e| failed(what, &e))?;
+    let response = request.send().await.map_err(|e| failed(what, e))?;
     check(response, what).await
 }
 

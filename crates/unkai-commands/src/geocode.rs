@@ -30,6 +30,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use unkai_core::UnkaiError;
+use unkai_core::http::network_error;
 
 /// One forward-geocoding suggestion.  Mirrors the Nominatim
 /// response we care about, plus a normalised `(lat, lon)` pair —
@@ -200,17 +201,16 @@ pub async fn nominatim_search(
             " (+https://github.com/firn-labs/unkai-mail)"
         ))
         .build()
-        .map_err(|e| UnkaiError::Network(format!("geocode HTTP client: {e}")))?;
+        .map_err(|e| network_error("geocode HTTP client", e))?;
 
     let mut req = client.get(&url);
     if !lang.trim().is_empty() {
         req = req.header(reqwest::header::ACCEPT_LANGUAGE, lang);
     }
-    // The errors are logged, and the URL says what the user looked for.
     let resp = req
         .send()
         .await
-        .map_err(|e| UnkaiError::Network(format!("geocode request: {}", e.without_url())))?;
+        .map_err(|e| network_error("geocode request", e))?;
 
     let status = resp.status();
     if !status.is_success() {

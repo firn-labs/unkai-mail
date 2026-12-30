@@ -46,9 +46,13 @@ fn may_redirect(from: Option<&str>, to: &str) -> bool {
 
 /// An error with its causes.  reqwest's own text only says that the request
 /// failed, not that the name is unknown or the certificate isn't trusted.
-pub fn describe(error: &reqwest::Error) -> String {
+///
+/// The URL is left out: errors are logged, and it can hold a key, a name or
+/// what the user looked for.
+pub fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
     let mut text = error.to_string();
-    let mut source = std::error::Error::source(error);
+    let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         text.push_str(": ");
         text.push_str(&cause.to_string());
@@ -59,13 +63,12 @@ pub fn describe(error: &reqwest::Error) -> String {
 
 /// The error for a request that failed. `what` names it to the user.
 ///
-/// The UI finds out from the causes that a certificate isn't trusted. The
-/// URL is left out, because a query can hold names and addresses.
+/// The UI finds out from the causes that a certificate isn't trusted.
 ///
 /// Not for an answer that can't be parsed: that cause can quote the answer,
 /// which after a login holds the app password.
 pub fn network_error(what: &str, error: reqwest::Error) -> UnkaiError {
-    UnkaiError::Network(format!("{what}: {}", describe(&error.without_url())))
+    UnkaiError::Network(format!("{what}: {}", describe(error)))
 }
 
 /// The body of an answer, or `None` if it is larger than `max` bytes.
@@ -147,7 +150,9 @@ mod tests {
         let url = serve(redirect_to("http://example.invalid/secret")).await;
         let error = get(&url).await.unwrap_err();
         assert!(!error.to_string().contains("unencrypted"));
-        assert!(describe(&error).contains("unencrypted"));
+        let description = describe(error);
+        assert!(description.contains("unencrypted"), "{description}");
+        assert!(!description.contains(&url), "{description}");
     }
 
     #[tokio::test]

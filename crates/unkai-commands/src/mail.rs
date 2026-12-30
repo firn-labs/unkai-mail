@@ -2684,7 +2684,7 @@ async fn download_urlhaus_csv(url: reqwest::Url) -> Result<(Vec<u8>, bool), Urlh
         tracing::warn!(
             "URLhaus download failed after {:.1?}: {}",
             started.elapsed(),
-            describe_without_url(e)
+            unkai_core::http::describe(e)
         );
         UrlhausError::Offline
     };
@@ -2768,11 +2768,6 @@ fn decode_urlhaus_export(
         return Err(UrlhausError::BadData);
     }
     Ok(rows)
-}
-
-/// Leaves out the request URL reqwest attaches: ours contains the key.
-fn describe_without_url(e: reqwest::Error) -> String {
-    unkai_core::http::describe(&e.without_url())
 }
 
 /// Hand-rolled minimal CSV parser for the URLhaus
