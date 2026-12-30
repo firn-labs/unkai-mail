@@ -9,10 +9,10 @@
    * Use:
    *   <Icon name="reply" />               // default 20px
    *   <Icon name="archive" size={16} />   // bespoke size
-   *   <Icon name="loading" class="text-primary-500" />
+   *   <Icon name="loading" class="text-accent-text" />
    *
    * Colour comes from CSS — every icon's stroke is `currentColor`,
-   * so wrapping a button in `text-error-500` recolours its icon
+   * so wrapping a button in `text-err` recolours its icon
    * and label together.
    */
   export type IconName =
@@ -80,11 +80,13 @@
     // ▸/▾/– glyphs so these affordances share the stroke vocabulary.
     | 'caret-right' | 'caret-down' | 'minimize'
     // v15 — Nextcloud Forms (#572): a sheet with short field
-    // rows; the rail entry and Compose's "Form" insert button.
+    // rows; the Files view and Compose's "Form" insert button.
     | 'forms'
     // v16 — importing mail from a file (#658): the envelope of
     // `email-envelope`, open at the top, with an arrow going in.
     | 'import-mail'
+    // v15
+    | 'inbox' | 'menu' | 'moon' | 'eraser'
 </script>
 
 <script lang="ts">
@@ -231,6 +233,11 @@
   import Minimize from './icons/Minimize.svelte'
   import Forms from './icons/Forms.svelte'
   import ImportMail from './icons/ImportMail.svelte'
+  // v15
+  import Eraser from './icons/Eraser.svelte'
+  import Inbox from './icons/Inbox.svelte'
+  import Menu from './icons/Menu.svelte'
+  import Moon from './icons/Moon.svelte'
   import type { Component } from 'svelte'
 
   interface Props {
@@ -377,6 +384,10 @@
     'minimize': Minimize,
     'forms': Forms,
     'import-mail': ImportMail,
+    'inbox': Inbox,
+    'menu': Menu,
+    'moon': Moon,
+    'eraser': Eraser,
   }
   const Cmp = $derived(map[name])
 </script>

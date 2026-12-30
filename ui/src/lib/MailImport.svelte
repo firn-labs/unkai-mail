@@ -48,10 +48,10 @@
   let { ondone, oncancel }: Props = $props()
 
   const steps: ReadonlyArray<WizardStep> = [
-    { title: () => m.mail_import_step_file(), icon: 'files' },
-    { title: () => m.mail_import_step_contents(), icon: 'bullet-list' },
-    { title: () => m.mail_import_step_destination(), icon: 'move-to-folder' },
-    { title: () => m.mail_import_step_copy(), icon: 'import-mail' },
+    { title: m.mail_import_title, text: m.mail_import_file_explainer },
+    { title: m.mail_import_step_contents, text: m.mail_import_contents_explainer },
+    { title: m.mail_import_step_destination, text: () => (hasMail ? m.mail_import_destination_explainer() : '') },
+    { title: m.mail_import_step_copy, text: () => (job && !hasEnded(job) ? m.mail_import_copy_explainer() : '') },
   ]
   let step = $state(0)
   let error = $state('')
@@ -348,13 +348,6 @@
   }
 </script>
 
-{#snippet fact(label: string, value: string)}
-  <div class="flex justify-between gap-4 py-1.5">
-    <dt class="text-surface-500 shrink-0">{label}</dt>
-    <dd class="truncate" title={value}>{value}</dd>
-  </div>
-{/snippet}
-
 <!-- Where one kind of item goes. -->
 {#snippet place(p: {
   label: string
@@ -365,105 +358,77 @@
   get: () => string
   set: (value: string) => void
 })}
-  <div class="mb-4">
-    <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-      {p.label}
-    </span>
+  <div class="uk-lab">
+    <span>{p.label}</span>
     {#if p.options.length > 0 || loadingPlaces}
-      <Select
-        bind:value={p.get, p.set}
-        options={p.options}
-        ariaLabel={p.label}
-        disabled={loadingPlaces}
-      />
-      <span class="block text-xs text-surface-500 mt-1">{p.hint}</span>
+      <Select class="w-full" bind:value={p.get, p.set} options={p.options} ariaLabel={p.label} disabled={loadingPlaces} />
+      <span class="uk-sm uk-m">{p.hint}</span>
     {:else}
       <Notice tone="warning" text={p.missing} />
     {/if}
   </div>
 {/snippet}
 
-<WizardShell
-  title={m.mail_import_title()}
-  subtitle={m.mail_import_subtitle()}
-  {steps}
-  {step}
-  oncancel={close}
->
+<WizardShell label={m.mail_import_title()} {steps} {step} oncancel={close}>
   {#if step === 0}
-    <p class="text-sm text-surface-500 mb-4">{m.mail_import_file_explainer()}</p>
-    <div class="flex items-center gap-3 mb-4 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40">
-      <div class="min-w-0 flex-1">
-        {#if path}
-          <p class="text-sm font-medium truncate" title={path}>{path.split(/[\\/]/).pop()}</p>
-          <p class="text-xs text-surface-500">
-            {#if reading}
-              {m.mail_import_reading()}
-            {:else if contents}
-              {m.mail_import_file_summary({
-                format: formatNames[contents.format](),
-                size: fileSize(contents.size),
-              })}
-            {/if}
-          </p>
-        {:else}
-          <p class="text-sm text-surface-500">{m.mail_import_no_file()}</p>
+    <div class="uk-prev h-auto! min-h-[60px] py-2">
+      <span class="uk-ft"><Icon name="import-mail" size={18} /></span>
+      <span class="uk-grow uk-col">
+        <span class="uk-el" title={path}>{path ? path.split(/[\\/]/).pop() : m.mail_import_no_file()}</span>
+        {#if reading || contents}
+          <span class="uk-sm uk-m" role="status">
+            {reading
+              ? m.mail_import_reading()
+              : contents
+                ? m.mail_import_file_summary({ format: formatNames[contents.format](), size: fileSize(contents.size) })
+                : ''}
+          </span>
         {/if}
-      </div>
-      <button
-        type="button"
-        class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center gap-1.5 shrink-0"
-        disabled={reading}
-        onclick={() => void pickFile()}
-      >
-        <Icon name={reading ? 'loading' : 'files'} size={14} />
+      </span>
+      <button type="button" class="uk-btn sml flex-none" disabled={reading} onclick={() => void pickFile()}>
+        {#if reading}<Icon name="loading" size={16} />{/if}
         {m.mail_import_pick_file()}
       </button>
     </div>
-    {#if contents && folders.length === 0}
-      <Notice tone="warning" text={m.mail_import_no_mail()} />
-    {/if}
-    {#if contents?.format === 'ost'}
-      <Notice text={m.mail_import_offline_copy()} />
-    {/if}
+    {#if contents && folders.length === 0}<Notice tone="warning" text={m.mail_import_no_mail()} />{/if}
+    {#if contents?.format === 'ost'}<Notice text={m.mail_import_offline_copy()} />{/if}
     <Notice icon="lock" text={m.mail_import_file_untouched()} />
   {:else if step === 1}
-    <p class="text-sm text-surface-500 mb-4">{m.mail_import_contents_explainer()}</p>
-    <div class="flex items-center justify-between mb-2 text-xs text-surface-500">
-      <span>
-        {m.mail_import_selected({ folders: chosen.size, items: Object.values(chosenItems).reduce((sum, n) => sum + n, 0) })}
-      </span>
-      <button type="button" class="text-primary-600 dark:text-primary-300 hover:underline" onclick={toggleAll}>
-        {chosen.size === folders.length
-          ? m.mail_import_select_none()
-          : m.mail_import_select_all()}
-      </button>
-    </div>
-    <div
-      class="max-h-80 overflow-y-auto mb-4 p-1 rounded-lg border border-surface-300 dark:border-surface-600"
-    >
-      {#each rows as { folder, depth } (folder.id)}
-        <label
-          class="flex items-center gap-2 pr-3 py-1.5 rounded-lg text-sm cursor-pointer hover:bg-primary-500/10 transition-colors duration-150 ease-out"
-          style:padding-left={`${0.75 + depth}rem`}
-        >
-          {#if isImportable(folder)}
-            <input
-              type="checkbox"
-              class="checkbox"
-              checked={chosen.has(folder.id)}
-              onchange={(e) => toggle(folder.id, e.currentTarget.checked)}
-            />
-          {:else}
-            <span class="w-4"></span>
-          {/if}
-          <Icon name={importFolderIcon(folder)} size={16} />
-          <span class="flex-1 truncate">{folder.name}</span>
-          {#if isImportable(folder)}
-            <span class="text-xs text-surface-500 tabular-nums">{count(folder.itemCount)}</span>
-          {/if}
-        </label>
-      {/each}
+    <div class="uk-col gap-2">
+      <div class="uk-r">
+        <span class="uk-sm uk-m uk-grow">
+          {m.mail_import_selected({ folders: chosen.size, items: Object.values(chosenItems).reduce((sum, n) => sum + n, 0) })}
+        </span>
+        <button type="button" class="uk-lnk uk-sm" onclick={toggleAll}>
+          {chosen.size === folders.length ? m.mail_import_select_none() : m.mail_import_select_all()}
+        </button>
+      </div>
+      <div class="uk-card p-1.5!">
+        <div class="max-h-[42vh] overflow-y-auto">
+          {#each rows as { folder, depth } (folder.id)}
+            {const importable = $derived(isImportable(folder))}
+            {const on = $derived(chosen.has(folder.id))}
+            <button
+              type="button"
+              class="uk-nr"
+              role="checkbox"
+              aria-checked={importable && on}
+              disabled={!importable}
+              style="padding-left: {10 + depth * 18}px"
+              onclick={() => toggle(folder.id, !on)}
+            >
+              {#if importable}
+                <span class={['uk-cb', on && 'y']}><Icon name="check" size={14} /></span>
+              {:else}
+                <span class="w-5"></span>
+              {/if}
+              <Icon name={importFolderIcon(folder)} size={18} />
+              <span class="uk-el">{folder.name}</span>
+              {#if importable}<span class="uk-n font-normal!">{count(folder.itemCount)}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      </div>
     </div>
     {#if otherFolders.length > 0}
       <Notice text={m.mail_import_other_folders({ folders: count(otherFolders.length) })} />
@@ -473,80 +438,50 @@
     {/if}
   {:else if step === 2}
     {#if hasMail}
-      <p class="text-sm text-surface-500 mb-4">{m.mail_import_destination_explainer()}</p>
-      <div class="space-y-2 mb-4">
+      <div class="uk-col gap-2" role="radiogroup" aria-label={m.mail_import_step_destination()}>
         {#each destinations as option (option.value)}
-          {const disabled = $derived(option.value !== 'archive' && accounts.length === 0)}
-          <label
-            class="flex items-start gap-2 p-3 rounded-lg border transition-colors {disabled
-              ? 'opacity-50 cursor-not-allowed'
-              : 'cursor-pointer'} {destination === option.value
-              ? 'border-primary-500/60 bg-primary-500/5'
-              : 'border-surface-300 dark:border-surface-600 hover:bg-surface-200/40 dark:hover:bg-surface-700/30'}"
-          >
+          <label class={['uk-prev h-auto! min-h-[60px] py-2', option.value !== 'archive' && accounts.length === 0 ? 'opacity-50' : 'cursor-pointer']}>
             <input
               type="radio"
-              class="radio mt-0.5"
+              class="uk-rb"
               name="mail-import-destination"
               value={option.value}
-              {disabled}
+              disabled={option.value !== 'archive' && accounts.length === 0}
               bind:group={destination}
             />
-            <span class="min-w-0">
-              <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">
-                {option.label()}
-              </span>
-              <span class="block text-xs text-surface-500">{option.hint()}</span>
+            <span class="uk-grow uk-col">
+              <span>{option.label()}</span>
+              <span class="uk-sm uk-m">{option.hint()}</span>
             </span>
           </label>
         {/each}
       </div>
-      {#if accounts.length === 0}
-        <Notice text={m.mail_import_no_accounts()} />
-      {/if}
+      {#if accounts.length === 0}<Notice text={m.mail_import_no_accounts()} />{/if}
     {/if}
 
     {#if toArchive}
-      <label class="block mb-4">
-        <span class="text-sm font-medium text-surface-700 dark:text-surface-300">
-          {m.mail_import_name_label()}
-        </span>
-        <div class="relative mt-1">
-          <span
-            class="absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center"
-            aria-hidden="true"
-          >
-            <Icon name="archive" size={14} />
-          </span>
-          <input
-            type="text"
-            bind:value={name}
-            class="input w-full pl-8 pr-3 py-2 rounded-lg"
-            onkeydown={(e) => {
-              if (e.key === 'Enter') next()
-            }}
-          />
-        </div>
-        <span class="block text-xs text-surface-500 mt-1">{m.mail_import_name_hint()}</span>
+      <label class="uk-lab">
+        <span>{m.mail_import_name_label()}</span>
+        <input
+          type="text"
+          class="uk-fld"
+          bind:value={name}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') next()
+          }}
+        />
+        <span class="uk-sm uk-m">{m.mail_import_name_hint()}</span>
       </label>
     {/if}
-
     {#if toAccount}
-      <div class="mb-4">
-        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-          {m.mail_import_account_label()}
-        </span>
-        <Select
-          bind:value={accountId}
-          options={accountOptions}
-          ariaLabel={m.mail_import_account_label()}
-        />
+      <div class="uk-lab">
+        <span>{m.mail_import_account_label()}</span>
+        <Select class="w-full" bind:value={accountId} options={accountOptions} ariaLabel={m.mail_import_account_label()} />
       </div>
-      <div class="mb-4">
-        <span class="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
-          {m.mail_import_placement_label()}
-        </span>
+      <div class="uk-lab">
+        <span>{m.mail_import_placement_label()}</span>
         <Select
+          class="w-full"
           bind:value={placement}
           options={[
             { value: 'folder', label: m.mail_import_placement_folder() },
@@ -554,21 +489,17 @@
           ]}
           ariaLabel={m.mail_import_placement_label()}
         />
-        <span class="block text-xs text-surface-500 mt-1">
-          {placement === 'folder'
-            ? m.mail_import_placement_folder_hint()
-            : m.mail_import_placement_merge_hint()}
+        <span class="uk-sm uk-m">
+          {placement === 'folder' ? m.mail_import_placement_folder_hint() : m.mail_import_placement_merge_hint()}
         </span>
       </div>
       {#if placement === 'folder'}
-        <label class="block mb-4">
-          <span class="text-sm font-medium text-surface-700 dark:text-surface-300">
-            {m.mail_import_folder_name_label()}
-          </span>
+        <label class="uk-lab">
+          <span>{m.mail_import_folder_name_label()}</span>
           <input
             type="text"
+            class="uk-fld"
             bind:value={folderName}
-            class="input w-full mt-1 px-3 py-2 rounded-lg"
             onkeydown={(e) => {
               if (e.key === 'Enter') next()
             }}
@@ -616,89 +547,50 @@
         set: (id) => (notesAccountId = id),
       })}
     {/if}
-    <dl class="mb-4 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40 text-sm">
-      {@render fact(m.mail_import_summary_file(), path.split(/[\\/]/).pop() ?? path)}
-      {@render fact(m.mail_import_summary_folders(), count(chosen.size))}
+    <dl class="uk-kv rounded-xl bg-(--uk-raised) px-4 py-3">
+      <dt>{m.mail_import_summary_file()}</dt>
+      <dd class="uk-el" title={path}>{path.split(/[\\/]/).pop() ?? path}</dd>
+      <dt>{m.mail_import_summary_folders()}</dt>
+      <dd>{count(chosen.size)}</dd>
       {#each Object.entries(itemNames) as [kind, label] (kind)}
         {const items = $derived(chosenItems[kind as MailFileFolder['kind']])}
         {#if items !== undefined}
-          {@render fact(label(), count(items))}
+          <dt>{label()}</dt>
+          <dd>{count(items)}</dd>
         {/if}
       {/each}
     </dl>
-    {#if toArchive}
-      <Notice text={m.mail_import_space_hint()} />
-    {/if}
-    {#if toAccount}
-      <Notice text={m.mail_import_upload_hint()} />
-    {/if}
+    {#if toArchive}<Notice text={m.mail_import_space_hint()} />{/if}
+    {#if toAccount}<Notice text={m.mail_import_upload_hint()} />{/if}
   {:else if job}
-    {#if !hasEnded(job)}
-      <p class="text-sm text-surface-500 mb-4">{m.mail_import_copy_explainer()}</p>
-    {/if}
-    <MailImportStatus {job} />
+    <div class="uk-col gap-3"><MailImportStatus {job} /></div>
   {/if}
 
   {#if error}
-    <div class="mb-4 p-3 rounded-lg bg-error-500/10 text-sm text-error-500 wrap-break-word" role="alert">
-      {error}
-    </div>
+    <div class="uk-note err" role="alert"><span class="uk-tx wrap-break-word">{error}</span></div>
   {/if}
 
-  <div class="flex justify-between mt-6">
-    {#if step > 0 && step < 3}
-      <button class="btn preset-outlined-surface-500 flex items-center gap-1" onclick={back}>
-        <Icon name="arrow-left" size={14} />
-        {m.account_setup_button_back()}
-      </button>
-    {:else}
-      <div></div>
+  {#snippet actions()}
+    {#if step === 0}
+      <button class="uk-btn q" onclick={close}>{m.account_setup_cert_button_cancel()}</button>
+    {:else if step < 3}
+      <button class="uk-btn q" onclick={back}>{m.account_setup_button_back()}</button>
     {/if}
-
+    <span class="uk-grow"></span>
     {#if step < 2}
-      <button
-        class="btn preset-filled-primary-500 flex items-center gap-1"
-        disabled={!canContinue}
-        onclick={next}
-      >
-        {m.account_setup_button_next()}
-        <Icon name="arrow-right" size={14} />
-      </button>
+      <button class="uk-btn pri" disabled={!canContinue} onclick={next}>{m.account_setup_button_next()}</button>
     {:else if step === 2}
-      <button
-        class="btn preset-filled-primary-500 flex items-center gap-1"
-        disabled={!canContinue || starting}
-        onclick={next}
-      >
-        <Icon name={starting ? 'loading' : 'import-mail'} size={14} />
+      <button class="uk-btn pri" disabled={!canContinue || starting} onclick={next}>
+        {#if starting}<Icon name="loading" size={18} />{/if}
         {m.mail_import_start()}
       </button>
     {:else if job?.state === 'done'}
-      <button class="btn preset-filled-primary-500 flex items-center gap-1" onclick={close}>
-        {#if job.report.archive}
-          <Icon name="archive" size={14} />
-          {m.mail_import_open_archive()}
-        {:else if job.accountId}
-          <Icon name="email-envelope" size={14} />
-          {m.mail_import_open_account()}
-        {:else}
-          <Icon name="success" size={14} />
-          {m.mail_import_finish()}
-        {/if}
+      <button class="uk-btn pri" onclick={close}>
+        {job.report.archive ? m.mail_import_open_archive() : job.accountId ? m.mail_import_open_account() : m.mail_import_finish()}
       </button>
     {:else if job}
-      <div class="flex gap-2">
-        <button
-          class="btn preset-outlined-surface-500"
-          disabled={job.cancelled}
-          onclick={() => mailImportsStore.cancel(importId)}
-        >
-          {m.mail_import_cancel()}
-        </button>
-        <button class="btn preset-filled-primary-500" onclick={close}>
-          {m.mail_import_background()}
-        </button>
-      </div>
+      <button class="uk-btn q" disabled={job.cancelled} onclick={() => mailImportsStore.cancel(importId)}>{m.mail_import_cancel()}</button>
+      <button class="uk-btn pri" onclick={close}>{m.mail_import_background()}</button>
     {/if}
-  </div>
+  {/snippet}
 </WizardShell>

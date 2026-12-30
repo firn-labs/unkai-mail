@@ -7253,7 +7253,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7300,7 +7300,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-archive"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -7318,7 +7318,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-backend"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -7343,7 +7343,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-caldav"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -7361,7 +7361,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-carddav"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7376,7 +7376,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-commands"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -7413,7 +7413,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7433,7 +7433,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-crypto"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "foreign-types 0.3.2",
  "openssl",
@@ -7451,7 +7451,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-dav"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "quick-xml",
  "reqwest 0.12.28",
@@ -7462,7 +7462,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-discovery"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "hickory-resolver",
  "quick-xml",
@@ -7476,7 +7476,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-imap"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-imap",
  "base64 0.23.1",
@@ -7496,7 +7496,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-jmap"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "chrono",
@@ -7512,7 +7512,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-mcp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -7545,7 +7545,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-nextcloud"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "rcgen",
@@ -7562,7 +7562,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-smtp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7579,7 +7579,7 @@ dependencies = [
 
 [[package]]
 name = "unkai-store"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.23.1",

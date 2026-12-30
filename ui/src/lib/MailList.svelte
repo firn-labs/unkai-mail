@@ -23,9 +23,11 @@
   import type { FolderRole } from './folderRole'
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
   import { parseFromHeader, senderLabel } from './fromHeader'
+  import { dayHeading, rowTime } from './mailGroups'
+  import { formatReminderTime, reminderFromInput, reminderPresets } from './mailReminders'
+  import { removals } from './undo.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
-  import Icon from './Icon.svelte'
-  import Badge from './Badge.svelte'
+  import Icon, { type IconName } from './Icon.svelte'
   import { unifiedSpecialKind, displayFolderName } from './unifiedFolders'
   import { isArchive } from './archives'
   import { m } from '../paraglide/messages'
@@ -108,6 +110,8 @@
      *  no reminder.  Local-only like the pin; the backend clears it
      *  once the reminder fires. */
     reminder_at?: number | null
+    /** Known once the body was read. */
+    has_attachments?: boolean
   }
 
   /** Slim account row used to render the account label on each row in
@@ -157,8 +161,7 @@
     onmessagemoved?: (moved: MessageRef) => void
     /** Bindable hint to the parent that the network refresh after
      *  the cache-paint is still in flight.  `App.svelte` ORs this
-     *  with MailView's flag and surfaces it as a calm spinner on
-     *  the active-account avatar in the IconRail (#161) — the
+     *  with MailView's flag and shows it in the sync display (#161) — the
      *  inline "Refreshing…" strip used to live here. */
     refreshing?: boolean
     /** Bindable mirror of the post-merge thread membership map
@@ -178,6 +181,15 @@
      *  user's `conversation_view_enabled` app preference; the
      *  parent passes the current value through. */
     conversationView?: boolean
+    onconversationview?: (on: boolean) => void
+    /** Take mails off the screen, with "Undo", and ask the server a moment
+     *  later.  `failed` is what to say if that doesn't work. */
+    onremove: (
+      mails: MessageRef[],
+      text: string,
+      run: () => Promise<unknown>,
+      failed: string,
+    ) => void
     /** What the shown folder is for. */
     folderRole?: FolderRole
   }
@@ -195,6 +207,8 @@
     refreshing = $bindable(false),
     threadMembersByEnv = $bindable(new Map<string, EmailEnvelope[]>()),
     conversationView = true,
+    onconversationview,
+    onremove,
     folderRole,
   }: Props = $props()
 
@@ -419,23 +433,25 @@
     return messageKey(refOf(e))
   }
 
+  const shownEnvelopes = $derived(envelopes.filter(passes))
+
   const threadView = $derived.by(():
     | { rows: RenderRow[]; threadMembersByEnv: Map<string, EmailEnvelope[]> } => {
     // #334: Conversation grouping can be disabled by the user.  In
     // flat mode we emit one row per envelope and skip every
     // bucket / JWZ / orphan-merge pass.  Synthetic per-envelope
     // threadKey so the rest of the UI (selection, drag, archive-
-    // affected-envelopes lookup) still has a stable handle to key
+    // affected-shownEnvelopes lookup) still has a stable handle to key
     // off; nothing groups by it because the keys are all distinct.
     if (!conversationView) {
       // #414: pinned rows first (stable within each partition, so
       // date order is preserved on both sides of the split).  Done
       // here — at render time — rather than by re-sorting
-      // `envelopes`, because the merge helpers (`envelopeMerge.ts`)
+      // `shownEnvelopes`, because the merge helpers (`envelopeMerge.ts`)
       // keep that array in plain date order.
       const ordered = [
-        ...envelopes.filter((e) => e.is_pinned),
-        ...envelopes.filter((e) => !e.is_pinned),
+        ...shownEnvelopes.filter((e) => e.is_pinned),
+        ...shownEnvelopes.filter((e) => !e.is_pinned),
       ]
       const rows: RenderRow[] = ordered.map((env) => ({
         env,
@@ -449,23 +465,23 @@
       // that read `threadMembersByEnv` (Archive's sweep-the-thread
       // path) just see the single envelope and do nothing extra.
       const single = new Map<string, EmailEnvelope[]>()
-      for (const env of envelopes) {
+      for (const env of shownEnvelopes) {
         single.set(envKey(env), [env])
       }
       return { rows, threadMembersByEnv: single }
     }
-    // Bucket envelopes by thread key, preserving the bucket
-    // order in which the *first* member appears (envelopes are
+    // Bucket shownEnvelopes by thread key, preserving the bucket
+    // order in which the *first* member appears (shownEnvelopes are
     // already date-sorted newest-first).
     const groups = new Map<string, EmailEnvelope[]>()
-    for (const env of envelopes) {
+    for (const env of shownEnvelopes) {
       const key = threadKeyOf(env)
       const arr = groups.get(key)
       if (arr) arr.push(env)
       else groups.set(key, [env])
     }
     // Each bucket newest-first too — usually a no-op because
-    // envelopes are already in that order, but explicit is
+    // shownEnvelopes are already in that order, but explicit is
     // safer when an out-of-order arrival lands later.
     for (const arr of groups.values()) {
       arr.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
@@ -619,7 +635,7 @@
     // keeps expanded siblings glued to their head.
     const blocks: { pinned: boolean; rows: RenderRow[] }[] = []
     const seen = new Set<string>()
-    for (const env of envelopes) {
+    for (const env of shownEnvelopes) {
       const key = effectiveKey(env)
       if (seen.has(key)) continue
       seen.add(key)
@@ -683,7 +699,7 @@
     // rows so we don't pay a second bucketing for the side
     // affordance.
     const threadMembersByEnv = new Map<string, EmailEnvelope[]>()
-    for (const env of envelopes) {
+    for (const env of shownEnvelopes) {
       const key = effectiveKey(env)
       const bucket = groups.get(key)
       if (bucket) threadMembersByEnv.set(envKey(env), bucket)
@@ -691,7 +707,48 @@
     return { rows: out, threadMembersByEnv }
   })
 
+  // ── Filter ──────────────────────────────────────────────────
+  type ListFilter = 'all' | 'unread' | 'flagged' | 'attachment'
+  let filter = $state<ListFilter>('all')
+  const filters = $derived<{ value: ListFilter; label: string }[]>([
+    { value: 'all', label: m.maillist_filter_all() },
+    { value: 'unread', label: m.maillist_filter_unread() },
+    { value: 'flagged', label: m.maillist_filter_flagged() },
+    { value: 'attachment', label: m.maillist_filter_attachment() },
+  ])
+  function passes(env: EmailEnvelope): boolean {
+    if (removals.hides(refOf(env))) return false
+    // Opening an unread mail marks it as read; it stays in the list
+    // while it is open.
+    if (isSameMessage(selectedMail, refOf(env))) return true
+    switch (filter) {
+      case 'unread':
+        return !env.is_read
+      case 'flagged':
+        return env.is_starred
+      case 'attachment':
+        return !!env.has_attachments
+      default:
+        return true
+    }
+  }
+
   let renderRows = $derived(threadView.rows)
+  /** The rows with the heading that starts above them. */
+  const headedRows = $derived.by(() => {
+    const now = new Date()
+    let last = ''
+    return renderRows.map((row) => {
+      const heading = row.isSibling
+        ? last
+        : row.pinnedSection
+          ? m.mail_pinned_title()
+          : dayHeading(new Date(row.env.date), now)
+      const starts = heading !== last
+      last = heading
+      return { ...row, heading: starts ? heading : null }
+    })
+  })
   // Mirror the derived map into the bindable prop so App.svelte sees
   // each fresh bucketing pass.  `$effect` (not `$derived`) because
   // we already declared `threadMembersByEnv` as a bindable prop
@@ -737,6 +794,7 @@
     void folder
     void unified
     multiSelected = new Set()
+    filter = 'all'
   })
 
   function onRowClick(e: MouseEvent, env: EmailEnvelope) {
@@ -763,6 +821,21 @@
     // Plain click — clear multi-select and open as before.
     if (multiSelected.size > 0) multiSelected = new Set()
     onselect(refOf(env))
+  }
+
+  /** The checkbox behind the avatar.  Same set as with Ctrl+click, but it
+   *  never takes the open mail along. */
+  function toggleSelected(env: EmailEnvelope) {
+    const next = new Set(multiSelected)
+    if (!next.delete(envKey(env))) next.add(envKey(env))
+    multiSelected = next
+  }
+  const selectedEnvelopes = $derived(envelopes.filter((e) => multiSelected.has(envKey(e))))
+
+  function markSelected() {
+    const read = selectedEnvelopes.some((e) => !e.is_read)
+    for (const env of selectedEnvelopes) if (env.is_read !== read) void toggleEnvelopeRead(env)
+    multiSelected = new Set()
   }
 
   /** Envelopes that should be acted on for an operation triggered
@@ -1454,17 +1527,6 @@
     return m.maillist_answered()
   }
 
-  // Render dates compactly: today → time, otherwise short date.
-  function formatDate(iso: string): string {
-    const d = new Date(iso)
-    const now = new Date()
-    const sameDay = d.toDateString() === now.toDateString()
-    if (sameDay) {
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    }
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
-  }
-
   // ── Right-click context menu ──────────────────────────────────
   // Positioned absolutely at the click coordinates. Closing it is
   // delegated to a window-level click / keydown listener so any
@@ -1480,7 +1542,11 @@
 
   function openContextMenu(e: MouseEvent, env: EmailEnvelope) {
     e.preventDefault()
-    contextMenu = { ...clampToViewport(cursorAnchor(e), 200, 150), env }
+    openMenuFor(env, cursorAnchor(e))
+  }
+
+  function openMenuFor(env: EmailEnvelope, at: { x: number; y: number }) {
+    contextMenu = { ...clampToViewport(at, 300, archived ? 340 : 500), env }
     // #415: fresh menu, fresh custom-reminder input.
     reminderCustomValue = ''
   }
@@ -1524,30 +1590,36 @@
   // Click handlers MUST `stopPropagation` so the row-level click /
   // dblclick / dragstart never fires alongside the action.
 
-  async function quickDelete(env: EmailEnvelope) {
-    const mail = refOf(env)
-    // Optimistic: notify the parent FIRST so its auto-advance
-    // (`App.onMessageRemoved`) can find the next neighbour
-    // against the still-populated list, then splice the row out
-    // via the bound `mailListEnvelopes` mirror.  Doing the
-    // local splice before `onmessagemoved` left the parent
-    // unable to find the removed row by uid (it was already
-    // gone), so the selection defaulted to `null` and the
-    // reading pane went blank instead of advancing (#174 bug).
-    const idx = envelopes.findIndex(
-      (e) => isSameMessage(refOf(e), mail),
+  function deleteAll(group: EmailEnvelope[]) {
+    if (group.length === 0 || !confirmDelete(group.length)) return
+    const mails = group.map(refOf)
+    multiSelected = new Set()
+    onremove(
+      mails,
+      m.undo_deleted({ count: mails.length }),
+      // One after the other: there is no batched command for deleting, and
+      // several IMAP sessions at once can be refused.
+      async () => {
+        for (const mail of mails) await api.mail.deleteMessage(mail)
+      },
+      m.mail_delete_failed(),
     )
-    const removed = idx >= 0 ? envelopes[idx] : null
-    onmessagemoved?.(mail)
-    try {
-      await api.mail.deleteMessage(mail)
-    } catch (err) {
-      console.warn('quickDelete failed', err)
-      error = formatError(err) || m.mail_delete_failed()
-      if (removed && idx >= 0) {
-        envelopes = [...envelopes.slice(0, idx), removed, ...envelopes.slice(idx)]
-      }
-    }
+  }
+
+  function archiveAll(group: EmailEnvelope[]) {
+    if (group.length === 0) return
+    const mails = group.map(refOf)
+    multiSelected = new Set()
+    onremove(
+      mails,
+      m.undo_archived({ count: mails.length }),
+      async () => {
+        for (const g of groupByFolder(mails)) {
+          await api.mail.archiveMessages({ accountId: g.accountId, folder: g.folder, uids: g.uids })
+        }
+      },
+      m.mail_view_archive_failed(),
+    )
   }
 
   function quickMove(env: EmailEnvelope) {
@@ -1660,38 +1732,6 @@
    *  half-typed time from one mail doesn't leak into the next. */
   let reminderCustomValue = $state('')
 
-  /** Quick-choice fire times, computed at render time so "In 1
-   *  hour" is relative to when the user opens the menu. */
-  function reminderPresets(): { label: string; when: number }[] {
-    const now = new Date()
-    const tomorrow = new Date(now)
-    tomorrow.setDate(now.getDate() + 1)
-    tomorrow.setHours(9, 0, 0, 0)
-    return [
-      {
-        label: m.mail_reminder_in_1h(),
-        when: Math.floor(now.getTime() / 1000) + 3600,
-      },
-      {
-        label: m.mail_reminder_in_3h(),
-        when: Math.floor(now.getTime() / 1000) + 3 * 3600,
-      },
-      {
-        label: m.mail_reminder_tomorrow(),
-        when: Math.floor(tomorrow.getTime() / 1000),
-      },
-    ]
-  }
-
-  /** Local-time render of a stored reminder moment for the row
-   *  marker tooltip and the "set for …" line in the menu. */
-  function formatReminderTime(sec: number): string {
-    return new Date(sec * 1000).toLocaleString(undefined, {
-      dateStyle: 'short',
-      timeStyle: 'short',
-    })
-  }
-
   /** Set (or clear, with `null`) the reminder on a message.
    *  Optimistic like the pin toggle — the row marker updates
    *  immediately and rolls back if the cache write fails. */
@@ -1710,459 +1750,313 @@
     }
   }
 
-  /** Commit the custom `datetime-local` value.  Silently ignores
-   *  an empty / unparseable input; past times are allowed (the
-   *  scanner fires them on its next tick, which is the least
-   *  surprising reading of "remind me at a time that already
-   *  passed"). */
   function setCustomReminder(env: EmailEnvelope) {
-    if (!reminderCustomValue) return
-    const t = new Date(reminderCustomValue).getTime()
-    if (!Number.isFinite(t)) return
-    void setEnvelopeReminder(env, Math.floor(t / 1000))
+    const when = reminderFromInput(reminderCustomValue)
+    if (when !== null) void setEnvelopeReminder(env, when)
+  }
+
+  /** Encryption and signature (#57, #644) as one mark.  Not checked yet
+   *  and an unknown signer stay neutral. */
+  function protectionMark(
+    env: EmailEnvelope,
+  ): { icon: IconName; title: string; tone: string } | null {
+    if (env.protection === 'encrypted' || env.protection === 'signed-and-encrypted') {
+      return { icon: 'encrypted', title: m.maillist_badge_pgp_title(), tone: '' }
+    }
+    if (env.protection !== 'signed') return null
+    switch (env.signature_status) {
+      case 'valid':
+        return { icon: 'verified', title: m.maillist_badge_verified_title(), tone: 'text-ok' }
+      case 'invalid':
+        return { icon: 'warning', title: m.mail_view_chip_signed_invalid(), tone: 'text-err' }
+      case 'signer-mismatch':
+        return { icon: 'warning', title: m.mail_view_chip_signed_mismatch(), tone: 'text-err' }
+      case 'revoked-key':
+        return { icon: 'warning', title: m.mail_view_chip_signed_revoked(), tone: 'text-err' }
+      case 'valid-expired-cert':
+        return { icon: 'signed', title: m.mail_view_chip_signed_expired(), tone: 'text-warn' }
+      case 'valid-untrusted-issuer':
+        return { icon: 'signed', title: m.mail_view_chip_signed_untrusted(), tone: 'text-warn' }
+      default:
+        return { icon: 'signed', title: m.maillist_badge_signed_title(), tone: '' }
+    }
+  }
+
+  // ── Header ──────────────────────────────────────────────────
+  /** Unread mail in the whole folder, not only in the loaded part. */
+  let folderUnread = $state(0)
+  async function readFolderUnread() {
+    try {
+      if (unified) {
+        folderUnread = folder === 'INBOX' ? await api.mail.getTotalUnread() : 0
+        return
+      }
+      const [id, name] = [accountId, folder]
+      const found = (await api.mail.getCachedFolders({ accountId: id })).find((f) => f.name === name)
+      if (id === accountId && name === folder) folderUnread = found?.unread_count ?? 0
+    } catch (e) {
+      console.warn('reading the unread count of the folder failed', e)
+    }
+  }
+  $effect(() => {
+    void [accountId, folder, unified, refreshToken, resetToken]
+    void readFolderUnread()
+    const listening = api.onAppEvent('unread-count-updated', () => void readFolderUnread())
+    return () => void listening.then((stop) => stop())
+  })
+
+  async function markAllRead() {
+    const unread = envelopes.filter((e) => !e.is_read)
+    for (const env of unread) env.is_read = true
+    folderUnread = 0
+    try {
+      if (!unified) await api.mail.markFolderRead({ accountId, folder })
+      else for (const env of unread) await api.mail.setMessageRead({ ...refOf(env), read: true })
+    } catch (e) {
+      error = formatError(e) || m.sidebar_mark_all_read_failed()
+      for (const env of unread) env.is_read = false
+      void readFolderUnread()
+    }
   }
 </script>
 
-<div class="flex-1 flex flex-col min-w-0">
+{#if multiSelected.size > 0}
+  <div class="uk-lh">
+    <h2 class="uk-grow">{m.maillist_selected({ count: multiSelected.size })}</h2>
+    <button class="uk-btn sml q" onclick={() => (multiSelected = new Set())}>{m.maillist_bulk_cancel()}</button>
+  </div>
+  <div class="uk-lf uk-r gap-1.5!">
+    <button class="uk-btn sml" onclick={markSelected}>
+      {selectedEnvelopes.some((e) => !e.is_read) ? m.maillist_bulk_read() : m.maillist_bulk_unread()}
+    </button>
+    {#if !archived}
+      <button class="uk-btn sml" onclick={() => archiveAll(selectedEnvelopes)}>{m.maillist_bulk_archive()}</button>
+    {/if}
+    <button class="uk-btn sml" onclick={() => (movingGroup = selectedEnvelopes)}>{m.maillist_bulk_move()}</button>
+    <button class="uk-btn sml dng" onclick={() => deleteAll(selectedEnvelopes)}>{m.maillist_bulk_delete()}</button>
+  </div>
+{:else}
+  <div class="uk-lh">
+    <h2 class="uk-el max-w-[70%] flex-none" title={folder}>{displayFolderName(folder)}</h2>
+    <span class="uk-grow uk-sm uk-m uk-el pt-[3px]">
+      {folderUnread > 0 ? m.maillist_unread_count({ count: folderUnread }) : ''}
+    </span>
+    {#if onconversationview}
+      <button
+        class={['uk-ib t', conversationView && 'on']}
+        aria-pressed={conversationView}
+        title={m.maillist_group_threads()}
+        aria-label={m.maillist_group_threads()}
+        onclick={() => onconversationview(!conversationView)}
+      >
+        <Icon name="bullet-list" size={16} />
+      </button>
+    {/if}
+    <button
+      class="uk-ib t"
+      title={m.maillist_mark_all_read()}
+      aria-label={m.maillist_mark_all_read()}
+      disabled={folderUnread === 0 && envelopes.every((e) => e.is_read)}
+      onclick={() => void markAllRead()}
+    >
+      <Icon name="read" size={16} />
+    </button>
+  </div>
+  <div class="uk-lf">
+    <div class="uk-seg" role="group" aria-label={m.maillist_filter_label()}>
+      {#each filters as f (f.value)}
+        <button class={[filter === f.value && 'on']} aria-pressed={filter === f.value} onclick={() => (filter = f.value)}>
+          {f.label}
+        </button>
+      {/each}
+    </div>
+  </div>
+{/if}
 
-  <!-- Email list -->
-  <div
-    class="flex-1 overflow-y-auto"
-    bind:this={scrollContainer}
-    onscroll={loadOlderIfNearBottom}
-  >
-    {#if loading}
-      <div class="p-6 text-center text-sm text-surface-500">{m.shell_loading()}</div>
-    {:else if error}
-      <div class="p-4 text-sm text-error-500">{error}</div>
-    {:else if envelopes.length === 0}
-      <div class="p-6 text-center text-sm text-surface-500">
-        {m.maillist_empty_in_folder({ folder: displayFolderName(folder) })}
-      </div>
-    {:else}
-      {#each renderRows as row, i (`${row.env.account_id}:${row.env.uid}:${row.isSibling ? 's' : 'h'}`)}
-        {const env = $derived(row.env)}
-        <!-- Pinned-section chrome (#414 follow-up): a small label
-             above the pinned block and a tinted divider where it
-             ends, so the boundary between "kept on top" and the
-             normal date-sorted flow reads at a glance. -->
-        {#if row.pinnedSection && i === 0}
-          <div class="px-4 pt-2 pb-1 text-[11px] uppercase tracking-wider text-primary-500 flex items-center gap-1.5">
-            <Icon name="pin" size={11} />
-            <span>{m.mail_pinned_title()}</span>
-          </div>
-        {:else if !row.pinnedSection && i > 0 && renderRows[i - 1].pinnedSection}
-          <div class="border-b-2 border-primary-500/30" aria-hidden="true"></div>
-        {/if}
-        {const selected = $derived(isSameMessage(selectedMail, refOf(env)))}
-        {const multi = $derived(multiSelected.has(envKey(env)))}
-        <!-- Sender avatar lookup (#305).  `env.from` is the raw
-             RFC 5322 header, so we parse out the email first and
-             try to resolve it against the shared contact cache.
-             A hit gives us a photo; a miss falls back to coloured
-             initials seeded off the email/name so threads from
-             one person carry a stable hue. -->
-        {const parsedFrom = $derived(parseFromHeader(env.from))}
-        {const senderContact = $derived(parsedFrom.email
-          ? contactsStore.byEmail.get(parsedFrom.email.toLowerCase())
-          : undefined)}
-        {const senderPhoto = $derived(contactPhotoSrc(senderContact))}
-        {const senderInitialName = $derived(senderContact?.display_name
-          || parsedFrom.name
-          || senderLabel(parsedFrom)
-          || '?')}
-        {const senderSeed = $derived(parsedFrom.email || parsedFrom.name || env.from)}
-        <!-- Unread visual treatment: a 3px themed accent strip on the
-             leading edge plus a subtle primary tint on the row.  The
-             border is always present (transparent when read) so rows
-             never reflow between states.  Selection > multi-select >
-             unread tint for the background colour; the accent strip
-             stays orthogonal so an unread+selected row keeps both.
-             The row is wrapped in a `group` so the inline quick-
-             action icons (#98) reveal on row hover.
-             Sibling rows of an expanded thread (#277) get an
-             absolutely-positioned thread connector — a vertical
-             dotted line spanning the row's full height plus a
-             solid dot at its midpoint.  When multiple siblings
-             stack the dotted lines join into one continuous
-             vertical track, with one dot per child anchored to
-             the line.  The inner row content shifts right
-             (`pl-12`) to clear the connector; the from / subject
-             columns naturally indent under the head as the user
-             expects. -->
-        <div class="group relative {row.isSibling ? 'bg-surface-50/50 dark:bg-surface-900/30' : ''}">
-          {#if row.isSibling}
-            <!-- Vertical dotted track + dot.
-                 We render the dots via a background-image
-                 (`repeating-linear-gradient`) instead of
-                 `border-dotted` because the latter spaces dots
-                 adaptively to fit the border length — two
-                 stacked rows of different heights produce
-                 different phases, and the line visibly jogs at
-                 every row boundary.
-                 The cycle is expressed as a *percentage*
-                 (`calc(100% / 12)`) instead of a fixed pixel
-                 length so the pattern auto-scales: every
-                 sibling row gets exactly 12 cycles end-to-end
-                 regardless of its rendered height, which means
-                 the last cycle of one row finishes flush with
-                 the first cycle of the next.  No phase break,
-                 no need to constrain row height.
-                 The last sibling's connector spans only the
-                 top half of the row (it stops at the dot),
-                 so it gets 6 cycles instead of 12 — that
-                 keeps the pixel cycle identical to the rows
-                 above it, so density looks uniform.
-                 The element is `w-0.5` (2 px) and uses
-                 `-translate-x-1/2` to centre at `left-6`, the
-                 same x as the dot so the dot sits *on* the
-                 line.  `text-primary-500/60` sets the colour
-                 the gradient picks up via `currentColor`. -->
-            <span
-              class="pointer-events-none absolute left-6 top-0 w-0.5 -translate-x-1/2 text-primary-500/60 {row.isLastSibling ? 'bottom-1/2' : 'bottom-0'}"
-              style="background-image: repeating-linear-gradient(to bottom, currentColor 0 2px, transparent 2px calc(100% / {row.isLastSibling ? 6 : 12}));"
-              aria-hidden="true"
-            ></span>
-            <span
-              class="pointer-events-none absolute left-6 top-1/2 w-2 h-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary-500"
-              aria-hidden="true"
-            ></span>
-          {/if}
-          <!-- Row is a `<div role="button">` rather than a real
-               `<button>` because several webview engines (notably
-               Edge WebView2 on Windows) refuse to fire
-               `dragstart` on a `<button>` element regardless of
-               `draggable="true"` — drag-to-folder silently fails
-               for those users.  We replicate the button-shaped
-               affordance with role + tabindex + Enter/Space
-               keyboard handling so accessibility is preserved.
-               (#89 / drag-drop bugfix.) -->
-          <div
-            role="button"
-            tabindex="0"
-            aria-pressed={selected}
-            class="w-full text-left {row.isSibling ? 'pl-12' : 'pl-3'} pr-4 py-3 border-b border-l-[3px] border-surface-100 dark:border-surface-800 transition-colors duration-150 ease-out cursor-pointer
-              {!env.is_read ? 'border-l-primary-500' : 'border-l-transparent'}
-              {selected
-                ? 'bg-primary-500/12 ring-1 ring-inset ring-primary-500/30'
-                : multi
-                  ? 'bg-primary-500/15 hover:bg-primary-500/20'
-                  : env.is_starred
-                    ? 'bg-amber-500/10 hover:bg-amber-500/15'
-                    : !env.is_read
-                      ? 'bg-primary-500/4 dark:bg-primary-500/7 hover:bg-primary-500/10'
-                      : 'hover:bg-primary-500/10'}"
-            draggable="true"
-            ondragstart={(e) => onMailDragStart(e, env)}
-            onclick={(e) => onRowClick(e, env)}
-            ondblclick={() =>
-              openMailInStandaloneWindow(env.account_id, env.folder, env.uid)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                onRowClick(e as unknown as MouseEvent, env)
-              }
-            }}
-            oncontextmenu={(e) => openContextMenu(e, env)}
-          >
-            <!-- Unread dot.  Pinned to the top-right corner
-                 of the row (above the timestamp) so it sits
-                 in the natural "what's new" zone of the row.
-                 A redundant cue that complements the bold
-                 sender, the primary-tinted accent strip, and
-                 the row-tint, and reads at a glance even when
-                 scanning a long list.  Hidden when the row is
-                 read so a triaged inbox stays calm. -->
-            {#if !env.is_read}
-              <span
-                class="pointer-events-none absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-primary-500"
-                aria-label={m.search_filter_unread()}
-                title={m.search_filter_unread()}
-              ></span>
+{#if error}
+  <div class="uk-note err mx-3.5 mb-2" role="alert">
+    <span class="uk-tx">{error}</span>
+    <button class="uk-ib t" title={m.mail_view_error_dismiss()} aria-label={m.mail_view_error_dismiss()} onclick={() => (error = '')}>
+      <Icon name="close" size={14} />
+    </button>
+  </div>
+{/if}
+
+<div class="uk-scr" bind:this={scrollContainer} onscroll={loadOlderIfNearBottom}>
+  {#if loading}
+    <p class="uk-empty">{m.shell_loading()}</p>
+  {:else if envelopes.length === 0}
+    <p class="uk-empty">{m.maillist_empty_in_folder({ folder: displayFolderName(folder) })}</p>
+  {:else}
+    {#each headedRows as row (`${row.env.account_id}:${row.env.folder}:${row.env.uid}:${row.isSibling ? 's' : 'h'}`)}
+      {const env = $derived(row.env)}
+      {const open = $derived(isSameMessage(selectedMail, refOf(env)))}
+      {const multi = $derived(multiSelected.has(envKey(env)))}
+      <!-- Sender (#305): the contact with this address if there is one,
+           else what the mail says. -->
+      {const from = $derived(parseFromHeader(env.from))}
+      {const contact = $derived(from.email ? contactsStore.byEmail.get(from.email.toLowerCase()) : undefined)}
+      {const name = $derived(contact?.display_name || senderLabel(from) || m.mail_unknown_sender())}
+      {const priority = $derived(effectivePriority(env))}
+      {const threadOpen = $derived(expandedThreads.has(row.threadKey))}
+      {#if row.heading}
+        <h3 class="uk-gh">{row.heading}</h3>
+      {/if}
+      <div class={['uk-mr', open && 'on', multi && 'chk', !env.is_read && 'un', row.isSibling && 'uk-sib']}>
+        {#if !env.is_read}<span class="uk-ud" title={m.search_filter_unread()}></span>{/if}
+        <!-- Not a <button>: some webviews (WebView2) don't start a drag on
+             one, and rows are dragged to folders (#89). -->
+        <div
+          role="button"
+          tabindex="0"
+          class="uk-hit"
+          aria-current={open}
+          draggable="true"
+          ondragstart={(e) => onMailDragStart(e, env)}
+          onclick={(e) => onRowClick(e, env)}
+          ondblclick={() => openMailInStandaloneWindow(env.account_id, env.folder, env.uid)}
+          onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              onRowClick(e as unknown as MouseEvent, env)
+            }
+          }}
+          oncontextmenu={(e) => openContextMenu(e, env)}
+        >
+          <span class="uk-nm uk-el" title={env.from}>{name}</span>
+          <span class="uk-ti">{rowTime(new Date(env.date), new Date())}</span>
+          <span class="uk-su uk-el">{env.subject || m.mail_no_subject()}</span>
+          <span class="uk-fl">
+            {#if !env.is_read}<span class="uk-vh">{m.search_filter_unread()}</span>{/if}
+            {#if unified && env.account_id}
+              <span class="uk-sm uk-el max-w-[90px]">{accountLabel(env.account_id)}</span>
             {/if}
-            <!-- Avatar + text-block wrapper (#305).  `items-start`
-                 keeps the avatar pinned to the top so a wrapping
-                 subject doesn't drag the circle down with it;
-                 `min-w-0` on the text column is the standard
-                 flex-truncation trick — without it, the long
-                 sender / subject strings expand the column past
-                 the row width and the trailing-date column wraps. -->
-            <div class="flex items-start gap-3">
-              <Avatar
-                photo={senderPhoto}
-                displayName={senderInitialName}
-                seed={senderSeed}
-                size={36}
-              />
-              <div class="flex-1 min-w-0">
-                <div class="flex items-start justify-between mb-1 gap-2">
-                  <span class="text-sm {!env.is_read ? 'font-semibold' : 'font-normal'} truncate pr-2">
-                    {env.from || m.mail_unknown_sender()}
-                  </span>
-                  <!-- Date + crypto pill stacked vertically on the right
-                       so the chip can sit *under* the date without
-                       crowding the sender line.  #57 — only renders
-                       when the envelope's `protection` field is
-                       populated (i.e. the body has been fetched at
-                       least once); plain mail keeps the original
-                       date-only layout. -->
-                  <div class="flex flex-col items-end gap-0.5 shrink-0">
-                    <span class="text-xs {!env.is_read ? 'text-primary-500 font-medium' : 'text-surface-500'}">
-                      {formatDate(env.date)}
-                    </span>
-                    {#if env.protection === 'encrypted' || env.protection === 'signed-and-encrypted'}
-                      <Badge label="PGP" tone="primary" icon="encrypted" title={m.maillist_badge_pgp_title()} />
-                    {:else if env.protection === 'signed'}
-                      <!-- #644: same tri-tone as MailView's signature
-                           chip.  Unchecked (never opened) and
-                           unknown-signer stay neutral. -->
-                      {#if env.signature_status === 'valid'}
-                        <Badge label={m.maillist_badge_verified()} tone="success" icon="verified" title={m.maillist_badge_verified_title()} />
-                      {:else if env.signature_status === 'invalid'}
-                        <Badge label={m.maillist_badge_signed()} tone="error" icon="warning" title={m.mail_view_chip_signed_invalid()} />
-                      {:else if env.signature_status === 'signer-mismatch' || env.signature_status === 'revoked-key'}
-                        <Badge label={m.maillist_badge_signed()} tone="error" icon="warning" title={env.signature_status === 'revoked-key' ? m.mail_view_chip_signed_revoked() : m.mail_view_chip_signed_mismatch()} />
-                      {:else if env.signature_status === 'valid-untrusted-issuer' || env.signature_status === 'valid-expired-cert'}
-                        <Badge label={m.maillist_badge_signed()} tone="warning" icon="signed" title={env.signature_status === 'valid-expired-cert' ? m.mail_view_chip_signed_expired() : m.mail_view_chip_signed_untrusted()} />
-                      {:else}
-                        <Badge label={m.maillist_badge_signed()} tone="neutral" icon="signed" title={m.maillist_badge_signed_title()} />
-                      {/if}
-                    {/if}
-                    <!-- Priority badge (#414): sender-declared from
-                         the headers, or the user's override when
-                         set.  Normal renders nothing so ordinary
-                         mail keeps the date-only layout. -->
-                    {#if effectivePriority(env) === 'high'}
-                      <Badge label={m.mail_priority_high()} tone="error" icon="important" title={m.mail_priority_high_badge()} />
-                    {:else if effectivePriority(env) === 'low'}
-                      <Badge label={m.mail_priority_low()} tone="neutral" title={m.mail_priority_low_badge()} />
-                    {/if}
-                  </div>
-                </div>
-                <p class="text-sm {!env.is_read ? 'font-medium' : ''} truncate flex items-center gap-1.5">
-                  <!-- Pin + flag markers (#414) lead the subject —
-                       the same slot the reply icon uses, so a row
-                       with several markers reads as one icon strip. -->
-                  {#if env.is_pinned}
-                    <span
-                      class="shrink-0 inline-flex items-center text-primary-500"
-                      title={m.mail_pinned_title()}
-                      aria-label={m.mail_pinned_title()}
-                    >
-                      <Icon name="pin" size={14} />
-                    </span>
-                  {/if}
-                  {#if env.is_starred}
-                    <span
-                      class="shrink-0 inline-flex items-center text-amber-500"
-                      title={m.mail_flagged_title()}
-                      aria-label={m.mail_flagged_title()}
-                    >
-                      <Icon name="flag" size={14} />
-                    </span>
-                  {/if}
-                  {#if env.reminder_at}
-                    <span
-                      class="shrink-0 inline-flex items-center text-primary-500"
-                      title={m.mail_reminder_set_for({
-                        time: formatReminderTime(env.reminder_at),
-                      })}
-                      aria-label={m.mail_reminder_set_for({
-                        time: formatReminderTime(env.reminder_at),
-                      })}
-                    >
-                      <Icon name="snooze" size={14} />
-                    </span>
-                  {/if}
-                  {#if answeredIconName(env)}
-                    <span
-                      class="shrink-0 inline-flex items-center text-primary-500"
-                      title={answeredIconTitle(env)}
-                      aria-label={answeredIconTitle(env)}
-                    >
-                      <Icon name={answeredIconName(env)!} size={14} />
-                    </span>
-                  {/if}
-                  <span class="truncate min-w-0">
-                    {env.subject || m.mail_no_subject()}
-                  </span>
-                </p>
-                <!-- Bottom meta row.  Conversation count + chevron
-                     (#277) sits at the bottom-left as a pill badge;
-                     the unified-mode account label, when present,
-                     trails to the right via `ml-auto`.  Only renders
-                     if at least one piece has content; otherwise the
-                     row stays compact. -->
-                {#if (row.siblingCount > 0 && prefetchSettled) || (unified && env.account_id)}
-                  <div class="flex items-center gap-2 mt-1 text-[11px] text-surface-500 min-w-0">
-                    {#if row.siblingCount > 0 && prefetchSettled}
-                      <!-- Modern pill badge: rounded-full, soft
-                           primary tint, primary-coloured count, and
-                           an inline SVG chevron that rotates 180° on
-                           expand.  Click toggles the thread below;
-                           `stopPropagation` on click AND dblclick so
-                           neither the row's click (which opens the
-                           head message) nor its dblclick (which pops
-                           the message out to a standalone window) fire
-                           through the button — the count badge is for
-                           expanding the thread, full stop.
-                           Inline SVG instead of an Icon registry entry —
-                           `chevron-down` isn't a stock icon in
-                           Icon.svelte and a 12 px path is too small
-                           to justify a new file. -->
-                      <button
-                        type="button"
-                        class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary-500/10 text-primary-600 dark:text-primary-400 hover:bg-primary-500/20 transition-colors"
-                        title={expandedThreads.has(row.threadKey)
-                          ? m.maillist_thread_collapse()
-                          : m.maillist_thread_expand()}
-                        onclick={(e) => {
-                          e.stopPropagation()
-                          toggleThread(row.threadKey)
-                        }}
-                        ondblclick={(e) => e.stopPropagation()}
-                      >
-                        <span>{row.siblingCount + 1}</span>
-                        <svg
-                          class="w-2.5 h-2.5 transition-transform duration-150 {expandedThreads.has(row.threadKey) ? 'rotate-180' : ''}"
-                          viewBox="0 0 16 16"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2.5"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M4 6 L8 10 L12 6" />
-                        </svg>
-                      </button>
-                    {/if}
-                    {#if unified && env.account_id}
-                      <span class="truncate ml-auto">{accountLabel(env.account_id)}</span>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-            </div>
-          </div>
-          <!-- Hover-revealed quick actions (#98).  Anchored to the
-               BOTTOM-right corner of the row so the cluster never
-               overlaps the date in the top-right.  Sibling of the
-               row.
-               `pointer-events-none` on the wrapper while hidden
-               keeps the layer click-through so the row's drag /
-               click still work in the gap. -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div
-            class="absolute right-1 bottom-3 flex items-center gap-0.5 opacity-0 pointer-events-none transition-opacity
-                   group-hover:opacity-100 group-hover:pointer-events-auto
-                   focus-within:opacity-100 focus-within:pointer-events-auto"
-            oncontextmenu={(e) => {
-              /* The cluster overlays the row while hovered, so a
-                 right-click here would otherwise bypass the row's
-                 own oncontextmenu and fall through to the app-level
-                 "Refresh" fallback menu (#198).  Re-route it to the
-                 same mail context menu the row opens — right-click
-                 and hover affordances must never drift apart. */
-              openContextMenu(e, env)
-            }}
-          >
-            <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm {env.is_starred ? 'text-amber-500' : ''}"
-              title={env.is_starred ? m.mail_action_unflag() : m.mail_action_flag()}
-              aria-label={env.is_starred ? m.mail_action_unflag() : m.mail_action_flag()}
-              onclick={(e) => {
-                e.stopPropagation()
-                void toggleEnvelopeFlagged(env)
-              }}
-            ><Icon name="flag" size={16} /></button>
-            <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm {env.is_pinned ? 'text-primary-500' : ''}"
-              title={env.is_pinned ? m.mail_action_unpin() : m.mail_action_pin()}
-              aria-label={env.is_pinned ? m.mail_action_unpin() : m.mail_action_pin()}
-              onclick={(e) => {
-                e.stopPropagation()
-                void toggleEnvelopePinned(env)
-              }}
-            ><Icon name="pin" size={16} /></button>
-            <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center text-sm quick-action-btn shadow-sm"
-              title={env.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
-              aria-label={env.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
-              onclick={(e) => {
-                e.stopPropagation()
-                void toggleEnvelopeRead(env)
-              }}
-            ><Icon name={env.is_read ? 'unread' : 'read'} size={16} /></button>
-            <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm"
-              title={m.maillist_action_move()}
-              aria-label={m.maillist_action_move()}
-              onclick={(e) => {
-                e.stopPropagation()
-                quickMove(env)
-              }}
-            ><Icon name="move-to-folder" size={16} /></button>
-            {#if isTrashFolder}
-              <!-- Restore from trash (#504) — only rendered inside the
-                   Trash folder (per-account or unified), where "get
-                   this mail back" is the triage gesture that matters
-                   most.  Sits next to Delete so restore-vs-discard
-                   reads as one decision point. -->
+            {#if priority === 'high'}
+              <span class="text-err" title={m.mail_priority_high_badge()}><Icon name="important" size={14} /></span>
+            {:else if priority === 'low'}
+              <span title={m.mail_priority_low_badge()}><Icon name="caret-down" size={14} /></span>
+            {/if}
+            {#if answeredIconName(env)}
+              <span title={answeredIconTitle(env)}><Icon name={answeredIconName(env)!} size={14} /></span>
+            {/if}
+            {#if env.reminder_at}
+              <span title={m.mail_reminder_set_for({ time: formatReminderTime(env.reminder_at) })}>
+                <Icon name="snooze" size={14} />
+              </span>
+            {/if}
+            {#if protectionMark(env)}
+              {const mark = $derived(protectionMark(env)!)}
+              <span class={mark.tone} title={mark.title}><Icon name={mark.icon} size={14} /></span>
+            {/if}
+            {#if env.has_attachments}
+              <span title={m.search_filter_attachment()}><Icon name="attachment" size={14} /></span>
+            {/if}
+            {#if env.is_starred}
+              <span class="text-accent-text" title={m.mail_flagged_title()}><Icon name="flag" size={14} /></span>
+            {/if}
+            {#if row.siblingCount > 0 && prefetchSettled}
               <button
-                type="button"
-                class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm"
-                title={m.maillist_action_restore()}
-                aria-label={m.maillist_action_restore()}
+                class="uk-thread"
+                aria-expanded={threadOpen}
+                title={threadOpen ? m.maillist_thread_collapse() : m.maillist_thread_expand()}
                 onclick={(e) => {
                   e.stopPropagation()
-                  quickRestore(env)
+                  toggleThread(row.threadKey)
                 }}
-              ><Icon name="undo" size={16} /></button>
+                ondblclick={(e) => e.stopPropagation()}
+              >
+                {row.siblingCount + 1}
+                <Icon name="caret-down" size={12} class={threadOpen ? 'rotate-180' : ''} />
+              </button>
             {/if}
+          </span>
+        </div>
+        <button
+          class="uk-pick"
+          role="checkbox"
+          aria-checked={multi}
+          aria-label={m.maillist_select({ name })}
+          onclick={() => toggleSelected(env)}
+        >
+          <Avatar photo={contactPhotoSrc(contact)} displayName={name} size={row.isSibling ? 26 : 34} />
+          <span class="uk-cb"><Icon name="check" size={14} /></span>
+        </button>
+        <!-- Shown while the pointer is over the row (#98).  Everything else
+             is in the menu, which a right-click opens too. -->
+        <div class="uk-qa">
+          <button
+            class="uk-ib t"
+            title={env.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
+            aria-label={env.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
+            onclick={() => void toggleEnvelopeRead(env)}
+          >
+            <Icon name={env.is_read ? 'unread' : 'read'} size={16} />
+          </button>
+          {#if isTrashFolder}
+            <!-- Restore from trash (#504) -->
             <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn quick-action-btn-danger shadow-sm"
-              title={m.maillist_action_delete()}
-              aria-label={m.maillist_action_delete()}
-              onclick={(e) => {
-                e.stopPropagation()
-                if (confirmDelete(1)) void quickDelete(env)
-              }}
-            ><Icon name="trash" size={16} /></button>
-          </div>
-        </div>
-      {/each}
-
-      <!-- Infinite-scroll status row (#194). Sits at the bottom of
-           the list to give the user a calm signal of the
-           pagination state — a thin loading hint while the next
-           page is in flight, a quiet "end of folder" line once
-           the IMAP server has told us there's nothing older. The
-           scroll handler keeps fetching automatically. -->
-      {#if loadingOlder}
-        <div class="px-4 py-3 text-center text-xs text-surface-500 inline-flex items-center justify-center gap-2 w-full">
-          <Icon name="loading" size={14} />
-          {m.maillist_loading_older()}
-        </div>
-      {:else if olderFailed}
-        <div class="px-4 py-3 text-center text-xs text-surface-500">
-          {m.maillist_load_older_failed()}
-          <button type="button" class="underline text-primary-500" onclick={() => void loadOlder()}>
-            {m.maillist_load_older_retry()}
+              class="uk-ib t"
+              title={m.maillist_action_restore()}
+              aria-label={m.maillist_action_restore()}
+              onclick={() => quickRestore(env)}
+            >
+              <Icon name="undo" size={16} />
+            </button>
+          {:else if !archived}
+            <button
+              class="uk-ib t"
+              title={m.maillist_action_archive()}
+              aria-label={m.maillist_action_archive()}
+              onclick={() => archiveAll(affectedEnvelopes(env, { expandThread: true }))}
+            >
+              <Icon name="archive" size={16} />
+            </button>
+          {/if}
+          <button
+            class="uk-ib t d"
+            title={m.maillist_action_delete()}
+            aria-label={m.maillist_action_delete()}
+            onclick={() => deleteAll([env])}
+          >
+            <Icon name="trash" size={16} />
+          </button>
+          <button
+            class="uk-ib t"
+            title={m.maillist_more()}
+            aria-label={m.maillist_more()}
+            aria-haspopup="menu"
+            onclick={(e) => {
+              const box = anchorRect(e.currentTarget)
+              openMenuFor(env, { x: box.left, y: box.bottom + 4 })
+            }}
+          >
+            <Icon name="more" size={16} />
           </button>
         </div>
-      {:else if olderExhausted && envelopes.length > 0}
-        <div class="px-4 py-3 text-center text-[11px] text-surface-400 uppercase tracking-wider">
-          {m.maillist_end_of_folder()}
-        </div>
-      {/if}
+      </div>
+    {:else}
+      <p class="uk-empty">{m.maillist_filter_none()}</p>
+    {/each}
+
+    {#if filter === 'attachment'}
+      <p class="uk-sm uk-m px-6 py-4 text-center text-pretty">{m.maillist_filter_attachment_hint()}</p>
     {/if}
-  </div>
+    <!-- Where the endless scrolling (#194) stands -->
+    {#if loadingOlder}
+      <p class="uk-sm uk-m flex items-center justify-center gap-2 p-[18px]">
+        <Icon name="loading" size={14} />
+        {m.maillist_loading_older()}
+      </p>
+    {:else if olderFailed}
+      <p class="uk-sm uk-m p-[18px] text-center">
+        {m.maillist_load_older_failed()}
+        <button class="uk-lnk" onclick={() => void loadOlder()}>{m.maillist_load_older_retry()}</button>
+      </p>
+    {:else if olderExhausted}
+      <p class="uk-sm uk-m p-[18px] text-center">{m.maillist_end_of_folder()}</p>
+    {/if}
+  {/if}
 </div>
 
 {#if contextMenu}
@@ -2188,7 +2082,7 @@
        before the action handler runs. `role="menu"` keeps screen
        readers oriented. -->
   <div
-    class="fixed z-50 min-w-45 py-1 rounded-xl glass-float text-sm"
+    class="uk-menu fixed! w-[300px]"
     style="top: {contextMenu.y}px; left: {contextMenu.x}px;"
     role="menu"
     tabindex="-1"
@@ -2198,7 +2092,7 @@
   >
     <button
       type="button"
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
+      class="uk-mi"
       onclick={() => {
         if (!contextMenu) return
         // For a single-row context menu just flip the row's read
@@ -2218,7 +2112,7 @@
         }
       }}
     >
-      <Icon name={contextMenu.env.is_read ? 'unread' : 'read'} size={16} />
+      <Icon name={contextMenu.env.is_read ? 'unread' : 'read'} size={18} />
       <span>
         {#if groupSize > 1}
           {contextMenu.env.is_read
@@ -2235,36 +2129,36 @@
          read/delete triage gestures above. -->
     <button
       type="button"
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
+      class="uk-mi"
       onclick={() => {
         if (!contextMenu) return
         void toggleEnvelopeFlagged(contextMenu.env)
       }}
     >
-      <Icon name="flag" size={16} />
+      <Icon name="flag" size={18} />
       <span>{contextMenu.env.is_starred ? m.mail_action_unflag() : m.mail_action_flag()}</span>
     </button>
     <button
       type="button"
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
+      class="uk-mi"
       onclick={() => {
         if (!contextMenu) return
         void toggleEnvelopePinned(contextMenu.env)
       }}
     >
-      <Icon name="pin" size={16} />
+      <Icon name="pin" size={18} />
       <span>{contextMenu.env.is_pinned ? m.mail_action_unpin() : m.mail_action_pin()}</span>
     </button>
     <button
       type="button"
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
+      class="uk-mi"
       onclick={() => {
         if (!contextMenu) return
         movingGroup = ctxGroupForMove
         closeContextMenu()
       }}
     >
-      <Icon name="move-to-folder" size={16} />
+      <Icon name="move-to-folder" size={18} />
       <span>
         {#if moveGroupSize > 1}
           {m.maillist_action_move_group({ count: moveGroupSize })}
@@ -2280,14 +2174,14 @@
            entry up. -->
       <button
         type="button"
-        class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800"
+        class="uk-mi"
         onclick={() => {
           if (!contextMenu) return
           void moveGroupToFolder(ctxGroupForMove, 'INBOX')
           closeContextMenu()
         }}
       >
-        <Icon name="undo" size={16} />
+        <Icon name="undo" size={18} />
         <span>
           {#if moveGroupSize > 1}
             {m.maillist_action_restore_group({ count: moveGroupSize })}
@@ -2297,124 +2191,82 @@
         </span>
       </button>
     {/if}
-    <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
+    <div class="uk-ms"></div>
     <!-- Priority picker (#414): a label row plus three inline
          choice buttons rather than a nested submenu — compact and
          one click, matching the menu's flat structure.  The active
          value highlights; picking one stores it as the user's
          override (including "Normal", which is how a sender's
          "high" gets downgraded). -->
-    <div class="px-3 py-1.5 flex items-center gap-2">
-      <Icon name="important" size={16} />
-      <span>{m.mail_priority_label()}</span>
-      <div class="ml-auto inline-flex rounded-lg overflow-hidden border border-surface-200 dark:border-surface-700">
+    <div class="uk-mi hover:bg-transparent!">
+      <Icon name="important" size={18} />
+      <span class="uk-grow">{m.mail_priority_label()}</span>
+      <span class="uk-seg -mr-1.5" role="group" aria-label={m.mail_priority_label()}>
         {#each [
-          { value: 'high' as const, label: m.mail_priority_high() },
-          { value: 'normal' as const, label: m.mail_priority_normal() },
           { value: 'low' as const, label: m.mail_priority_low() },
+          { value: 'normal' as const, label: m.mail_priority_normal() },
+          { value: 'high' as const, label: m.mail_priority_high() },
         ] as opt (opt.value)}
-          {const active =
-            $derived((effectivePriority(contextMenu.env) ?? 'normal') === opt.value)}
+          {const active = $derived((effectivePriority(contextMenu.env) ?? 'normal') === opt.value)}
           <button
-            type="button"
-            class="px-2 py-0.5 text-xs {active
-              ? 'bg-primary-500 text-white'
-              : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-            onclick={() => {
-              if (!contextMenu) return
-              void setEnvelopePriority(contextMenu.env, opt.value)
-            }}
-          >{opt.label}</button>
+            class={['px-2!', active && 'on']}
+            aria-pressed={active}
+            onclick={() => contextMenu && void setEnvelopePriority(contextMenu.env, opt.value)}
+          >
+            {opt.label}
+          </button>
         {/each}
-      </div>
+      </span>
     </div>
     {#if !archived}
-    <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
-    <!-- Reminder section (#415): label row, three quick choices,
-         and a custom date-time input — flat and inline like the
-         priority picker above, no nested submenu.  When a reminder
-         is already pending the label row shows its time and a
-         Remove affordance instead of duplicating the pickers'
-         job. -->
-    <div class="px-3 py-1.5">
-      <div class="flex items-center gap-2">
-        <Icon name="snooze" size={16} />
-        <span>{m.mail_reminder_label()}</span>
-        {#if contextMenu.env.reminder_at}
-          <button
-            type="button"
-            class="ml-auto text-xs text-error-500 hover:underline"
-            onclick={() => {
-              if (!contextMenu) return
-              void setEnvelopeReminder(contextMenu.env, null)
-            }}
-          >{m.mail_reminder_remove()}</button>
-        {/if}
-      </div>
-      {#if contextMenu.env.reminder_at}
-        <p class="mt-1 text-[11px] text-surface-500">
-          {m.mail_reminder_set_for({
-            time: formatReminderTime(contextMenu.env.reminder_at),
-          })}
-        </p>
-      {/if}
-      <div class="mt-1.5 inline-flex rounded-lg overflow-hidden border border-surface-200 dark:border-surface-700">
-        {#each reminderPresets() as preset (preset.label)}
-          <button
-            type="button"
-            class="px-2 py-0.5 text-xs hover:bg-surface-200 dark:hover:bg-surface-800"
-            onclick={() => {
-              if (!contextMenu) return
-              void setEnvelopeReminder(contextMenu.env, preset.when)
-            }}
-          >{preset.label}</button>
-        {/each}
-      </div>
-      <div class="mt-1.5 flex items-center gap-1">
-        <input
-          type="datetime-local"
-          class="input flex-1 text-xs px-2 py-1 rounded-lg"
-          bind:value={reminderCustomValue}
-          aria-label={m.mail_reminder_custom_label()}
-        />
-        <button
-          type="button"
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-          title={m.mail_reminder_set_custom()}
-          aria-label={m.mail_reminder_set_custom()}
-          disabled={!reminderCustomValue}
-          onclick={() => {
-            if (!contextMenu) return
-            setCustomReminder(contextMenu.env)
-          }}
-        ><Icon name="save-draft" size={14} /></button>
-      </div>
+    <div class="uk-ms"></div>
+    <!-- Reminder (#415) -->
+    <p class="uk-sm uk-m px-2.5 py-1.5">
+      {contextMenu.env.reminder_at
+        ? m.mail_reminder_set_for({ time: formatReminderTime(contextMenu.env.reminder_at) })
+        : m.mail_reminder_label()}
+    </p>
+    <div class="uk-r flex-wrap gap-1.5! px-2.5 pb-2">
+      {#each reminderPresets() as preset (preset.label)}
+        <button class="uk-btn sml px-2.5!" onclick={() => contextMenu && void setEnvelopeReminder(contextMenu.env, preset.when)}>
+          {preset.label}
+        </button>
+      {/each}
     </div>
+    <div class="uk-r px-2.5 pb-2">
+      <input
+        type="datetime-local"
+        class="uk-fld h-8! text-[13px]!"
+        bind:value={reminderCustomValue}
+        aria-label={m.mail_reminder_custom_label()}
+      />
+      <button
+        class="uk-ib t"
+        title={m.mail_reminder_set_custom()}
+        aria-label={m.mail_reminder_set_custom()}
+        disabled={!reminderCustomValue}
+        onclick={() => contextMenu && setCustomReminder(contextMenu.env)}
+      >
+        <Icon name="check" size={16} />
+      </button>
+    </div>
+    {#if contextMenu.env.reminder_at}
+      <button class="uk-mi d" onclick={() => contextMenu && void setEnvelopeReminder(contextMenu.env, null)}>
+        {m.mail_reminder_remove()}
+      </button>
     {/if}
-    <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
+    {/if}
+    <div class="uk-ms"></div>
     <button
       type="button"
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-error-500/10 hover:text-error-500"
+      class="uk-mi d"
       onclick={() => {
         if (!contextMenu) return
-        if (!confirmDelete(groupSize)) return closeContextMenu()
-        // Single-row delete reuses the row-level `quickDelete` (which
-        // already feeds through `onmessagemoved` for auto-advance).
-        // Multi-row batches iterate the group sequentially —
-        // `delete_message` opens its own short-lived IMAP session per
-        // call, but unlike MOVE we don't have a batched server-side
-        // command yet.  N is small in practice (the user just
-        // hand-picked the rows) so the overhead is acceptable.
-        if (groupSize > 1) {
-          for (const env of ctxGroup) void quickDelete(env)
-          multiSelected = new Set()
-        } else {
-          void quickDelete(contextMenu.env)
-        }
+        deleteAll(ctxGroup)
         closeContextMenu()
       }}
     >
-      <Icon name="delete" size={16} />
+      <Icon name="delete" size={18} />
       <span>
         {#if groupSize > 1}
           {m.maillist_action_delete_group({ count: groupSize })}

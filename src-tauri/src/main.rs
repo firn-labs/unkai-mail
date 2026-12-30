@@ -265,7 +265,7 @@ fn main() {
             //
             // The main window starts hidden (`visible: false` in
             // tauri.conf.json) so we don't paint it with the
-            // bundled storm icon for a frame before the user's
+            // bundled icon for a frame before the user's
             // chosen logo style is applied above.  Now that the
             // icon is in place, decide whether to show it:
             //   - `start_minimized` true → leave it hidden, app
@@ -386,6 +386,7 @@ fn main() {
             commands::mail::set_message_pinned,
             commands::mail::set_message_priority,
             commands::mail::set_message_reminder,
+            commands::mail::list_message_reminders,
             commands::mail::respond_mdn_request,
             commands::mail::get_receipt_status,
             commands::compose::send_email,

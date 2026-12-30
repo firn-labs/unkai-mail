@@ -36,15 +36,6 @@
   let reminder = $state<EventReminderPayload | null>(null)
   let snoozeChoice = $state<SnoozeChoice>('')
   let unlistenSystemMode: (() => void) | null = null
-  /** Slug of the user's chosen app-icon style (`storm`, `dawn`,
-   *  `mint`, …).  Read from `get_app_settings` on mount and
-   *  rendered in the popup header so the user can tell at a
-   *  glance that the toast is from Unkai, in their picked
-   *  colour.  Defaults to `storm` (the same default the
-   *  backend's `default_logo_style` returns) so the header
-   *  isn't blank during the brief settings-fetch window. */
-  let logoStyle = $state('storm')
-
   // Snooze options.  Each label maps to a callback that returns
   // the `snooze_until` UTC date (computed when the user clicks
   // Snooze, not at render time, so a long-open popup doesn't
@@ -171,7 +162,6 @@
           prefs.theme_mode,
           prefs.theme_name,
         )
-        if (prefs.logo_style) logoStyle = prefs.logo_style
       } catch (e) {
         console.warn('get_app_settings failed in standalone reminder', e)
       }
@@ -209,152 +199,43 @@
   <title>{reminder?.summary || m.reminder_window_title()}</title>
 </svelte:head>
 
-<!--
-  Whole-window layout: the popup IS the card.  Drag-region in the
-  top bar so the user can reposition the window if our auto-bottom-
-  right placement collides with their workflow.
--->
-<div class="h-screen w-screen flex flex-col bg-surface-50 dark:bg-surface-900 text-surface-900 dark:text-surface-100 overflow-hidden">
+<!-- The window is the card.  It has no frame, so the whole of it can be
+     dragged. -->
+<div class="flex h-screen w-screen flex-col gap-3.5 overflow-hidden bg-sheet p-5 text-ink select-none" data-tauri-drag-region>
   {#if !reminder}
-    <div class="h-full w-full flex items-center justify-center text-sm text-surface-500">
-      {m.shell_loading()}
-    </div>
+    <p class="uk-m m-auto">{m.shell_loading()}</p>
   {:else}
-    <!-- Drag region + close X.  Without window decorations we
-         have to provide our own way to move the window. -->
-    <div
-      data-tauri-drag-region
-      class="flex items-center justify-between px-3 py-2 border-b border-surface-300/60 dark:border-surface-700/60 bg-surface-100 dark:bg-surface-800 cursor-move select-none"
-    >
-      <div class="flex items-center gap-2 min-w-0" data-tauri-drag-region>
-        <!-- Unkai brand mark.  Sourced from the same
-             `unkai-logo://localhost/<style>` custom URI scheme
-             the AccountSettings logo picker uses, so whichever
-             icon style the user picks (storm / dawn / mint /
-             monochrome / etc.) is what shows up here too.
-             Re-fetched on every popup spawn via the
-             `get_app_settings` call above, so a settings change
-             ripples on the next reminder without any extra
-             plumbing. -->
-        <img
-          src={api.platform.assetUrl(logoStyle, 'unkai-logo')}
-          alt="Unkai Mail"
-          class="w-5 h-5 shrink-0 object-contain"
-          draggable="false"
-        />
-        <span class="text-xs uppercase tracking-wide text-surface-500 truncate">
-          {m.reminder_heading({ when: formatLeadTime(reminder.minutesBefore) })}
-        </span>
-      </div>
-      <button
-        type="button"
-        class="p-1 rounded-lg text-surface-500 hover:text-surface-900 hover:bg-surface-200 dark:hover:text-surface-100 dark:hover:bg-surface-700 transition-colors"
-        onclick={dismiss}
-        aria-label={m.reminder_dismiss_label()}
-        title={m.reminder_dismiss()}
-      >
-        <Icon name="close" size={14} />
-      </button>
-    </div>
-
-    <!-- Body padding matches the header's `px-3` so the detail
-         rows' icons sit in the same column as the Unkai logo
-         at the top of the window.  Each row uses
-         `flex items-start gap-2` + a `shrink-0` icon span so
-         when a long location or a long attendee list wraps,
-         the second line indents under the *first line of text*
-         rather than flowing back under the icon — proper
-         hanging-indent behaviour. -->
-    <div class="flex-1 overflow-auto px-3 py-4 flex flex-col gap-3">
-      <!-- Title row. -->
-      <h1 class="text-base font-semibold leading-snug wrap-break-word">
-        {reminder.summary || m.reminder_untitled()}
-      </h1>
-
-      <!-- Time-slot row.  Always present.
-           Vertical alignment: each row uses `items-center` so
-           the 14 px icon centres against the text rather than
-           pinning to the row's top edge.  The previous
-           `items-start + mt-0.75` approach was a manual
-           approximation of the same centre-line that left the
-           text reading as bottom-aligned to the icon — CSS's
-           own centring is more reliable across font / zoom /
-           device-pixel-ratio combinations.  Long-text rows
-           (location, attendees) very rarely wrap in practice
-           since they're short labels; on the off chance they
-           do, the icon ends up centred against the wrapped
-           block, which still reads cleanly. -->
-      <div class="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
-        <span class="text-surface-500 shrink-0"><Icon name="time" size={14} /></span>
-        <span class="font-mono min-w-0">
+    <div class="flex min-h-0 flex-1 items-start gap-3.5" data-tauri-drag-region>
+      <span class="grid size-10 flex-none place-items-center rounded-full bg-warn-bg text-warn"><Icon name="calendar" size={20} /></span>
+      <div class="uk-col min-w-0 flex-1 gap-0.5" data-tauri-drag-region>
+        <h1 class="line-clamp-2 text-base leading-[22px] font-semibold wrap-break-word">{reminder.summary || m.reminder_untitled()}</h1>
+        <p class="uk-s2">
+          {m.reminder_heading({ when: formatLeadTime(reminder.minutesBefore) })}<br />
           {formatReminderClock(reminder.start)}–{formatReminderClock(reminder.end)}
-        </span>
+        </p>
+        {#if reminder.location}<p class="uk-sm uk-m uk-el" title={reminder.location}>{reminder.location}</p>{/if}
+        {#if reminder.attendees.length > 0}<p class="uk-sm uk-m line-clamp-2">{formatAttendees(reminder.attendees)}</p>{/if}
       </div>
-
-      <!-- Location.  Hidden when the event has none. -->
-      {#if reminder.location}
-        <div class="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
-          <span class="text-surface-500 shrink-0"><Icon name="location" size={14} /></span>
-          <span class="wrap-break-word min-w-0">{reminder.location}</span>
-        </div>
-      {/if}
-
-      <!-- Attendees.  First three + "+N more". -->
-      {#if reminder.attendees.length > 0}
-        <div class="flex items-center gap-2 text-sm text-surface-700 dark:text-surface-300">
-          <span class="text-surface-500 shrink-0"><Icon name="contacts" size={14} /></span>
-          <span class="wrap-break-word min-w-0">{formatAttendees(reminder.attendees)}</span>
-        </div>
-      {/if}
-
-      <!-- Snooze dropdown + button.  Each preset is hidden when
-           its target moment isn't usefully far in the future.
-           Snooze icon sits in the same column as the row icons
-           above so the dropdown lines up under the labels.
-           `items-center` here because the dropdown / button row
-           is taller than a single line of text — the icon
-           centres against the row's vertical midline. -->
-      <div class="flex items-center gap-2 mt-1">
-        <span class="text-surface-500 shrink-0"><Icon name="snooze" size={14} /></span>
-        <Select
-          size="sm"
-          class="flex-1"
-          ariaLabel={m.reminder_snooze_label()}
-          placeholder={m.reminder_snooze_placeholder()}
-          bind:value={snoozeChoice}
-          options={snoozeOptions}
-        />
-        <button
-          type="button"
-          class="btn btn-sm preset-outlined-surface-500"
-          disabled={!snoozeChoice}
-          onclick={snooze}
-        >
-          {m.reminder_snooze()}
-        </button>
-      </div>
-    </div>
-
-    <!-- Footer action row. -->
-    <div class="flex flex-wrap items-center justify-end gap-2 px-3 py-3 border-t border-surface-300/60 dark:border-surface-700/60 bg-surface-100 dark:bg-surface-800">
-      <button
-        type="button"
-        class="btn btn-sm preset-outlined-surface-500 flex items-center gap-1.5"
-        onclick={showEvent}
-      >
-        <Icon name="open-on-desktop" size={14} />
-        {m.reminder_show_event()}
+      <button type="button" class="uk-ib t -mt-1 -mr-1.5" onclick={dismiss} aria-label={m.reminder_dismiss_label()} title={m.reminder_dismiss()}>
+        <Icon name="close" size={16} />
       </button>
+    </div>
+    <div class="uk-r flex-none">
+      <Select
+        size="sm"
+        class="min-w-0 flex-1"
+        ariaLabel={m.reminder_snooze_label()}
+        placeholder={m.reminder_snooze_placeholder()}
+        bind:value={snoozeChoice}
+        options={snoozeOptions}
+      />
+      <button type="button" class="uk-btn sml" disabled={!snoozeChoice} onclick={snooze}>{m.reminder_snooze()}</button>
+    </div>
+    <div class="uk-r flex-none">
       {#if reminder.meetingUrl}
-        <button
-          type="button"
-          class="btn btn-sm preset-filled-primary-500 flex items-center gap-1.5"
-          onclick={joinMeeting}
-        >
-          <Icon name="open-link" size={14} />
-          {m.reminder_join()}
-        </button>
+        <button type="button" class="uk-btn sml pri" onclick={joinMeeting}>{m.reminder_join()}</button>
       {/if}
+      <button type="button" class="uk-btn sml" onclick={showEvent}>{m.reminder_show_event()}</button>
     </div>
   {/if}
 </div>

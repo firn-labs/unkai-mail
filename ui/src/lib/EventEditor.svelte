@@ -42,7 +42,8 @@
   import Select from './Select.svelte'
   import EmailKindChip from './EmailKindChip.svelte'
   import Toggle from './Toggle.svelte'
-  import EventPlanner from './EventPlanner.svelte'
+  import Avatar from './Avatar.svelte'
+  import FreeBusy from './FreeBusy.svelte'
   import LocationField from './LocationField.svelte'
   import MapPreview from './MapPreview.svelte'
   import SeriesScopeDialog from './SeriesScopeDialog.svelte'
@@ -308,8 +309,6 @@
     return cal?.read_only === true
   })
 
-  /** Footer labels — the buttons are icon-only, so these feed
-   *  `title` + `aria-label` rather than visible text. */
   const cancelLabel = $derived(
     mode === 'edit' && currentCalendarReadOnly ? m.event_editor_close() : m.event_editor_cancel(),
   )
@@ -341,7 +340,11 @@
   // handles the key first is already gone when we look for it.
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || scopeQuestion || plannerOpen) return
+      if (e.key !== 'Escape' || scopeQuestion) return
+      if (attendeeMenu) {
+        attendeeMenu = null
+        return
+      }
       if (
         document.querySelector(
           '[role="listbox"], [data-picker]',
@@ -472,20 +475,7 @@
       : seedRole(draft?.chairAttendees, 'CHAIR'),
   )
 
-  /** True when the EventPlanner modal is open (#137).  Keeps the
-   *  planner unmounted unless the user actually clicked "Find
-   *  time" so its initial-load `get_attendee_availability` IPC
-   *  doesn't fire on every editor open. */
-  let plannerOpen = $state(false)
-
-  /** Lower-cased addresses we consider "the user" — the union
-   *  of every configured mail-account email.  Used by the RSVP
-   *  dropdown to find the user's own ATTENDEE row in edit
-   *  mode (when the user is invited to someone else's event)
-   *  so they can change their response inline.  Loaded once
-   *  on mount; an empty set just hides the RSVP dropdown
-   *  (no harm done — the inbox card remains the canonical
-   *  RSVP surface). */
+  /** The user's own addresses. */
   let userIdentities = $state<Set<string>>(new Set())
   $effect(() => {
     void api.accounts.getAccounts()
@@ -590,12 +580,9 @@
     originalUserPartstat = deriveOriginalUserPartstat()
   })
 
-  // One pending input per role.  Each commits to its bucket on
-  // Enter / comma / blur.  Datalist suggestions come from the
-  // shared address book cache (loaded lazily once on mount).
-  let requiredInput = $state('')
-  let optionalInput = $state('')
-  let chairInput = $state('')
+  /** What is typed in the field for people.  Enter, a comma or leaving the
+   *  field adds them. */
+  let peopleInput = $state('')
 
   /** Contact row mirroring the Rust `search_contacts` payload —
    *  `id` is what the `contact-photo://` URI scheme keys off,
@@ -728,7 +715,7 @@
     team: m.address_autocomplete_source_team,
     manual: m.address_autocomplete_source_manual,
   }
-  let activeSuggestionRole = $state<Role | null>(null)
+  let suggesting = $state(false)
   let dropdownSuggestions = $state<Suggestion[]>([])
   let activeIndex = $state(0)
   const SEARCH_DEBOUNCE_MS = 150
@@ -745,13 +732,13 @@
     .catch((e) => console.warn('list_mailing_lists failed', e))
 
   let suggestionSearch = 0
-  function runSuggestionSearch(role: Role, query: string) {
+  function runSuggestionSearch(query: string) {
     const q = query.trim()
     if (searchDebounce !== null) window.clearTimeout(searchDebounce)
     const mine = ++suggestionSearch
     if (q.length < 2) {
       dropdownSuggestions = []
-      activeSuggestionRole = null
+      suggesting = false
       return
     }
     searchDebounce = window.setTimeout(async () => {
@@ -761,7 +748,7 @@
           limit: SUGGESTION_LIMIT,
         })
         // The user typed on or left the field.
-        if (mine !== suggestionSearch || activeSuggestionRole !== role) return
+        if (mine !== suggestionSearch || !suggesting) return
         const ql = q.toLowerCase()
         const listHits = allLists
           .filter((m) => m.name.toLowerCase().includes(ql))
@@ -790,11 +777,9 @@
     }, SEARCH_DEBOUNCE_MS)
   }
 
-  function clearSuggestionInput(role: Role) {
-    if (role === 'REQ-PARTICIPANT') requiredInput = ''
-    else if (role === 'OPT-PARTICIPANT') optionalInput = ''
-    else chairInput = ''
-    activeSuggestionRole = null
+  function clearInput() {
+    peopleInput = ''
+    suggesting = false
     dropdownSuggestions = []
   }
 
@@ -809,14 +794,14 @@
     }
   }
 
-  /** Add a contact or mailing list directly to a role bucket
-   *  via the suggestion dropdown.  Skips entries already in
-   *  any bucket; lists expand member-by-member. */
-  function pickSuggestion(role: Role, s: Suggestion) {
+  /** Add a contact or everyone on a mailing list as required, unless they
+   *  are there already. */
+  function pickSuggestion(s: Suggestion) {
+    const role = 'REQ-PARTICIPANT'
     if (s.kind === 'contact') {
       const c = s.contact
       const addr = s.email.value
-      clearSuggestionInput(role)
+      clearInput()
       if (!addr) return
       const exists = [...requiredAttendees, ...optionalAttendees, ...chairAttendees].some(
         (a) => a.email.toLowerCase() === addr.toLowerCase(),
@@ -829,7 +814,7 @@
       contactsByEmail = new Map(contactsByEmail)
     } else {
       const list = s.list
-      clearSuggestionInput(role)
+      clearInput()
       const seen = new Set(
         [...requiredAttendees, ...optionalAttendees, ...chairAttendees].map((a) =>
           a.email.toLowerCase(),
@@ -895,50 +880,42 @@
     return { email: trimmed, common_name: null, role }
   }
 
-  /** Add a comma- / semicolon-separated batch of pieces from
-   *  one of the three role inputs.  Splits on `,` / `;`, dedupes
-   *  by lowercase email across *all* buckets so the same
-   *  address can't be both Required and Optional. */
-  function commitInput(role: Role) {
-    const text =
-      role === 'REQ-PARTICIPANT'
-        ? requiredInput
-        : role === 'OPT-PARTICIPANT'
-          ? optionalInput
-          : chairInput
-    if (!text.trim()) return
-    const seen = new Set(
-      [...requiredAttendees, ...optionalAttendees, ...chairAttendees].map((a) =>
-        a.email.toLowerCase(),
-      ),
-    )
+  /** Add what was typed, one or several addresses. */
+  function commitInput() {
+    const role = 'REQ-PARTICIPANT'
+    const seen = new Set(attendees.map((a) => a.email.toLowerCase()))
     const adds: EventAttendee[] = []
-    for (const piece of splitAddressList(text)) {
+    for (const piece of splitAddressList(peopleInput)) {
       const att = parseAddressToAttendee(piece, role)
-      if (!att) continue
-      const key = att.email.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
+      if (!att || seen.has(att.email.toLowerCase())) continue
+      seen.add(att.email.toLowerCase())
       adds.push(att)
     }
-    if (adds.length === 0) {
-      // Field had only invalid input — clear it so the user can
-      // try again.
-      if (role === 'REQ-PARTICIPANT') requiredInput = ''
-      else if (role === 'OPT-PARTICIPANT') optionalInput = ''
-      else chairInput = ''
-      return
+    clearInput()
+    appendAttendees(role, adds)
+  }
+
+  const attendees = $derived([...chairAttendees, ...requiredAttendees, ...optionalAttendees])
+  const roleOf = (a: EventAttendee): Role =>
+    chairAttendees.includes(a) ? 'CHAIR' : optionalAttendees.includes(a) ? 'OPT-PARTICIPANT' : 'REQ-PARTICIPANT'
+
+  /** Whose menu (host, required, optional, remove) is open. */
+  let attendeeMenu = $state<string | null>(null)
+  $effect(() => {
+    if (!attendeeMenu) return
+    const close = () => (attendeeMenu = null)
+    const timer = setTimeout(() => document.addEventListener('mousedown', close), 0)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('mousedown', close)
     }
-    if (role === 'REQ-PARTICIPANT') {
-      requiredAttendees = [...requiredAttendees, ...adds]
-      requiredInput = ''
-    } else if (role === 'OPT-PARTICIPANT') {
-      optionalAttendees = [...optionalAttendees, ...adds]
-      optionalInput = ''
-    } else {
-      chairAttendees = [...chairAttendees, ...adds]
-      chairInput = ''
-    }
+  })
+
+  function setRole(a: EventAttendee, role: Role) {
+    attendeeMenu = null
+    if (roleOf(a) === role) return
+    removeAttendee(roleOf(a), a.email)
+    appendAttendees(role, [{ ...a, role }])
   }
 
   function removeAttendee(role: Role, email: string) {
@@ -1134,9 +1111,7 @@
    *  inbound event verbatim.  Any pending text in the inputs is
    *  flushed first so an unsaved last word doesn't get dropped. */
   function buildAttendees(): EventAttendee[] {
-    if (requiredInput.trim()) commitInput('REQ-PARTICIPANT')
-    if (optionalInput.trim()) commitInput('OPT-PARTICIPANT')
-    if (chairInput.trim()) commitInput('CHAIR')
+    if (peopleInput.trim()) commitInput()
     return [...requiredAttendees, ...optionalAttendees, ...chairAttendees]
   }
 
@@ -1580,745 +1555,402 @@
       console.warn('event-editor: autosync_calendar failed', e)
     })
   })
+
+  const locked = $derived(mode === 'edit' && currentCalendarReadOnly)
+  const begins = $derived(allDay ? new Date(`${startDate}T00:00`) : fromLocalSplit(startDate, startTime))
+  const ends = $derived(allDay ? new Date(`${endDate}T00:00`) : fromLocalSplit(endDate, endTime))
+  /** Comparing times makes sense for a meeting on one day. */
+  const showFreeBusy = $derived(
+    attendees.length > 0 && !allDay && !!calendarNcId && ends > begins && ends.getTime() - begins.getTime() < 86_400_000,
+  )
 </script>
 
-<!-- Backdrop click closes the editor — same UX pattern as the
-     new-calendar modal.  Skips when an inner popover (DateField,
-     TimeField, Select, attendee suggestions) is currently open
-     so the user's first outside-click closes just the popover,
-     not the whole editor.  `target === currentTarget` ensures
-     clicks on the modal panel itself don't trigger this. -->
-<!-- In a popped-out window (#304) the editor IS the window, so we
-     drop the fixed-position dim backdrop and let the card fill the
-     viewport.  The modal path keeps the original look (centered
-     card over a dim backdrop) for use inside the main window.  The
-     outside-click-to-cancel handler is meaningful only for the
-     modal — in standalone there is no "outside" of the card. -->
+<!-- `role` and `target` keep a click that only closes an open list or date
+     picker from closing the whole editor. -->
 <div
-  class={inStandaloneWindow
-    ? 'h-screen w-screen flex flex-col bg-surface-50 dark:bg-surface-900'
-    : 'fixed inset-0 z-50 flex items-center justify-center bg-black/50'}
+  class={inStandaloneWindow ? 'flex h-screen w-screen flex-col bg-(--uk-sheet)' : 'uk-veil dim'}
   role="dialog"
   aria-modal={inStandaloneWindow ? 'false' : 'true'}
+  aria-label={mode === 'create' ? m.event_editor_title_create() : m.event_editor_title_edit()}
   tabindex="-1"
   onmousedown={(e) => {
-    if (inStandaloneWindow) return
-    if (e.target !== e.currentTarget) return
-    if (
-      document.querySelector(
-        '[role="listbox"], [data-picker]',
-      )
-    ) {
-      return
-    }
+    if (inStandaloneWindow || e.target !== e.currentTarget) return
+    if (document.querySelector('[role="listbox"], [data-picker]')) return
     cancel()
   }}
 >
-  <div
-    class={inStandaloneWindow
-      ? 'flex-1 min-h-0 w-full bg-surface-50 dark:bg-surface-900 flex flex-col'
-      : 'w-[640px] max-h-[90vh] glass-float rounded-2xl flex flex-col'}
-  >
-    <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between gap-3">
-      <h2 class="text-base font-semibold shrink-0">
-        {mode === 'create' ? m.event_editor_title_create() : m.event_editor_title_edit()}
-      </h2>
-      <button
-        class="text-surface-500 hover:text-surface-900 dark:hover:text-surface-100"
-        onclick={() => cancel()}
-        aria-label={m.event_editor_close()}
-      ><Icon name="close" size={18} /></button>
+  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[calc(100vh-48px)] w-[min(980px,calc(100%-32px))]! gap-0! overflow-hidden p-0!'}>
+    <header class="uk-r h-14 flex-none pl-6 pr-3 shadow-[inset_0_-1px_0_var(--uk-line)]">
+      <h2 class="uk-h2 uk-grow">{mode === 'create' ? m.event_editor_title_create() : m.event_editor_title_edit()}</h2>
+      <button class="uk-ib" title={m.event_editor_close()} aria-label={m.event_editor_close()} onclick={() => cancel()}>
+        <Icon name="close" size={18} />
+      </button>
     </header>
 
-    <!-- #236 follow-up — when the calendar is read-only we want
-         the form to *look* normal (so the user can still read the
-         event details) but be non-interactive (no click, no
-         focus, no typing).  HTML5 `inert` does exactly that
-         without any of the dimming `<fieldset disabled>` triggers
-         and without the layout quirks fieldset introduces inside
-         a flex column.  The Cancel/Close button lives in the
-         footer outside this region so it stays clickable.
-         Split the scroll container (outer div, never inert) from
-         the inert wrapper (inner div) so the scrollbar drag —
-         which registers as a click on the scroll container — keeps
-         working even when the form's contents are locked.
-         The description row (#474) sits *between* two inert
-         wrappers rather than inside one: its linkified URLs must
-         stay clickable exactly here — an invited event on a
-         read-only calendar is where the user reaches for the
-         meeting link. -->
-    <div class="flex-1 overflow-y-auto p-5 space-y-3">
-      <div
-        inert={mode === 'edit' && currentCalendarReadOnly}
-        class="space-y-3"
-      >
-      <!-- Row 1 — Title spans the row alongside the calendar
-           dropdown (mockup #128).  Title gets the lion's share
-           of the width; calendar picker tucks into a fixed
-           240px column on the right so long calendar names
-           don't squeeze the title to nothing.  In edit mode the
-           calendar is read-only (moving an event between
-           calendars is a separate flow). -->
-      <div class="flex items-center gap-2">
-        <input
-          id="event-summary"
-          class="input flex-1 px-3 py-2 text-sm rounded-lg"
-          bind:value={summary}
-          placeholder={m.event_editor_title_placeholder()}
-          aria-label={m.event_editor_title_label()}
-        />
-        {#if mode === 'create'}
-          <div class="w-60">
+    <!-- A read-only calendar shows the same form, `inert`: readable, but
+         nothing reacts.  Only the description stays reachable, because of
+         the meeting links in it (#474). -->
+    <div class="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-2">
+      <div inert={locked} class="uk-col gap-3.5 px-6 py-5">
+        <label class="uk-lab">
+          <span>{m.event_editor_title_label()}</span>
+          <input id="event-summary" class="uk-fld font-semibold" bind:value={summary} placeholder={m.event_editor_title_placeholder()} />
+        </label>
+
+        <div class={['grid gap-3', allDay ? 'grid-cols-2' : 'grid-cols-[minmax(0,1fr)_112px]']}>
+          <div class="uk-lab">
+            <span>{m.event_editor_start()}</span>
+            <DateField id="event-start-date" ariaLabel={m.event_editor_start_date()} bind:value={startDate} />
+          </div>
+          {#if !allDay}
+            <div class="self-end">
+              <TimeField id="event-start-time" ariaLabel={m.event_editor_start_time()} bind:value={startTime} />
+            </div>
+          {/if}
+          <div class="uk-lab">
+            <span>{m.event_editor_end()}</span>
+            <DateField id="event-end-date" ariaLabel={m.event_editor_end_date()} bind:value={endDate} />
+          </div>
+          {#if !allDay}
+            <div class="self-end">
+              <TimeField id="event-end-time" ariaLabel={m.event_editor_end_time()} bind:value={endTime} />
+            </div>
+          {/if}
+        </div>
+        <div class="uk-r">
+          <Toggle bind:checked={allDay} label={m.event_editor_all_day()} onchange={() => onToggleAllDay()} />
+          {m.event_editor_all_day()}
+        </div>
+
+        <div class="uk-lab">
+          <span>{m.invite_attendees_label()}</span>
+          <div class="relative flex flex-wrap items-center gap-1.5 rounded-[9px] p-1.5 shadow-[inset_0_0_0_1px_var(--uk-line2)] focus-within:shadow-[inset_0_0_0_1.5px_var(--uk-acc)]">
+            {#each attendees as a (a.email)}
+              {const role = $derived(roleOf(a))}
+              {const status = $derived((a.status ?? '').toUpperCase())}
+              {const organizer = $derived(role === 'CHAIR' && userIdentities.has(a.email.toLowerCase()))}
+              <span class="relative max-w-full">
+                <button
+                  type="button"
+                  class="uk-tk2 max-w-full px-1.5! hover:bg-(--uk-press)"
+                  title={`${a.email}${isInternal(a.email) ? `, ${m.event_editor_internal_title()}` : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={attendeeMenu === a.email}
+                  onmousedown={(e) => attendeeMenu === a.email && e.stopPropagation()}
+                  onclick={() => (attendeeMenu = attendeeMenu === a.email ? null : a.email)}
+                >
+                  <Avatar photo={photoUrl(contactsByEmail.get(a.email.toLowerCase()))} displayName={chipLabel(a)} size={20} />
+                  <span class="uk-el">{chipLabel(a)}</span>
+                  {#if role !== 'REQ-PARTICIPANT'}
+                    <span class="uk-sm uk-m">
+                      {organizer ? m.event_editor_organizer() : role === 'CHAIR' ? m.event_editor_role_host() : m.event_editor_role_optional()}
+                    </span>
+                  {/if}
+                  {#if !organizer && (status === 'ACCEPTED' || status === 'DECLINED' || status === 'TENTATIVE')}
+                    <span
+                      class={status === 'ACCEPTED' ? 'text-ok' : status === 'DECLINED' ? 'text-err' : 'text-warn'}
+                      title={m.partstat_response({ answer: partstatLabel(status) })}
+                      aria-label={m.partstat_response({ answer: partstatLabel(status) })}
+                    >
+                      <Icon name={status === 'ACCEPTED' ? 'rsvp-accept' : status === 'DECLINED' ? 'rsvp-decline' : 'rsvp-tentative'} size={14} />
+                    </span>
+                  {/if}
+                </button>
+                {#if attendeeMenu === a.email}
+                  <div class="uk-menu left-0 top-[calc(100%+4px)] min-w-[200px]!" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
+                    {#each [{ value: 'REQ-PARTICIPANT' as Role, label: m.event_editor_role_required() }, { value: 'OPT-PARTICIPANT' as Role, label: m.event_editor_role_optional() }, { value: 'CHAIR' as Role, label: m.event_editor_role_host() }] as option (option.value)}
+                      <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option.value} onclick={() => setRole(a, option.value)}>
+                        <span class="uk-grow first-letter:uppercase">{option.label}</span>
+                        {#if role === option.value}<Icon name="check" size={16} />{/if}
+                      </button>
+                    {/each}
+                    <div class="uk-ms"></div>
+                    <button
+                      type="button"
+                      class="uk-mi d"
+                      role="menuitem"
+                      onclick={() => {
+                        attendeeMenu = null
+                        removeAttendee(role, a.email)
+                      }}
+                    >
+                      {m.event_editor_attendee_remove()}
+                    </button>
+                  </div>
+                {/if}
+              </span>
+            {/each}
+            <input
+              type="text"
+              class="uk-bare h-7 min-w-[130px] flex-1 px-1.5!"
+              placeholder={m.event_editor_add_person()}
+              aria-label={m.event_editor_add_person()}
+              autocomplete="off"
+              bind:value={peopleInput}
+              oninput={() => {
+                suggesting = true
+                runSuggestionSearch(peopleInput)
+              }}
+              onblur={() => commitInput()}
+              onkeydown={(e) => {
+                const count = dropdownSuggestions.length
+                if (count > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                  e.preventDefault()
+                  activeIndex = (activeIndex + (e.key === 'ArrowDown' ? 1 : count - 1)) % count
+                } else if (count > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                  e.preventDefault()
+                  pickSuggestion(dropdownSuggestions[activeIndex])
+                } else if (e.key === 'Enter' || e.key === ',') {
+                  e.preventDefault()
+                  commitInput()
+                } else if (e.key === 'Escape' && count > 0) {
+                  suggesting = false
+                  dropdownSuggestions = []
+                }
+              }}
+            />
+            {#if suggesting && dropdownSuggestions.length > 0}
+              <ul class="uk-menu inset-x-0 top-full mt-1 max-h-72 overflow-y-auto" role="listbox">
+                {#each dropdownSuggestions as s, i (s.kind === 'contact' ? `${s.contact.id}::${s.email.value}` : s.list.id)}
+                  <li
+                    role="option"
+                    aria-selected={i === activeIndex}
+                    class={['uk-mi cursor-pointer', i === activeIndex && 'bg-(--uk-hover)']}
+                    onmousedown={(e) => {
+                      // Before the field is left, which would add the few
+                      // typed letters.
+                      e.preventDefault()
+                      pickSuggestion(s)
+                    }}
+                    onmouseenter={() => (activeIndex = i)}
+                  >
+                    {#if s.kind === 'contact'}
+                      <Avatar photo={photoUrl(s.contact)} displayName={s.contact.display_name} size={24} />
+                      <span class="uk-grow uk-el">{s.contact.display_name} <span class="uk-m">{s.email.value}</span></span>
+                      <EmailKindChip kind={s.email.kind} />
+                    {:else}
+                      <span class="uk-av size-6!">{#if s.list.emoji}{s.list.emoji}{:else}<Icon name="contacts" size={14} />{/if}</span>
+                      <span class="uk-grow uk-el">
+                        {s.list.name}
+                        <span class="uk-m">{m.event_editor_list_members({ count: s.list.members.filter((x) => x.email).length })}</span>
+                      </span>
+                      <span class="uk-sm uk-m">{listSource[s.list.source]()}</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
+
+        <div class="uk-lab">
+          <span>{m.event_editor_location()}</span>
+          <div class="uk-r">
+            <LocationField
+              value={location}
+              {latitude}
+              {longitude}
+              enabled={geocodingEnabled}
+              placeholder={m.event_editor_location_placeholder()}
+              onpick={(v, lat, lon) => {
+                location = v
+                latitude = lat
+                longitude = lon
+              }}
+            />
+            {#if joinMeetingUrl}
+              <button
+                type="button"
+                class="uk-btn"
+                title={m.event_editor_join_title()}
+                onclick={() =>
+                  void api.system.openUrl({ url: joinMeetingUrl }).catch((err) => console.warn('open_url failed for Talk meeting', err))}
+              >
+                {m.event_join()}
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="uk-btn"
+                disabled={creatingTalkRoom || !calendarId}
+                title={m.event_editor_talk_create_title()}
+                onclick={() => void addTalkLink()}
+              >
+                <Icon name={creatingTalkRoom ? 'loading' : 'meetings'} size={16} />
+                {creatingTalkRoom ? m.event_editor_talk_creating() : m.event_editor_talk_create()}
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="uk-lab">
+            <span>{m.event_editor_calendar()}</span>
+            {#if mode === 'create'}
+              <Select
+                id="event-calendar"
+                ariaLabel={m.event_editor_calendar()}
+                bind:value={calendarId}
+                options={writableCalendars.map((c) => ({ value: c.id, label: c.display_name }))}
+                placeholder={m.event_editor_calendar_placeholder()}
+              />
+            {:else}
+              <!-- Moving an event to another calendar isn't possible here. -->
+              <span class="uk-el h-9 leading-9" title={currentCalendarLabel()}>{currentCalendarLabel()}</span>
+            {/if}
+          </div>
+          <div class="uk-lab">
+            <span>{m.event_editor_reminder()}</span>
             <Select
-              id="event-calendar"
-              ariaLabel={m.event_editor_calendar()}
-              bind:value={calendarId}
-              options={writableCalendars.map((c) => ({ value: c.id, label: c.display_name }))}
-              placeholder={m.event_editor_calendar_placeholder()}
+              id="event-reminder"
+              ariaLabel={m.event_editor_reminder()}
+              bind:value={reminderChoice}
+              options={[
+                { value: 'none', label: m.event_editor_reminder_none() },
+                { value: '0', label: m.reminder_at_start() },
+                { value: '5', label: m.event_editor_reminder_minutes({ count: 5 }) },
+                { value: '10', label: m.event_editor_reminder_minutes({ count: 10 }) },
+                { value: '15', label: m.event_editor_reminder_minutes({ count: 15 }) },
+                { value: '30', label: m.event_editor_reminder_minutes({ count: 30 }) },
+                { value: '45', label: m.event_editor_reminder_minutes({ count: 45 }) },
+                { value: '60', label: m.event_editor_reminder_hours({ count: 1 }) },
+                { value: '120', label: m.event_editor_reminder_hours({ count: 2 }) },
+                { value: '1440', label: m.event_editor_reminder_days({ count: 1 }) },
+                { value: '10080', label: m.event_editor_reminder_weeks({ count: 1 }) },
+                ...(reminderChoice === 'custom' ? [{ value: 'custom' as const, label: m.event_editor_reminder_custom() }] : []),
+              ]}
             />
           </div>
-        {:else}
-          <span class="w-60 px-3 py-2 text-sm text-surface-600 dark:text-surface-300 truncate" title={currentCalendarLabel()}>
-            {currentCalendarLabel()}
-          </span>
-        {/if}
+          <div class="uk-lab">
+            <span>{m.event_editor_show_as()}</span>
+            <Select
+              id="event-transp"
+              ariaLabel={m.event_editor_show_as()}
+              bind:value={transparency}
+              options={[
+                { value: 'OPAQUE', label: m.event_editor_busy() },
+                { value: 'TRANSPARENT', label: m.event_editor_free() },
+              ]}
+            />
+          </div>
+          {#if myAttendee}
+            <div class="uk-lab">
+              <span>{m.event_editor_your_response()}</span>
+              <Select
+                id="event-rsvp"
+                ariaLabel={m.event_editor_your_response()}
+                value={(myAttendee.status ?? 'NEEDS-ACTION').toUpperCase()}
+                options={[
+                  { value: 'NEEDS-ACTION', label: partstatLabel('NEEDS-ACTION'), iconName: 'help', iconColorClass: 'uk-m' },
+                  { value: 'ACCEPTED', label: partstatLabel('ACCEPTED'), iconName: 'rsvp-accept', iconColorClass: 'text-ok' },
+                  { value: 'TENTATIVE', label: partstatLabel('TENTATIVE'), iconName: 'rsvp-tentative', iconColorClass: 'text-warn' },
+                  { value: 'DECLINED', label: partstatLabel('DECLINED'), iconName: 'rsvp-decline', iconColorClass: 'text-err' },
+                ]}
+                onchange={(v) => {
+                  const target = myAttendee
+                  if (!target) return
+                  target.status = v
+                  requiredAttendees = [...requiredAttendees]
+                  optionalAttendees = [...optionalAttendees]
+                  chairAttendees = [...chairAttendees]
+                }}
+              />
+            </div>
+          {/if}
+        </div>
       </div>
 
-      <!-- Row 2 — Status dropdowns: RSVP (only in edit mode and
-           only when the user is themselves an attendee) and
-           Show-as (always).  Mockup positions these together so
-           the user can adjust both without navigating away. -->
-      <div class="flex items-center gap-2">
-        {#if myAttendee}
-          <div class="w-44">
-            <Select
-              id="event-rsvp"
-              ariaLabel={m.event_editor_your_response()}
-              value={(myAttendee.status ?? 'NEEDS-ACTION').toUpperCase()}
-              options={[
-                { value: 'NEEDS-ACTION', label: partstatLabel('NEEDS-ACTION'), iconName: 'help', iconColorClass: 'text-surface-500' },
-                { value: 'ACCEPTED', label: partstatLabel('ACCEPTED'), iconName: 'rsvp-accept', iconColorClass: 'text-success-500' },
-                { value: 'TENTATIVE', label: partstatLabel('TENTATIVE'), iconName: 'rsvp-tentative', iconColorClass: 'text-warning-500' },
-                { value: 'DECLINED', label: partstatLabel('DECLINED'), iconName: 'rsvp-decline', iconColorClass: 'text-error-500' },
-              ]}
-              onchange={(v) => {
-                const target = myAttendee
-                if (!target) return
-                target.status = v
-                requiredAttendees = [...requiredAttendees]
-                optionalAttendees = [...optionalAttendees]
-                chairAttendees = [...chairAttendees]
+      <div class="uk-col gap-5 bg-(--uk-raised) px-6 py-5">
+        {#if showFreeBusy}
+          <div inert={locked}>
+            <FreeBusy
+              ncId={calendarNcId ?? ''}
+              people={attendees.map((a) => ({ email: a.email, name: chipLabel(a) }))}
+              start={begins}
+              end={ends}
+              onpick={(from, to) => {
+                startDate = toLocalDateInput(from)
+                startTime = toLocalTimeInput(from)
+                endDate = toLocalDateInput(to)
+                endTime = toLocalTimeInput(to)
               }}
             />
           </div>
         {/if}
-        <div class="w-44">
-          <Select
-            id="event-transp"
-            ariaLabel={m.event_editor_show_as()}
-            bind:value={transparency}
-            options={[
-              { value: 'OPAQUE', label: m.event_editor_busy() },
-              { value: 'TRANSPARENT', label: m.event_editor_free() },
-            ]}
-          />
-        </div>
-        <div class="flex-1">
-          <Select
-            id="event-reminder"
-            ariaLabel={m.event_editor_reminder()}
-            bind:value={reminderChoice}
-            options={[
-              { value: 'none', label: m.event_editor_reminder_none() },
-              { value: '0', label: m.reminder_at_start() },
-              { value: '5', label: m.event_editor_reminder_minutes({ count: 5 }) },
-              { value: '10', label: m.event_editor_reminder_minutes({ count: 10 }) },
-              { value: '15', label: m.event_editor_reminder_minutes({ count: 15 }) },
-              { value: '30', label: m.event_editor_reminder_minutes({ count: 30 }) },
-              { value: '45', label: m.event_editor_reminder_minutes({ count: 45 }) },
-              { value: '60', label: m.event_editor_reminder_hours({ count: 1 }) },
-              { value: '120', label: m.event_editor_reminder_hours({ count: 2 }) },
-              { value: '1440', label: m.event_editor_reminder_days({ count: 1 }) },
-              { value: '10080', label: m.event_editor_reminder_weeks({ count: 1 }) },
-              ...(reminderChoice === 'custom'
-                ? [{ value: 'custom' as const, label: m.event_editor_reminder_custom() }]
-                : []),
-            ]}
-          />
-        </div>
-      </div>
 
-      <!-- All-day toggle on its own thin row above the
-           date/time grid so Start and End sit symmetrically
-           on the row beneath it. -->
-      <div class="flex items-center gap-2 text-xs text-surface-600 dark:text-surface-300">
-        <Toggle
-          bind:checked={allDay}
-          label={m.event_editor_all_day()}
-          onchange={() => onToggleAllDay()}
-        />
-        {m.event_editor_all_day()}
-      </div>
-
-      <!-- Symmetric Start ↔ End row.  Two equal columns, each
-           with its own date + (optional) time field.  When
-           `allDay` is on the time fields collapse and the
-           dates take the full column width.  Custom DateField
-           / TimeField components (#126) replace the native
-           HTML5 inputs — the native pickers vary too much
-           across platforms / browsers and don't match the
-           "calendar grid + slot list" UX the issue asks
-           for. -->
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <span class="text-xs text-surface-500 mb-1 block">{m.event_editor_start()}</span>
-          <div class="flex items-center gap-2">
-            <div class="flex-1 min-w-0">
-              <DateField
-                id="event-start-date"
-                ariaLabel={m.event_editor_start_date()}
-                bind:value={startDate}
-              />
-            </div>
-            {#if !allDay}
-              <div class="w-28">
-                <TimeField
-                  id="event-start-time"
-                  ariaLabel={m.event_editor_start_time()}
-                  bind:value={startTime}
-                />
-              </div>
-            {/if}
-          </div>
-        </div>
-        <div>
-          <span class="text-xs text-surface-500 mb-1 block">{m.event_editor_end()}</span>
-          <div class="flex items-center gap-2">
-            <div class="flex-1 min-w-0">
-              <DateField
-                id="event-end-date"
-                ariaLabel={m.event_editor_end_date()}
-                bind:value={endDate}
-              />
-            </div>
-            {#if !allDay}
-              <div class="w-28">
-                <TimeField
-                  id="event-end-time"
-                  ariaLabel={m.event_editor_end_time()}
-                  bind:value={endTime}
-                />
-              </div>
-            {/if}
-          </div>
-        </div>
-      </div>
-
-      <!-- Row 5 — Location + Talk meeting shortcut.  When LOCATION
-           does NOT already contain a Talk URL, the button mints a
-           fresh Nextcloud Talk room and writes its URL into
-           LOCATION (matches NC Calendar's "Make it a Talk
-           conversation" flow); the URL replaces whatever was
-           typed when the field is empty, otherwise it appends to
-           DESCRIPTION (handled in `addTalkLink`).
-           When LOCATION already contains a `/call/<token>` URL
-           (#209) the button flips to "Join meeting" and opens the
-           link via `open_url`, saving the user a copy-paste round
-           trip when they're attending a meeting they (or someone
-           else) scheduled. -->
-      <div class="flex items-center gap-2">
-        <LocationField
-          value={location}
-          {latitude}
-          {longitude}
-          enabled={geocodingEnabled}
-          placeholder={m.event_editor_location_placeholder()}
-          onpick={(v, lat, lon) => {
-            location = v
-            latitude = lat
-            longitude = lon
-          }}
-        />
-        {#if joinMeetingUrl}
-          <button
-            type="button"
-            class="btn btn-sm preset-filled-primary-500 whitespace-nowrap"
-            title={m.event_editor_join_title()}
-            onclick={() =>
-              void api.system.openUrl({ url: joinMeetingUrl }).catch((err) =>
-                console.warn('open_url failed for Talk meeting', err),
-              )}
-          >
-            <Icon name="open-link" size={14} class="inline-block align-text-bottom mr-1.5" />{m.event_join()}
-          </button>
-        {:else}
-          <button
-            type="button"
-            class="btn btn-sm preset-outlined-primary-500 whitespace-nowrap"
-            disabled={creatingTalkRoom || !calendarId}
-            title={m.event_editor_talk_create_title()}
-            onclick={() => void addTalkLink()}
-          >
-            {#if creatingTalkRoom}
-              {m.event_editor_talk_creating()}
-            {:else}
-              <Icon name="meetings" size={14} class="inline-block align-text-bottom mr-1.5" />{m.event_editor_talk_create()}
-            {/if}
-          </button>
-        {/if}
-      </div>
-
-      <!-- Map preview (#280).  Mounted only when (a) the user
-           opted into location geocoding in General Settings, and
-           (b) the autocomplete pick (or a stored GEO from a
-           previous opt-in) stamped lat/lon on the event.  The
-           privacy gate stops the OSM iframe from loading tiles
-           when the user has the feature off — even an existing
-           event with cached coordinates won't reach out to
-           openstreetmap.org until the toggle is back on. -->
-      {#if geocodingEnabled && latitude !== null && longitude !== null}
-        <MapPreview
-          latitude={latitude}
-          longitude={longitude}
-          caption={location}
-        />
-      {/if}
-      </div>
-
-      <!-- Row 6 — Description.  Tall by default — the mockup
-           shows it occupying the bulk of the form's middle.
-           When it holds text and isn't being edited it renders as
-           a read view with `http(s)://` URLs linkified (#474) —
-           click the view (or press Enter on it) to swap the
-           textarea back in.  Deliberately outside the read-only
-           `inert` wrappers so those links stay clickable on
-           events the user can't edit; the textarea fallback
-           re-applies `inert` itself for that case. -->
-      {#snippet descriptionLinks()}
-        {#each descriptionSegments as seg, i (i)}
-          {#if seg.kind === 'link'}
-            <a
-              class="text-primary-500 hover:underline break-all"
-              href={seg.href}
-              target="_blank"
-              rel="noopener noreferrer"
-            >{seg.text}</a>
-          {:else}{seg.text}{/if}
-        {/each}
-      {/snippet}
-      <div>
-        {#if description.trim() && (mode === 'edit' && currentCalendarReadOnly)}
-          <div
-            id="event-description"
-            class="textarea w-full px-3 py-2 text-sm rounded-lg min-h-[140px] whitespace-pre-wrap break-words"
-            aria-label={m.event_editor_description_placeholder()}
-          >{@render descriptionLinks()}</div>
-        {:else if description.trim() && !editingDescription}
-          <div
-            id="event-description"
-            class="textarea w-full px-3 py-2 text-sm rounded-lg min-h-[140px] whitespace-pre-wrap break-words cursor-text text-left"
-            role="button"
-            tabindex="0"
-            aria-label={m.event_editor_description_edit_label()}
-            title={m.event_editor_description_edit_label()}
-            onclick={(e) => {
-              if (!linkAt(e)) editingDescription = true
-            }}
-            onkeydown={(e) => {
-              if (e.target !== e.currentTarget) return
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                editingDescription = true
-              }
-            }}
-          >{@render descriptionLinks()}</div>
-        {:else}
-          <div inert={mode === 'edit' && currentCalendarReadOnly}>
+        <div class="uk-lab flex-1">
+          <span>{m.event_editor_description_label()}</span>
+          <!-- Read as text with links, a click makes it a field (#474). -->
+          {#if description.trim() && (locked || !editingDescription)}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div
+              id="event-description"
+              class={['uk-fld h-auto! min-h-[118px] flex-1 whitespace-pre-wrap py-2.5! leading-5 wrap-anywhere', !locked && 'cursor-text']}
+              role={locked ? 'document' : 'button'}
+              tabindex="0"
+              aria-label={locked ? m.event_editor_description_label() : m.event_editor_description_edit_label()}
+              title={locked ? undefined : m.event_editor_description_edit_label()}
+              onclick={(e) => {
+                if (!locked && !linkAt(e)) editingDescription = true
+              }}
+              onkeydown={(e) => {
+                if (locked || e.target !== e.currentTarget) return
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  editingDescription = true
+                }
+              }}
+            >{#each descriptionSegments as seg, i (i)}{#if seg.kind === 'link'}<a class="uk-lnk" href={seg.href} target="_blank" rel="noopener noreferrer">{seg.text}</a>{:else}{seg.text}{/if}{/each}</div>
+          {:else}
             <textarea
               id="event-description"
-              class="textarea w-full px-3 py-2 text-sm rounded-lg min-h-[140px]"
+              class="uk-fld min-h-[118px] flex-1"
+              readonly={locked}
               bind:value={description}
               placeholder={m.event_editor_description_placeholder()}
-              aria-label={m.event_editor_description_placeholder()}
+              aria-label={m.event_editor_description_label()}
               onblur={() => (editingDescription = false)}
               {@attach focusDescription}
             ></textarea>
-          </div>
-        {/if}
-      </div>
-
-      <div
-        inert={mode === 'edit' && currentCalendarReadOnly}
-        class="space-y-3"
-      >
-      <!-- Attendee section, split into two halves per the
-           mockup (#128):
-             1. Three full-width inputs at the top — one for
-                each role (Hosts / Required / Optional) — so
-                adding people is a clean type-and-press flow
-                without chips elbowing into the input row.
-             2. Below the section separator, the chip lists
-                grouped under role headers, only rendered when
-                there's something in the bucket so the editor
-                stays compact for personal events with no
-                attendees.
-           Each input still drives its own debounced
-           `search_contacts` dropdown with photo previews. -->
-
-      {#snippet attendeeInput(role: Role, placeholder: string)}
-        <div class="relative">
-          <!-- Leading person icon — same visual vocabulary as
-               the trailing icons on DateField/TimeField.  Sits
-               inside the input's left padding so the placeholder
-               text doesn't overlap. -->
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-surface-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-            <circle cx="12" cy="7" r="4" />
-          </svg>
-          <input
-            type="text"
-            class="input w-full pl-9 pr-3 py-2 text-sm rounded-lg"
-            {placeholder}
-            autocomplete="off"
-            value={role === 'REQ-PARTICIPANT'
-              ? requiredInput
-              : role === 'OPT-PARTICIPANT'
-                ? optionalInput
-                : chairInput}
-            oninput={(e) => {
-              const v = (e.currentTarget as HTMLInputElement).value
-              if (role === 'REQ-PARTICIPANT') requiredInput = v
-              else if (role === 'OPT-PARTICIPANT') optionalInput = v
-              else chairInput = v
-              activeSuggestionRole = role
-              runSuggestionSearch(role, v)
-            }}
-            onfocus={() => {
-              activeSuggestionRole = role
-              const v =
-                role === 'REQ-PARTICIPANT'
-                  ? requiredInput
-                  : role === 'OPT-PARTICIPANT'
-                    ? optionalInput
-                    : chairInput
-              if (v.trim().length >= 2) runSuggestionSearch(role, v)
-            }}
-            onblur={() => {
-              setTimeout(() => {
-                if (activeSuggestionRole === role) {
-                  activeSuggestionRole = null
-                  dropdownSuggestions = []
-                }
-                commitInput(role)
-              }, 120)
-            }}
-            onkeydown={(e) => {
-              const open = activeSuggestionRole === role && dropdownSuggestions.length > 0
-              if (open && e.key === 'ArrowDown') {
-                e.preventDefault()
-                activeIndex = (activeIndex + 1) % dropdownSuggestions.length
-              } else if (open && e.key === 'ArrowUp') {
-                e.preventDefault()
-                activeIndex =
-                  (activeIndex - 1 + dropdownSuggestions.length) %
-                  dropdownSuggestions.length
-              } else if (open && (e.key === 'Enter' || e.key === 'Tab')) {
-                e.preventDefault()
-                pickSuggestion(role, dropdownSuggestions[activeIndex])
-              } else if (e.key === 'Enter' || e.key === ',') {
-                e.preventDefault()
-                commitInput(role)
-              } else if (e.key === 'Escape') {
-                activeSuggestionRole = null
-                dropdownSuggestions = []
-              }
-            }}
-          />
-          {#if activeSuggestionRole === role && dropdownSuggestions.length > 0}
-            <ul
-              class="absolute left-0 right-0 top-full mt-1 z-50 max-h-72 overflow-y-auto popover-opaque rounded-xl"
-              role="listbox"
-            >
-              {#each dropdownSuggestions as s, i (s.kind === 'contact' ? `${s.contact.id}::${s.email.value}` : s.list.id)}
-                <li
-                  role="option"
-                  aria-selected={i === activeIndex}
-                  class="flex items-center gap-3 px-3 py-2 cursor-pointer text-sm {i === activeIndex
-                    ? 'bg-primary-500/15'
-                    : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-                  onmousedown={(e) => {
-                    e.preventDefault()
-                    pickSuggestion(role, s)
-                  }}
-                  onmouseenter={() => (activeIndex = i)}
-                >
-                  {#if s.kind === 'contact'}
-                    {const c = $derived(s.contact)}
-                    {const url = $derived(photoUrl(c))}
-                    {#if url}
-                      <img
-                        src={url}
-                        alt=""
-                        loading="lazy"
-                        class="w-8 h-8 rounded-full object-cover flex-shrink-0"
-                      />
-                    {:else}
-                      <div class="w-8 h-8 rounded-full bg-surface-300 dark:bg-surface-700 flex items-center justify-center text-xs font-semibold flex-shrink-0">
-                        {initials(c.display_name)}
-                      </div>
-                    {/if}
-                    <div class="flex-1 min-w-0">
-                      <p class="font-medium truncate">{c.display_name}</p>
-                      <p class="text-xs text-surface-500 truncate flex items-center gap-1.5">
-                        <EmailKindChip kind={s.email.kind} />
-                        <span class="truncate">{s.email.value}</span>
-                        {#if c.organization}<span class="shrink-0">· {c.organization}</span>{/if}
-                      </p>
-                    </div>
-                  {:else}
-                    {const list = $derived(s.list)}
-                    {const icon = $derived(list.emoji || (list.source === 'team' ? '⚡' : list.source === 'manual' ? '📨' : '🏷️'))}
-                    {const memberCount = $derived(list.members.filter((m) => m.email).length)}
-                    <div class="w-8 h-8 rounded-full bg-primary-500/15 text-primary-600 dark:text-primary-300 flex items-center justify-center text-base flex-shrink-0">
-                      {icon}
-                    </div>
-                    <div class="flex-1 min-w-0">
-                      <p class="font-medium truncate">{list.name}</p>
-                      <p class="text-xs text-surface-500 truncate">
-                        {m.event_editor_list_members({ count: memberCount })} · {listSource[list.source]()}
-                      </p>
-                    </div>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
           {/if}
         </div>
-      {/snippet}
 
-      {#snippet chipList(label: string, role: Role, list: EventAttendee[])}
-        {#if list.length > 0}
-          <div>
-            <div class="border-t border-surface-200 dark:border-surface-700 pt-3 mb-2">
-              <span class="text-xs uppercase tracking-wide text-surface-500">{label}</span>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              {#each list as a (a.email)}
-                {const c = $derived(contactsByEmail.get(a.email.toLowerCase()))}
-                {const photo = $derived(photoUrl(c))}
-                {const isOrganizerSelf = $derived(userIdentities.has(a.email.toLowerCase()) && (a.role ?? '').toUpperCase() === 'CHAIR')}
-                {const partstat = $derived((a.status ?? '').toUpperCase())}
-                {const showRsvpBadge = $derived(!isOrganizerSelf && partstat && partstat !== 'NEEDS-ACTION')}
-                {const rsvpName = $derived(partstat === 'ACCEPTED' ? 'rsvp-accept'
-                  : partstat === 'DECLINED' ? 'rsvp-decline'
-                  : partstat === 'TENTATIVE' ? 'rsvp-tentative'
-                  : 'help')}
-                {const rsvpColor = $derived(partstat === 'ACCEPTED' ? 'text-success-500'
-                  : partstat === 'DECLINED' ? 'text-error-500'
-                  : partstat === 'TENTATIVE' ? 'text-warning-500'
-                  : 'text-surface-500')}
-                <span class="inline-flex items-center gap-3 pl-1 pr-2 py-1 rounded-full text-sm bg-surface-200 dark:bg-surface-700 max-w-full">
-                  <!-- Avatar + RSVP overlay (#179).  The
-                       partstat badge sits at bottom-right of
-                       the photo so a glance at the chip tells
-                       you "who + how they responded" without
-                       a second text label.  `ring-2` of the
-                       chip's surface colour cuts the badge
-                       cleanly against the avatar edge. -->
-                  <span class="relative w-7 h-7 flex-shrink-0">
-                    {#if photo}
-                      <img
-                        src={photo}
-                        alt=""
-                        loading="lazy"
-                        class="w-7 h-7 rounded-full object-cover"
-                      />
-                    {:else}
-                      <div class="w-7 h-7 rounded-full bg-surface-300 dark:bg-surface-600 flex items-center justify-center text-[11px] font-semibold">
-                        {initials(chipLabel(a))}
-                      </div>
-                    {/if}
-                    {#if showRsvpBadge}
-                      <span
-                        class="absolute bottom-0 -right-2 w-4 h-4 rounded-full bg-surface-50 dark:bg-surface-900 ring-1 ring-surface-200 dark:ring-surface-700 flex items-center justify-center leading-none {rsvpColor}"
-                        title={m.partstat_response({ answer: partstatLabel(partstat) })}
-                        aria-label={m.partstat_response({ answer: partstatLabel(partstat) })}
-                      >
-                        <Icon name={rsvpName} size={10} class="block" />
-                      </span>
-                    {/if}
-                  </span>
-                  <span class="flex flex-col min-w-0">
-                    <span class="flex items-center gap-1.5 max-w-[260px]">
-                      <span class="truncate leading-tight font-medium" title={a.email}>{chipLabel(a)}</span>
-                      {#if isInternal(a.email)}
-                        <span
-                          class="text-[9px] uppercase tracking-wide font-semibold px-1 py-px rounded-sm bg-primary-500/20 text-primary-700 dark:text-primary-300 leading-tight shrink-0"
-                          title={m.event_editor_internal_title()}
-                        >{m.event_editor_internal()}</span>
-                      {/if}
-                    </span>
-                    {#if isOrganizerSelf}
-                      <!-- The user's own CHAIR row is the
-                           organizer.  Override whatever PARTSTAT
-                           it carries (typically auto-set to
-                           ACCEPTED) with the more meaningful
-                           "Organizer" label, so the user doesn't
-                           see themselves as just another
-                           "accepted" guest.  All other CHAIRs
-                           (co-hosts) keep their response status
-                           via the avatar-overlay badge above. -->
-                      <span class="text-[10px] uppercase tracking-wide text-primary-600 dark:text-primary-300 leading-tight" title={m.event_editor_organizer_title()}>
-                        {m.event_editor_organizer()}
-                      </span>
-                    {:else if c && c.organization}
-                      <span class="text-[11px] text-surface-500 leading-tight truncate max-w-[220px]">{c.organization}</span>
-                    {/if}
-                  </span>
-                  <button
-                    type="button"
-                    class="text-surface-500 hover:text-error-500 ml-1 text-base leading-none"
-                    title={m.event_editor_attendee_remove()}
-                    aria-label={m.event_editor_attendee_remove_label({ email: a.email })}
-                    onclick={() => removeAttendee(role, a.email)}
-                  >×</button>
-                </span>
-              {/each}
-            </div>
-          </div>
+        <!-- #280: only with the user's yes to ask OpenStreetMap, also for an
+             event that already has coordinates. -->
+        {#if geocodingEnabled && latitude !== null && longitude !== null}
+          <MapPreview {latitude} {longitude} caption={location} />
         {/if}
-      {/snippet}
-
-      <!-- Three input rows, one per role.  Order matches the
-           mockup: Hosts (CHAIR) → Required → Optional. -->
-      {@render attendeeInput('CHAIR', m.event_editor_hosts_placeholder())}
-      {@render attendeeInput('REQ-PARTICIPANT', m.event_editor_required_placeholder())}
-      {@render attendeeInput('OPT-PARTICIPANT', m.event_editor_optional_placeholder())}
-
-      <!-- "Find time" trigger (#137).  Disabled until at least
-           one attendee has been added — without anyone to query,
-           the planner has nothing to render.  Sits between the
-           inputs and the chip list so the user reaches it as
-           soon as they've finished typing names. -->
-      {#if [...chairAttendees, ...requiredAttendees, ...optionalAttendees].length > 0}
-        <div class="flex">
-          <button
-            type="button"
-            class="btn btn-sm preset-outlined-primary-500"
-            onclick={() => { plannerOpen = true }}
-          >
-            <Icon name="calendar" size={14} class="inline-block align-text-bottom mr-1.5" />
-            {m.event_editor_find_time()}
-          </button>
-        </div>
-      {/if}
-
-      <!-- Section separator + the chip lists grouped by role.
-           Each header is faint until there's content under it,
-           and `chipList` short-circuits empty buckets so the
-           card collapses cleanly for unattended events. -->
-      {@render chipList(m.event_editor_hosts(), 'CHAIR', chairAttendees)}
-      {@render chipList(m.event_editor_required(), 'REQ-PARTICIPANT', requiredAttendees)}
-      {@render chipList(m.event_editor_optional(), 'OPT-PARTICIPANT', optionalAttendees)}
-
-      {#if error}
-        <p class="text-sm text-error-500">{error}</p>
-      {/if}
       </div>
     </div>
 
-    {#if mode === 'edit' && currentCalendarReadOnly}
-      <!-- Read-only banner (#236 follow-up).  Sits just above
-           the footer so the user sees *why* Save / Delete
-           aren't on offer before reaching for them.  The
-           banner appears either because the calendar's
-           privilege-set was parsed at discovery OR because a
-           previous Save attempt got back a 403/404 and the
-           write-failure fallback flipped the flag. -->
-      <div class="px-5 py-2 border-t border-surface-200 dark:border-surface-700 text-xs text-surface-600 dark:text-surface-300 flex items-center gap-2">
-        <Icon name="warning" size={14} />
-        <span>{m.event_editor_readonly_banner()}</span>
-      </div>
+    {#if error}
+      <div class="flex-none px-6 pb-3 pt-2"><div class="uk-note err" role="alert"><span class="uk-tx wrap-anywhere">{error}</span></div></div>
     {/if}
 
-    <footer class="px-5 py-3 border-t border-surface-200 dark:border-surface-700 flex items-center gap-2">
-      {#if mode === 'edit' && !currentCalendarReadOnly}
-        <!-- #236: hide Delete when the calendar is read-only.
-             A user can still open such an event to view the
-             details, but the server would reject the
-             `DELETE` so showing the button would just produce
-             a confusing error toast. -->
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-          disabled={saving || deleting}
-          onclick={remove}
-          title={m.event_editor_delete()}
-          aria-label={m.event_editor_delete()}
-        ><Icon name={deleting ? 'loading' : 'trash'} size={14} /></button>
+    <footer class="uk-r min-h-[60px] flex-none flex-wrap px-6 py-2.5 shadow-[inset_0_1px_0_var(--uk-line)]">
+      {#if locked}
+        <!-- Known from the calendar, or because the server refused a change
+             before (#236). -->
+        <span class="uk-sm uk-s2 uk-grow">{m.event_editor_readonly_banner()}</span>
+      {:else}
+        {#if mode === 'edit'}
+          <button class="uk-btn q dng" disabled={saving || deleting} onclick={remove}>
+            {#if deleting}<Icon name="loading" size={16} />{/if}
+            {m.event_editor_delete()}
+          </button>
+        {/if}
+        <span class="uk-grow"></span>
       {/if}
-      <div class="flex-1"></div>
-      <!-- Icon-only footer (project button vocabulary): labels live
-           in title / aria-label; the Save icon swaps to `loading`. -->
-      <button
-        class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-        disabled={saving || deleting}
-        onclick={() => cancel()}
-        title={cancelLabel}
-        aria-label={cancelLabel}
-      ><Icon name="close" size={14} /></button>
-      {#if !(mode === 'edit' && currentCalendarReadOnly)}
-        <!-- #236: hide Save when the calendar is read-only.
-             The server would reject the PUT (NC's permission-
-             masking returns 404 instead of 403, our CalDAV
-             write path catches both); offering the button
-             just produces a confusing error toast.  Create-
-             mode never lands here because the calendar
-             picker filters read-only entries out upstream. -->
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={saving || deleting}
-          onclick={save}
-          title={saveLabel}
-          aria-label={saveLabel}
-        ><Icon name={saving ? 'loading' : mode === 'edit' ? 'save-draft' : 'plus'} size={14} /></button>
+      <button class={['uk-btn', !locked && 'q']} disabled={saving || deleting} onclick={() => cancel()}>{cancelLabel}</button>
+      {#if !locked}
+        <button class="uk-btn pri" disabled={saving || deleting} onclick={save}>
+          {#if saving}<Icon name="loading" size={16} />{/if}
+          {saveLabel}
+        </button>
       {/if}
     </footer>
   </div>
 </div>
-
-<!-- Scheduling-assistant modal (#137).  Mounted at the document
-     root level so its overlay covers the EventEditor too — the
-     user can apply a slot from the planner and see the editor's
-     time fields update immediately when the planner closes. -->
-{#if plannerOpen}
-  {const ncId = $derived(calendars.find((c) => c.id === calendarId)?.nextcloud_account_id ?? '')}
-  {#if ncId}
-    <EventPlanner
-      open={plannerOpen}
-      {ncId}
-      attendees={[...chairAttendees, ...requiredAttendees, ...optionalAttendees]}
-      proposedStart={fromLocalSplit(startDate, startTime)}
-      proposedEnd={fromLocalSplit(endDate, endTime)}
-      onclose={() => { plannerOpen = false }}
-      onapply={(s, e) => {
-        startDate = toLocalDateInput(s)
-        startTime = toLocalTimeInput(s)
-        endDate = toLocalDateInput(e)
-        endTime = toLocalTimeInput(e)
-      }}
-    />
-  {/if}
-{/if}
 
 {#if scopeQuestion}
   {const { action, answer } = $derived(scopeQuestion)}

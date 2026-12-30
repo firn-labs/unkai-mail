@@ -45,7 +45,39 @@ export interface ThemeOption {
   custom?: boolean
 }
 
-/** The stock themes and what the picker says about them. */
+/** The app's own themes: one design in six colours. */
+export const UNKAI_THEMES: { id: string; label: () => string; color: string }[] = [
+  { id: 'unkai', label: m.theme_color_unkai, color: '#37568a' },
+  { id: 'unkai-copper', label: m.theme_color_copper, color: '#96481b' },
+  { id: 'unkai-forest', label: m.theme_color_forest, color: '#2f6b3c' },
+  { id: 'unkai-ocean', label: m.theme_color_ocean, color: '#0d6b80' },
+  { id: 'unkai-rose', label: m.theme_color_rose, color: '#a83468' },
+  { id: 'unkai-slate', label: m.theme_color_slate, color: '#47525e' },
+]
+
+export function isUnkaiTheme(id: string): boolean {
+  return UNKAI_THEMES.some((t) => t.id === id)
+}
+
+/** The app icons.  The backend knows them by the same names (`tray.rs`). */
+export const LOGO_STYLES: { id: string; label: () => string }[] = [
+  { id: 'storm', label: m.settings_design_icon_storm },
+  { id: 'dawn', label: m.settings_design_icon_dawn },
+  { id: 'mint', label: m.settings_design_icon_mint },
+  { id: 'sky', label: m.settings_design_icon_sky },
+  { id: 'twilight', label: m.settings_design_icon_twilight },
+  { id: 'copper', label: m.settings_design_icon_copper },
+  { id: 'forest', label: m.settings_design_icon_forest },
+  { id: 'midnight', label: m.settings_design_icon_midnight },
+  { id: 'ocean', label: m.settings_design_icon_ocean },
+  { id: 'rose', label: m.settings_design_icon_rose },
+  { id: 'slate', label: m.settings_design_icon_slate },
+  { id: 'sunset', label: m.settings_design_icon_sunset },
+  { id: 'monochrome-black', label: m.settings_design_icon_monochrome_black },
+  { id: 'monochrome-white', label: m.settings_design_icon_monochrome_white },
+]
+
+/** The Skeleton themes and what the picker says about them. */
 const STOCK_DESCRIPTIONS: Record<string, () => string> = {
   cerberus: m.theme_description_cerberus,
   modern: m.theme_description_modern,
@@ -99,7 +131,7 @@ export function setCustomThemes(list: ThemeOption[]): void {
   customThemes = list.map((t) => ({ ...t, custom: true }))
 }
 
-/** All themes the picker should render — stock first, then any
+/** The themes next to the app's own — stock first, then any
  *  user-imported ones flagged with `custom: true`. */
 export function listThemes(): ThemeOption[] {
   return [...STOCK_THEMES, ...customThemes]
@@ -117,7 +149,7 @@ export const THEMES = new Proxy([] as ThemeOption[], {
 
 /** Fallback if a saved `theme_name` no longer exists in the live
     list (e.g. a removed custom theme, or a build downgrade). */
-export const DEFAULT_THEME_ID = 'cerberus'
+export const DEFAULT_THEME_ID = 'unkai'
 
 const DARK_MEDIA = '(prefers-color-scheme: dark)'
 
@@ -166,7 +198,7 @@ function applyStockTheme(id: string): void {
  */
 export function applyTheme(name: string, mode: ThemeMode): void {
   const call = ++latestApply
-  if (STOCK_THEMES.some((t) => t.id === name)) applyStockTheme(name)
+  if (isUnkaiTheme(name) || STOCK_THEMES.some((t) => t.id === name)) applyStockTheme(name)
   else void applyImportedTheme(name, call)
 
   const concreteMode: 'light' | 'dark' =

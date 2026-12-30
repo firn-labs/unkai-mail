@@ -1366,6 +1366,7 @@ pub(crate) mod tests {
             *self.last.lock().unwrap() = payload.clone();
         }
         fn mail_imports_changed(&self) {}
+        fn mail_checked(&self, _: &[String]) {}
         fn folder_counts_changed(&self, _: &str) {}
         fn new_mail(&self, _: &crate::notify::NewMailPayload) {}
         fn mail_flags_updated(&self, _: &crate::notify::MailFlagsUpdatedPayload) {}

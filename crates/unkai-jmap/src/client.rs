@@ -1179,6 +1179,7 @@ fn envelope(email: JmapEmail) -> EmailEnvelope {
             email.header_msmail_priority.as_deref(),
         ),
         is_mdn_report: is_mdn_report_content_type(email.header_content_type.as_deref()),
+        has_attachments: false,
         subject: email.subject.unwrap_or_default(),
         // Known once the message was opened.
         protection: None,

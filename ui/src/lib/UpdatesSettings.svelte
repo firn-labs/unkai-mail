@@ -5,7 +5,7 @@
    *
    *   1. Current-version card with a manual "Check for updates"
    *      button (works even with auto-check off, and ignores a
-   *      skipped version — the skip only mutes the rail badge).
+   *      skipped version — the skip only mutes the badge).
    *   2. Update-available card: version, release date + notes from
    *      the manifest, then the two-step download (with progress)
    *      → "Restart now" flow.  Installing restarts the app, so it
@@ -13,8 +13,8 @@
    *   3. Preferences: auto-check, auto-download, release channel.
    *
    * All updater state lives in the shared runes store
-   * (`updaterStore.svelte.ts`) — the IconRail badge reads the same
-   * object, so this page and the rail can never disagree.
+   * (`updaterStore.svelte.ts`) — the badge in the top bar reads the same
+   * object, so this page and the top bar can never disagree.
    * Persistence rides the whole-struct `update_app_settings`
    * round-trip (re-fetch → mutate → save, see AiSettings) via the
    * store's `saveUpdaterPrefs`.
@@ -32,13 +32,16 @@
   import { formatError } from './errors'
   import { notifySettingsChanged } from './settingsBundle'
   import Icon from './Icon.svelte'
+  import LogoMark from './LogoMark.svelte'
   import Select from './Select.svelte'
-  import Toggle from './Toggle.svelte'
+  import SettingRow from './SettingRow.svelte'
+  import SettingToggle from './SettingToggle.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   interface Props {
     /** Fired after every successful save with the fresh settings
-     *  object so AccountSettings/App refresh their cached copies
+     *  object so SettingsView/App refresh their cached copies
      *  (same contract as AiSettings' onsettingschanged). */
     onsettingschanged?: (settings: AppSettingsUpdater) => void
   }
@@ -99,215 +102,129 @@
   }
 
   function formatDate(unixSeconds: number): string {
-    return new Date(unixSeconds * 1000).toLocaleDateString()
+    return new Date(unixSeconds * 1000).toLocaleDateString(getLocale())
   }
 
   function formatMb(bytes: number): string {
-    return (bytes / (1024 * 1024)).toFixed(1)
+    return (bytes / (1024 * 1024)).toLocaleString(getLocale(), { maximumFractionDigits: 1 })
   }
+
+  const checkHint = $derived.by(() => {
+    if (updater.checking) return m.settings_updates_checking()
+    if (updater.error) return updater.error
+    if (updater.lastCheckedAt !== null && !updater.available) return m.settings_updates_up_to_date()
+    return m.settings_updates_verified()
+  })
+  let notesOpen = $state(false)
 </script>
 
-<section class="space-y-6">
-  <header>
-    <h2 class="text-xl font-semibold">{m.settings_updates_title()}</h2>
-    <p class="text-sm text-surface-500 mt-1 max-w-xl">
-      {m.settings_updates_intro()}
-    </p>
-  </header>
-
-  <!-- Current version + manual check.  The status line under the
-       button is the page's single feedback slot: checking spinner,
-       "up to date" success badge, or the manual-check error. -->
-  <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3">
-    <div class="flex items-center gap-3">
-      <div class="flex-1 min-w-0">
-        <h3 class="font-medium leading-tight">{m.settings_updates_current_label()}</h3>
-        <p class="text-sm text-surface-500 mt-0.5 font-mono">
-          v{updater.currentVersion || '…'}
-        </p>
-      </div>
-      <button
-        class="btn btn-sm preset-tonal-surface inline-flex items-center gap-1.5"
-        disabled={updater.checking || busy}
-        onclick={() => void checkForUpdates({ manual: true })}
-      >
-        <Icon name={updater.checking ? 'loading' : 'refresh'} size={14} />
-        <span>{m.settings_updates_check_button()}</span>
-      </button>
+<section class="uk-card uk-col gap-3.5 p-5">
+  <div class="uk-r gap-4!">
+    <LogoMark size={48} />
+    <div class="uk-grow uk-col">
+      <h2 class="mb-0! text-base!">
+        {updater.available?.version
+          ? m.settings_updates_available_title({ version: updater.available.version })
+          : m.settings_updates_version({ version: updater.currentVersion || '…' })}
+      </h2>
+      <span class={['uk-s2', updater.error && !updater.checking && 'text-err!']} aria-live="polite">
+        {#if updater.downloaded}{m.settings_updates_downloaded_hint()}
+        {:else if updater.available?.date && !updater.checking && !updater.error}
+          {m.settings_updates_available_date({ date: formatDate(updater.available.date) })}
+        {:else}{checkHint}{/if}
+      </span>
     </div>
-    {#if updater.checking}
-      <p class="text-xs text-surface-500">{m.settings_updates_checking()}</p>
-    {:else if updater.error}
-      <p class="text-xs text-error-500 wrap-break-word">{updater.error}</p>
-    {:else if updater.lastCheckedAt !== null && !updater.available}
-      <div class="inline-flex items-center gap-1 text-xs text-success-500" aria-live="polite">
-        <Icon name="success" size={14} />
-        <span>{m.settings_updates_up_to_date()}</span>
-      </div>
-    {/if}
   </div>
 
-  <!-- Update available. -->
-  {#if updater.available?.version}
-    <div class="rounded-lg border border-primary-500/40 bg-primary-500/5 p-4 space-y-3">
-      <div class="flex items-center gap-3">
-        <div class="flex-1 min-w-0">
-          <h3 class="font-medium leading-tight">
-            {m.settings_updates_available_title({ version: updater.available.version })}
-          </h3>
-          {#if updater.available.date}
-            <p class="text-xs text-surface-500 mt-0.5">
-              {m.settings_updates_available_date({ date: formatDate(updater.available.date) })}
-            </p>
-          {/if}
-        </div>
-        {#if managed}
-          <!-- No button: the package manager owns the install. -->
-        {:else if updater.downloaded}
-          <button
-            class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
-            disabled={updater.installing}
-            onclick={() => void installUpdate()}
-          >
-            <Icon name={updater.installing ? 'loading' : 'refresh'} size={14} />
-            <span>{m.settings_updates_restart_button()}</span>
-          </button>
+  {#if updater.downloading}
+    <div class="uk-col gap-1.5">
+      <div class="h-1.5 overflow-hidden rounded-full bg-(--uk-raised)" role="progressbar" aria-valuenow={progressPercent ?? undefined}>
+        <!-- Without a size from the server there is no percentage. -->
+        <div
+          class={['h-full origin-left rounded-full bg-(--uk-acc) transition-transform', progressPercent === null && 'animate-pulse']}
+          style="transform: scaleX({(progressPercent ?? 100) / 100})"
+        ></div>
+      </div>
+      <p class="uk-sm uk-m tabular-nums">
+        {#if updater.progress}
+          {formatMb(updater.progress.downloaded)}{updater.progress.total ? ` / ${formatMb(updater.progress.total)}` : ''} MB
         {:else}
-          <button
-            class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
-            disabled={busy}
-            onclick={() => void downloadUpdate()}
-          >
-            <Icon name={updater.downloading ? 'loading' : 'download'} size={14} />
-            <span>{m.settings_updates_download_button()}</span>
-          </button>
+          {m.settings_updates_downloading()}
         {/if}
-      </div>
-
-      {#if managed}
-        <p class="text-xs text-surface-500 max-w-xl">{managedHint}</p>
-      {:else if updater.downloading}
-        <div>
-          <div class="h-1.5 rounded-full bg-surface-200 dark:bg-surface-700 overflow-hidden">
-            {#if progressPercent !== null}
-              <div
-                class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out"
-                style="width: {progressPercent}%"
-              ></div>
-            {:else}
-              <!-- No Content-Length — indeterminate shimmer. -->
-              <div class="h-full w-1/3 rounded-full bg-primary-500 animate-pulse"></div>
-            {/if}
-          </div>
-          <p class="text-xs text-surface-500 mt-1">
-            {#if updater.progress}
-              {formatMb(updater.progress.downloaded)}
-              {#if updater.progress.total}/ {formatMb(updater.progress.total)}{/if} MB
-            {:else}
-              {m.settings_updates_downloading()}
-            {/if}
-          </p>
-        </div>
-      {:else if updater.downloaded}
-        <div class="inline-flex items-center gap-1 text-xs text-success-500" aria-live="polite">
-          <Icon name="success" size={14} />
-          <span>{m.settings_updates_downloaded_hint()}</span>
-        </div>
-      {/if}
-
-      {#if updater.available.notes}
-        <div>
-          <h4 class="text-xs font-semibold uppercase tracking-wide text-surface-500 mb-1">
-            {m.settings_updates_notes_title()}
-          </h4>
-          <pre
-            class="rounded-lg bg-surface-100 dark:bg-surface-800 p-3 text-xs whitespace-pre-wrap wrap-break-word max-h-64 overflow-y-auto">{updater.available.notes}</pre>
-        </div>
-      {/if}
-
-      {#if skipped}
-        <p class="text-xs text-surface-500">
-          {m.settings_updates_skipped_note({ version: updater.available.version })}
-        </p>
-      {:else if !updater.downloaded}
-        <button
-          class="text-xs text-surface-500 hover:text-surface-700 dark:hover:text-surface-300 underline underline-offset-2"
-          disabled={saving}
-          onclick={skipThisVersion}
-        >
-          {m.settings_updates_skip_button()}
-        </button>
-      {/if}
-    </div>
-  {/if}
-
-  <!-- Standing note for managed installs, shown even when no update
-       is pending so the missing Download button isn't a mystery. -->
-  {#if managed && !updater.available?.version}
-    <p class="text-xs text-surface-500 max-w-xl">{managedHint}</p>
-  {/if}
-
-  <!-- Preferences. -->
-  <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-4">
-    <div class="flex items-start gap-3">
-      <Toggle
-        checked={updater.autoCheck}
-        disabled={saving}
-        label={m.settings_updates_auto_check_label()}
-        onchange={(v) => void save((s) => (s.update_auto_check = v))}
-        class="mt-0.5"
-      />
-      <div class="flex-1">
-        <p class="font-medium leading-tight">{m.settings_updates_auto_check_label()}</p>
-        <p class="text-xs text-surface-500 leading-snug mt-1 max-w-xl">
-          {m.settings_updates_auto_check_hint()}
-        </p>
-      </div>
-    </div>
-
-    <div class="flex items-start gap-3">
-      <Toggle
-        checked={updater.autoDownload}
-        disabled={saving || !updater.autoCheck || managed}
-        label={m.settings_updates_auto_download_label()}
-        onchange={(v) => void save((s) => (s.update_auto_download = v))}
-        class="mt-0.5"
-      />
-      <div class="flex-1">
-        <p class="font-medium leading-tight">{m.settings_updates_auto_download_label()}</p>
-        <p class="text-xs text-surface-500 leading-snug mt-1 max-w-xl">
-          {m.settings_updates_auto_download_hint()}
-        </p>
-      </div>
-    </div>
-
-    <div>
-      <div class="flex items-center gap-3">
-        <label class="text-sm text-surface-700 dark:text-surface-300" for="update-channel">
-          {m.settings_updates_channel_label()}
-        </label>
-        <Select
-          id="update-channel"
-          size="sm"
-          class="w-65 max-w-full"
-          value={updater.channel}
-          options={[
-            { value: 'stable', label: m.settings_updates_channel_stable() },
-            { value: 'beta', label: m.settings_updates_channel_beta() },
-          ]}
-          disabled={saving}
-          onchange={(v) => void save((s) => (s.update_channel = v))}
-        />
-      </div>
-      <p class="text-xs text-surface-500 mt-1 max-w-xl">
-        {updater.channel === 'beta'
-          ? m.settings_updates_channel_beta_note()
-          : m.settings_updates_channel_hint()}
       </p>
     </div>
-  </div>
+  {/if}
 
+  {#if managed}<p class="uk-hint">{managedHint}</p>{/if}
+
+  <div class="uk-r flex-wrap">
+    {#if updater.available?.version && !managed}
+      {#if updater.downloaded}
+        <button class="uk-btn sml pri" disabled={updater.installing} onclick={() => void installUpdate()}>
+          {#if updater.installing}<Icon name="loading" size={16} />{/if}
+          {m.settings_updates_restart_button()}
+        </button>
+      {:else}
+        <button class="uk-btn sml pri" disabled={busy} onclick={() => void downloadUpdate()}>
+          {#if updater.downloading}<Icon name="loading" size={16} />{/if}
+          {m.settings_updates_download_button()}
+        </button>
+      {/if}
+    {/if}
+    {#if updater.available?.notes}
+      <button class="uk-btn sml" aria-expanded={notesOpen} onclick={() => (notesOpen = !notesOpen)}>{m.settings_updates_notes_title()}</button>
+    {/if}
+    {#if updater.available?.version && !skipped && !updater.downloaded}
+      <button class="uk-btn sml q" disabled={saving} onclick={skipThisVersion}>{m.settings_updates_skip_button()}</button>
+    {/if}
+    {#if !updater.available?.version || skipped}
+      <button class="uk-btn sml" disabled={updater.checking || busy} onclick={() => void checkForUpdates({ manual: true })}>
+        {#if updater.checking}<Icon name="loading" size={16} />{/if}
+        {m.settings_updates_check_button()}
+      </button>
+    {/if}
+  </div>
+  {#if skipped && updater.available?.version}
+    <p class="uk-hint">{m.settings_updates_skipped_note({ version: updater.available.version })}</p>
+  {/if}
+  {#if notesOpen && updater.available?.notes}
+    <p class="uk-s2 max-h-64 overflow-y-auto rounded-xl bg-(--uk-raised) px-4 py-3 whitespace-pre-wrap wrap-break-word">{updater.available.notes}</p>
+  {/if}
+</section>
+
+<section>
+  <h2>{m.settings_updates_search_title()}</h2>
+  <SettingToggle
+    label={m.settings_updates_auto_check_label()}
+    hint={m.settings_updates_auto_check_hint()}
+    checked={updater.autoCheck}
+    disabled={saving}
+    onchange={(v) => void save((s) => (s.update_auto_check = v))}
+  />
+  <SettingToggle
+    label={m.settings_updates_auto_download_label()}
+    hint={m.settings_updates_auto_download_hint()}
+    checked={updater.autoDownload}
+    disabled={saving || !updater.autoCheck || managed}
+    onchange={(v) => void save((s) => (s.update_auto_download = v))}
+  />
+  <SettingRow
+    label={m.settings_updates_channel_label()}
+    hint={updater.channel === 'beta' ? m.settings_updates_channel_beta_note() : m.settings_updates_channel_hint()}
+  >
+    <Select
+      class="w-[140px]"
+      ariaLabel={m.settings_updates_channel_label()}
+      value={updater.channel}
+      options={[
+        { value: 'stable', label: m.settings_updates_channel_stable() },
+        { value: 'beta', label: m.settings_updates_channel_beta() },
+      ]}
+      disabled={saving}
+      onchange={(v) => void save((s) => (s.update_channel = v))}
+    />
+  </SettingRow>
   {#if saveError}
-    <p class="text-sm text-error-500 wrap-break-word">{saveError}</p>
+    <div class="uk-note err mt-3" role="alert"><span class="uk-tx">{saveError}</span></div>
   {/if}
 </section>

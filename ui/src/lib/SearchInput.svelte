@@ -71,17 +71,14 @@
 </script>
 
 <div class="relative {cls}">
-  <span
-    class="absolute left-2 top-1/2 -translate-y-1/2 text-surface-400 pointer-events-none flex items-center"
-    aria-hidden="true"
-  >
-    <Icon name="search" size={14} />
+  <span class="uk-m pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2" aria-hidden="true">
+    <Icon name="search" size={16} />
   </span>
   <input
     bind:this={inputEl}
     bind:value
     type="text"
-    class="input w-full pl-7 pr-8 py-1.5 text-sm rounded-lg"
+    class="uk-fld px-8!"
     {placeholder}
     aria-label={ariaLabel ?? placeholder}
     {oninput}
@@ -92,7 +89,7 @@
   {#if value}
     <button
       type="button"
-      class="absolute right-2 top-1/2 -translate-y-1/2 text-surface-500 hover:text-surface-700 dark:hover:text-surface-200 text-xs"
+      class="uk-ib t absolute! right-[3px] top-1/2 -translate-y-1/2"
       onclick={() => {
         value = ''
         inputEl?.focus()

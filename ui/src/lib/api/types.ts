@@ -35,9 +35,9 @@ export interface Account {
   folder_icon_overrides?: Record<string, string>
   /** User-trusted TLS leaf certs for this account's servers. */
   trusted_certs?: TrustedCert[]
-  /** Optional emoji avatar for the IconRail (#115). */
+  /** Optional emoji shown before the account (#115). */
   emoji?: string | null
-  /** Display order in the IconRail; lower = top (#115). */
+  /** Display order in the sidebar; lower = top (#115). */
   sort_order?: number
   /** Human's full name for the From: header (#115). */
   person_name?: string | null
@@ -219,6 +219,15 @@ export interface LinkVerdict {
   threat: string | null
   tags: string | null
   exact: boolean
+}
+/** A mail the user wants to be reminded of. */
+export interface MessageReminder {
+  account_id: string
+  folder: string
+  uid: number
+  subject: string
+  /** Unix seconds. */
+  remind_at: number
 }
 export type LoginFlowInit = any
 export type MailingListView = any

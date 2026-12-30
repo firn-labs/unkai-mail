@@ -58,6 +58,7 @@
    * lose focus first and `pickSelected` would fire against stale
    * state.
    */
+  import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import { layoutViewport, visualToLayoutRatio } from './coords'
@@ -206,83 +207,42 @@
 </script>
 
 {#if visible}
-  <!-- Fixed-positioned popup so it escapes the Notes editor's
-       scroll container.  z-60 sits above the modal backdrop the
-       Notes view would use for any future dialog. -->
   <ul
     bind:this={listEl}
-    class="fixed z-60 max-h-72 min-w-80 overflow-y-auto rounded-xl glass-float py-1 text-sm"
-    style="left: {resolved.left}px; top: {resolved.top}px;"
+    class="uk-menu fixed! z-60! max-h-72 min-w-80 overflow-y-auto"
+    style="left: {resolved.left}px; top: {resolved.top}px"
     role="listbox"
   >
-    {#if loading && items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500 italic">{m.notes_mention_searching()}</li>
-    {:else if items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500">{m.notes_mention_no_matches()}</li>
+    {#each items as item, i (item.id)}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <li
+        data-row-index={i}
+        role="option"
+        aria-selected={i === selectedIndex}
+        class={['uk-mi min-h-11! cursor-pointer', i === selectedIndex && 'bg-(--uk-hover)']}
+        onmousedown={(e) => {
+          // Before the editor loses the focus and closes the list.
+          e.preventDefault()
+          selectedIndex = i
+          onpick(item)
+        }}
+      >
+        {#if item.kind === 'contact'}
+          <Avatar photo={item.photoUrl} displayName={item.label} size={28} />
+          <span class="uk-grow uk-col">
+            <span class="uk-el">{item.label}</span>
+            <span class="uk-sm uk-m uk-el">{item.email}{item.hint ? `, ${item.hint}` : ''}</span>
+          </span>
+        {:else}
+          <Icon name="email-envelope" size={18} />
+          <span class="uk-grow uk-col">
+            <span class={['uk-el', !item.isRead && 'font-semibold']}>{item.subject || m.mail_no_subject()}</span>
+            <span class="uk-sm uk-m uk-el">{item.from}, {formatMailDate(item.date)}</span>
+          </span>
+        {/if}
+      </li>
     {:else}
-      {#each items as item, i (item.id)}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <li
-          data-row-index={i}
-          role="option"
-          aria-selected={i === selectedIndex}
-          class="flex items-center gap-3 px-3 py-1.5 cursor-pointer
-                 {i === selectedIndex
-                   ? 'bg-primary-500/15'
-                   : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
-          onmousedown={(e) => {
-            // mousedown so we commit before the editor sees a
-            // focus-loss and tears the popup down (#260, same
-            // gotcha that bit the Compose mention picker).
-            e.preventDefault()
-            selectedIndex = i
-            onpick(item)
-          }}
-        >
-          {#if item.kind === 'contact'}
-            {#if item.photoUrl}
-              <img
-                src={item.photoUrl}
-                alt=""
-                loading="lazy"
-                class="w-7 h-7 rounded-full object-cover shrink-0"
-              />
-            {:else}
-              <div
-                class="w-7 h-7 rounded-full bg-surface-300 dark:bg-surface-700
-                       flex items-center justify-center text-[10px] font-semibold shrink-0"
-              >
-                {item.label.trim().charAt(0).toUpperCase() || '?'}
-              </div>
-            {/if}
-            <div class="flex-1 min-w-0">
-              <p class="font-medium truncate">{item.label}</p>
-              <p class="text-xs text-surface-500 truncate">
-                {item.email}{#if item.hint} · {item.hint}{/if}
-              </p>
-            </div>
-          {:else}
-            <!-- Mail row: subject (top) + sender · date (bottom).  Bold
-                 the subject only when the message is unread so the
-                 picker echoes the MailList's read/unread emphasis. -->
-            <div
-              class="w-7 h-7 rounded-lg bg-primary-500/10 text-primary-600
-                     dark:text-primary-400 flex items-center justify-center shrink-0"
-              aria-hidden="true"
-            >
-              <Icon name="email-envelope" size={16} />
-            </div>
-            <div class="flex-1 min-w-0">
-              <p class="truncate {item.isRead ? 'font-normal' : 'font-semibold'}">
-                {item.subject || m.mail_no_subject()}
-              </p>
-              <p class="text-xs text-surface-500 truncate">
-                {item.from} · {formatMailDate(item.date)}
-              </p>
-            </div>
-          {/if}
-        </li>
-      {/each}
-    {/if}
+      <li class="uk-sm uk-m px-2.5 py-2">{loading ? m.notes_mention_searching() : m.notes_mention_no_matches()}</li>
+    {/each}
   </ul>
 {/if}

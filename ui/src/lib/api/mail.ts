@@ -17,6 +17,7 @@ import type {
   Folder,
   InlineImagePart,
   LinkVerdict,
+  MessageReminder,
   SearchFilters,
   SearchHit,
   SearchScope,
@@ -247,6 +248,12 @@ export function setMessageReminder(args: {
   remindAt?: number | null
 }): Promise<void> {
   return call('set_message_reminder', args)
+}
+
+/** The mails the user wants to be reminded of until `until` (unix
+ *  seconds), the next one first. */
+export function listMessageReminders(args: { until: number }): Promise<MessageReminder[]> {
+  return call('list_message_reminders', args)
 }
 
 export function respondMdnRequest(args: {

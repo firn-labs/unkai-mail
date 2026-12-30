@@ -1,17 +1,10 @@
 <script lang="ts">
   /**
-   * SyncStatusRow — one settings-panel row showing a sync status
-   * with a "Sync now" button. Used twice in NextcloudSettings:
-   * once for Contacts (CardDAV) and once for Calendars (CalDAV),
-   * so both surfaces stay visually identical and any future
-   * sync-able data type plugs in by passing the same props.
-   *
-   * The component is presentation-only: it doesn't talk to the
-   * backend itself. The parent owns the sync invocation and
-   * passes the resulting state in.
+   * SyncStatusRow — what is kept from a server, when it was fetched, and
+   * a button to fetch it now.  The parent does the work.
    */
 
-  import Icon from './Icon.svelte'
+  import SettingRow from './SettingRow.svelte'
   import { formatRelative } from './relativeTime'
   import { m } from '../paraglide/messages'
 
@@ -57,40 +50,18 @@
     return () => window.clearInterval(t)
   })
 
-  const relative = $derived.by(() => {
+  const hint = $derived.by(() => {
     const ts = Date.parse(lastSyncedAt ?? '')
+    if (syncing) return m.sync_status_row_syncing()
+    if (error) return error
     if (Number.isNaN(ts)) return m.sync_status_row_never()
-    return m.sync_status_row_last({ time: formatRelative(ts / 1000, now) })
+    const last = m.sync_status_row_last({ time: formatRelative(ts / 1000, now) })
+    return count ? `${m.sync_status_row_cached({ count })}, ${last}` : last
   })
 </script>
 
-<div
-  class="flex items-center justify-between pt-2 border-t border-surface-300/40 dark:border-surface-700/60"
->
-  <div class="text-sm min-w-0">
-    <p class="font-medium truncate">
-      {label}
-      {#if count !== null && count > 0}
-        <span class="text-surface-500 font-normal">· {m.sync_status_row_cached({ count })}</span>
-      {/if}
-    </p>
-    <p class="text-xs text-surface-500">
-      {syncing ? m.sync_status_row_syncing() : relative}
-    </p>
-    {#if error}
-      <p class="text-xs text-error-500 mt-1 break-all">{error}</p>
-    {/if}
-  </div>
+<SettingRow {label} {hint} tone={error && !syncing ? 'err' : undefined}>
   {#if onsync}
-    <button
-      type="button"
-      class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center shrink-0"
-      onclick={onsync}
-      disabled={syncing}
-      title={m.sync_status_row_sync_now()}
-      aria-label={m.sync_status_row_sync_now()}
-    >
-      <Icon name={syncing ? 'loading' : 'sync'} size={14} />
-    </button>
+    <button type="button" class="uk-btn sml" onclick={onsync} disabled={syncing}>{m.sync_status_row_sync_now()}</button>
   {/if}
-</div>
+</SettingRow>

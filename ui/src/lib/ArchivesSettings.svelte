@@ -8,7 +8,7 @@
   import type { Account } from './api'
   import { archivesStore } from './archivesStore.svelte'
   import { formatError } from './errors'
-  import Icon from './Icon.svelte'
+  import SettingRow from './SettingRow.svelte'
   import { mailImportsStore } from './mailImportsStore.svelte'
   import MailImportsList from './MailImportsList.svelte'
   import { m } from '../paraglide/messages'
@@ -60,87 +60,60 @@
   }
 </script>
 
-<section class="space-y-6">
-  <header>
-    <h2 class="text-xl font-semibold">{m.settings_archives_title()}</h2>
-    <p class="text-sm text-surface-500 mt-1 max-w-xl">{m.settings_archives_intro()}</p>
-  </header>
+{#if mailImportsStore.list.length > 0}
+  <section>
+    <h2>{m.mail_imports_title()}</h2>
+    <MailImportsList {onopen} />
+    <p class="uk-hint pt-2">{m.settings_archives_running_hint()}</p>
+  </section>
+{/if}
 
-  <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-    <div class="flex items-center gap-3">
-      <div class="flex-1 min-w-0">
-        <h3 class="font-medium leading-tight">{m.mail_import_title()}</h3>
-        <p class="text-sm text-surface-500 mt-0.5">{m.settings_archives_import_hint()}</p>
+<section>
+  <h2>{m.settings_archives_new_title()}</h2>
+  <SettingRow label={m.settings_archives_import_label()} hint={m.settings_archives_import_hint()}>
+    <button class="uk-btn sml" onclick={onadd}>{m.settings_archives_import_button()}</button>
+  </SettingRow>
+</section>
+
+<section>
+  <h2>{m.archives_title()}</h2>
+  {#if error || archivesStore.error}
+    <div class="uk-note err my-2" role="alert"><span class="uk-tx">{error || archivesStore.error}</span></div>
+  {/if}
+  {#each archivesStore.list as archive (archive.id)}
+    {#if renaming?.id === archive.id}
+      <div class="uk-sr">
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          type="text"
+          class="uk-fld"
+          bind:value={renaming.value}
+          disabled={busy}
+          autofocus
+          aria-label={m.archives_rename()}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') commitRename()
+            else if (e.key === 'Escape') renaming = null
+          }}
+          onblur={commitRename}
+        />
       </div>
-      <button
-        class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5 shrink-0"
-        onclick={onadd}
-      >
-        <Icon name="import-mail" size={14} />
-        <span>{m.settings_archives_import_button()}</span>
-      </button>
-    </div>
-    {#if mailImportsStore.list.length > 0}
-      <div class="mt-4 pt-4 border-t border-surface-200 dark:border-surface-700">
-        <MailImportsList {onopen} />
-      </div>
-    {/if}
-  </div>
-
-  <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-    <h3 class="font-medium leading-tight">{m.archives_title()}</h3>
-    <p class="text-sm text-surface-500 mt-0.5 mb-3">{m.archives_explainer()}</p>
-
-    {#if error || archivesStore.error}
-      <p class="text-sm text-error-500 mb-3 wrap-break-word">{error || archivesStore.error}</p>
-    {/if}
-
-    {#if archivesStore.list.length === 0}
-      <p class="text-sm text-surface-500">{m.archives_empty()}</p>
     {:else}
-      <div class="space-y-0.5">
-        {#each archivesStore.list as archive (archive.id)}
-          <div class="flex items-center gap-3 py-2">
-            <Icon name="archive" size={16} />
-            {#if renaming?.id === archive.id}
-              <!-- svelte-ignore a11y_autofocus -->
-              <input
-                type="text"
-                class="input flex-1 text-sm px-2 py-1 rounded-lg"
-                bind:value={renaming.value}
-                disabled={busy}
-                autofocus
-                aria-label={m.archives_rename()}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') commitRename()
-                  else if (e.key === 'Escape') renaming = null
-                }}
-                onblur={commitRename}
-              />
-            {:else}
-              <span class="flex-1 text-sm truncate">{archive.display_name}</span>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                disabled={busy}
-                onclick={() => (renaming = { id: archive.id, value: archive.display_name })}
-                title={m.archives_rename()}
-                aria-label={m.archives_rename()}
-              >
-                <Icon name="compose" size={14} />
-              </button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                disabled={busy}
-                onclick={() => remove(archive)}
-                title={m.archives_remove()}
-                aria-label={m.archives_remove()}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            {/if}
-          </div>
-        {/each}
-      </div>
+      <SettingRow label={archive.display_name} hint={m.archives_row_hint()}>
+        <button
+          class="uk-btn sml"
+          disabled={busy}
+          title={m.archives_rename()}
+          onclick={() => (renaming = { id: archive.id, value: archive.display_name })}
+        >
+          {m.settings_rename()}
+        </button>
+        <button class="uk-btn sml dng" disabled={busy} title={m.archives_remove()} onclick={() => remove(archive)}>
+          {m.settings_remove()}
+        </button>
+      </SettingRow>
     {/if}
-  </div>
+  {:else}
+    <p class="uk-hint pt-1">{m.archives_empty()}</p>
+  {/each}
 </section>

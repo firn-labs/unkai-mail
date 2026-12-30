@@ -1467,6 +1467,17 @@ pub async fn set_message_reminder(
         .map_err(|e| UnkaiError::Other(format!("cache reminder update failed: {e}")))
 }
 
+/// The mails the user wants to be reminded of until `until` (unix-epoch
+/// seconds), the next one first.
+pub fn list_message_reminders(
+    until: i64,
+    cache: &Cache,
+) -> Result<Vec<unkai_store::MessageReminder>, UnkaiError> {
+    cache
+        .message_reminders_until(until)
+        .map_err(|e| UnkaiError::Other(format!("reading the reminders failed: {e}")))
+}
+
 /// Remove a message from a folder.
 ///
 /// UX shape matches every major mail client: a first "Delete" press
@@ -2161,6 +2172,7 @@ pub async fn search_server(
 pub async fn check_mail_now_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
     let cache = &ctx.cache;
     let accounts = account_store::load_accounts(cache).unwrap_or_default();
+    let mut failed = Vec::new();
 
     for account in &accounts {
         match poll_folder(account, "INBOX", 20, cache).await {
@@ -2205,6 +2217,7 @@ pub async fn check_mail_now_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
             Err(e) => {
                 // One broken account shouldn't stop us polling the others.
                 tracing::warn!("background poll failed for '{}': {e}", account.id);
+                failed.push(account.id.clone());
             }
         }
     }
@@ -2213,6 +2226,7 @@ pub async fn check_mail_now_inner(ctx: &AppContext) -> Result<(), UnkaiError> {
     // notify the UI. A failure to read the cache count is non-fatal —
     // the badge stays stale until the next tick.
     refresh_unread_badge(cache, ctx.ui.as_ref());
+    ctx.ui.mail_checked(&failed);
 
     // #644: check signatures of signed mail that just arrived (or is
     // still waiting from an earlier backlog).  Spawned rather than

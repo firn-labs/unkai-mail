@@ -1,6 +1,6 @@
 /**
  * In-app updater orchestration (#229) — one shared runes store so
- * the IconRail badge and the Updates settings page always agree on
+ * the badge in the top bar and the Updates settings page always agree on
  * what the updater is doing.
  *
  * The backend (`src-tauri/src/updater.rs`) owns the mechanics
@@ -89,7 +89,7 @@ export function canSelfUpdate(): boolean {
   return updater.installKind !== 'package' && updater.installKind !== 'flatpak'
 }
 
-/** Should the rail show the "update available" badge?  Suppressed
+/** Should the top bar show the "update available" badge?  Suppressed
  *  for a skipped version and while the check is mid-flight. */
 export function updateBadgeVisible(): boolean {
   return (
@@ -239,7 +239,7 @@ export async function installUpdate(): Promise<void> {
 
 /** Save a change of the updater settings, then refresh the store
  *  mirrors.  Returns the fresh settings so
- *  the settings page can hand them up to AccountSettings/App. */
+ *  the settings page can hand them up to App. */
 export async function saveUpdaterPrefs(
   mutate: (s: AppSettingsUpdater) => void,
 ): Promise<AppSettingsUpdater> {

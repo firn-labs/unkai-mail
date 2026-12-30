@@ -112,7 +112,7 @@
 
 {#if loadError}
   <div
-    class="h-screen w-screen flex items-center justify-center text-sm text-error-500 p-6 bg-surface-50 dark:bg-surface-900"
+    class="h-screen w-screen flex items-center justify-center text-sm text-err p-6 bg-sheet text-ink"
   >
     {loadError}
   </div>
@@ -130,7 +130,7 @@
   />
 {:else}
   <div
-    class="h-screen w-screen flex items-center justify-center text-sm text-surface-500 bg-surface-50 dark:bg-surface-900"
+    class="h-screen w-screen flex items-center justify-center text-sm text-muted bg-sheet text-ink"
   >
     {closing ? m.event_editor_window_saving() : m.shell_loading()}
   </div>

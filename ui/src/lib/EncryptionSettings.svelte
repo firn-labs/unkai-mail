@@ -38,8 +38,6 @@
     replace: m.encryption_replace_button(),
     remove: m.encryption_remove_button(),
     importNew: m.encryption_import_button(),
-    loading: m.encryption_status_loading(),
-    active: m.encryption_active_key_label(),
     unlock: m.encryption_unlock_auto_label(),
     unlockSaved: m.encryption_unlock_auto_saved(),
     unlockHint: m.encryption_unlock_auto_hint_off(),
@@ -66,16 +64,16 @@
   onchanged={oncrypto_changed}
 >
   {#snippet source(busy)}
-    <label class="block text-xs text-surface-500" for="pgp-paste-{account.id}">
-      {m.encryption_paste_label()}
-    </label>
-    <textarea
-      id="pgp-paste-{account.id}"
-      class="textarea font-mono text-xs"
-      rows="6"
-      placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"
-      bind:value={armoredKey}
-      disabled={busy}
-    ></textarea>
+    <div class="uk-col gap-1.5">
+      <label class="uk-lab" for="pgp-paste-{account.id}">{m.encryption_paste_label()}</label>
+      <textarea
+        id="pgp-paste-{account.id}"
+        class="uk-fld uk-mono"
+        rows="6"
+        placeholder="-----BEGIN PGP PRIVATE KEY BLOCK-----"
+        bind:value={armoredKey}
+        disabled={busy}
+      ></textarea>
+    </div>
   {/snippet}
 </PrivateKeySettings>

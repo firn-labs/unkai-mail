@@ -127,8 +127,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
     /// User-selected app-icon style (taskbar / tray / window).  One
-    /// of the slugs known to the runtime (`storm`, `dawn`, `mint`,
-    /// `sky`, `twilight`, `monochrome-black`, `monochrome-white`).
+    /// of the slugs known to the runtime (`storm`, `dawn`, `copper`, …).
     /// `set_logo_style` swaps the running tray and main-window icon
     /// to this style and persists it; on next boot the chosen icon
     /// is reapplied before the window is shown.  Note: the .exe icon
@@ -137,6 +136,15 @@ pub struct AppSettings {
     /// this setting — only what the user sees while the app runs.
     #[serde(default = "default_logo_style")]
     pub logo_style: String,
+    /// Which look the settings were written for, see
+    /// [`AppSettings::adopt_new_look`].  A file from before this field
+    /// existed counts as 0.
+    #[serde(default)]
+    pub look_version: u32,
+    /// Show today's events, tasks and reminders as a line at the bottom
+    /// of the window.
+    #[serde(default = "default_true")]
+    pub day_horizon_enabled: bool,
     /// Manual UI-scale multiplier (#191).  Applied via CSS
     /// `zoom` on the document root, so it scales every visual
     /// element including icons / SVGs / pixel-pinned widths
@@ -329,6 +337,9 @@ fn default_logo_style() -> String {
     "storm".to_string()
 }
 
+/// The look this version ships with, see [`AppSettings::adopt_new_look`].
+const LOOK_VERSION: u32 = 1;
+
 /// Default MCP server port (#438).  Chosen from the dynamic/private
 /// range so nothing IANA-registered squats on it; arbitrary beyond
 /// that.
@@ -422,7 +433,7 @@ impl Default for AppSettings {
             background_sync_interval_secs: 60,
             notifications_enabled: true,
             start_minimized: false,
-            theme_name: "cerberus".to_string(),
+            theme_name: "unkai".to_string(),
             theme_mode: ThemeMode::System,
             mail_html_white_background: true,
             auto_load_remote_images: false,
@@ -435,6 +446,8 @@ impl Default for AppSettings {
             autostart_enabled: false,
             custom_themes: Vec::new(),
             logo_style: default_logo_style(),
+            look_version: LOOK_VERSION,
+            day_horizon_enabled: true,
             ui_scale: default_ui_scale(),
             ui_scale_auto: true,
             ui_locale: String::new(),
@@ -480,6 +493,23 @@ impl Default for AppSettings {
             // file, and the same surface attachments already use.
             share_open_mode: ShareOpenMode::Popout,
         }
+    }
+}
+
+impl AppSettings {
+    /// Move settings from before the redesign to the new default look.
+    ///
+    /// Only the old default changes: whoever picked another theme
+    /// keeps it.  Runs once per file, so a user who goes
+    /// back to the old theme afterwards stays there.
+    pub fn adopt_new_look(&mut self) {
+        if self.look_version >= LOOK_VERSION {
+            return;
+        }
+        if self.theme_name == "cerberus" {
+            self.theme_name = "unkai".to_string();
+        }
+        self.look_version = LOOK_VERSION;
     }
 }
 
@@ -820,6 +850,10 @@ pub struct EmailEnvelope {
     /// persisted: cache read paths always produce `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_mdn_report: bool,
+    /// The mail has files attached.  Known once its body was read, so
+    /// `false` can also mean "not known yet".
+    #[serde(default)]
+    pub has_attachments: bool,
 }
 
 /// Map the sender-declared priority headers to our two-value

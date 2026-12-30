@@ -169,78 +169,68 @@
   <title>{email?.subject || 'Unkai Mail'}</title>
 </svelte:head>
 
-<div class="h-screen flex flex-col bg-surface-50 dark:bg-surface-900 text-surface-900 dark:text-surface-100">
+<div class="flex h-screen flex-col bg-sheet text-ink">
   {#if loading}
-    <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
-      {m.shell_loading()}
-    </div>
+    <p class="uk-m m-auto">{m.shell_loading()}</p>
   {:else if loadError}
-    <div class="flex-1 flex items-center justify-center px-6">
-      <div class="max-w-md text-center space-y-2">
-        <div class="text-error-500"><Icon name="warning" size={32} /></div>
-        <div class="text-base font-semibold">{m.mail_file_open_failed()}</div>
-        <div class="text-sm text-surface-500 wrap-break-word">{loadError}</div>
-        <button type="button" class="btn btn-sm preset-outlined-surface-500 mt-3" onclick={closeWindow}>
-          {m.mail_file_close()}
-        </button>
-      </div>
+    <div class="uk-col m-auto max-w-md items-center gap-2 px-6 text-center">
+      <span class="text-err"><Icon name="warning" size={32} /></span>
+      <h1 class="uk-h2">{m.mail_file_open_failed()}</h1>
+      <p class="uk-m wrap-anywhere">{loadError}</p>
+      <button type="button" class="uk-btn mt-3" onclick={closeWindow}>{m.mail_file_close()}</button>
     </div>
   {:else if email}
-    <header class="px-6 pt-5 pb-4 border-b border-surface-300/60 dark:border-surface-700/60">
-      <h1 class="text-lg font-semibold leading-snug wrap-break-word">
-        {email.subject || m.mail_no_subject()}
-      </h1>
-      <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt class="text-surface-500">{m.mail_header_from()}</dt>
-        <dd class="wrap-break-word">{email.from || m.mail_unknown_sender()}</dd>
+    <header class="uk-col flex-none gap-3 px-6 pt-5 pb-4 shadow-[inset_0_-1px_0_var(--uk-line)]">
+      <h1 class="uk-h2 wrap-break-word">{email.subject || m.mail_no_subject()}</h1>
+      <dl class="uk-kv grid-cols-[auto_minmax(0,1fr)]! gap-y-1!">
+        <dt>{m.mail_header_from()}</dt>
+        <dd class="wrap-anywhere">{email.from || m.mail_unknown_sender()}</dd>
         {#if email.to.length > 0}
-          <dt class="text-surface-500">{m.mail_header_to()}</dt>
-          <dd class="wrap-break-word">{email.to.join(', ')}</dd>
+          <dt>{m.mail_header_to()}</dt>
+          <dd class="wrap-anywhere">{email.to.join(', ')}</dd>
         {/if}
         {#if email.cc.length > 0}
-          <dt class="text-surface-500">{m.mail_header_cc()}</dt>
-          <dd class="wrap-break-word">{email.cc.join(', ')}</dd>
+          <dt>{m.mail_header_cc()}</dt>
+          <dd class="wrap-anywhere">{email.cc.join(', ')}</dd>
         {/if}
         {#if email.date}
-          <dt class="text-surface-500">{m.mail_header_date()}</dt>
+          <dt>{m.mail_header_date()}</dt>
           <dd>{formatFullDate(email.date)}</dd>
         {/if}
       </dl>
       {#if email.attachments.length > 0}
-        <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-surface-500">
-          <span class="flex items-center gap-1">
-            <Icon name="attachment" size={12} />
-            {m.mail_attachment_count({ count: email.attachments.length })}
-          </span>
+        <div class="uk-r flex-wrap gap-1.5!">
+          <span class="uk-sm uk-m">{m.mail_attachment_count({ count: email.attachments.length })}</span>
           {#each email.attachments as a}
-            <span class="px-2 py-0.5 rounded-full bg-surface-200 dark:bg-surface-800 wrap-break-word">
-              {a.filename || a.content_type}
-            </span>
+            <span class="uk-chip"><Icon name="attachment" size={14} />{a.filename || a.content_type}</span>
           {/each}
         </div>
       {/if}
     </header>
 
-    <LinkSafetyBox summary={linkSafety} />
+    <div class="flex flex-none flex-col items-start gap-2 px-6 py-2 empty:hidden">
+      <LinkSafetyBox summary={linkSafety} part="chip" />
+      <LinkSafetyBox summary={linkSafety} part="note" />
+    </div>
 
-    <section class="flex-1 overflow-auto">
+    <section class="min-h-0 flex-1 overflow-auto">
       {#if rendered.html}
         {#if rendered.hadBlocked}
-          <RemoteImagesBanner from={email.from} onshow={() => (showImages = true)} />
+          <div class="px-6 py-2"><RemoteImagesBanner from={email.from} onshow={() => (showImages = true)} /></div>
         {/if}
-        <MailBody
-          html={rendered.html}
-          urls={rendered.urls}
-          {checkLinks}
-          bind:summary={linkSafety}
-          class="email-html-body email-html-body--white"
-        />
-      {:else if email.body_text}
-        <pre class="px-6 py-4 text-sm whitespace-pre-wrap wrap-break-word font-mono">{email.body_text}</pre>
-      {:else}
-        <div class="px-6 py-4 text-sm text-surface-500 italic">
-          {m.mail_no_visible_body()}
+        <div class="uk-paper m-4 rounded-lg p-6">
+          <MailBody
+            html={rendered.html}
+            urls={rendered.urls}
+            {checkLinks}
+            bind:summary={linkSafety}
+            class="email-html-body email-html-body--white uk-body overflow-x-auto"
+          />
         </div>
+      {:else if email.body_text}
+        <pre class="px-6 py-4 font-[inherit] whitespace-pre-wrap wrap-break-word">{email.body_text}</pre>
+      {:else}
+        <p class="uk-m px-6 py-4">{m.mail_no_visible_body()}</p>
       {/if}
     </section>
   {/if}

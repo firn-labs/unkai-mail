@@ -610,6 +610,16 @@ pub async fn set_message_reminder(
     cmds::mail::set_message_reminder(account_id, folder, uid, remind_at, &cache).await
 }
 
+#[tauri::command(async)]
+pub fn list_message_reminders(
+    until: i64,
+    window: tauri::Window,
+    reg: State<'_, ProfileRegistry>,
+) -> Result<Vec<unkai_store::MessageReminder>, UnkaiError> {
+    let h = profile_ctx(&window, &reg)?;
+    cmds::mail::list_message_reminders(until, &h.ctx.cache)
+}
+
 #[tauri::command]
 pub fn set_urlhaus_auth_key(
     key: String,

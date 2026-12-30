@@ -40,7 +40,7 @@ from Unkai's settings.
 - **End-to-end-encrypted mail stays encrypted.** Bodies of
   PGP/S-MIME-encrypted messages are withheld from tool responses
   (replaced with `[encrypted content withheld]`) and left out of searches unless you explicitly
-  opt in under *Settings → AI*.
+  opt in under *Settings → AI agents*.
 - **Nothing leaves localhost.** The server only listens on `127.0.0.1`,
   rejects requests from browsers and non-local hosts, and requires a
   bearer token for every request.
@@ -52,7 +52,7 @@ from Unkai's settings.
 You need: Unkai Mail installed and running (the server lives inside the
 app — it stops when the app quits), and any MCP-capable client.
 
-1. **Open *Settings → AI*** (the ✨ sparkles entry).
+1. **Open *Settings → AI agents***.
 2. **Turn on "AI agent access".** A green status line confirms the
    server is running and shows the endpoint, e.g.
    `http://127.0.0.1:52226/mcp`. The port defaults to `52226` and can be
@@ -111,7 +111,7 @@ Or in a `.mcp.json` / `~/.claude.json` (this is exactly what Unkai's
 ### Cursor / Windsurf / VS Code and other JSON-configured clients
 
 These use the same `mcpServers` shape as above — paste the snippet from
-*Settings → AI* into the client's MCP config file (e.g.
+*Settings → AI agents* into the client's MCP config file (e.g.
 `~/.cursor/mcp.json` for Cursor; check your client's docs for the file
 location and whether the type key is `http`, `streamable-http`, or
 inferred from the URL).
@@ -140,7 +140,7 @@ attached:
 
 ## Tool reference
 
-Every tool is listed in *Settings → AI* with an on/off toggle. **Read**
+Every tool is listed in *Settings → AI agents* with an on/off toggle. **Read**
 tools only look at data Unkai has already synced locally and are enabled
 by default; **write** tools change something and are disabled until you
 turn them on. Toggles are enforced on every single call — flipping one
@@ -172,7 +172,7 @@ tools are neither advertised nor callable.
 | `create_meeting_invite` | Calendar | **Write** | **Off** | Calendar (Talk optional) | Composite: optional Talk room + calendar event + a styled invite-card **draft**, in English or German (`language`). ⚠️ The event's **iMIP invitations are emailed to attendees immediately**; only the invite-card email stays a draft. Failed steps are rolled back (a rolled-back event triggers iMIP cancellation notices). |
 
 **Encrypted content policy.** Independent of the per-tool toggles,
-*Settings → AI* has an "expose decrypted content" switch (default
+*Settings → AI agents* has an "expose decrypted content" switch (default
 **off**). While off, the body of any end-to-end-encrypted message is
 replaced with `[encrypted content withheld]` in every tool response, and
 `search_mail` finds such a message only by its subject and addresses, so
@@ -232,7 +232,7 @@ model keeps everything on your machine.
 - Treat it like a password: don't commit MCP config files containing it
   to a repository, and don't share screenshots of it.
 - **Regenerate** (same button, after a token exists) or **revoke** (🗑)
-  at any time in *Settings → AI*. Both take effect immediately, for
+  at any time in *Settings → AI agents*. Both take effect immediately, for
   already-open agent sessions too — every request is re-authenticated.
 - Without a token, the server answers every request with 401, even when
   enabled — an enabled-but-unconfigured server exposes nothing.
@@ -253,13 +253,13 @@ above.
 ## Troubleshooting
 
 **The client can't connect at all.** Unkai must be running — the MCP
-server lives inside the app. Check *Settings → AI* shows the green
+server lives inside the app. Check *Settings → AI agents* shows the green
 "running" status; if it shows an error like `failed to bind`, another
 program is using the port — change the port and update your client
 config to match.
 
 **`401 unauthorized`.** Missing or wrong token. Regenerate one in
-*Settings → AI* and paste the new value into your client config
+*Settings → AI agents* and paste the new value into your client config
 (regenerating invalidates the old token everywhere).
 
 **`403 invalid_host` / `403 origin_forbidden`.** The request didn't
@@ -273,7 +273,7 @@ app to the foreground and unlock it (e.g. touch your FIDO2 key), then
 retry.
 
 **"tool 'x' is disabled" / "tool 'x' is unavailable".** Disabled means
-the toggle in *Settings → AI* is off — write tools are off by default.
+the toggle in *Settings → AI agents* is off — write tools are off by default.
 Unavailable means no connected source offers what the tool needs (e.g.
 Talk tools without a Nextcloud that has the Talk app) — connect one
 under *Settings → Nextcloud*.

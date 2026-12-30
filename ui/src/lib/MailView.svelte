@@ -20,10 +20,18 @@
   import LinkSafetyBox from './LinkSafetyBox.svelte'
   import MailBody from './MailBody.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
   import NextcloudFilePicker from './NextcloudFilePicker.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
   import FileTypeIcon from './FileTypeIcon.svelte'
-  import Icon from './Icon.svelte'
+  import Avatar from './Avatar.svelte'
+  import CloudScene from './CloudScene.svelte'
+  import { contactPhotoSrc, contactsStore } from './contactsStore.svelte'
+  import { parseFromHeader, senderLabel } from './fromHeader'
+  import { extensionLabel } from './names'
+  import Icon, { type IconName } from './Icon.svelte'
+  import { formatReminderTime, reminderFromInput, reminderPresets } from './mailReminders'
+  import ThreadStrip, { type ThreadMail } from './ThreadStrip.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import CryptoChips from './CryptoChips.svelte'
   import AttachmentThumb, { seedThumbFromBase64 } from './AttachmentThumb.svelte'
@@ -122,6 +130,8 @@
      *  `'declined'`, absent = not yet decided.  Local-only overlay
      *  from the cache — keeps the banner from asking twice. */
     mdn_handled?: string | null
+    /** Unix seconds of the reminder (#415), if one is set. */
+    reminder_at?: number | null
     /** The message carries an invitation, maybe not as an attachment.
      *  Never set on a cached copy. */
     has_calendar?: boolean
@@ -174,7 +184,16 @@
       is_pinned?: boolean
       priority?: string | null
       priority_override?: string | null
+      reminder_at?: number | null
     } | null
+    /** The other mails of the conversation, newest first.  The older ones
+        are listed above the mail. */
+    threadMembers?: ThreadMail[]
+    onopenthreadmail?: (mail: MessageRef) => void
+    /** Fires after a reminder was set or removed. */
+    onreminderchanged?: (mail: MessageRef, when: number | null) => void
+    /** Back to the list, in a window too narrow for both. */
+    onback?: () => void
     onreply?: (mail: AnsweredMail) => void
     onreplyall?: (mail: AnsweredMail) => void
     onforward?: (mail: AnsweredMail) => void
@@ -216,6 +235,14 @@
         behaviour) instead of forcing the user back to the empty
         reading-pane state. */
     onmessageremoved?: (removed: MessageRef) => void
+    /** Archive and delete with "Undo" (`App.svelte`).  Without it, as in a
+        window of its own, the server is asked at once. */
+    onremove?: (
+      mails: MessageRef[],
+      text: string,
+      run: () => Promise<unknown>,
+      failed: string,
+    ) => void
     /** App-wide default for "render HTML email on a white canvas".
         When true the body wrapper gets a forced white background and
         dark text so emails designed for a light page stay readable in
@@ -243,8 +270,7 @@
     /** Bindable refresh hint — see the equivalent prop on
      *  `MailList`.  The network re-fetch after the cache paint
      *  flips this true; `App.svelte` aggregates it with
-     *  MailList's flag and shows a calm spinner on the
-     *  IconRail's active-account avatar (#161). */
+     *  MailList's flag for the sync display (#161). */
     refreshing?: boolean
     /** UIDs of every member of the thread the open message
      *  belongs to (#289 follow-up).  Populated only when the
@@ -267,6 +293,10 @@
     onprioritychanged,
     oncryptostatus,
     listState = null,
+    threadMembers = [],
+    onopenthreadmail,
+    onreminderchanged,
+    onback,
     onreply,
     onreplyall,
     onforward,
@@ -277,6 +307,7 @@
     isSentFolder = false,
     oneditdraft,
     onmessageremoved,
+    onremove,
     inStandaloneWindow = false,
     forceWhiteBackground = true,
     autoLoadRemoteImages = false,
@@ -697,7 +728,8 @@
     invite = null
     inviteChecked = ''
     busyParts = new Set()
-    savingAttachment = null
+    savingAttachments = []
+    menu = null
     email = null
     showImagesForMessage = false
     trustedSender = false
@@ -1018,17 +1050,6 @@
    *  outside-click dismissal idiom: the document listener is
    *  registered one tick after open so the click that opened the
    *  menu doesn't immediately dismiss it. */
-  let priorityMenuOpen = $state(false)
-  $effect(() => {
-    if (!priorityMenuOpen) return
-    const close = () => (priorityMenuOpen = false)
-    const t = setTimeout(() => document.addEventListener('mousedown', close), 0)
-    return () => {
-      clearTimeout(t)
-      document.removeEventListener('mousedown', close)
-    }
-  })
-
   /** The priority the badge/menu should reflect: user override
    *  first, then the sender-declared header value; `'normal'`
    *  renders no badge.  Reads the whole tuple from `listState`
@@ -1048,7 +1069,7 @@
     const prev = (listState ?? email)?.priority_override ?? null
     email.priority_override = priority
     onprioritychanged?.(mail, priority)
-    priorityMenuOpen = false
+    menu = null
     try {
       await api.mail.setMessagePriority({ ...mail, priority })
     } catch (e: any) {
@@ -1059,7 +1080,7 @@
   }
 
   function formatFullDate(iso: string): string {
-    return new Date(iso).toLocaleString()
+    return new Date(iso).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
   }
 
   // ── Per-sender image trust (persisted in localStorage) ──────────────
@@ -1133,17 +1154,16 @@
     }
   }
 
-  // The (canvas, base-text) pair the contrast pass judges against —
-  // read live from <body>, which carries the theme's page background
-  // and base font colour. Fallbacks match app.css's surface-50/900
-  // ends so a probe failure degrades to sane values, not to skipping.
+  // The (canvas, base-text) pair the contrast pass judges against: the
+  // sheet a mail lies on and the text colour of <body>, read live from
+  // the theme. The fallbacks keep the pass going if that fails.
   function themeBaseColors(): { background: Rgb; text: Rgb } {
     const styles = getComputedStyle(document.body)
     const dark = document.documentElement.dataset.mode === 'dark'
     const resolve = (value: string): Rgb | null =>
       parseCssColor(value) ?? resolveCssColorViaCanvas(value)
     const background =
-      resolve(styles.backgroundColor) ??
+      resolve(styles.getPropertyValue('--uk-sheet').trim()) ??
       (dark ? { r: 30, g: 30, b: 30, a: 1 } : { r: 250, g: 250, b: 250, a: 1 })
     const text =
       resolve(styles.color) ??
@@ -1252,7 +1272,7 @@
   // Set when the user clicks "Save to Nextcloud" on an attachment —
   // mounts the file picker in folder-pick mode. Once a folder is picked
   // we upload the bytes there.
-  let savingAttachment = $state<EmailAttachment | null>(null)
+  let savingAttachments = $state<EmailAttachment[]>([])
 
   function setBusy(partId: number, busy: boolean) {
     const next = new Set(busyParts)
@@ -1269,18 +1289,10 @@
     return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
   }
 
-  /** Always returns `null` now — every attachment falls through
-   *  to `FileTypeIcon`, which knows how to draw a typed badge
-   *  (PDF / DOC / XLS / …) when it recognises the format, and a
-   *  plain document silhouette as the universal fallback for
-   *  unrecognised content-types and extensionless filenames.
-   *  The function is kept as a single seam so future per-type
-   *  emoji can be reintroduced without re-threading the chip
-   *  render below. */
-  function attachmentEmoji(_att: EmailAttachment): string | null {
-    return null
+  /** Pictures and videos have a preview, the rest its kind as text. */
+  function hasPreview(att: EmailAttachment): boolean {
+    return /^(image|video)\//.test(att.content_type || '')
   }
-
   /**
    * Download an attachment to a user-chosen location on disk.
    *
@@ -1339,8 +1351,8 @@
    * `onSavePicked` with the chosen folder; we then download the
    * attachment bytes and PUT them into that folder.
    */
-  function startSaveToNextcloud(att: EmailAttachment) {
-    savingAttachment = att
+  function startSaveToNextcloud(atts: EmailAttachment[]) {
+    savingAttachments = atts
   }
 
   /** Pull bytes for the attachment and hand them to the backend's
@@ -1402,32 +1414,26 @@
   }
 
   async function onSavePicked(ncId: string, folderPath: string) {
-    const att = savingAttachment
-    savingAttachment = null
-    if (!email || !att) return
+    const picked = savingAttachments
+    savingAttachments = []
+    if (!email || uid == null) return
     const stillOpen = whileOpen()
     actionError = ''
-    setBusy(att.part_id, true)
-    try {
-      // Use the `uid` prop directly — `email.id` is a composite string
-      // like `{account}-{folder}-{uid}` and parseInt'ing it gives NaN,
-      // which serializes to null and fails Tauri's u32 validation.
-      if (uid == null) return
-      const bytes = await fetchAttachmentBytes(att)
-      // Join the folder path with the filename, avoiding double slashes
-      // when folderPath is just '/'.
-      const base = folderPath.endsWith('/') ? folderPath : `${folderPath}/`
-      const target = `${base}${att.filename}`
-      await api.nextcloud.uploadToNextcloud({
-        ncId,
-        path: target,
-        data: bytes,
-        contentType: att.content_type || null,
-      })
-    } catch (e) {
-      if (stillOpen()) actionError = formatAttachmentFetchError(e, m.mail_view_attachment_nextcloud_failed())
-    } finally {
-      setBusy(att.part_id, false)
+    const base = folderPath.endsWith('/') ? folderPath : `${folderPath}/`
+    for (const att of picked) {
+      setBusy(att.part_id, true)
+      try {
+        await api.nextcloud.uploadToNextcloud({
+          ncId,
+          path: `${base}${att.filename}`,
+          data: await fetchAttachmentBytes(att),
+          contentType: att.content_type || null,
+        })
+      } catch (e) {
+        if (stillOpen()) actionError = formatAttachmentFetchError(e, m.mail_view_attachment_nextcloud_failed())
+      } finally {
+        setBusy(att.part_id, false)
+      }
     }
   }
 
@@ -1470,721 +1476,611 @@
   async function archiveMessage() {
     if (!email || uid == null) return
     const removed = { accountId: email.account_id, folder: email.folder, uid }
-    // Whole-thread archive (#289 follow-up): when the parent's
-    // selection-aware derivation has handed us a member-UID list,
-    // the open message is the head of a multi-member thread and a
-    // single archive click should sweep every member.  We fire
-    // `onmessageremoved` for each UID FIRST (so MailList's
-    // bound-envelope splice and the auto-advance logic both run
-    // against the still-populated list), then dispatch the batched
-    // backend call.  Falls back to the single-UID path otherwise
-    // — no need to invoke the batch IPC for a single message.
-    const members =
-      threadMemberUids && threadMemberUids.length > 1
-        ? threadMemberUids
-        : null
-    if (members) {
-      for (const u of members) onmessageremoved?.({ ...removed, uid: u })
-      try {
-        await api.mail.archiveMessages({
-          accountId: removed.accountId,
-          folder: removed.folder,
-          uids: members,
-        })
-      } catch (e) {
-        actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_view_archive_failed() })
-      }
-      return
-    }
-    onmessageremoved?.(removed)
+    // Whole-thread archive (#289 follow-up): the open message is the head
+    // of a conversation, so one click sweeps every member, in one batched
+    // request.
+    const members = threadMemberUids && threadMemberUids.length > 1 ? threadMemberUids : [uid]
+    const mails = members.map((u) => ({ ...removed, uid: u }))
+    await removeAll(mails, m.undo_archived({ count: mails.length }), m.mail_view_archive_failed(), () =>
+      mails.length > 1
+        ? api.mail.archiveMessages({ ...removed, uids: members })
+        : api.mail.archiveMessage(removed),
+    )
+  }
+
+  /** Off the screen first, so that the next mail opens at once, then the
+   *  server. */
+  async function removeAll(
+    mails: MessageRef[],
+    text: string,
+    failed: string,
+    run: () => Promise<unknown>,
+  ) {
+    if (onremove) return onremove(mails, text, run, failed)
+    for (const mail of mails) onmessageremoved?.(mail)
     try {
-      await api.mail.archiveMessage(removed)
+      await run()
     } catch (e) {
-      actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_view_archive_failed() })
+      actionError = m.mail_view_remove_failed({ error: formatError(e) || failed })
     }
   }
 
   async function deleteMessage() {
     if (!email || uid == null) return
-    // No confirm dialog yet — matches the "click = commit" shape of
-    // the rest of the toolbar. A Trash-folder intermediate (and
-    // undo) can come later; for now Delete is outright expunge.
+    // Only an archive asks: there is no trash to get the mail back from.
     if (archived && !confirm(m.archives_delete({ count: 1 }))) return
     const removed = { accountId: email.account_id, folder: email.folder, uid }
-    onmessageremoved?.(removed)
+    await removeAll([removed], m.undo_deleted({ count: 1 }), m.mail_delete_failed(), () =>
+      api.mail.deleteMessage(removed),
+    )
+  }
+
+  // ── Menus of the toolbar ────────────────────────────────────
+  let menu = $state<'more' | 'reminder' | null>(null)
+  /** Where the reminder menu starts: below its button. */
+  let menuLeft = $state(0)
+  let reminderInput = $state('')
+  $effect(() => {
+    if (!menu) return
+    const close = () => (menu = null)
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    const timer = setTimeout(() => document.addEventListener('mousedown', close), 0)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  })
+  /** Close the menu and do something. */
+  function pick(action: () => unknown) {
+    menu = null
+    void action()
+  }
+
+  const shownReminder = $derived((listState ? listState.reminder_at : email?.reminder_at) ?? null)
+  async function setReminder(when: number | null) {
+    if (!email || uid == null) return
+    menu = null
+    const mail = { accountId, folder, uid }
+    const stillOpen = whileOpen()
+    const before = shownReminder
+    email.reminder_at = when
+    onreminderchanged?.(mail, when)
     try {
-      await api.mail.deleteMessage(removed)
+      await api.mail.setMessageReminder({ ...mail, remindAt: when })
     } catch (e) {
-      actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_delete_failed() })
+      console.warn('set_message_reminder failed:', e)
+      if (stillOpen() && email) email.reminder_at = before
+      onreminderchanged?.(mail, before)
     }
   }
+
+  const sender = $derived(parseFromHeader(email?.from))
+  const senderContact = $derived(
+    sender.email ? contactsStore.byEmail.get(sender.email.toLowerCase()) : undefined,
+  )
+  /** The name the mail gives, not the one from the contacts: a stranger can
+   *  use any address, and the address is next to it. */
+  const senderName = $derived(senderLabel(sender) || m.mail_unknown_sender())
+  const recipients = (list: string[]) => list.map((a) => senderLabel(parseFromHeader(a)) || a).join(', ')
+
+  /** What answers and copies of the open mail start from. */
+  const openMail = $derived(
+    email && uid != null ? { ...email, uid, remote_images_shown: showRemoteImages } : null,
+  )
+  const encrypted = $derived(
+    email?.protection === 'encrypted' || email?.protection === 'signed-and-encrypted',
+  )
+  const undecrypted = $derived(encrypted && !email?.body_text && !email?.body_html)
+
+  /** Older mails of the conversation. */
+  const olderInThread = $derived(
+    email && uid != null
+      ? threadMembers
+          .filter((t) => !(t.uid === uid && t.folder === folder) && t.date < email!.date)
+          .sort((a, b) => a.date.localeCompare(b.date))
+      : [],
+  )
 </script>
 
-<main class="flex-1 flex flex-col overflow-hidden">
-  {#if actionError}
-    <div
-      class="flex items-start gap-3 px-6 py-2 border-b border-error-500/40 bg-error-500/10 text-sm text-error-700 dark:text-error-300"
-      role="alert"
-    >
-      <span class="flex-1 min-w-0 wrap-break-word">{actionError}</span>
-      <button
-        type="button"
-        class="shrink-0"
-        onclick={() => (actionError = '')}
-        title={m.mail_view_error_dismiss()}
-        aria-label={m.mail_view_error_dismiss()}
-      ><Icon name="close" size={16} /></button>
-    </div>
-  {/if}
+{#snippet action(name: IconName, label: string, title: string, run: () => unknown, on = false)}
+  <button class={['uk-ib', on && 'on']} {title} aria-label={label} onclick={() => void run()}>
+    <Icon {name} size={18} />
+  </button>
+{/snippet}
+
+<section class="uk-read" aria-label={m.mail_view_label()}>
   {#if uid == null}
-    <div class="flex-1 flex items-center justify-center text-surface-500">
-      {m.mail_view_empty()}
+    <div class="uk-grow relative overflow-hidden" style="background: var(--uk-sky)">
+      <CloudScene />
+      <div class="relative flex max-w-[420px] flex-col gap-1.5 px-10 py-16">
+        <h2 class="text-[23px] font-semibold leading-[30px]">{m.mail_view_empty_title()}</h2>
+        <p class="uk-s2">{m.mail_view_empty()}</p>
+      </div>
     </div>
-  {:else if loading}
-    <div class="flex-1 flex items-center justify-center text-surface-500">{m.mail_view_loading()}</div>
-  {:else if error}
-    <div class="p-6 text-sm text-error-500">{error}</div>
-  {:else if email}
-    <!-- Email header -->
-    <div class="p-6 border-b border-surface-200 dark:border-surface-700">
-      <!-- `flex-wrap` (#454): on a narrow pane the badge/date cluster
-           drops below the subject instead of clipping past the
-           pane's right edge (the cluster is shrink-0 by design so
-           the date never squashes). -->
-      <div class="flex flex-wrap items-start justify-between mb-2 gap-x-4 gap-y-1">
-        <!-- #644: the encryption / signature chips sit right after the
-             subject, so a message's trust state reads together with
-             what it is about.  Siblings of the <h2>, not inside it, so
-             screen readers don't announce them as part of the subject.
-             `flex-wrap` drops them under a long subject. -->
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-          <h2 class="text-xl font-semibold flex items-center gap-2 min-w-0">
-            {#if shownPinned}
-              <span
-                class="shrink-0 inline-flex items-center text-primary-500"
-                title={m.mail_pinned_title()}
-                aria-label={m.mail_pinned_title()}
-              ><Icon name="pin" size={18} /></span>
-            {/if}
-            <span class="min-w-0">{email.subject || m.mail_no_subject()}</span>
-          </h2>
-          <CryptoChips
-            part="chips"
-            protection={email.protection}
-            signatureStatus={email.signature_status}
-            signerFingerprint={email.signer_fingerprint}
-            decrypted={!!(email.body_text || email.body_html)}
-          />
-        </div>
-        <div class="flex items-center gap-3 shrink-0">
-          <!-- Priority badge (#414): the user's override wins over
-               the sender-declared header value; normal shows
-               nothing. -->
-          {#if effectivePriority() === 'high'}
-            <span
-              class="inline-flex items-center gap-1 text-xs leading-none px-2 py-1 rounded-full bg-error-500/15 text-error-600 dark:text-error-400"
-              title={m.mail_priority_high_badge()}
-            >
-              <Icon name="important" size={12} />
-              <span class="font-medium">{m.mail_priority_high()}</span>
-            </span>
-          {:else if effectivePriority() === 'low'}
-            <span
-              class="inline-flex items-center gap-1 text-xs leading-none px-2 py-1 rounded-full bg-surface-200 text-surface-600 dark:bg-surface-700 dark:text-surface-300"
-              title={m.mail_priority_low_badge()}
-            >
-              <span class="font-medium">{m.mail_priority_low()}</span>
-            </span>
+  {:else}
+    <div class="uk-bar">
+      {#if onback}
+        <button class="uk-ib uk-only-s" title={m.mail_view_back()} aria-label={m.mail_view_back()} onclick={onback}>
+          <Icon name="arrow-left" size={18} />
+        </button>
+      {/if}
+      {#if email && openMail}
+        {const mail = $derived(openMail)}
+        {#if isDraftsFolder && !archived}
+          <!-- A draft is the user's own unfinished mail: going on with it is
+               the only thing that makes sense. -->
+          <button class="uk-btn pri sml" title={m.mail_view_edit_draft_title()} onclick={() => oneditdraft?.(mail)}>
+            <Icon name="compose" size={16} />
+            {m.mail_view_edit_draft()}
+          </button>
+        {:else}
+          <button class="uk-btn sml" title={m.mail_view_reply()} onclick={() => onreply?.(mail)}>
+            <Icon name="reply" size={16} />
+            {m.mail_view_reply()}
+          </button>
+          <button class="uk-btn sml q" title={m.mail_view_reply_all()} aria-label={m.mail_view_reply_all()} onclick={() => onreplyall?.(mail)}>
+            <Icon name="reply-all" size={16} />
+            <span class="uk-hid-m">{m.mail_view_reply_all_short()}</span>
+          </button>
+          <button class="uk-btn sml q" title={m.mail_view_forward()} aria-label={m.mail_view_forward()} onclick={() => onforward?.(mail)}>
+            <Icon name="forward" size={16} />
+            <span class="uk-hid-m">{m.mail_view_forward()}</span>
+          </button>
+          <span class="uk-sep"></span>
+          {#if onrespondwithmeeting}
+            {@render action('respond-with-meeting', m.mail_view_meeting(), m.mail_view_meeting_title(), () => onrespondwithmeeting(mail))}
           {/if}
-          <!-- #416 — sent-mail receipt status.  Only ever present for
-               mail this client sent with "request read receipt" on
-               (the status lookup is keyed on tracked Message-IDs).
-               Green once a "displayed" report came back; neutral
-               while pending — and the pending tooltip manages
-               expectations, since recipients can decline and the
-               receipt may simply never arrive. -->
-          {#if receiptStatus}
-            {#if receiptStatus.disposition === 'displayed'}
-              <span
-                class="inline-flex items-center gap-1 text-xs leading-none px-2 py-1 rounded-full bg-success-500/15 text-success-600 dark:text-success-400"
-                title={receiptStatus.reporter ?? ''}
-              >
-                <Icon name="read" size={12} />
-                <span class="font-medium">
-                  {m.mail_view_receipt_read({
-                    date: formatFullDate(
-                      new Date(
-                        (receiptStatus.disposition_at ?? receiptStatus.requested_at) * 1000,
-                      ).toISOString(),
-                    ),
-                  })}
-                </span>
-              </span>
-            {:else if receiptStatus.disposition == null}
-              <span
-                class="inline-flex items-center gap-1 text-xs leading-none px-2 py-1 rounded-full bg-surface-200 text-surface-600 dark:bg-surface-700 dark:text-surface-300"
-                title={m.mail_view_receipt_requested_title()}
-              >
-                <Icon name="read" size={12} />
-                <span class="font-medium">{m.mail_view_receipt_requested()}</span>
-              </span>
-            {:else}
-              <!-- Any non-"displayed" disposition (deleted, processed,
-                   …) — report receipt without claiming it was read. -->
-              <span
-                class="inline-flex items-center gap-1 text-xs leading-none px-2 py-1 rounded-full bg-surface-200 text-surface-600 dark:bg-surface-700 dark:text-surface-300"
-                title={receiptStatus.disposition}
-              >
-                <Icon name="read" size={12} />
-                <span class="font-medium">{m.mail_view_receipt_received()}</span>
-              </span>
-            {/if}
+          {#if oncreatetask}
+            {@render action('tasks', m.mail_view_task(), m.mail_view_task_title(), () => oncreatetask(mail))}
           {/if}
-          <span class="text-sm text-surface-500">{formatFullDate(email.date)}</span>
-        </div>
-      </div>
-      <div class="flex items-center gap-2 text-sm text-surface-600 dark:text-surface-400">
-        <span class="font-medium">{email.from || m.mail_unknown_sender()}</span>
-      </div>
-      <!-- #57 — the "can't decrypt here" banner.  The status chips
-           render next to the subject above (#644).  Renders nothing
-           for plaintext mail. -->
-      <CryptoChips part="banner" protection={email.protection} />
-      {#if (email.protection === 'encrypted' || email.protection === 'signed-and-encrypted')
-        && !email.body_text && !email.body_html}
-        <!-- #57 — Decrypt prompt.  Appears when the receive path
-             marked the message encrypted but body is empty (no
-             bridge was supplied on first fetch, by design — we
-             re-prompt for the passphrase on every decrypt).  Two-
-             row layout: explanation line at the top, then the
-             input + button on a second row so the user reads the
-             "what's going on" copy before reaching for the field. -->
-        <div
-          class="mt-2 rounded-lg border border-primary-300 bg-primary-50 dark:border-primary-700 dark:bg-primary-900/30 p-3 flex flex-col gap-2"
-        >
-          <!-- Explanation copy uses the same muted surface tone as
-               the From-line in the header so the badge reads as
-               *secondary information* rather than competing with
-               the subject for attention. -->
-          <p class="text-sm text-surface-600 dark:text-surface-400">
-            {archived ? m.mail_view_decrypt_hint_archive() : m.mail_view_decrypt_hint()}
-          </p>
-          <div class="flex items-center gap-2">
-            <PasswordInput
-              class="flex-1"
-              inputClass="text-sm px-2 py-1.5 rounded-lg"
-              placeholder={m.mail_view_decrypt_passphrase()}
-              bind:value={decryptPassphrase}
-              disabled={decrypting}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' && decryptPassphrase) {
-                  void runDecrypt()
-                }
-              }}
-            />
-            <!-- Hover keeps the resting outlined-surface look and
-                 just brightens the border to the same lightest-
-                 surface tone the input field uses when focused —
-                 no fill, no text tint.  Any hue we tried (primary
-                 or success) competed with the surrounding badge;
-                 a neutral border bump signals "interactive" without
-                 introducing a colour. -->
+          {#if onsavenote}
+            {@render action('notes', m.mail_view_note(), m.mail_view_note_title(), () => onsavenote(mail))}
+          {/if}
+          {#if !archived}
             <button
-              type="button"
-              class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center gap-1.5 hover:border-surface-50 shrink-0"
-              disabled={decrypting || !decryptPassphrase}
-              onclick={() => void runDecrypt()}
-              title={m.mail_view_decrypt_tooltip()}
+              class={['uk-ib', (menu === 'reminder' || shownReminder) && 'on']}
+              title={shownReminder ? m.mail_reminder_set_for({ time: formatReminderTime(shownReminder) }) : m.mail_reminder_label()}
+              aria-label={m.mail_reminder_label()}
+              aria-haspopup="menu"
+              aria-expanded={menu === 'reminder'}
+              onmousedown={(e) => menu === 'reminder' && e.stopPropagation()}
+              onclick={(e) => {
+                menuLeft = e.currentTarget.offsetLeft
+                reminderInput = ''
+                menu = menu === 'reminder' ? null : 'reminder'
+              }}
             >
-              {decrypting ? m.mail_view_decrypting() : m.mail_view_decrypt()}
+              <Icon name="snooze" size={18} />
             </button>
+          {/if}
+        {/if}
+        <span class="uk-grow"></span>
+        {#if !archived}
+          {@render action('archive', m.mail_view_archive(), m.mail_view_archive_title(), archiveMessage)}
+        {/if}
+        {@render action('move-to-folder', m.mail_view_move(), m.mail_view_move_title(), () => (moveMenuOpen = true))}
+        <button
+          class="uk-ib d"
+          title={archived ? m.archives_delete_tooltip() : m.mail_view_delete_title()}
+          aria-label={m.maillist_action_delete()}
+          onclick={() => void deleteMessage()}
+        >
+          <Icon name="trash" size={18} />
+        </button>
+        <button
+          class={['uk-ib', menu === 'more' && 'on']}
+          title={m.maillist_more()}
+          aria-label={m.maillist_more()}
+          aria-haspopup="menu"
+          aria-expanded={menu === 'more'}
+          onmousedown={(e) => menu === 'more' && e.stopPropagation()}
+          onclick={() => (menu = menu === 'more' ? null : 'more')}
+        >
+          <Icon name="more" size={18} />
+        </button>
+
+        {#if menu === 'reminder'}
+          <div
+            class="uk-menu top-[52px] w-[260px]"
+            style="left: min({menuLeft}px, calc(100% - 270px))"
+            role="menu"
+            tabindex="-1"
+            onmousedown={(e) => e.stopPropagation()}
+          >
+            <p class="uk-sm uk-m px-2.5 py-1.5">
+              {shownReminder ? m.mail_reminder_set_for({ time: formatReminderTime(shownReminder) }) : m.mail_reminder_label()}
+            </p>
+            {#each reminderPresets() as preset (preset.label)}
+              <button class="uk-mi" role="menuitem" onclick={() => void setReminder(preset.when)}>
+                <span class="uk-grow">{preset.label}</span>
+                <span class="uk-sm uk-m">
+                  {new Date(preset.when * 1000).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              </button>
+            {/each}
+            <div class="uk-ms"></div>
+            <div class="uk-lab px-2.5 pb-2 pt-1">
+              <label for="reader-reminder">{m.mail_reminder_custom_label()}</label>
+              <div class="uk-r">
+                <input id="reader-reminder" type="datetime-local" class="uk-fld h-8! text-[13px]!" bind:value={reminderInput} />
+                <button
+                  class="uk-ib t"
+                  title={m.mail_reminder_set_custom()}
+                  aria-label={m.mail_reminder_set_custom()}
+                  disabled={!reminderInput}
+                  onclick={() => {
+                    const when = reminderFromInput(reminderInput)
+                    if (when !== null) void setReminder(when)
+                  }}
+                >
+                  <Icon name="check" size={16} />
+                </button>
+              </div>
+            </div>
+            {#if shownReminder}
+              <button class="uk-mi d" role="menuitem" onclick={() => void setReminder(null)}>{m.mail_reminder_remove()}</button>
+            {/if}
           </div>
-        </div>
-        {#if decryptError}
-          <div class="mt-1 text-xs text-error-500" data-test="decrypt-error">
-            {decryptError}
+        {:else if menu === 'more'}
+          <div class="uk-menu right-3.5 top-[52px] w-[300px]" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
+            <button class="uk-mi" role="menuitem" onclick={() => pick(toggleRead)}>
+              <Icon name={email.is_read ? 'unread' : 'read'} size={18} />
+              {email.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
+            </button>
+            <button class="uk-mi" role="menuitem" onclick={() => pick(toggleFlagged)}>
+              <Icon name="flag" size={18} />
+              {shownFlagged ? m.mail_action_unflag() : m.mail_action_flag()}
+            </button>
+            <button class="uk-mi" role="menuitem" onclick={() => pick(togglePinned)}>
+              <Icon name="pin" size={18} />
+              {shownPinned ? m.mail_action_unpin() : m.mail_action_pin()}
+            </button>
+            <div class="uk-mi hover:bg-transparent!">
+              <Icon name="important" size={18} />
+              <span class="uk-grow">{m.mail_priority_label()}</span>
+              <span class="uk-seg -mr-1.5" role="group" aria-label={m.mail_priority_label()}>
+                {#each [{ value: 'low' as const, label: m.mail_priority_low() }, { value: 'normal' as const, label: m.mail_priority_normal() }, { value: 'high' as const, label: m.mail_priority_high() }] as opt (opt.value)}
+                  {const active = $derived((effectivePriority() ?? 'normal') === opt.value)}
+                  <button class={['px-2!', active && 'on']} aria-pressed={active} onclick={() => void setPriority(opt.value)}>
+                    {opt.label}
+                  </button>
+                {/each}
+              </span>
+            </div>
+            {#if !inStandaloneWindow || email.body_html}<div class="uk-ms"></div>{/if}
+            {#if !inStandaloneWindow}
+              <button
+                class="uk-mi"
+                role="menuitem"
+                title={m.mail_view_window_title()}
+                onclick={() => pick(() => openMailInStandaloneWindow(mail.account_id, mail.folder, mail.uid))}
+              >
+                <Icon name="open-on-desktop" size={18} />
+                {m.mail_view_window()}
+              </button>
+            {/if}
+            {#if email.body_html}
+              <button
+                class="uk-mi"
+                role="menuitemcheckbox"
+                aria-checked={effectiveWhiteBackground}
+                title={effectiveWhiteBackground ? m.mail_view_background_theme_title() : m.mail_view_background_white_title()}
+                onclick={() => (whiteBackgroundOverride = !effectiveWhiteBackground)}
+              >
+                <Icon name="sun" size={18} />
+                <span class="uk-grow">{m.mail_view_background_white()}</span>
+                {#if effectiveWhiteBackground}<Icon name="check" size={16} />{/if}
+              </button>
+            {/if}
           </div>
         {/if}
-      {/if}
-      {#if email.to.length > 0}
-        <div class="text-xs text-surface-500 mt-1">
-          {m.mail_header_to()}: {email.to.join(', ')}
-        </div>
-      {/if}
-      {#if email.cc.length > 0}
-        <div class="text-xs text-surface-500">
-          {m.mail_header_cc()}: {email.cc.join(', ')}
-        </div>
       {/if}
     </div>
 
-    <!-- Action bar. The Drafts folder shows an "Edit" action instead
-         of the reply/forward/mark-read cluster — a draft is the user's
-         own unfinished work, so re-opening it in Compose is the only
-         gesture that makes sense. -->
-    <!-- `flex-wrap` (#454): the reading pane absorbs all the shrink
-         when the window narrows (the sidebar + list columns are
-         fixed-width), and the app shell clips overflow — without
-         wrapping, the right-side buttons (move / archive / delete)
-         silently vanish with no way to scroll them back. Wrapping
-         keeps every action visible on a second row instead. -->
-    <div class="flex flex-wrap items-center gap-2 px-6 py-2 border-b glass-panel text-sm">
-      <!-- Toolbar action buttons (#179): icon-only with hover
-           tooltips.  Labels live in `title` + `aria-label` so the
-           strip stays compact and the visual rhythm is uniform.
-           Edit-draft keeps its label because it's the *only*
-           affordance in the Drafts variant — losing the word
-           there would leave the toolbar with a single mystery
-           pencil. -->
-      {#if isDraftsFolder && !archived}
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center gap-1.5"
-          onclick={() => email && uid != null && oneditdraft?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title={m.mail_view_edit_draft_title()}
-        ><Icon name="compose" size={16} /> {m.mail_view_edit_draft()}</button>
-      {:else}
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && onreply?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title={m.mail_view_reply()}
-          aria-label={m.mail_view_reply()}
-        ><Icon name="reply" size={16} /></button>
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && onreplyall?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title={m.mail_view_reply_all()}
-          aria-label={m.mail_view_reply_all()}
-        ><Icon name="reply-all" size={16} /></button>
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && onforward?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-          title={m.mail_view_forward()}
-          aria-label={m.mail_view_forward()}
-        ><Icon name="forward" size={16} /></button>
-        {#if onrespondwithmeeting}
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-            onclick={() => email && uid != null && onrespondwithmeeting?.({ ...email, uid, remote_images_shown: showRemoteImages })}
-            title={m.mail_view_meeting_title()}
-            aria-label={m.mail_view_meeting()}
-          ><Icon name="respond-with-meeting" size={16} /></button>
-        {/if}
-        {#if onsavenote}
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-            onclick={() => email && onsavenote?.(email)}
-            title={m.mail_view_note_title()}
-            aria-label={m.mail_view_note()}
-          ><Icon name="notes" size={16} /></button>
-        {/if}
-        {#if oncreatetask}
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-            onclick={() => email && uid != null && oncreatetask?.({ ...email, uid })}
-            title={m.mail_view_task_title()}
-            aria-label={m.mail_view_task()}
-          ><Icon name="tasks" size={16} /></button>
-        {/if}
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={toggleRead}
-          title={email.is_read ? m.mail_view_mark_unread_title() : m.mail_view_mark_read_title()}
-          aria-label={email.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}
-        ><Icon name={email.is_read ? 'unread' : 'read'} size={16} /></button>
-        <!-- Flag / pin / priority (#414).  Flag + pin keep their
-             icon lit while active so the toolbar doubles as the
-             state indicator; priority opens a three-option
-             popover anchored to the button. -->
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-amber-500/15 hover:text-amber-500 hover:border-amber-500/40 {shownFlagged ? 'text-amber-500 border-amber-500/40' : ''}"
-          onclick={toggleFlagged}
-          title={shownFlagged ? m.mail_action_unflag() : m.mail_action_flag()}
-          aria-label={shownFlagged ? m.mail_action_unflag() : m.mail_action_flag()}
-        ><Icon name="flag" size={16} /></button>
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40 {shownPinned ? 'text-primary-500 border-primary-500/40' : ''}"
-          onclick={togglePinned}
-          title={shownPinned ? m.mail_action_unpin() : m.mail_action_pin()}
-          aria-label={shownPinned ? m.mail_action_unpin() : m.mail_action_pin()}
-        ><Icon name="pin" size={16} /></button>
-        <div class="relative">
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40 {effectivePriority() === 'high' ? 'text-error-500 border-error-500/40' : ''}"
-            onclick={() => (priorityMenuOpen = !priorityMenuOpen)}
-            title={m.mail_priority_label()}
-            aria-label={m.mail_priority_label()}
-          ><Icon name="important" size={16} /></button>
-          {#if priorityMenuOpen}
-            <!-- Stop mousedown from reaching the document-level
-                 dismiss listener so the option handlers get to
-                 run before the menu unmounts. -->
-            <div
-              class="absolute right-0 top-full mt-1 z-50 min-w-32 py-1 rounded-xl glass-float text-sm"
-              role="menu"
-              tabindex="-1"
-              onmousedown={(e) => e.stopPropagation()}
-            >
-              {#each [
-                { value: 'high' as const, label: m.mail_priority_high() },
-                { value: 'normal' as const, label: m.mail_priority_normal() },
-                { value: 'low' as const, label: m.mail_priority_low() },
-              ] as opt (opt.value)}
-                {const active = $derived((effectivePriority() ?? 'normal') === opt.value)}
-                <button
-                  type="button"
-                  class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 {active ? 'text-primary-500 font-medium' : ''}"
-                  onclick={() => void setPriority(opt.value)}
-                >
-                  {#if active}<Icon name="success" size={14} />{:else}<span class="w-3.5"></span>{/if}
-                  <span>{opt.label}</span>
-                </button>
-              {/each}
+    {#if actionError}
+      <div class="uk-note err mx-3.5 mt-3" role="alert">
+        <span class="uk-tx wrap-break-word">{actionError}</span>
+        <button class="uk-ib t" title={m.mail_view_error_dismiss()} aria-label={m.mail_view_error_dismiss()} onclick={() => (actionError = '')}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+    {/if}
+
+    {#if loading}
+      <p class="uk-empty">{m.mail_view_loading()}</p>
+    {:else if error}
+      <div class="uk-note err m-3.5" role="alert"><span class="uk-tx">{error}</span></div>
+    {:else if email}
+      <div class={['uk-scr', effectiveWhiteBackground && !!email.body_html && 'uk-paper']}>
+        <article class="uk-doc">
+          <h1 class="flex items-start gap-2">
+            {#if shownPinned}
+              <span class="mt-1.5 text-accent-text" title={m.mail_pinned_title()} aria-label={m.mail_pinned_title()}>
+                <Icon name="pin" size={18} />
+              </span>
+            {/if}
+            {email.subject || m.mail_no_subject()}
+          </h1>
+
+          {#if olderInThread.length > 0}
+            <ThreadStrip mails={olderInThread} onopen={(ref) => onopenthreadmail?.(ref)} />
+          {/if}
+
+          <header class="uk-r items-start! gap-3!">
+            <Avatar photo={contactPhotoSrc(senderContact)} displayName={senderName} size={44} />
+            <div class="uk-grow uk-col gap-px">
+              <span class="uk-r flex-wrap gap-x-2! gap-y-0.5!">
+                <b class="text-[15px] font-semibold">{senderName}</b>
+                {#if sender.email && sender.email !== senderName}
+                  <span class="uk-m uk-el select-text">{sender.email}</span>
+                {/if}
+              </span>
+              {#if email.to.length > 0}
+                <span class="uk-sm uk-m" title={email.to.join(', ')}>{m.mail_view_to({ names: recipients(email.to) })}</span>
+              {/if}
+              {#if email.cc.length > 0}
+                <span class="uk-sm uk-m" title={email.cc.join(', ')}>{m.mail_header_cc()}: {recipients(email.cc)}</span>
+              {/if}
+            </div>
+            <span class="uk-sm uk-m whitespace-nowrap pt-px">{formatFullDate(email.date)}</span>
+          </header>
+
+          {#if email.protection || effectivePriority() || receiptStatus || (linkSafetySummary && linkSafetySummary.unsafe === 0)}
+            <div class="uk-r -mt-1 flex-wrap">
+              <CryptoChips
+                part="chips"
+                protection={email.protection}
+                signatureStatus={email.signature_status}
+                signerFingerprint={email.signer_fingerprint}
+                decrypted={!undecrypted}
+              />
+              {#if effectivePriority() === 'high'}
+                <span class="uk-chip err" title={m.mail_priority_high_badge()}>
+                  <Icon name="important" size={14} />
+                  {m.mail_priority_high_badge()}
+                </span>
+              {:else if effectivePriority() === 'low'}
+                <span class="uk-chip" title={m.mail_priority_low_badge()}>{m.mail_priority_low_badge()}</span>
+              {/if}
+              <!-- #416: only for mail sent from here with "request read
+                   receipt".  While it is pending the tooltip says that it
+                   may never come. -->
+              {#if receiptStatus}
+                {#if receiptStatus.disposition === 'displayed'}
+                  <span class="uk-chip ok" title={receiptStatus.reporter ?? ''}>
+                    <Icon name="read" size={14} />
+                    {m.mail_view_receipt_read({
+                      date: formatFullDate(
+                        new Date((receiptStatus.disposition_at ?? receiptStatus.requested_at) * 1000).toISOString(),
+                      ),
+                    })}
+                  </span>
+                {:else if receiptStatus.disposition == null}
+                  <span class="uk-chip" title={m.mail_view_receipt_requested_title()}>
+                    <Icon name="read" size={14} />
+                    {m.mail_view_receipt_requested()}
+                  </span>
+                {:else}
+                  <!-- Deleted, processed, …: it arrived, but not "read" -->
+                  <span class="uk-chip" title={receiptStatus.disposition}>
+                    <Icon name="read" size={14} />
+                    {m.mail_view_receipt_received()}
+                  </span>
+                {/if}
+              {/if}
+              <LinkSafetyBox summary={linkSafetySummary} part="chip" />
             </div>
           {/if}
-        </div>
-      {/if}
-      <div class="flex-1"></div>
-      {#if !inStandaloneWindow && email && uid != null}
-        <!-- Pop the open mail into its own focused window (#104).
-             Hidden when we're already *in* the standalone window —
-             a click there would just spawn another identical
-             window, which is never what you want. -->
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => email && uid != null && openMailInStandaloneWindow(email.account_id, email.folder, uid)}
-          title={m.mail_view_window_title()}
-          aria-label={m.mail_view_window()}
-        ><Icon name="full-screen" size={16} /></button>
-      {/if}
-      {#if email.body_html}
-        <!-- Per-message background toggle — flips the white-canvas
-             default just for the open mail.  Icon-only: `sun` for
-             "switch to white" (bright canvas), `design-palette` for
-             "switch to the app's theme" (whatever palette the user
-             picked).  Title carries the action so hover tooltips
-             still spell it out. -->
-        <button
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-          onclick={() => (whiteBackgroundOverride = !effectiveWhiteBackground)}
-          title={effectiveWhiteBackground
-            ? m.mail_view_background_theme_title()
-            : m.mail_view_background_white_title()}
-          aria-label={effectiveWhiteBackground ? m.mail_view_background_theme() : m.mail_view_background_white()}
-        ><Icon name={effectiveWhiteBackground ? 'design-palette' : 'sun'} size={16} /></button>
-      {/if}
-      <!-- Move to folder (#89) — single button that opens the
-           `MoveFolderPicker` modal.  Picker presents folders with
-           the same icons + ordering the sidebar uses, plus an
-           inline filter for accounts with lots of folders. -->
-      <button
-        class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-        onclick={() => (moveMenuOpen = true)}
-        title={m.mail_view_move_title()}
-        aria-label={m.mail_view_move()}
-      ><Icon name="move-to-folder" size={16} /></button>
-      {#if !archived}
-      <button
-        class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-primary-500/15 hover:text-primary-500 hover:border-primary-500/40"
-        onclick={archiveMessage}
-        title={m.mail_view_archive_title()}
-        aria-label={m.mail_view_archive()}
-      ><Icon name="archive" size={16} /></button>
-      {/if}
-      <button
-        class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-        onclick={deleteMessage}
-        title={archived
-          ? m.archives_delete_tooltip()
-          : m.mail_view_delete_title()}
-        aria-label={m.maillist_action_delete()}
-      ><Icon name="trash" size={16} /></button>
-    </div>
 
-    <LinkSafetyBox summary={linkSafetySummary} />
+          <CryptoChips part="banner" protection={email.protection} />
+          <LinkSafetyBox summary={linkSafetySummary} part="note" />
+          {#if processedHtml.hadBlocked}
+            <RemoteImagesBanner from={email.from} onshow={() => (showImagesForMessage = true)} />
+          {/if}
 
-    <!-- Calendar invite (#58 / iMIP).  Mounted above the
-         attachment list so the user reaches for Accept / Decline
-         before scanning the rest of the message body. -->
-    {#if invite && !isSentFolder}
-      <div class="px-6 pt-3">
-        <CalendarInviteCard
-          invite={invite}
-          onresponded={() => {
-            // The replied invite stays visible (the response chip
-            // tells the user what they sent) — no re-fetch needed
-            // since the RSVP doesn't change the inbound mail.
-          }}
-        />
-      </div>
-    {/if}
+          <!-- #416: the sender asks for a read receipt.  Gone as soon as the
+               user has answered. -->
+          {#if email.mdn_requested_to && !email.mdn_handled && mdnMode === 'ask'}
+            <div class="uk-note">
+              <span class="uk-s2"><Icon name="eye" size={18} /></span>
+              <span class="uk-tx">
+                {m.mail_view_mdn_banner({ sender: getSenderAddress(email.from) })}
+                {#if mdnError}<span class="block text-err">{mdnError}</span>{/if}
+              </span>
+              <button class="uk-btn sml" disabled={mdnBusy} onclick={() => void respondMdn(false)}>
+                {mdnBusy ? m.mail_view_mdn_sending() : m.mail_view_mdn_send()}
+              </button>
+              <button class="uk-btn sml q" disabled={mdnBusy} onclick={() => void respondMdn(true)}>
+                {m.mail_view_mdn_decline()}
+              </button>
+            </div>
+          {/if}
 
-    <!-- Attachments — only renders when the message actually has any. -->
-    {#if email.attachments.length > 0}
-      <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
-        <div class="text-xs font-semibold text-surface-500 mb-2">
-          {m.mail_attachment_count({ count: email.attachments.length })}
-        </div>
-        <ul class="flex flex-wrap gap-2">
-          {#each email.attachments as att (att.part_id)}
-            {const busy = $derived(busyParts.has(att.part_id))}
-            {const isOffice = $derived(isOfficeAttachment(att))}
-            {const isPdf = $derived(isPdfAttachment(att))}
-            {const isMarkdown = $derived(isMarkdownAttachment(att))}
-            {const menuOpen = $derived(openMenuFor === att.part_id)}
-            {const emoji = $derived(attachmentEmoji(att))}
-            <li class="relative flex items-center gap-2 pl-3 pr-1 py-1.5 rounded-lg bg-surface-100 dark:bg-surface-800 text-sm">
-              {#if emoji}
-                <span class="text-base">{emoji}</span>
-              {:else}
-                <!-- Bytes are lazy-fetched only when the chip
-                     mounts and only for sub-threshold sizes —
-                     a 100 MiB MOV shouldn't trigger an IPC just
-                     to render a 36×36 cell.  Images cap at 4 MiB
-                     (typical phone photo); videos cap at 16 MiB
-                     (most short clips that actually fit on a
-                     mail server). -->
-                {const isVid = $derived((att.content_type || '').startsWith('video/'))}
-                {const sizeCap = $derived(isVid ? 16 * 1024 * 1024 : 4 * 1024 * 1024)}
-                {const tooLarge = $derived(att.size != null && att.size > sizeCap)}
-                <AttachmentThumb
-                  contentType={att.content_type}
-                  filename={att.filename}
-                  cacheKey={`${email!.account_id}::${email!.folder}::${uid}::${att.part_id}`}
-                  persistTo={{
-                    accountId: email!.account_id,
-                    folder: email!.folder,
-                    uid: uid!,
-                    partId: att.part_id,
-                  }}
-                  bytesProvider={tooLarge
-                    ? undefined
-                    : () => fetchAttachmentBytes(att)}
-                  class="w-9 h-9"
+          {#if undecrypted}
+            <!-- #57: the key is asked for with every mail, unless the user
+                 lets Unkai unlock it. -->
+            <form
+              class="uk-card flex max-w-[460px] flex-col gap-3.5 p-6"
+              onsubmit={(e) => {
+                e.preventDefault()
+                if (decryptPassphrase && !decrypting) void runDecrypt()
+              }}
+            >
+              <span class="text-accent-text"><Icon name="encrypted" size={20} /></span>
+              <div class="uk-col gap-1">
+                <b class="text-base font-semibold leading-[22px]">{m.mail_view_decrypt_title()}</b>
+                <span class="uk-s2">{archived ? m.mail_view_decrypt_hint_archive() : m.mail_view_decrypt_hint()}</span>
+              </div>
+              <div class="uk-r">
+                <PasswordInput
+                  class="uk-grow"
+                  inputClass="uk-fld"
+                  placeholder={m.mail_view_decrypt_passphrase()}
+                  bind:value={decryptPassphrase}
+                  disabled={decrypting}
                 />
-              {/if}
-              <span class="font-medium truncate max-w-60" title={att.filename}>{att.filename}</span>
-              {#if att.size != null}
-                <span class="text-xs text-surface-500">{formatAttSize(att.size)}</span>
-              {/if}
+                <button class="uk-btn pri" disabled={decrypting || !decryptPassphrase} title={m.mail_view_decrypt_tooltip()}>
+                  {decrypting ? m.mail_view_decrypting() : m.mail_view_decrypt()}
+                </button>
+              </div>
+              {#if decryptError}<p class="uk-sm text-err" data-test="decrypt-error">{decryptError}</p>{/if}
+            </form>
+          {/if}
 
-              <!-- Primary action — picks the most natural open
-                   verb for the attachment type. Same as a click on
-                   the chip itself; the dropdown to the right
-                   exposes everything else (Print, Download, Save
-                   to NC, Copy filename). The standard
-                   "click = open, ▾ = more" pattern.
-                   #162: types we don't have a webview viewer for
-                   default to "Open" (open-in-desktop-app), not
-                   Download — Save-to-disk stays available below. -->
-              {#if isOffice}
-                <button
-                  class="btn btn-sm preset-filled-primary-500 text-xs"
-                  disabled={busy}
-                  onclick={() => attachmentClicked(att)}
-                  title={m.attachment_open_office_title()}
-                >
-                  {#if busy}
-                    …
-                  {:else}
-                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />{m.attachment_open_office()}
-                  {/if}
-                </button>
-              {:else if isPdf}
-                <button
-                  class="btn btn-sm preset-filled-primary-500 text-xs"
-                  disabled={busy}
-                  onclick={() => attachmentClicked(att)}
-                  title={m.attachment_open_pdf_title()}
-                >
-                  {#if busy}
-                    …
-                  {:else}
-                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />{m.attachment_open_pdf()}
-                  {/if}
-                </button>
-              {:else if isMarkdown}
-                <button
-                  class="btn btn-sm preset-filled-primary-500 text-xs"
-                  disabled={busy}
-                  onclick={() => attachmentClicked(att)}
-                  title={m.attachment_open_markdown_title()}
-                >
-                  {#if busy}
-                    …
-                  {:else}
-                    <Icon name="open-in-browser" size={12} class="inline-block align-text-bottom mr-1" />{m.attachment_open_markdown()}
-                  {/if}
-                </button>
-              {:else}
-                <button
-                  class="btn btn-sm preset-filled-primary-500 text-xs inline-flex items-center gap-1.5"
-                  disabled={busy}
-                  onclick={() => attachmentClicked(att)}
-                  title={m.attachment_open_title()}
-                >
-                  {#if busy}
-                    …
-                  {:else}
-                    <Icon name="open-on-desktop" size={12} /> {m.attachment_open()}
-                  {/if}
-                </button>
-              {/if}
+          <!-- Calendar invite (#58 / iMIP) -->
+          {#if invite && !isSentFolder}
+            <CalendarInviteCard {invite} onresponded={() => {}} />
+          {/if}
 
-              <!-- Chevron toggle. Sits flush against the primary
-                   button so they read as one pill with a split
-                   click target. -->
-              <button
-                class="btn btn-sm preset-outlined-surface-500 text-xs px-2 inline-flex items-center"
-                disabled={busy}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                aria-label={m.attachment_more_label()}
-                onclick={() => toggleMenu(att)}
-                title={m.attachment_more()}
-              ><Icon name="more" size={14} /></button>
+          <!-- The HTML part carries the real formatting; plain text is only
+               shown if there is none.  `prepareMail` has sanitised it. -->
+          {#if processedHtml.html}
+            <MailBody
+              html={processedHtml.html}
+              urls={processedHtml.urls}
+              checkLinks={linkCheckEnabled}
+              bind:summary={linkSafetySummary}
+              class="email-html-body uk-body overflow-x-auto {effectiveWhiteBackground ? 'email-html-body--white' : ''}"
+              onattachment={openMentionedAttachment}
+              ondeletemail={() => void deleteMessage()}
+            />
+          {:else if email.body_text}
+            <pre class="uk-body whitespace-pre-wrap font-sans">{email.body_text}</pre>
+          {:else if !undecrypted}
+            <p class="uk-m">{m.mail_no_visible_body()}</p>
+          {/if}
 
-              {#if menuOpen}
-                <!-- Click-outside catcher. Sits behind the menu so
-                     anywhere outside dismisses, but the menu itself
-                     (z-50) stays above and receives clicks. -->
-                <button
-                  type="button"
-                  class="fixed inset-0 z-40 cursor-default"
-                  aria-label={m.menu_close()}
-                  onclick={closeMenu}
-                ></button>
-                <div
-                  role="menu"
-                  class="absolute right-0 top-full mt-1 z-50 min-w-52 rounded-xl glass-float py-1 text-sm"
-                >
-                  {#if isOffice}
+          {#if email.attachments.length > 0}
+            <section class="uk-col gap-3" aria-label={m.mail_attachment_count({ count: email.attachments.length })}>
+              <div class="uk-r">
+                <b class="uk-grow font-semibold">{m.mail_attachment_count({ count: email.attachments.length })}</b>
+                {#if email.attachments.length > 1}
+                  <button class="uk-btn sml q" onclick={() => email && startSaveToNextcloud(email.attachments)}>
+                    <Icon name="cloud" size={16} />
+                    {m.attachment_save_all_nextcloud()}
+                  </button>
+                {/if}
+              </div>
+              <ul class="uk-r flex-wrap items-stretch! gap-2.5!">
+                {#each email.attachments as att (att.part_id)}
+                  {const busy = $derived(busyParts.has(att.part_id))}
+                  {const sizeCap = $derived(att.content_type?.startsWith('video/') ? 16 * 1024 * 1024 : 4 * 1024 * 1024)}
+                  <li class="uk-att relative" oncontextmenu={(e) => { e.preventDefault(); openMenuFor = att.part_id }}>
                     <button
-                      role="menuitem"
-                      class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-1.5"
-                      onclick={runAndClose(() => attachmentClicked(att))}
-                    ><Icon name="open-in-browser" size={14} /> {m.attachment_open_office()}</button>
-                  {:else if isPdf}
+                      class="uk-r uk-grow gap-2.5!"
+                      disabled={busy}
+                      title={isOfficeAttachment(att)
+                        ? m.attachment_open_office_title()
+                        : isPdfAttachment(att)
+                          ? m.attachment_open_pdf_title()
+                          : isMarkdownAttachment(att)
+                            ? m.attachment_open_markdown_title()
+                            : m.attachment_open_title()}
+                      onclick={() => attachmentClicked(att)}
+                    >
+                      {#if hasPreview(att)}
+                        <!-- The bytes are only fetched for small files: a long
+                             video must not be loaded for a tiny picture. -->
+                        <AttachmentThumb
+                          contentType={att.content_type}
+                          filename={att.filename}
+                          cacheKey={`${email.account_id}::${email.folder}::${uid}::${att.part_id}`}
+                          persistTo={{ accountId: email.account_id, folder: email.folder, uid, partId: att.part_id }}
+                          bytesProvider={att.size != null && att.size > sizeCap ? undefined : () => fetchAttachmentBytes(att)}
+                          class="h-10 w-[34px]"
+                        />
+                      {:else}
+                        <span class="uk-ft">
+                          {#if extensionLabel(att.filename)}{extensionLabel(att.filename)}{:else}<Icon name="attachment" size={16} />{/if}
+                        </span>
+                      {/if}
+                      <span class="uk-grow uk-col">
+                        <span class="uk-el font-medium" title={att.filename}>{att.filename}</span>
+                        <span class="uk-sm uk-m">{busy ? m.attachment_busy() : formatAttSize(att.size)}</span>
+                      </span>
+                    </button>
                     <button
-                      role="menuitem"
-                      class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
-                      onclick={runAndClose(() => attachmentClicked(att))}
-                    ><Icon name="open-in-browser" size={14} /> {m.attachment_open_pdf()}</button>
-                  {:else if isMarkdown}
+                      class="uk-ib t"
+                      disabled={busy}
+                      title={m.attachment_save_disk()}
+                      aria-label={m.attachment_save_disk()}
+                      onclick={() => void downloadAttachment(att)}
+                    >
+                      <Icon name={busy ? 'loading' : 'download'} size={16} />
+                    </button>
                     <button
-                      role="menuitem"
-                      class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
-                      onclick={runAndClose(() => attachmentClicked(att))}
-                    ><Icon name="open-in-browser" size={14} /> {m.attachment_open_markdown()}</button>
-                  {/if}
-                  <button
-                    role="menuitem"
-                    class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
-                    onclick={runAndClose(() => printAttachment(att))}
-                    title={m.attachment_open_desktop_title()}
-                  ><Icon name="open-on-desktop" size={14} /> {m.attachment_open_desktop()}</button>
-                  <button
-                    role="menuitem"
-                    class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
-                    onclick={runAndClose(() => downloadAttachment(att))}
-                  ><Icon name="download" size={14} /> {m.attachment_save_disk()}</button>
-                  <button
-                    role="menuitem"
-                    class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
-                    onclick={runAndClose(() => startSaveToNextcloud(att))}
-                  ><Icon name="cloud" size={14} /> {m.attachment_save_nextcloud()}</button>
-                  <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
-                  <button
-                    role="menuitem"
-                    class="w-full text-left px-3 py-1.5 hover:bg-surface-200 dark:hover:bg-surface-800 inline-flex items-center gap-2"
-                    onclick={runAndClose(() => copyFilename(att))}
-                  ><Icon name="share-links" size={14} /> {m.attachment_copy_name()}</button>
-                </div>
-              {/if}
-            </li>
-          {/each}
-        </ul>
+                      class="uk-ib t"
+                      disabled={busy}
+                      title={m.attachment_save_nextcloud()}
+                      aria-label={m.attachment_save_nextcloud()}
+                      onclick={() => startSaveToNextcloud([att])}
+                    >
+                      <Icon name="cloud" size={16} />
+                    </button>
+                    <button
+                      class="uk-ib t"
+                      disabled={busy}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenuFor === att.part_id}
+                      title={m.attachment_more()}
+                      aria-label={m.attachment_more_label()}
+                      onclick={() => toggleMenu(att)}
+                    >
+                      <Icon name="more" size={16} />
+                    </button>
+                    {#if openMenuFor === att.part_id}
+                      <button type="button" class="uk-veil" tabindex="-1" aria-label={m.menu_close()} onclick={closeMenu}></button>
+                      <div class="uk-menu bottom-[calc(100%+4px)] right-0" role="menu">
+                        {#if isOfficeAttachment(att) || isPdfAttachment(att) || isMarkdownAttachment(att)}
+                          <button class="uk-mi" role="menuitem" onclick={runAndClose(() => attachmentClicked(att))}>
+                            <Icon name="open-in-browser" size={18} />
+                            {isOfficeAttachment(att)
+                              ? m.attachment_open_office()
+                              : isPdfAttachment(att)
+                                ? m.attachment_open_pdf()
+                                : m.attachment_open_markdown()}
+                          </button>
+                        {/if}
+                        <button
+                          class="uk-mi"
+                          role="menuitem"
+                          title={m.attachment_open_desktop_title()}
+                          onclick={runAndClose(() => printAttachment(att))}
+                        >
+                          <Icon name="open-on-desktop" size={18} />
+                          {m.attachment_open_desktop()}
+                        </button>
+                        <button class="uk-mi" role="menuitem" onclick={runAndClose(() => downloadAttachment(att))}>
+                          <Icon name="download" size={18} />
+                          {m.attachment_save_disk()}
+                        </button>
+                        <button class="uk-mi" role="menuitem" onclick={runAndClose(() => startSaveToNextcloud([att]))}>
+                          <Icon name="cloud" size={18} />
+                          {m.attachment_save_nextcloud()}
+                        </button>
+                        <div class="uk-ms"></div>
+                        <button class="uk-mi" role="menuitem" onclick={runAndClose(() => copyFilename(att))}>
+                          <Icon name="copy" size={18} />
+                          {m.attachment_copy_name()}
+                        </button>
+                      </div>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            </section>
+          {/if}
+        </article>
       </div>
     {/if}
-
-    <!-- #416 — read-receipt request banner (Ask mode).  Same amber
-         advisory shape as the remote-images banner, but rendered
-         outside the HTML-only branch because the request rides on
-         plain-text mail just as often.  Disappears the moment the
-         user picks either side (the response stamps `mdn_handled`),
-         and never renders under the Never / Always policies. -->
-    {#if email.mdn_requested_to && !email.mdn_handled && mdnMode === 'ask'}
-      <div
-        class="flex flex-wrap items-center gap-3 px-6 py-2 bg-amber-50 dark:bg-amber-900/20 border-b border-amber-200 dark:border-amber-700 text-sm text-amber-800 dark:text-amber-300"
-      >
-        <span class="shrink-0 inline-flex items-center gap-2">
-          <Icon name="read" size={18} />
-          {m.mail_view_mdn_banner({ sender: getSenderAddress(email.from) })}
-        </span>
-        <button
-          class="btn btn-sm preset-outlined-surface-500"
-          disabled={mdnBusy}
-          onclick={() => void respondMdn(false)}
-        >{mdnBusy ? m.mail_view_mdn_sending() : m.mail_view_mdn_send()}</button>
-        <button
-          class="btn btn-sm preset-outlined-surface-500"
-          disabled={mdnBusy}
-          onclick={() => void respondMdn(true)}
-        >{m.mail_view_mdn_decline()}</button>
-        {#if mdnError}
-          <span class="text-xs text-error-500">{mdnError}</span>
-        {/if}
-      </div>
-    {/if}
-
-    <!-- Email body. Prefer HTML when present — multipart/alternative
-         senders (GitHub, newsletters, almost everything modern) include
-         a plain-text fallback for clients that can't render HTML, but
-         the HTML is what carries the real formatting (layout, links,
-         brand styles). DOMPurify + remote-image blocking make this
-         safe; we fall back to plain text only when no HTML part exists. -->
-    <div class="flex-1 overflow-y-auto">
-      {#if processedHtml.html}
-        {#if processedHtml.hadBlocked}
-          <RemoteImagesBanner from={email.from} onshow={() => (showImagesForMessage = true)} />
-        {/if}
-        <MailBody
-          html={processedHtml.html}
-          urls={processedHtml.urls}
-          checkLinks={linkCheckEnabled}
-          bind:summary={linkSafetySummary}
-          class="email-html-body text-sm leading-relaxed overflow-x-auto {effectiveWhiteBackground
-            ? 'email-html-body--white'
-            : 'email-html-body--native p-6'}"
-          onattachment={openMentionedAttachment}
-          ondeletemail={() => void deleteMessage()}
-        />
-      {:else if email.body_text}
-        <!-- This branch is now reachable only when the
-             plain-text body fed through prepareMail above
-             produced an empty result for some reason (e.g.
-             DOMPurify nuked a particularly weird wrapper).
-             Falls back to the raw text so the message still
-             reads — at the cost of skipping the URLhaus check
-             for that specific malformed case. -->
-        <pre class="whitespace-pre-wrap font-sans text-sm p-6">{email.body_text}</pre>
-      {:else}
-        <p class="text-sm text-surface-500 p-6">{m.mail_no_visible_body()}</p>
-      {/if}
-    </div>
   {/if}
 
-  {#if savingAttachment}
-    <!--
-      The picker takes the usual onpicked/onclose pair, but we don't use
-      onpicked here — the picker is opened in folder-pick mode (via
-      onpickfolder), which short-circuits the per-file selection flow
-      entirely. The empty onpicked is just to satisfy the prop.
-    -->
-    <NextcloudFilePicker
-      onpicked={() => {}}
-      onpickfolder={onSavePicked}
-      onclose={() => (savingAttachment = null)}
-    />
+  {#if savingAttachments.length > 0}
+    <!-- With `onpickfolder` the picker only picks a folder, so `onpicked`
+         never fires. -->
+    <NextcloudFilePicker onpicked={() => {}} onpickfolder={onSavePicked} onclose={() => (savingAttachments = [])} />
   {/if}
 
   {#if moveMenuOpen && email}
@@ -2195,4 +2091,4 @@
       onclose={() => (moveMenuOpen = false)}
     />
   {/if}
-</main>
+</section>

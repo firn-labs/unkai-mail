@@ -6,7 +6,6 @@
    * dialog while it is open.
    */
   import type { SeriesScope } from './api/types'
-  import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
 
   interface Props {
@@ -39,37 +38,30 @@
 />
 
 <div
-  class="fixed inset-0 z-60 flex items-center justify-center bg-black/50"
+  class="uk-veil dim"
   role="presentation"
   onmousedown={(e) => {
     if (e.target === e.currentTarget) oncancel()
   }}
 >
-  <div
-    class="glass-float rounded-2xl w-[28rem] max-w-full p-5"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="{uid}-title"
-  >
+  <div class="uk-dlg block!" role="dialog" aria-modal="true" aria-labelledby="{uid}-title">
     <form
-      class="space-y-4"
+      class="uk-col gap-4"
       onsubmit={(e) => {
         e.preventDefault()
         onpick(scope)
       }}
     >
-      <div>
-        <h2 id="{uid}-title" class="text-base font-semibold">
-          {action === 'edit' ? m.series_scope_edit_title() : m.series_scope_delete_title()}
-        </h2>
-        <p class="text-sm text-on-glass-muted truncate">{title}</p>
+      <div class="uk-col gap-0.5">
+        <h2 class="uk-h2" id="{uid}-title">{action === 'edit' ? m.series_scope_edit_title() : m.series_scope_delete_title()}</h2>
+        <p class="uk-m uk-el">{title}</p>
       </div>
-      <div class="space-y-1">
+      <div class="uk-col gap-1">
         {#each choices as choice, i (choice.value)}
-          <label class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm cursor-pointer hover:bg-primary-500/10">
+          <label class="uk-r min-h-10 cursor-pointer gap-3! rounded-lg px-2 hover:bg-(--uk-hover)">
             <input
               type="radio"
-              class="radio"
+              class="uk-rb"
               name="{uid}-scope"
               value={choice.value}
               bind:group={scope}
@@ -79,19 +71,9 @@
           </label>
         {/each}
       </div>
-      <div class="flex justify-end gap-2">
-        <button
-          type="button"
-          class="btn btn-sm preset-outlined-surface-500 inline-flex items-center gap-1.5"
-          onclick={oncancel}
-        ><Icon name="close" size={14} />{m.event_editor_cancel()}</button>
-        <button
-          type="submit"
-          class="btn btn-sm inline-flex items-center gap-1.5 {action === 'edit'
-            ? 'preset-filled-primary-500'
-            : 'preset-filled-error-500'}"
-        >
-          <Icon name={action === 'edit' ? 'save-draft' : 'trash'} size={14} />
+      <div class="uk-r justify-end">
+        <button type="button" class="uk-btn q" onclick={oncancel}>{m.event_editor_cancel()}</button>
+        <button type="submit" class={['uk-btn', action === 'edit' ? 'pri' : 'dng']}>
           {action === 'edit' ? m.series_scope_save() : m.event_editor_delete()}
         </button>
       </div>

@@ -8,7 +8,7 @@
   import type { JmapServer } from './api'
   import ConfirmServers from './ConfirmServers.svelte'
   import Icon from './Icon.svelte'
-  import Toggle from './Toggle.svelte'
+  import SettingToggle from './SettingToggle.svelte'
   import { m } from '../paraglide/messages'
 
   interface Props {
@@ -18,15 +18,12 @@
     email: string
     /** The IMAP server, which may speak JMAP too. */
     mailHost: string
-    /** Smaller fields, as in the settings. */
-    compact?: boolean
   }
   let {
     useJmap = $bindable(),
     url = $bindable(),
     email,
     mailHost,
-    compact = false,
   }: Props = $props()
 
   let looking = $state(false)
@@ -76,43 +73,33 @@
   }
 </script>
 
-<div class="flex items-center justify-between gap-3 p-3 rounded-lg bg-surface-200/50 dark:bg-surface-700/40">
-  <div class="flex items-start gap-2 min-w-0">
-    <span class="text-primary-500 mt-0.5"><Icon name="sync" size={16} /></span>
-    <div class="min-w-0">
-      <span class="block text-sm font-medium text-surface-700 dark:text-surface-200">{m.account_setup_jmap_label()}</span>
-      <span class="block text-xs text-surface-500">{m.account_setup_jmap_hint()}</span>
-    </div>
-  </div>
-  <Toggle bind:checked={useJmap} label={m.account_setup_jmap_label()} onchange={() => void lookUp()} />
+<div>
+  <SettingToggle
+    label={m.account_setup_jmap_label()}
+    hint={m.account_setup_jmap_hint()}
+    bind:checked={useJmap}
+    onchange={() => void lookUp()}
+  />
 </div>
 
 {#if useJmap}
-  <label class="block mt-3">
-    <span class={compact ? 'text-xs text-surface-500' : 'text-sm font-medium text-surface-700 dark:text-surface-300'}>
-      {m.account_setup_jmap_server_label()}
-    </span>
+  <label class="uk-col gap-1.5">
+    <span class="uk-lab">{m.account_setup_jmap_server_label()}</span>
     <input
       type="text"
+      class="uk-fld"
       bind:value={url}
       oninput={onTyped}
       placeholder={m.account_setup_jmap_server_placeholder()}
-      class="input w-full mt-1 px-3 py-2 rounded-lg {compact ? 'text-sm' : ''}"
     />
-    {#if looking}
-      <span class="text-xs text-surface-500 mt-1 flex items-center gap-1">
-        <Icon name="loading" size={12} />
-        {m.account_setup_jmap_looking()}
-      </span>
-    {:else if notFound}
-      <span class="text-xs text-surface-500 mt-1 flex items-center gap-1">
-        <Icon name="info" size={12} />
-        {m.account_setup_jmap_not_found({ domain })}
+    {#if looking || notFound}
+      <span class="uk-sm uk-m uk-r">
+        <Icon name={looking ? 'loading' : 'info'} size={16} />
+        {looking ? m.account_setup_jmap_looking() : m.account_setup_jmap_not_found({ domain })}
       </span>
     {/if}
   </label>
-
   {#if unconfirmed}
-    <ConfirmServers class="mt-3" {domain} servers={[unconfirmed.url]} onanswer={answer} />
+    <ConfirmServers {domain} servers={[unconfirmed.url]} onanswer={answer} />
   {/if}
 {/if}

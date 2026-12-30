@@ -27,15 +27,15 @@
 
   import { onDestroy, onMount, untrack } from 'svelte'
   import { EditorState, Compartment } from '@codemirror/state'
-  import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view'
+  import { EditorView, keymap } from '@codemirror/view'
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
   import {
     bracketMatching,
-    foldGutter,
     indentOnInput,
     syntaxHighlighting,
-    defaultHighlightStyle,
+    HighlightStyle,
   } from '@codemirror/language'
+  import { tags } from '@lezer/highlight'
   import { markdown } from '@codemirror/lang-markdown'
   import { marked } from 'marked'
   import { m } from '../paraglide/messages'
@@ -84,6 +84,8 @@
     noteId?: number | null
     /** The "always load remote images" setting. */
     autoLoadRemoteImages?: boolean
+    /** Above the text, at its left edge (the title). */
+    heading?: import('svelte').Snippet
   }
   let {
     value = $bindable(''),
@@ -94,6 +96,7 @@
     onopenmail,
     noteId = null,
     autoLoadRemoteImages = false,
+    heading,
   }: Props = $props()
 
   let host: HTMLDivElement | undefined = $state()
@@ -186,49 +189,48 @@
   const editorTheme = EditorView.theme({
     '&': {
       height: '100%',
-      fontSize: '0.875rem',
+      fontSize: '14px',
       backgroundColor: 'transparent',
     },
     '.cm-scroller': {
-      fontFamily:
-        'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
-      lineHeight: '1.6',
-      padding: '0.5rem 0',
+      fontFamily: 'var(--uk-mono)',
+      lineHeight: '24px',
+      padding: '0 0 24px',
     },
     '.cm-content': {
-      padding: '0.25rem 1.25rem',
-      caretColor: 'var(--color-primary-500)',
+      padding: '4px 28px',
+      caretColor: 'var(--uk-acc)',
     },
-    '.cm-gutters': {
-      backgroundColor: 'transparent',
-      color: 'var(--color-surface-400)',
-      border: 'none',
-    },
-    '.cm-activeLine': {
-      backgroundColor: 'rgba(127, 127, 127, 0.05)',
-    },
-    '.cm-activeLineGutter': {
-      backgroundColor: 'transparent',
+    '.cm-line': {
+      padding: '0',
     },
     '&.cm-focused': {
       outline: 'none',
     },
     '&.cm-focused .cm-cursor': {
-      borderLeftColor: 'var(--color-primary-500)',
+      borderLeftColor: 'var(--uk-acc)',
     },
   })
+
+  const markdownStyle = HighlightStyle.define([
+    { tag: tags.heading, fontWeight: '600' },
+    { tag: tags.strong, fontWeight: '600' },
+    { tag: tags.emphasis, fontStyle: 'italic' },
+    { tag: tags.strikethrough, textDecoration: 'line-through' },
+    { tag: [tags.link, tags.url], color: 'var(--uk-acc-t)' },
+    { tag: tags.quote, color: 'var(--uk-ink2)' },
+    // The marks themselves: "#", "**", "-", "[ ]".
+    { tag: [tags.processingInstruction, tags.contentSeparator, tags.meta, tags.atom], color: 'var(--uk-muted)' },
+  ])
 
   function buildState(initial: string): EditorState {
     return EditorState.create({
       doc: initial,
       extensions: [
-        lineNumbers(),
         history(),
-        foldGutter(),
         indentOnInput(),
         bracketMatching(),
-        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-        highlightActiveLine(),
+        syntaxHighlighting(markdownStyle),
         markdown(),
         // Soft-wrap long lines at the editor's right edge instead
         // of letting them scroll horizontally — markdown notes are
@@ -550,48 +552,33 @@
   )
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="markdown-editor-shell">
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class={['markdown-editor-source', showPreview && 'has-preview']}
-    onkeydowncapture={onEditorKeyDown}
-    role="presentation"
-  >
-    <div bind:this={host} class="markdown-editor-host" data-placeholder={placeholder}></div>
+<div class="flex min-h-0 flex-1">
+  <div class="flex min-w-0 flex-1 flex-col pt-5" onkeydowncapture={onEditorKeyDown} role="presentation">
+    {#if heading}<div class="flex-none px-7 pb-1.5">{@render heading()}</div>{/if}
+    <div bind:this={host} class="uk-cm min-h-0 flex-1 overflow-hidden" data-placeholder={placeholder}></div>
+    <p class="uk-sm uk-m flex-none px-7 py-3.5">{m.notes_editor_hint()}</p>
   </div>
   {#if showPreview}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="markdown-editor-preview"
-      onclick={onPreviewClick}
-    >
+    <div class="uk-scr bg-(--uk-raised) px-7 py-7" onclick={onPreviewClick}>
       {#if preview.hadBlocked}
         <div class="mb-3">
-          <RemoteImagesBanner
-            message={m.note_images_blocked()}
-            onshow={() => (imagesShownFor = noteId)}
-          />
+          <RemoteImagesBanner message={m.note_images_blocked()} onshow={() => (imagesShownFor = noteId)} />
         </div>
       {/if}
-      <div class="foreign-html prose prose-sm dark:prose-invert max-w-none">{@html preview.html}</div>
+      <div class="foreign-html uk-md">{@html preview.html}</div>
     </div>
   {/if}
 </div>
 
-<!-- Mention picker popup (#260).  Mounted at the editor level so
-     `position: fixed` positioning isn't clipped by the Notes
-     view's overflow boundaries.  Only renders when the CM6 plugin
-     reports an active mention context. -->
+<!-- Here and not in the notes view, whose scrolling would cut it off. -->
 <NotesMentionPicker
   bind:this={picker}
   items={pickerItems}
   visible={mentionCtx !== null}
   loading={pickerLoading}
-  anchor={mentionCtx
-    ? mentionCtx.coords
-    : { left: 0, top: 0, bottom: 0 }}
+  anchor={mentionCtx ? mentionCtx.coords : { left: 0, top: 0, bottom: 0 }}
   onpick={onPick}
   onclose={() => {
     mentionCtx = null
@@ -600,72 +587,7 @@
 />
 
 <style>
-  :global(.markdown-editor-shell) {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    overflow: hidden;
-  }
-  :global(.markdown-editor-source) {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-  }
-  :global(.markdown-editor-source.has-preview) {
-    border-right: 1px solid var(--color-surface-200);
-  }
-  :global([data-mode='dark'] .markdown-editor-source.has-preview) {
-    border-right-color: var(--color-surface-700);
-  }
-  :global(.markdown-editor-host) {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-  }
-  :global(.markdown-editor-host .cm-editor) {
+  .uk-cm :global(.cm-editor) {
     height: 100%;
-  }
-  :global(.markdown-editor-preview) {
-    flex: 1;
-    min-width: 0;
-    overflow-y: auto;
-    padding: 1rem 1.25rem;
-    max-width: none;
-  }
-  :global(.markdown-editor-preview h1),
-  :global(.markdown-editor-preview h2),
-  :global(.markdown-editor-preview h3) {
-    margin-top: 0.875rem;
-    margin-bottom: 0.5rem;
-  }
-  :global(.markdown-editor-preview pre) {
-    background: var(--color-surface-100);
-    padding: 0.75rem;
-    border-radius: 0.5rem;
-    overflow-x: auto;
-  }
-  :global([data-mode='dark'] .markdown-editor-preview pre) {
-    background: var(--color-surface-800);
-  }
-  :global(.markdown-editor-preview code) {
-    font-family: ui-monospace, SFMono-Regular, monospace;
-    font-size: 0.85em;
-  }
-  /* Render every link — `mailto:`, `mail://`, http(s), NC files —
-     in the theme's primary colour so the user can tell at a glance
-     that the text is clickable.  `var(--color-primary-500)` is the
-     Skeleton theme token; it swaps with the active theme
-     automatically.  No underline (per user preference); the colour
-     alone is the affordance, with a subtle brightness shift on
-     hover to confirm the click target. */
-  :global(.markdown-editor-preview a) {
-    color: var(--color-primary-500);
-    text-decoration: none;
-    transition: filter 100ms ease;
-  }
-  :global(.markdown-editor-preview a:hover) {
-    filter: brightness(1.15);
   }
 </style>

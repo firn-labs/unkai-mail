@@ -12,9 +12,8 @@
   /**
    * RichTextEditor — Tiptap-based WYSIWYG editor for composing emails.
    *
-   * Provides a ribbon-style toolbar with formatting controls: text
-   * styles (bold, italic, underline, strikethrough), headings, lists,
-   * alignment, links, tables, colors, horizontal rules, and images.
+   * One row of formatting controls; what needs more room (font,
+   * paragraph style, table, link, image, emoji) opens from there.
    *
    * The editor exposes its HTML content reactively via `onchange` so the
    * parent (Compose) can read it at send time.
@@ -44,9 +43,10 @@
   import TableHeader from '@tiptap/extension-table-header'
   import Mention from '@tiptap/extension-mention'
   import type { Range } from '@tiptap/core'
+  import Avatar from './Avatar.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
   import FileTypeIcon from './FileTypeIcon.svelte'
-  import Icon from './Icon.svelte'
+  import Icon, { type IconName } from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import { thumbUrlSync } from './AttachmentThumb.svelte'
   import * as api from './api'
@@ -136,58 +136,13 @@
      *  no separate event needed when the parent's attachments
      *  change. */
     attachmentsForRef?: AttachmentRef[]
-    /** Caller-provided actions appended to the right side of the
-     *  toolbar (#103).  Compose uses this to colocate the Save /
-     *  Discard / Send buttons with the rich-text controls so the
-     *  user has one toolbar instead of a top-row + bottom-footer
-     *  split.  When omitted the tab strip ends at the trailing
-     *  divider, which is what every future embedder without send-
-     *  style actions gets by default. */
+    /** Where the formatting row sits.  Compose has it below the text and
+     *  can hide it. */
+    toolbar?: 'top' | 'bottom' | 'none'
+    /** At the right end of the formatting row. */
     actionsTrailing?: import('svelte').Snippet
-    /** When true the trailing-actions block is rendered without
-     *  the heavier vertical divider, so the caller's buttons sit
-     *  flush against undo / redo with only the `gap-1` between
-     *  them — used by surfaces like the signature editor (#314)
-     *  where the trailing action is a single small icon, not a
-     *  weight-bearing Save / Send group like in Compose. */
-    actionsTrailingCompact?: boolean
-    /** Extra tabs the embedder wants to add to the toolbar (#103
-     *  follow-up).  Compose contributes a single "Attach" tab so
-     *  Attach / NC Files / Talk / Event live in the same ribbon as
-     *  the rich-text controls.  Each entry is `{ id, label, icon,
-     *  content }` — `content` is rendered as the panel below the
-     *  tab strip when the tab is active.  Empty / omitted → no
-     *  extra tabs. */
-    extraTabs?: ExtraTab[]
-    /** Initial active tab — built-in `'format' | 'insert' | 'layout'`
-     *  or one of the `extraTabs[].id` values the embedder contributed.
-     *  Used by Compose's auto-encrypt-on-reply flow (#341) so the
-     *  passphrase input is the first thing the user sees rather than
-     *  hidden behind a tab switch.  Defaults to `'format'`. */
-    defaultActiveTab?: string
-  }
-
-  /** Embedder-provided tab spec.  Mirrors the ribbon tabs the
-   *  editor renders by default but lets a parent like Compose add
-   *  Compose-only actions (Attach / Files / Talk / Event) into the
-   *  same tab strip as Format / Insert / Layout. */
-  export interface ExtraTab {
-    /** Stable id used as the `activeTab` value when this tab is
-     *  selected.  Avoid collisions with the built-in tab ids
-     *  (`'format' | 'insert' | 'layout'`). */
-    id: string
-    /** Tab strip label, e.g. "Attach". */
-    label: string
-    /** Optional emoji / text glyph shown left of the label.
-     *  Prefer `iconName` for consistency with the rest of the UI;
-     *  this field stays for callers that want a literal glyph. */
-    icon?: string
-    /** Stroke-icon name shown left of the label.  Wins over
-     *  `icon` when both are set. */
-    iconName?: import('./Icon.svelte').IconName
-    /** Panel contents — rendered below the tab strip when this tab
-     *  is the active one. */
-    content: import('svelte').Snippet
+    /** Scrolls with the text, below it (the attachments of a mail). */
+    below?: import('svelte').Snippet
   }
 
   /** A row in the `@` contact picker. */
@@ -233,10 +188,9 @@
     oncontactquery,
     oncontactpicked,
     attachmentsForRef = [],
+    toolbar = 'top',
     actionsTrailing,
-    actionsTrailingCompact = false,
-    extraTabs = [],
-    defaultActiveTab,
+    below,
   }: Props = $props()
 
   // \u2500\u2500 Inline `@` and `/` picker state \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -757,7 +711,7 @@
         HTMLAttributes: {
           'data-contact-mention': '',
           class:
-            'inline-block px-1 rounded bg-primary-500/15 text-primary-700 dark:text-primary-300 no-underline',
+            'inline-block px-1 rounded bg-(--uk-soft) text-accent-text no-underline',
         },
         suggestion: {
           char: '@',
@@ -993,7 +947,7 @@
         // `[data-attachment-ref]`.
         HTMLAttributes: {
           'data-attachment-ref': 'true',
-          class: 'inline-block text-primary-600 dark:text-primary-400 underline',
+          class: 'inline-block text-accent-text underline',
         },
         suggestion: {
           char: '/',
@@ -1170,8 +1124,6 @@
   // operate on.  Replaced with an inline popover anchored to the
   // Link toolbar button, matching the font / table / emoji picker
   // idiom already in this file.
-  let showLinkPopover = $state(false)
-  let linkPopoverPos = $state<{ x: number; y: number }>({ x: 0, y: 0 })
   let linkUrlInput = $state('')
   /** Whether the click that opened the popover landed inside an
    *  existing link.  Drives the visibility of the Remove button —
@@ -1186,8 +1138,7 @@
     const prev = ($editor?.getAttributes('link')?.href as string) ?? ''
     linkUrlInput = prev
     linkPopoverHasExisting = prev !== ''
-    linkPopoverPos = anchorPopover(e)
-    showLinkPopover = true
+    openPopover('link', e)
   }
 
   /** Apply the URL currently in the input.  Empty string removes
@@ -1219,12 +1170,12 @@
     } else {
       cmd().extendMarkRange('link').setLink({ href: url }).run()
     }
-    showLinkPopover = false
+    popover = null
   }
 
   function removeLink() {
     cmd().extendMarkRange('link').unsetLink().run()
-    showLinkPopover = false
+    popover = null
   }
 
   /** Insert an image from a local file (embedded as data URL). */
@@ -1330,7 +1281,6 @@
     ).map((f) => ({ label: f, css: familyToCss(f) }))
     return [...curated, ...os]
   })
-  let showFontPicker = $state(false)
   let fontPickerQuery = $state('')
   // ── Font picker windowing (#142 follow-up) ─────────────────
   // Even with content-visibility, Svelte mounts a DOM node per
@@ -1367,7 +1317,7 @@
   // smaller, leaving the user staring at empty space.
   $effect(() => {
     void fontPickerQuery
-    void showFontPicker
+    void popover
     if (fontScrollEl) fontScrollEl.scrollTop = 0
     fontScrollY = 0
   })
@@ -1390,7 +1340,7 @@
   }
 
   function setFont(css: string) {
-    showFontPicker = false
+    popover = null
     if (!$editor) return
     const ed = $editor
 
@@ -1433,35 +1383,9 @@
   }
 
   // ── Table grid picker state ────────────────────────────────
-  let showTablePicker = $state(false)
   let tableHoverRows = $state(0)
   let tableHoverCols = $state(0)
-  let tablePickerAnchor = $state<HTMLDivElement | null>(null)
   const TABLE_GRID = 8  // 8x8 picker, the common mail-toolbar size
-
-  /** Outside-click dismissal for the table picker (#199).  Mirrors
-   *  the project-wide idiom from CLAUDE.md: register the listener
-   *  inside an `$effect` keyed on the open state, defer one tick
-   *  so the click that opened the picker doesn't immediately
-   *  close it, tear down on close. */
-  $effect(() => {
-    if (!showTablePicker) return
-    const onMouseDown = (e: MouseEvent) => {
-      if (tablePickerAnchor && !tablePickerAnchor.contains(e.target as Node)) {
-        showTablePicker = false
-        tableHoverRows = 0
-        tableHoverCols = 0
-      }
-    }
-    const id = setTimeout(
-      () => document.addEventListener('mousedown', onMouseDown),
-      0,
-    )
-    return () => {
-      clearTimeout(id)
-      document.removeEventListener('mousedown', onMouseDown)
-    }
-  })
 
   /** Selection (cursor position) snapshotted when the user opens
    *  the table picker.  We restore it before inserting so the
@@ -1469,12 +1393,13 @@
    *  thinks the focus moved to during the dropdown interaction. */
   let savedTableSelection: { from: number; to: number } | null = null
 
-  function openTablePicker() {
+  function openTablePicker(e: MouseEvent) {
     if ($editor) {
       const sel = $editor.state.selection
       savedTableSelection = { from: sel.from, to: sel.to }
     }
-    showTablePicker = !showTablePicker
+    tableHoverRows = tableHoverCols = 0
+    openPopover('table', e)
   }
 
   function insertTable(rows: number, cols: number) {
@@ -1487,7 +1412,7 @@
       cmd().insertTable({ rows, cols, withHeaderRow: true }).run()
     }
     savedTableSelection = null
-    showTablePicker = false
+    popover = null
   }
 
   // ── Table editing actions (#103 follow-up) ─────────────────────
@@ -1518,95 +1443,59 @@
     return !!$editor?.isActive('table')
   }
 
-  // ── Ribbon tab + emoji-picker state (#103 follow-up) ──────────
-  // The toolbar is split into ribbon-style tabs.  `activeTab`
-  // drives which panel is rendered below the tab strip; values
-  // beyond the built-in three come from the embedder's
-  // `extraTabs` prop (Compose contributes "attach").
-  type BuiltinTab = 'format' | 'insert' | 'layout'
-  // svelte-ignore state_referenced_locally
-  let activeTab = $state<BuiltinTab | string>(defaultActiveTab ?? 'format')
+  // ── Popovers of the formatting row ──────────────────────────
+  type Popover = 'font' | 'style' | 'align' | 'link' | 'image' | 'table' | 'emoji'
+  let popover = $state<Popover | null>(null)
+  /** `position: fixed` next to the button, because the row scrolls on its
+   *  own when it is narrow (#267).  Upwards if the row is at the bottom. */
+  let popoverPlace = $state('')
 
-  let showEmojiPicker = $state(false)
-
-  /** Toolbar dropdown anchor coordinates (#267).  The toolbar panel
-   *  uses `overflow-x: auto` for narrow-width horizontal scrolling,
-   *  which per CSS spec also forces `overflow-y` to `auto` and clips
-   *  vertically.  An `position: absolute` popover inside that
-   *  container therefore disappears below the editor area + the
-   *  horizontal scrollbar.  We dodge the clip by `position: fixed`-ing
-   *  the popovers and stashing the trigger's `getBoundingClientRect()`
-   *  on open so the menu still lands directly under its button.
-   *  Same shape Notes uses for its folder action menu. */
-  let fontPickerPos = $state<{ x: number; y: number }>({ x: 0, y: 0 })
-  let tablePickerPos = $state<{ x: number; y: number }>({ x: 0, y: 0 })
-  let emojiPickerPos = $state<{ x: number; y: number }>({ x: 0, y: 0 })
-
-  /** Stash the trigger's screen-space rect so the matching popover
-   *  can render at `position: fixed` above any clipping ancestor.
-   *  Distinct from the `anchorBelow(rect)` helper above — that one
-   *  takes a Tiptap-suggestion DOMRect; this one reads from a
-   *  click event's currentTarget. */
-  function anchorPopover(e: MouseEvent): { x: number; y: number } {
-    const r = anchorRect(e.currentTarget as HTMLElement)
-    return { x: r.left, y: r.bottom + 4 }
+  function openPopover(name: Popover, e: MouseEvent) {
+    if (popover === name) {
+      popover = null
+      return
+    }
+    const button = anchorRect(e.currentTarget as HTMLElement)
+    const view = layoutViewport()
+    const width = name === 'emoji' ? 360 : name === 'link' ? 320 : 264
+    const left = Math.max(8, Math.min(button.left, view.width - width - 8))
+    popoverPlace =
+      button.bottom > view.height / 2
+        ? `left: ${left}px; bottom: ${view.height - button.top + 6}px`
+        : `left: ${left}px; top: ${button.bottom + 6}px`
+    popover = name
   }
 
-  /** Document-level Escape dismissal for the three toolbar
-   *  popovers.  The popovers' inline `onkeydown={...Escape...}`
-   *  handlers only fire when focus is inside the popover; with
-   *  `position: fixed` (and most pickers having no auto-focused
-   *  input) focus tends to stay on the trigger button, so the
-   *  inline handler never sees the keystroke.  Subscribing at
-   *  the document level catches Escape from anywhere in the
-   *  Compose window. */
   $effect(() => {
-    if (
-      !showFontPicker &&
-      !showTablePicker &&
-      !showEmojiPicker &&
-      !showLinkPopover
-    )
-      return
+    if (!popover) return
+    const close = () => {
+      popover = null
+      fontPickerQuery = ''
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (showFontPicker) {
-        showFontPicker = false
-        fontPickerQuery = ''
-      }
-      if (showTablePicker) showTablePicker = false
-      if (showEmojiPicker) showEmojiPicker = false
-      if (showLinkPopover) showLinkPopover = false
+      // Only the popover, not the whole Compose.
+      e.stopPropagation()
+      close()
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  })
-
-  // Click-outside dismissal for the link popover — same idiom as
-  // the emoji popup below.  Crucial here because the popover takes
-  // input focus on open, so the user expects clicking elsewhere
-  // (back into the editor, the toolbar, …) to dismiss it.
-  $effect(() => {
-    if (!showLinkPopover) return
-    const close = () => (showLinkPopover = false)
-    const handle = setTimeout(() => {
-      window.addEventListener('click', close)
-    }, 0)
+    const timer = setTimeout(() => document.addEventListener('mousedown', close), 0)
+    document.addEventListener('keydown', onKey, true)
     return () => {
-      clearTimeout(handle)
-      window.removeEventListener('click', close)
+      clearTimeout(timer)
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKey, true)
     }
   })
 
   // Autofocus the URL input every time the popover opens, and pre-
   // select its content so the user can immediately overtype an
-  // existing URL.  Keyed on `showLinkPopover` so re-opening the
+  // existing URL.  Keyed on the popover so re-opening the
   // popover (close → reopen on a different word) re-runs the focus.
   // setTimeout(0) rather than queueMicrotask so we land *after* the
   // DOM has actually committed — queueMicrotask can race the render
   // and find `linkInputEl` still null.
   $effect(() => {
-    if (!showLinkPopover) return
+    if (popover !== 'link') return
     const t = setTimeout(() => {
       linkInputEl?.focus()
       linkInputEl?.select()
@@ -1617,27 +1506,8 @@
   function insertEmoji(e: string | null) {
     if (!e) return
     cmd().insertContent(e).run()
-    showEmojiPicker = false
+    popover = null
   }
-
-  // Click-outside dismissal for the emoji popup.  The popup itself
-  // stops propagation on its own click handler, so any click that
-  // reaches `document` originated outside it.  We delay the install
-  // by one tick (`setTimeout(0)`) so the click that *opened* the
-  // popup doesn't immediately close it.  Same idiom would work for
-  // the other popups (font / table) but the user only flagged the
-  // emoji picker — keeping scope tight.
-  $effect(() => {
-    if (!showEmojiPicker) return
-    const close = () => (showEmojiPicker = false)
-    const handle = setTimeout(() => {
-      window.addEventListener('click', close)
-    }, 0)
-    return () => {
-      clearTimeout(handle)
-      window.removeEventListener('click', close)
-    }
-  })
 
   /** Strip every mark + collapse the current block down to the
    *  default paragraph node.  The "Clear formatting" button. */
@@ -1655,221 +1525,63 @@
     cmd().toggleHighlight({ color }).run()
   }
 
-  // Reactive "is active" helpers for styling toolbar buttons.
-  // Returns the `is-active` class which `.rt-btn` (panel buttons)
-  // and `.tb` (compact buttons) both pick up via `:global` rules.
-  const ACTIVE_CLS = 'is-active'
-
-  function active(name: string, attrs?: Record<string, unknown>): string {
-    return $editor?.isActive(name, attrs) ? ACTIVE_CLS : ''
+  function isActive(name: string, attrs?: Record<string, unknown>): boolean {
+    return $editor?.isActive(name, attrs) ?? false
   }
 
-  function activeAttrs(attrs: Record<string, unknown>): string {
-    return $editor?.isActive(attrs) ? ACTIVE_CLS : ''
+  // ── Paragraph style ─────────────────────────────────────────
+  const styles: { label: string; on: () => boolean; set: () => void }[] = [
+    {
+      label: m.editor_paragraph(),
+      on: () => !isActive('heading') && !isActive('blockquote'),
+      set: () => cmd().clearNodes().run(),
+    },
+    ...([1, 2, 3] as const).map((level) => ({
+      label: m.editor_heading({ level }),
+      on: () => isActive('heading', { level }),
+      set: () => toggleHeading(level),
+    })),
+    {
+      label: m.editor_quote(),
+      on: () => isActive('blockquote'),
+      set: () => cmd().toggleBlockquote().run(),
+    },
+  ]
+  const currentStyle = $derived.by(() => {
+    void $editor
+    return (styles.slice(1).find((s) => s.on()) ?? styles[0]).label
+  })
+
+  const alignments: { value: string; icon: IconName; label: string }[] = [
+    { value: 'left', icon: 'align-left', label: m.editor_left_title() },
+    { value: 'center', icon: 'align-center', label: m.editor_center_title() },
+    { value: 'right', icon: 'align-right', label: m.editor_right_title() },
+    { value: 'justify', icon: 'justify', label: m.editor_justify() },
+  ]
+  const isAligned = (value: string) => $editor?.isActive({ textAlign: value }) ?? false
+  const currentAlignment = $derived(alignments.find((a) => isAligned(a.value)) ?? alignments[0])
+
+  /** Close the popover and do something. */
+  function pick(action: () => unknown) {
+    popover = null
+    action()
   }
 </script>
 
 <style>
-  /* Compact toolbar buttons — used by the tab strip's undo/redo +
-     embedder-supplied trailing actions where vertical space is
-     scarce.  #152: bumped padding + font size in lockstep with
-     the ribbon's `.rt-btn` resize so undo / redo / send /
-     discard / save all read at the same visual weight; the
-     previous 0.75rem font + 14px icons looked like an
-     afterthought next to the wider tabs.  Same idiom as before
-     otherwise; the ribbon's panel buttons get `.rt-btn` styling
-     instead. */
-  :global(.tb) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.375rem 0.75rem;
-    border-radius: 0.25rem;
-    font-size: 0.875rem;
-    line-height: 1;
-    cursor: pointer;
-    transition: background 0.1s;
-    position: relative;
-    border: none;
-    background: transparent;
-    color: inherit;
-  }
-  :global(.tb:hover:not(:disabled)) {
-    background: var(--color-surface-200);
-  }
-  :global(.dark .tb:hover:not(:disabled)) {
-    background: var(--color-surface-700);
-  }
-  :global(.tb:disabled) {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  :global(.tb.is-active) {
-    background: var(--color-surface-300);
-  }
-  :global(.dark .tb.is-active) {
-    background: var(--color-surface-600);
-  }
-
-  /* ── Ribbon-style tab strip (#103 follow-up) ─────────────────── */
-
-  /* Horizontally-scrolling tab list (#57 follow-up).  Shows a thin
-     themed scrollbar only when the tab list actually overflows the
-     available width — the user needs the visual cue that more tabs
-     exist off to the side and the bar gives a draggable handle.
-     Kept thin (6px) so it doesn't compete with the tabs'
-     active-state underline; tinted to the surface palette so it
-     reads as ribbon chrome rather than browser default. */
-  :global(.rt-tab-scroller) {
-    scrollbar-width: thin; /* Firefox */
-    scrollbar-color: var(--color-surface-400) transparent;
-  }
-  :global(.dark .rt-tab-scroller) {
-    scrollbar-color: var(--color-surface-600) transparent;
-  }
-  :global(.rt-tab-scroller::-webkit-scrollbar) {
-    height: 6px;
-  }
-  :global(.rt-tab-scroller::-webkit-scrollbar-track) {
-    background: transparent;
-  }
-  :global(.rt-tab-scroller::-webkit-scrollbar-thumb) {
-    background-color: var(--color-surface-400);
-    border-radius: 3px;
-  }
-  :global(.dark .rt-tab-scroller::-webkit-scrollbar-thumb) {
-    background-color: var(--color-surface-600);
-  }
-  :global(.rt-tab-scroller::-webkit-scrollbar-thumb:hover) {
-    background-color: var(--color-surface-500);
-  }
-
-  /* Tab buttons.  Rounded-top chip with a primary-colour underline
-     when active, matching the ribbon-style tab look. */
-  :global(.rt-tab) {
-    padding: 0.45rem 1rem;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    background: transparent;
-    border: none;
-    /* Inactive tabs sit exactly on the muted tier — the readability
-       floor for text on glass chrome (#453) — never below it. */
-    color: var(--text-on-glass-muted);
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    border-top-left-radius: 0.25rem;
-    border-top-right-radius: 0.25rem;
-    line-height: 1;
-    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
-  }
-  :global(.rt-tab:hover) {
-    background: color-mix(in oklab, var(--color-primary-500) 10%, transparent);
-    color: var(--text-on-glass);
-  }
-  :global(.rt-tab-active) {
-    color: var(--color-primary-500);
-    border-bottom-color: var(--color-primary-500);
-  }
-
-  /* Panel buttons — large stacked icon-above-label.  #152: bumped
-     from the original ~3.25rem-wide / 18px-icon / 11px-label
-     proportions to give the ribbon more visual weight; the old
-     sizing read as cramped at 1.0 zoom. */
-  :global(.rt-btn) {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.25rem;
-    min-width: 3.75rem;
-    padding: 0.5rem 0.625rem;
-    border-radius: 0.5rem;
-    background: transparent;
-    border: none;
-    color: var(--text-on-glass);
-    cursor: pointer;
-    transition: background 150ms ease-out, color 150ms ease-out;
-    position: relative;
-  }
-  /* Theme-derived translucent hover (#451) — matches the
-     hover:bg-primary-500/10 accent the Tailwind chrome uses. */
-  :global(.rt-btn:hover:not(:disabled)) {
-    background: color-mix(in oklab, var(--color-primary-500) 10%, transparent);
-  }
-  :global(.rt-btn:disabled) {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-  :global(.rt-btn-icon) {
-    font-size: 1.375rem;
-    line-height: 1;
-    height: 1.5rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-  :global(.rt-btn-label) {
-    font-size: 0.75rem;
-    line-height: 1;
-    white-space: nowrap;
-  }
-  :global(.rt-btn-wide) {
-    min-width: 7rem;
-  }
-  :global(.rt-btn.is-active) {
-    background: rgb(from var(--color-primary-500) r g b / 0.15);
-    color: var(--color-primary-500);
-  }
-
-  /* #152 — keep the toolbar's horizontal scrollbar visually
-     unobtrusive.  WebKit (Tauri's macOS / Linux engines) needs
-     `::-webkit-scrollbar` rules; Firefox / Edge respect
-     `scrollbar-width`. */
-  :global(.rt-tab-panel) {
-    scrollbar-width: thin;
-    scrollbar-color: var(--color-surface-300) transparent;
-  }
-  :global([data-mode='dark'] .rt-tab-panel) {
-    scrollbar-color: var(--color-surface-700) transparent;
-  }
-  :global(.rt-tab-panel::-webkit-scrollbar) {
-    height: 6px;
-  }
-  :global(.rt-tab-panel::-webkit-scrollbar-thumb) {
-    background: var(--color-surface-300);
-    border-radius: 3px;
-  }
-  :global([data-mode='dark'] .rt-tab-panel::-webkit-scrollbar-thumb) {
-    background: var(--color-surface-700);
-  }
-
-  /* Vertical rule between sub-groups inside a panel. */
-  :global(.rt-divider) {
-    display: inline-block;
-    width: 1px;
-    height: 2.25rem;
-    background: var(--color-surface-300);
-    margin: 0 0.375rem;
-    align-self: center;
-  }
-  :global([data-mode='dark'] .rt-divider) {
-    background: var(--color-surface-600);
-  }
-  /* Tiptap editor chrome — keep the editing area clean and consistent
-     with the rest of the app. */
   :global(.tiptap) {
     outline: none;
     min-height: 200px;
     padding: 0.75rem;
-    font-size: 0.875rem;
-    line-height: 1.625;
+    font-size: 15px;
+    line-height: 24px;
   }
   :global(.tiptap p.is-editor-empty:first-child::before) {
     content: attr(data-placeholder);
     float: left;
     pointer-events: none;
     height: 0;
-    color: var(--text-on-glass-muted);
+    color: var(--uk-muted);
   }
   /* Basic table styling so it's visible in the editor. */
   :global(.tiptap table) {
@@ -1879,43 +1591,29 @@
   }
   :global(.tiptap th),
   :global(.tiptap td) {
-    border: 1px solid var(--color-surface-300);
+    border: 1px solid var(--uk-line2);
     padding: 0.375rem 0.625rem;
     text-align: left;
     min-width: 80px;
   }
-  :global([data-mode='dark'] .tiptap th),
-  :global([data-mode='dark'] .tiptap td) {
-    border-color: var(--color-surface-700);
-  }
   :global(.tiptap th) {
-    background: var(--color-surface-100);
+    background: var(--uk-raised);
     font-weight: 600;
-  }
-  :global([data-mode='dark'] .tiptap th) {
-    background: var(--color-surface-800);
   }
   :global(.tiptap img) {
     max-width: 100%;
     height: auto;
   }
   :global(.tiptap blockquote) {
-    border-left: 3px solid var(--color-surface-300);
+    border-left: 3px solid var(--uk-line2);
     padding-left: 0.75rem;
     margin: 0.5rem 0;
-    color: var(--color-surface-600);
-  }
-  :global([data-mode='dark'] .tiptap blockquote) {
-    border-left-color: var(--color-surface-700);
-    color: var(--color-surface-400);
+    color: var(--uk-ink2);
   }
   :global(.tiptap hr) {
     border: none;
-    border-top: 1px solid var(--color-surface-300);
+    border-top: 1px solid var(--uk-line2);
     margin: 1rem 0;
-  }
-  :global([data-mode='dark'] .tiptap hr) {
-    border-top-color: var(--color-surface-700);
   }
   :global(.tiptap ul),
   :global(.tiptap ol) {
@@ -1924,7 +1622,7 @@
   }
   :global(.tiptap ul) { list-style-type: disc; }
   :global(.tiptap ol) { list-style-type: decimal; }
-  :global(.tiptap a) { color: var(--color-primary-500); text-decoration: underline; }
+  :global(.tiptap a) { color: var(--uk-acc-t); text-decoration: underline; }
 
   /* Image resize handle styling. Positioned at the bottom-right
      corner of the wrapper span inserted by our NodeView (see
@@ -1940,8 +1638,8 @@
     bottom: -4px;
     width: 12px;
     height: 12px;
-    border: 2px solid var(--color-primary-500);
-    background: var(--color-surface-50);
+    border: 2px solid var(--uk-acc);
+    background: var(--uk-sheet);
     border-radius: 2px;
     cursor: nwse-resize;
     opacity: 0;
@@ -1953,492 +1651,265 @@
   }
 </style>
 
-{#if $editor}
-<!-- Wrapper: `h-full flex flex-col min-h-0` lets the editor fill whatever
-     vertical space its parent gives it (e.g. when the Compose modal is
-     resized taller). The toolbar stays at natural height; the content
-     area below claims the remaining space via `flex-1`. Works in a
-     block parent too — `h-full` is simply ignored and the editor falls
-     back to its intrinsic 200 px minimum. -->
-<div class="h-full flex flex-col min-h-0">
-  <!-- ── Ribbon: tab strip + active panel (#103) ───────────────────
-       Two-row ribbon toolbar.  Top row holds the tab labels
-       on the left, undo/redo + the embedder's send actions on the
-       right.  Bottom row renders the active tab's panel — bigger
-       icon-above-label buttons for a less flat, more discoverable
-       look than the previous single-row layout. -->
-  <div class="border-b border-surface-200 dark:border-surface-700 bg-surface-100 dark:bg-surface-800">
-    <!-- Tab strip.  Two-column flex layout:
-         - LEFT column: the tab labels themselves.  Wrapped in a
-           horizontally-scrolling container with `min-w-0` so a
-           narrow Compose window can grow the embedder's tab list
-           (e.g. Compose's Attach / Meetings / Encryption tabs)
-           without ever pushing the trailing send island off-screen.
-         - RIGHT column: undo / redo + `actionsTrailing` (Save +
-           Send + the encrypted-status chip embedders contribute).
-           Pinned with `shrink-0` so it stays anchored even
-           when the tab strip overflows — the user's primary
-           commit action must always be reachable. -->
-    <div class="flex items-stretch pt-0.5">
-      <!-- Scrolling tab list.  `role="tablist"` moves here so the
-           buttons stay a direct child of the labelled list per
-           ARIA's relationship rules. -->
-      <div
-        class="flex items-stretch gap-0 px-2 overflow-x-auto min-w-0 flex-1 rt-tab-scroller"
-        role="tablist"
+{#snippet tool(icon: IconName, title: string, run: () => unknown, on = false)}
+  <!-- `mousedown` would take the focus, and with it the selection. -->
+  <button type="button" class={['uk-ib t', on && 'on']} {title} aria-label={title} aria-pressed={on} onmousedown={(e) => e.preventDefault()} onclick={() => run()}>
+    <Icon name={icon} size={16} />
+  </button>
+{/snippet}
+
+{#snippet letter(name: string, label: string, title: string, style: string, run: () => unknown)}
+  <button
+    type="button"
+    class={['uk-ib t text-sm', style, isActive(name) && 'on']}
+    {title}
+    aria-label={title}
+    aria-pressed={isActive(name)}
+    onmousedown={(e) => e.preventDefault()}
+    onclick={() => run()}
+  >
+    {label}
+  </button>
+{/snippet}
+
+{#snippet opener(name: Popover, icon: IconName, title: string, open: (e: MouseEvent) => void, on = false)}
+  <button
+    type="button"
+    class={['uk-ib t', (on || popover === name) && 'on']}
+    {title}
+    aria-label={title}
+    aria-haspopup="menu"
+    aria-expanded={popover === name}
+    onmousedown={(e) => popover === name && e.stopPropagation()}
+    onclick={open}
+  >
+    <Icon name={icon} size={16} />
+  </button>
+{/snippet}
+
+{#snippet formatting()}
+  <div
+    class={[
+      'uk-r flex-none flex-wrap gap-0! px-3 py-1',
+      toolbar === 'bottom' ? 'shadow-[inset_0_1px_0_var(--uk-line)]' : 'shadow-[inset_0_-1px_0_var(--uk-line)]',
+    ]}
+    role="toolbar"
+    aria-label={m.editor_toolbar()}
+  >
+    {@render tool('undo', m.editor_undo_title(), doUndo)}
+    {@render tool('redo', m.editor_redo_title(), doRedo)}
+    <span class="uk-sep"></span>
+    {#each [{ name: 'font' as const, label: currentFontLabel(), title: m.editor_font_title() }, { name: 'style' as const, label: currentStyle, title: m.editor_paragraph_title() }] as s (s.name)}
+      <button
+        type="button"
+        class={['uk-r uk-sm h-[30px] w-[104px] flex-none gap-1! rounded-lg px-2 hover:bg-(--uk-hover)', popover === s.name && 'bg-(--uk-hover)']}
+        title={s.title}
+        aria-haspopup="menu"
+        aria-expanded={popover === s.name}
+        onmousedown={(e) => popover === s.name && e.stopPropagation()}
+        onclick={(e) => openPopover(s.name, e)}
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'format'}
-          class={['rt-tab', activeTab === 'format' && 'rt-tab-active']}
-          onclick={() => (activeTab = 'format')}
-        >{m.editor_tab_format()}</button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'insert'}
-          class={['rt-tab', activeTab === 'insert' && 'rt-tab-active']}
-          onclick={() => (activeTab = 'insert')}
-        >{m.editor_tab_insert()}</button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'layout'}
-          class={['rt-tab', activeTab === 'layout' && 'rt-tab-active']}
-          onclick={() => (activeTab = 'layout')}
-        >{m.editor_tab_layout()}</button>
-        {#each extraTabs as t (t.id)}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === t.id}
-            class={['rt-tab', activeTab === t.id && 'rt-tab-active']}
-            onclick={() => (activeTab = t.id)}
-          >
-            {#if t.iconName}<span class="mr-1 inline-flex"><Icon name={t.iconName} size={14} /></span>{:else if t.icon}<span class="mr-1">{t.icon}</span>{/if}{t.label}
-          </button>
-        {/each}
-      </div>
-
-      <!-- Pinned send island: undo / redo + the embedder's
-           trailing actions (Save / Send).  `shrink-0` so it
-           survives a narrow window; `border-l` plus a tiny inset
-           separates it from the scrolling tabs visually. -->
-      <div class="shrink-0 flex items-center gap-1 px-1 border-l border-surface-200 dark:border-surface-700">
-        <button class="tb" title={m.editor_undo_title()} aria-label={m.editor_undo()} onclick={() => doUndo()}><Icon name="undo" size={18} /></button>
-        <button class="tb" title={m.editor_redo_title()} aria-label={m.editor_redo()} onclick={() => doRedo()}><Icon name="redo" size={18} /></button>
-        {#if actionsTrailing}
-          {#if !actionsTrailingCompact}
-            <span class="w-px h-5 bg-surface-300 dark:bg-surface-600 mx-1"></span>
-          {/if}
-          {@render actionsTrailing()}
-        {/if}
-      </div>
-    </div>
-
-    <!-- Tab panel — flex row of large stacked-icon buttons.  Each
-         tab's content lives behind its own `{#if}` so swapping tabs
-         doesn't carry hidden DOM.  Dividers split logical sub-
-         groups within a panel for scannability.
-         #152: switched from flex-wrap to flex-nowrap +
-         overflow-x-auto so a narrow window scrolls the ribbon
-         horizontally instead of wrapping it onto a confusing
-         second row. -->
-    <div class="rt-tab-panel flex flex-nowrap items-center gap-0.5 px-2 py-1.5 min-h-12 overflow-x-auto">
-      {#if activeTab === 'format'}
-        <!-- Font family — wider trigger, dropdown menu. -->
-        <div class="inline-block">
-          <button
-            type="button"
-            class="rt-btn rt-btn-wide"
-            title={m.editor_font_title()}
-            onclick={(e) => {
-              if (!showFontPicker) fontPickerPos = anchorPopover(e)
-              showFontPicker = !showFontPicker
-            }}
-          >
-            <span class="rt-btn-icon" aria-hidden="true">𝐀</span>
-            <span class="rt-btn-label">{currentFontLabel()}</span>
-            <Icon name="caret-down" size={12} />
-          </button>
-          {#if showFontPicker}
-            <div
-              class="fixed z-60 mt-0 w-64 popover-opaque rounded-xl py-1 flex flex-col"
-              style="left: {Math.min(fontPickerPos.x, layoutViewport().width - 272)}px; top: {fontPickerPos.y}px;"
-              role="menu"
-              tabindex="-1"
-              onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => { if (e.key === 'Escape') { showFontPicker = false; fontPickerQuery = '' } }}
-            >
-              <div class="px-2 pt-1 pb-2 border-b border-surface-200 dark:border-surface-700">
-                <input
-                  type="search"
-                  class="input w-full text-sm px-2 py-1 rounded-lg"
-                  placeholder={m.editor_font_search({ count: systemFonts.length })}
-                  bind:value={fontPickerQuery}
-                />
-              </div>
-              <!-- Windowed scroll container — absolute-positions
-                   only the rows currently in (or close to) the
-                   viewport.  Total scroll height is reserved by
-                   a single spacer div sized to total*ROW_H so
-                   the scrollbar geometry matches an unwindowed
-                   list. -->
-              <div
-                bind:this={fontScrollEl}
-                class="max-h-72 overflow-y-auto"
-                onscroll={(e) => (fontScrollY = (e.currentTarget as HTMLDivElement).scrollTop)}
-              >
-                {#if fontWindow.total === 0}
-                  <p class="px-3 py-2 text-xs text-surface-500 italic">
-                    {m.editor_font_none({ query: fontPickerQuery })}
-                  </p>
-                {:else}
-                  <div style="position: relative; height: {fontWindow.total * FONT_ROW_H}px;">
-                    {#each fontWindow.slice as f, i (f.label)}
-                      <!-- Append `, sans-serif` to the preview's
-                           font-family stack so the row paints in
-                           a generic face *immediately* on mount;
-                           when the platform finishes resolving
-                           the requested family the glyphs swap
-                           in.  Beats the previous "blank row
-                           briefly visible after scroll" flash. -->
-                      <button
-                        type="button"
-                        class="absolute left-0 right-0 text-left px-3 text-sm leading-tight hover:bg-surface-200 dark:hover:bg-surface-800 truncate"
-                        style="top: {(fontWindow.start + i) * FONT_ROW_H}px; height: {FONT_ROW_H}px;{f.css ? ` font-family: ${f.css}, sans-serif;` : ''}"
-                        onclick={() => { setFont(f.css); fontPickerQuery = '' }}
-                      >{f.label}</button>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            </div>
-          {/if}
-        </div>
-
-        <span class="rt-divider"></span>
-
-        <!-- Text style -->
-        <button class="rt-btn {active('bold')}" title={m.editor_bold_title()} onclick={() => $editor?.chain().focus().toggleBold().run()}>
-          <span class="rt-btn-icon"><strong>B</strong></span>
-          <span class="rt-btn-label">{m.editor_bold()}</span>
-        </button>
-        <button class="rt-btn {active('italic')}" title={m.editor_italic_title()} onclick={() => $editor?.chain().focus().toggleItalic().run()}>
-          <span class="rt-btn-icon"><em>I</em></span>
-          <span class="rt-btn-label">{m.editor_italic()}</span>
-        </button>
-        <button class="rt-btn {active('underline')}" title={m.editor_underline_title()} onclick={() => $editor?.chain().focus().toggleUnderline().run()}>
-          <span class="rt-btn-icon"><u>U</u></span>
-          <span class="rt-btn-label">{m.editor_underline()}</span>
-        </button>
-        <button class="rt-btn {active('strike')}" title={m.editor_strike_title()} onclick={() => $editor?.chain().focus().toggleStrike().run()}>
-          <span class="rt-btn-icon"><s>S</s></span>
-          <span class="rt-btn-label">{m.editor_strike()}</span>
-        </button>
-
-        <span class="rt-divider"></span>
-
-        <!-- Colors -->
-        <label class="rt-btn cursor-pointer" title={m.editor_color_title()}>
-          <span class="rt-btn-icon"><Icon name="text-color" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_color()}</span>
-          <input type="color" class="w-0 h-0 opacity-0 absolute" onchange={setColor} />
-        </label>
-        <label class="rt-btn cursor-pointer" title={m.editor_highlight_title()}>
-          <span class="rt-btn-icon"><Icon name="highlight-text" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_highlight()}</span>
-          <input type="color" value="#fde68a" class="w-0 h-0 opacity-0 absolute" onchange={setHighlight} />
-        </label>
-
-        <span class="rt-divider"></span>
-
-        <!-- Clear formatting — strips marks AND collapses to plain
-             paragraph (the standard "Clear all formatting" action). -->
-        <button class="rt-btn" title={m.editor_clear_title()} onclick={clearFormatting}>
-          <span class="rt-btn-icon"><Icon name="clear" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_clear()}</span>
-        </button>
-      {:else if activeTab === 'insert'}
-        <!-- #317 — the click opens an inline popover, not
-             `window.prompt`, which is disabled in Tauri 2 webviews
-             and stole the editor's selection anyway. -->
-        <div class="inline-block">
-          <button
-            class="rt-btn {active('link')}"
-            title={m.editor_link_title()}
-            onclick={openLinkPopover}
-          >
-            <span class="rt-btn-icon"><Icon name="open-link" size={20} /></span>
-            <span class="rt-btn-label">{m.editor_link()}</span>
-          </button>
-          {#if showLinkPopover}
-            <!-- Pointer + key handlers exist only to shield the popover
-                 contents from the document-level click-outside-to-dismiss
-                 handler; they're not user-actionable. role="dialog" +
-                 aria-label gives the wrapper accurate ARIA semantics. -->
-            <div
-              role="dialog"
-              aria-label={m.editor_link_title()}
-              tabindex="-1"
-              class="fixed z-60 popover-opaque rounded-xl p-2 flex items-center gap-2"
-              style="left: {Math.min(linkPopoverPos.x, layoutViewport().width - 320)}px; top: {linkPopoverPos.y}px; width: 304px;"
-              onclick={(e) => e.stopPropagation()}
-              onmousedown={(e) => e.stopPropagation()}
-              onkeydown={(e) => e.stopPropagation()}
-            >
-              <input
-                bind:this={linkInputEl}
-                bind:value={linkUrlInput}
-                type="url"
-                placeholder="https://example.com"
-                class="flex-1 min-w-0 px-2 py-1 text-sm rounded-lg border border-surface-300 dark:border-surface-600 bg-surface-50 dark:bg-surface-900"
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    commitLink()
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault()
-                    showLinkPopover = false
-                  }
-                }}
-              />
-              <button
-                type="button"
-                class="text-xs px-2 py-1 rounded-lg bg-primary-500 text-white hover:bg-primary-600"
-                onclick={commitLink}
-              >{m.editor_link_apply()}</button>
-              {#if linkPopoverHasExisting}
-                <button
-                  type="button"
-                  class="text-xs px-2 py-1 rounded-lg text-error-500 hover:bg-primary-500/10"
-                  title={m.editor_link_remove_title()}
-                  onclick={removeLink}
-                >{m.editor_link_remove()}</button>
-              {/if}
-            </div>
-          {/if}
-        </div>
-        <button class="rt-btn" title={m.editor_image_title()} onclick={() => addImageFromFile()}>
-          <span class="rt-btn-icon"><Icon name="insert-image" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_image()}</span>
-        </button>
-        <button
-          class="rt-btn"
-          title={onrequestncimage ? m.editor_image_nextcloud_title() : m.editor_image_web_title()}
-          onclick={() => addImageFromNcOrUrl()}
-        >
-          <span class="rt-btn-icon"><Icon name={onrequestncimage ? 'cloud' : 'open-link'} size={20} /></span>
-          <span class="rt-btn-label">{onrequestncimage ? m.editor_image_nextcloud() : m.editor_image_web()}</span>
-        </button>
-
-        <span class="rt-divider"></span>
-
-        <!-- Table picker -->
-        <div class="inline-block" bind:this={tablePickerAnchor}>
-          <button
-            class="rt-btn"
-            title={m.editor_table_title()}
-            onclick={(e) => {
-              if (!showTablePicker) tablePickerPos = anchorPopover(e)
-              openTablePicker()
-            }}
-          >
-            <span class="rt-btn-icon"><Icon name="table" size={20} /></span>
-            <span class="rt-btn-label">{m.editor_table()}</span>
-          </button>
-          {#if showTablePicker}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              class="fixed z-60 p-2 popover-opaque rounded-xl"
-              style="left: {Math.min(tablePickerPos.x, layoutViewport().width - 200)}px; top: {tablePickerPos.y}px;"
-              onmouseleave={() => { tableHoverRows = 0; tableHoverCols = 0 }}
-              onkeydown={(e) => e.key === 'Escape' && (showTablePicker = false)}
-            >
-              <div class="text-xs text-surface-500 mb-1 text-center">
-                {tableHoverRows > 0 ? `${tableHoverRows} × ${tableHoverCols}` : m.editor_table_size()}
-              </div>
-              <div class="grid gap-0.5" style="grid-template-columns: repeat({TABLE_GRID}, 1fr)">
-                {#each { length: TABLE_GRID } as _, r}
-                  {#each { length: TABLE_GRID } as _, c}
-                    <button
-                      type="button"
-                      aria-label={m.editor_table_cell({ rows: r + 1, columns: c + 1 })}
-                      class="w-4 h-4 border rounded-sm cursor-pointer transition-colors
-                        {r < tableHoverRows && c < tableHoverCols
-                          ? 'bg-primary-500/40 border-primary-500'
-                          : 'bg-surface-100 dark:bg-surface-700 border-surface-300 dark:border-surface-600'}"
-                      onmouseenter={() => { tableHoverRows = r + 1; tableHoverCols = c + 1 }}
-                      onclick={() => insertTable(r + 1, c + 1)}
-                      tabindex="-1"
-                    ></button>
-                  {/each}
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </div>
-
-        <button class="rt-btn" title={m.editor_rule_title()} onclick={() => cmd().setHorizontalRule().run()}>
-          <span class="rt-btn-icon">―</span>
-          <span class="rt-btn-label">{m.editor_rule()}</span>
-        </button>
-
-        <span class="rt-divider"></span>
-
-        <!-- Emoji picker — popup grid of curated emojis (#103
-             follow-up).  Click outside or pick an emoji to dismiss. -->
-        <div class="inline-block">
-          <button
-            class="rt-btn"
-            title={m.editor_emoji_title()}
-            onclick={(e) => {
-              if (!showEmojiPicker) emojiPickerPos = anchorPopover(e)
-              showEmojiPicker = !showEmojiPicker
-            }}
-          >
-            <span class="rt-btn-icon"><Icon name="emoji" size={20} /></span>
-            <span class="rt-btn-label">{m.editor_emoji()}</span>
-          </button>
-          {#if showEmojiPicker}
-            <div
-              class="fixed z-60"
-              style="left: {Math.min(emojiPickerPos.x, layoutViewport().width - 360)}px; top: {emojiPickerPos.y}px;"
-              role="menu"
-              tabindex="-1"
-              onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => e.key === 'Escape' && (showEmojiPicker = false)}
-            >
-              <EmojiPicker allowClear={false} onpick={(e) => insertEmoji(e)} />
-            </div>
-          {/if}
-        </div>
-
-        <span class="rt-divider"></span>
-
-        <!-- Table editing tools — visible always, but disabled when
-             the cursor isn't inside a table.  Sits in the Insert
-             tab next to the table-creation picker so the user
-             reaches for one ribbon section regardless of whether
-             they're creating or editing.  Background-colour input
-             writes to a custom `backgroundColor` attribute on the
-             cell (TableCell extension above) which renders as
-             inline `style="background-color: …"` for cross-client
-             email compatibility. -->
-        {const tblOn = $derived(tableActive())}
-        <button class="rt-btn" title={m.editor_row_above_title()} disabled={!tblOn} onclick={tblAddRowAbove}>
-          <span class="rt-btn-icon"><Icon name="insert-row-above" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_row_above()}</span>
-        </button>
-        <button class="rt-btn" title={m.editor_row_below_title()} disabled={!tblOn} onclick={tblAddRowBelow}>
-          <span class="rt-btn-icon"><Icon name="insert-row-below" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_row_below()}</span>
-        </button>
-        <button class="rt-btn" title={m.editor_column_left_title()} disabled={!tblOn} onclick={tblAddColLeft}>
-          <span class="rt-btn-icon"><Icon name="insert-column-left" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_column_left()}</span>
-        </button>
-        <button class="rt-btn" title={m.editor_column_right_title()} disabled={!tblOn} onclick={tblAddColRight}>
-          <span class="rt-btn-icon"><Icon name="insert-column-right" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_column_right()}</span>
-        </button>
-        <button class="rt-btn" title={m.editor_row_delete_title()} disabled={!tblOn} onclick={tblDeleteRow}>
-          <span class="rt-btn-icon"><Icon name="delete-row" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_row_delete()}</span>
-        </button>
-        <button class="rt-btn" title={m.editor_column_delete_title()} disabled={!tblOn} onclick={tblDeleteCol}>
-          <span class="rt-btn-icon"><Icon name="delete-column" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_column_delete()}</span>
-        </button>
-        <label class={['rt-btn cursor-pointer', !tblOn && 'opacity-50']} title={m.editor_cell_color_title()}>
-          <span class="rt-btn-icon"><Icon name="highlight-text" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_cell_color()}</span>
-          <input type="color" class="w-0 h-0 opacity-0 absolute" disabled={!tblOn} onchange={tblSetCellColor} />
-        </label>
-        <button class="rt-btn" title={m.editor_cell_clear_title()} disabled={!tblOn} onclick={tblClearCellColor}>
-          <span class="rt-btn-icon"><Icon name="clear" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_cell_clear()}</span>
-        </button>
-        <button class="rt-btn" title={m.editor_table_delete_title()} disabled={!tblOn} onclick={tblDelete}>
-          <span class="rt-btn-icon"><Icon name="trash" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_table_delete()}</span>
-        </button>
-      {:else if activeTab === 'layout'}
-        <!-- Headings -->
-        <button class="rt-btn {active('heading', { level: 1 })}" title={m.editor_heading({ level: 1 })} onclick={() => toggleHeading(1)}>
-          <span class="rt-btn-icon">H₁</span>
-          <span class="rt-btn-label">{m.editor_heading({ level: 1 })}</span>
-        </button>
-        <button class="rt-btn {active('heading', { level: 2 })}" title={m.editor_heading({ level: 2 })} onclick={() => toggleHeading(2)}>
-          <span class="rt-btn-icon">H₂</span>
-          <span class="rt-btn-label">{m.editor_heading({ level: 2 })}</span>
-        </button>
-        <button class="rt-btn {active('heading', { level: 3 })}" title={m.editor_heading({ level: 3 })} onclick={() => toggleHeading(3)}>
-          <span class="rt-btn-icon">H₃</span>
-          <span class="rt-btn-label">{m.editor_heading({ level: 3 })}</span>
-        </button>
-
-        <span class="rt-divider"></span>
-
-        <!-- Lists -->
-        <button class="rt-btn {active('bulletList')}" title={m.editor_bullets_title()} onclick={() => $editor?.chain().focus().toggleBulletList().run()}>
-          <span class="rt-btn-icon"><Icon name="bullet-list" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_bullets()}</span>
-        </button>
-        <button class="rt-btn {active('orderedList')}" title={m.editor_numbered_title()} onclick={() => $editor?.chain().focus().toggleOrderedList().run()}>
-          <span class="rt-btn-icon"><Icon name="numbered-list" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_numbered()}</span>
-        </button>
-
-        <span class="rt-divider"></span>
-
-        <!-- Alignment -->
-        <button class="rt-btn {activeAttrs({ textAlign: 'left' })}" title={m.editor_left_title()} onclick={() => $editor?.chain().focus().setTextAlign('left').run()}>
-          <span class="rt-btn-icon"><Icon name="align-left" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_left()}</span>
-        </button>
-        <button class="rt-btn {activeAttrs({ textAlign: 'center' })}" title={m.editor_center_title()} onclick={() => $editor?.chain().focus().setTextAlign('center').run()}>
-          <span class="rt-btn-icon"><Icon name="align-center" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_center()}</span>
-        </button>
-        <button class="rt-btn {activeAttrs({ textAlign: 'right' })}" title={m.editor_right_title()} onclick={() => $editor?.chain().focus().setTextAlign('right').run()}>
-          <span class="rt-btn-icon"><Icon name="align-right" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_right()}</span>
-        </button>
-        <button class="rt-btn {activeAttrs({ textAlign: 'justify' })}" title={m.editor_justify()} onclick={() => $editor?.chain().focus().setTextAlign('justify').run()}>
-          <span class="rt-btn-icon"><Icon name="justify" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_justify()}</span>
-        </button>
-
-        <span class="rt-divider"></span>
-
-        <button class="rt-btn {active('blockquote')}" title={m.editor_quote_title()} onclick={() => cmd().toggleBlockquote().run()}>
-          <span class="rt-btn-icon"><Icon name="quote" size={20} /></span>
-          <span class="rt-btn-label">{m.editor_quote()}</span>
-        </button>
-      {:else}
-        {#each extraTabs as t (t.id)}
-          {#if activeTab === t.id}
-            {@render t.content()}
-          {/if}
-        {/each}
-      {/if}
-    </div>
+        <span class="uk-grow uk-el">{s.label}</span>
+        <Icon name="caret-down" size={12} />
+      </button>
+    {/each}
+    <span class="uk-sep"></span>
+    {@render letter('bold', m.editor_bold().charAt(0), m.editor_bold_title(), 'font-bold', () => cmd().toggleBold().run())}
+    {@render letter('italic', m.editor_italic().charAt(0), m.editor_italic_title(), 'italic', () => cmd().toggleItalic().run())}
+    {@render letter('underline', 'U', m.editor_underline_title(), 'underline', () => cmd().toggleUnderline().run())}
+    {@render letter('strike', 'S', m.editor_strike_title(), 'line-through', () => cmd().toggleStrike().run())}
+    <label class="uk-ib t cursor-pointer" title={m.editor_color_title()}>
+      <Icon name="text-color" size={16} />
+      <input type="color" class="absolute h-0 w-0 opacity-0" aria-label={m.editor_color_title()} onchange={setColor} />
+    </label>
+    <label class="uk-ib t cursor-pointer" title={m.editor_highlight_title()}>
+      <Icon name="highlight-text" size={16} />
+      <input type="color" value="#fde68a" class="absolute h-0 w-0 opacity-0" aria-label={m.editor_highlight_title()} onchange={setHighlight} />
+    </label>
+    <span class="uk-sep"></span>
+    {@render tool('bullet-list', m.editor_bullets_title(), () => cmd().toggleBulletList().run(), isActive('bulletList'))}
+    {@render tool('numbered-list', m.editor_numbered_title(), () => cmd().toggleOrderedList().run(), isActive('orderedList'))}
+    {@render opener('align', currentAlignment.icon, m.editor_align(), (e) => openPopover('align', e))}
+    <span class="uk-sep"></span>
+    {@render opener('link', 'share-links', m.editor_link_title(), openLinkPopover, isActive('link'))}
+    {@render opener('image', 'insert-image', m.editor_image(), (e) => openPopover('image', e))}
+    {@render opener('table', 'table', m.editor_table_title(), openTablePicker, tableActive())}
+    {@render opener('emoji', 'emoji', m.editor_emoji_title(), (e) => openPopover('emoji', e))}
+    {@render tool('eraser', m.editor_clear_title(), clearFormatting)}
+    {#if actionsTrailing}
+      <span class="uk-grow"></span>
+      {@render actionsTrailing()}
+    {/if}
   </div>
+{/snippet}
+
+{#if $editor}
+<!-- `h-full min-h-0` lets the text fill whatever height the parent gives.
+     In a parent without a height the editor keeps its own minimum. -->
+<div class="flex h-full min-h-0 flex-col">
+  {#if toolbar === 'top'}{@render formatting()}{/if}
 
   {#if remoteHidden}
-    <RemoteImagesBanner onshow={showRemote} />
+    <div class="px-3 pt-3"><RemoteImagesBanner onshow={showRemote} /></div>
   {/if}
 
-  <!-- Editor area. `flex-1 min-h-0` lets it shrink/grow with the
-       wrapper's available height; `overflow-y-auto` scrolls internally
-       once the content exceeds what fits. When the Compose modal is
-       resized taller, this is what absorbs the new space. -->
-  <div class="flex-1 min-h-0 border border-surface-200 dark:border-surface-700 rounded-b-lg glass-writing-surface overflow-y-auto">
+  <div class="uk-scr">
     <EditorContent editor={$editor} />
+    {@render below?.()}
   </div>
+
+  {#if toolbar === 'bottom'}{@render formatting()}{/if}
 </div>
+
+{#if popover}
+  <div
+    class={['uk-menu fixed! z-60!', popover === 'emoji' && 'min-w-0! bg-transparent! p-0! shadow-none!', popover === 'align' && 'min-w-0!']}
+    style={popoverPlace}
+    role={popover === 'link' ? 'dialog' : 'menu'}
+    aria-label={popover === 'link' ? m.editor_link_title() : undefined}
+    tabindex="-1"
+    onmousedown={(e) => e.stopPropagation()}
+  >
+    {#if popover === 'font'}
+      <input
+        type="search"
+        class="uk-fld mb-1.5 h-8!"
+        placeholder={m.editor_font_search({ count: systemFonts.length })}
+        aria-label={m.editor_font_search({ count: systemFonts.length })}
+        bind:value={fontPickerQuery}
+      />
+      <!-- Only the rows in and near the visible part exist; the box inside
+           keeps the full height for the scrollbar. -->
+      <div
+        bind:this={fontScrollEl}
+        class="max-h-72 w-[252px] overflow-y-auto"
+        onscroll={(e) => (fontScrollY = e.currentTarget.scrollTop)}
+      >
+        {#if fontWindow.total === 0}
+          <p class="uk-sm uk-m px-2.5 py-2">{m.editor_font_none({ query: fontPickerQuery })}</p>
+        {:else}
+          <div class="relative" style="height: {fontWindow.total * FONT_ROW_H}px">
+            {#each fontWindow.slice as f, i (f.label)}
+              <!-- The generic face paints at once, until the asked one is
+                   loaded. -->
+              <button
+                type="button"
+                role="menuitem"
+                class="uk-el absolute inset-x-0 rounded-lg px-2.5 text-start text-sm hover:bg-(--uk-hover)"
+                style="top: {(fontWindow.start + i) * FONT_ROW_H}px; height: {FONT_ROW_H}px;{f.css ? ` font-family: ${f.css}, sans-serif;` : ''}"
+                onclick={() => {
+                  setFont(f.css)
+                  fontPickerQuery = ''
+                }}
+              >
+                {f.label}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {:else if popover === 'style'}
+      {#each styles as s (s.label)}
+        <button type="button" class="uk-mi" role="menuitemradio" aria-checked={s.on()} onclick={() => pick(s.set)}>
+          <span class="uk-grow">{s.label}</span>
+          {#if s.label === currentStyle}<Icon name="check" size={16} />{/if}
+        </button>
+      {/each}
+      <div class="uk-ms"></div>
+      <button type="button" class="uk-mi" role="menuitem" onclick={() => pick(() => cmd().setHorizontalRule().run())}>
+        {m.editor_rule_title()}
+      </button>
+    {:else if popover === 'align'}
+      <div class="uk-r gap-0.5!">
+        {#each alignments as a (a.value)}
+          {@render tool(a.icon, a.label, () => pick(() => cmd().setTextAlign(a.value).run()), isAligned(a.value))}
+        {/each}
+      </div>
+    {:else if popover === 'link'}
+      <div class="uk-r w-[308px] p-1">
+        <input
+          bind:this={linkInputEl}
+          bind:value={linkUrlInput}
+          type="url"
+          placeholder="https://example.com"
+          aria-label={m.editor_link()}
+          class="uk-fld h-8!"
+          onkeydown={(e) => {
+            if (e.key !== 'Enter') return
+            e.preventDefault()
+            commitLink()
+          }}
+        />
+        <button type="button" class="uk-btn pri sml" onclick={commitLink}>{m.editor_link_apply()}</button>
+        {#if linkPopoverHasExisting}
+          <button type="button" class="uk-ib t d" title={m.editor_link_remove_title()} aria-label={m.editor_link_remove_title()} onclick={removeLink}>
+            <Icon name="trash" size={16} />
+          </button>
+        {/if}
+      </div>
+    {:else if popover === 'image'}
+      <button type="button" class="uk-mi" role="menuitem" title={m.editor_image_title()} onclick={() => pick(addImageFromFile)}>
+        <Icon name="insert-image" size={18} />
+        {m.editor_image_file()}
+      </button>
+      <button type="button" class="uk-mi" role="menuitem" onclick={() => pick(addImageFromNcOrUrl)}>
+        <Icon name={onrequestncimage ? 'cloud' : 'open-link'} size={18} />
+        {onrequestncimage ? m.editor_image_nextcloud_title() : m.editor_image_web_title()}
+      </button>
+    {:else if popover === 'table'}
+      <div class="p-1.5" role="presentation" onmouseleave={() => (tableHoverRows = tableHoverCols = 0)}>
+        <p class="uk-sm uk-m pb-1.5">
+          {tableHoverRows > 0 ? `${tableHoverRows} × ${tableHoverCols}` : m.editor_table_size()}
+        </p>
+        <div class="grid w-fit gap-1" style="grid-template-columns: repeat({TABLE_GRID}, 1fr)">
+          {#each { length: TABLE_GRID } as _, r}
+            {#each { length: TABLE_GRID } as _, c}
+              <button
+                type="button"
+                tabindex="-1"
+                aria-label={m.editor_table_cell({ rows: r + 1, columns: c + 1 })}
+                class={['size-[22px] rounded-sm', r < tableHoverRows && c < tableHoverCols ? 'bg-(--uk-soft2) shadow-[inset_0_0_0_1px_var(--uk-acc)]' : 'shadow-[inset_0_0_0_1px_var(--uk-line2)]']}
+                onmouseenter={() => {
+                  tableHoverRows = r + 1
+                  tableHoverCols = c + 1
+                }}
+                onclick={() => insertTable(r + 1, c + 1)}
+              ></button>
+            {/each}
+          {/each}
+        </div>
+      </div>
+      {#if tableActive()}
+        <div class="uk-ms"></div>
+        <div class="uk-r gap-0.5! px-1">
+          {@render tool('insert-row-above', m.editor_row_above_title(), tblAddRowAbove)}
+          {@render tool('insert-row-below', m.editor_row_below_title(), tblAddRowBelow)}
+          {@render tool('insert-column-left', m.editor_column_left_title(), tblAddColLeft)}
+          {@render tool('insert-column-right', m.editor_column_right_title(), tblAddColRight)}
+          {@render tool('delete-row', m.editor_row_delete_title(), tblDeleteRow)}
+          {@render tool('delete-column', m.editor_column_delete_title(), tblDeleteCol)}
+        </div>
+        <div class="uk-ms"></div>
+        <!-- Written as an inline style, which every mail program shows. -->
+        <label class="uk-mi cursor-pointer" title={m.editor_cell_color_title()}>
+          <Icon name="highlight-text" size={18} />
+          {m.editor_cell_color()}
+          <input type="color" class="absolute h-0 w-0 opacity-0" onchange={tblSetCellColor} />
+        </label>
+        <button type="button" class="uk-mi" role="menuitem" title={m.editor_cell_clear_title()} onclick={() => pick(tblClearCellColor)}>
+          <Icon name="clear" size={18} />
+          {m.editor_cell_clear()}
+        </button>
+        <button type="button" class="uk-mi d" role="menuitem" onclick={() => pick(tblDelete)}>
+          <Icon name="trash" size={18} />
+          {m.editor_table_delete_title()}
+        </button>
+      {/if}
+    {:else}
+      <EmojiPicker allowClear={false} onpick={(e) => insertEmoji(e)} />
+    {/if}
+  </div>
+{/if}
 
 <!-- ── `@` contact picker popup ────────────────────────────
      `position: fixed` anchored to the trigger char's bounding rect
@@ -2448,21 +1919,18 @@
      popup never lingers in the DOM tree when no `@` is active. -->
 {#if mentionPicker.visible}
   <ul
-    class="fixed z-60 max-h-72 min-w-72 overflow-y-auto popover-opaque rounded-xl py-1 text-sm"
+    class="uk-menu fixed! z-60! max-h-72 min-w-72 overflow-y-auto"
     style="left: {mentionPicker.position.left}px; top: {mentionPicker.position.top}px;"
     role="listbox"
   >
     {#if mentionPicker.items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500">{m.editor_no_contacts()}</li>
+      <li class="uk-sm uk-m px-2.5 py-2">{m.editor_no_contacts()}</li>
     {:else}
       {#each mentionPicker.items as c, i (c.id)}
         <li
           role="option"
           aria-selected={i === mentionPicker.selectedIndex}
-          class="flex items-center gap-3 px-3 py-1.5 cursor-pointer
-                 {i === mentionPicker.selectedIndex
-                   ? 'bg-primary-500/15'
-                   : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
+          class={['uk-mi cursor-pointer', i === mentionPicker.selectedIndex && 'bg-(--uk-hover)']}
           onmousedown={(e) => {
             // mousedown so we commit before the editor sees a
             // focus-loss and tears the popup down.
@@ -2470,20 +1938,10 @@
             mentionPicker.command?.(c)
           }}
         >
-          {#if c.photoUrl}
-            <img src={c.photoUrl} alt="" loading="lazy"
-                 class="w-7 h-7 rounded-full object-cover shrink-0" />
-          {:else}
-            <div class="w-7 h-7 rounded-full bg-surface-300 dark:bg-surface-700
-                        flex items-center justify-center text-[10px] font-semibold shrink-0">
-              {c.label.trim().charAt(0).toUpperCase() || '?'}
-            </div>
-          {/if}
+          <Avatar photo={c.photoUrl} displayName={c.label} size={28} />
           <div class="flex-1 min-w-0">
-            <p class="font-medium truncate">{c.label}</p>
-            <p class="text-xs text-surface-500 truncate">
-              {c.email}{#if c.hint} · {c.hint}{/if}
-            </p>
+            <p class="uk-el font-medium">{c.label}</p>
+            <p class="uk-sm uk-m uk-el">{c.email}{c.hint ? `, ${c.hint}` : ''}</p>
           </div>
         </li>
         <!-- Divider after the last `participants` row, but only when
@@ -2493,7 +1951,7 @@
               && i < mentionPicker.items.length - 1}
           <li
             aria-hidden="true"
-            class="my-1 mx-2 border-t border-surface-200 dark:border-surface-700"
+            class="uk-ms"
           ></li>
         {/if}
       {/each}
@@ -2513,12 +1971,12 @@
        allocating the popup at all in the common case where the
        user never types `/`. -->
   <ul
-    class="fixed z-60 max-h-72 min-w-64 overflow-y-auto popover-opaque rounded-xl py-1 text-sm"
-    style="left: {attachmentPicker.position.left}px; top: {attachmentPicker.position.top}px; display: {attachmentPicker.visible ? 'block' : 'none'};"
+    class="uk-menu fixed! z-60! max-h-72 min-w-64 overflow-y-auto"
+    style="left: {attachmentPicker.position.left}px; top: {attachmentPicker.position.top}px; display: {attachmentPicker.visible ? 'flex' : 'none'};"
     role="listbox"
   >
     {#if attachmentPicker.items.length === 0}
-      <li class="px-3 py-2 text-xs text-surface-500">{m.editor_no_attachments()}</li>
+      <li class="uk-sm uk-m px-2.5 py-2">{m.editor_no_attachments()}</li>
     {:else}
       {#each attachmentPicker.items as a, i (a.content_id)}
         {const thumb = $derived(thumbUrlSync({
@@ -2534,10 +1992,7 @@
         <li
           role="option"
           aria-selected={i === attachmentPicker.selectedIndex}
-          class="flex items-center gap-2 px-3 py-1.5 cursor-pointer
-                 {i === attachmentPicker.selectedIndex
-                   ? 'bg-primary-500/15'
-                   : 'hover:bg-surface-200 dark:hover:bg-surface-800'}"
+          class={['uk-mi cursor-pointer', i === attachmentPicker.selectedIndex && 'bg-(--uk-hover)']}
           onmousedown={(e) => {
             e.preventDefault()
             attachmentPicker.command?.(a)
@@ -2547,7 +2002,7 @@
             <img
               src={thumb}
               alt=""
-              class="w-7 h-7 object-cover rounded-sm shrink-0 bg-surface-200 dark:bg-surface-800"
+              class="w-7 h-7 object-cover rounded-sm shrink-0 bg-(--uk-raised)"
             />
           {:else}
             <FileTypeIcon contentType={a.content_type ?? null} filename={a.filename} class="w-7 h-7" />

@@ -1,11 +1,7 @@
 <script lang="ts">
   /**
-   * TalkView — sidebar-routed full-pane Nextcloud Talk room list.
-   *
-   * Mirrors `FilesView`'s shape (header + scrollable body + footer)
-   * so the integration views feel like one app. Three actions per
-   * room: open in browser, share link in email, and (at the top)
-   * "+ New room" to create a fresh one.
+   * TalkView: the rooms of a Nextcloud account in a table, to open them,
+   * to mail their link, to delete and to create them.
    *
    * # Why we don't cache rooms
    *
@@ -17,12 +13,12 @@
 
   import * as api from './api'
   import { useNextcloudSource } from './nextcloudSource.svelte'
-  import { formatRelative } from './relativeTime'
+  import { formatDay } from './relativeTime'
   import { formatError } from './errors'
   import CreateTalkRoomModal, { type TalkRoom } from './CreateTalkRoomModal.svelte'
   import type { ComposeInitial } from './Compose.svelte'
   import Icon, { type IconName } from './Icon.svelte'
-  import Select from './Select.svelte'
+  import NcAccountNav from './NcAccountNav.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
@@ -44,37 +40,18 @@
   let loading = $state(false)
   let error = $state('')
   let showCreate = $state(false)
-  /** Archived rooms live behind a collapsible header at the bottom
-      of the list — most users rarely care about them, so we default
-      to collapsed and let them expand on demand.  Persisted only
-      for the lifetime of the view (no localStorage); reopening
-      TalkView starts collapsed again, which matches what NC's
-      web UI does. */
-  let showArchived = $state(false)
-  /** Free-text filter applied client-side to the room list.  Case-
-   *  insensitive substring match against `display_name`.  The active
-   *  / archived split is applied *after* the filter so an archived
-   *  room matching the query still shows up under the Archived
-   *  collapsible (and the filter result auto-expands that section). */
+  /** Filters by name. */
   let searchQuery = $state('')
   const filteredRooms = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return rooms
     return rooms.filter((r) => r.display_name.toLowerCase().includes(q))
   })
-  const activeRooms = $derived(filteredRooms.filter((r) => !r.is_archived))
-  const archivedRooms = $derived(filteredRooms.filter((r) => r.is_archived))
-
-  /** Auto-expand the Archived collapsible when a search query is
-   *  active and only archived rooms match — without this the user
-   *  would search and see "no rooms" even though the section just
-   *  needs to be opened.  Clearing the query doesn't re-collapse;
-   *  that would feel jumpy. */
-  $effect(() => {
-    if (searchQuery.trim() && activeRooms.length === 0 && archivedRooms.length > 0) {
-      showArchived = true
-    }
-  })
+  /** Archived rooms come last. */
+  const shownRooms = $derived([
+    ...filteredRooms.filter((r) => !r.is_archived),
+    ...filteredRooms.filter((r) => r.is_archived),
+  ])
 
   async function refresh(opts: { silent?: boolean } = {}) {
     if (!accountId) return
@@ -84,9 +61,6 @@
     if (!opts.silent) error = ''
     try {
       const list = await api.talk.listTalkRooms({ ncId: accountId })
-      // Sort by last activity desc within each group; the template
-      // splits active vs. archived into two visual sections so we
-      // don't need to interleave them here.
       list.sort((a, b) => b.last_activity - a.last_activity)
       if (isCurrent()) rooms = list
     } catch (e) {
@@ -144,196 +118,111 @@
     rooms = [room, ...rooms.filter((r) => r.token !== room.token)]
   }
 
-  /** Stroke-icon name for each Talk room kind.  One-to-one
-   *  rooms = single contact silhouette; group / public meeting
-   *  rooms = the calendar glyph (Talk rooms are anchored to a
-   *  scheduled meeting in the user's mental model);
-   *  changelog = info. */
-  function roomTypeIcon(t: TalkRoom['room_type']): IconName {
-    if (t === 'one_to_one') return 'contacts'
-    if (t === 'changelog') return 'info'
-    return 'calendar'
+  function kindOf(room: TalkRoom): string {
+    if (room.is_archived) return m.talk_view_archived()
+    if (room.room_type === 'one_to_one') return m.talk_view_kind_direct()
+    if (room.room_type === 'public') return m.talk_view_kind_open()
+    if (room.room_type === 'changelog') return m.talk_view_kind_changelog()
+    return m.talk_view_kind_group()
+  }
+  function iconOf(room: TalkRoom): IconName {
+    if (room.is_archived) return 'archive'
+    if (room.room_type === 'one_to_one') return 'contacts'
+    if (room.room_type === 'changelog') return 'info'
+    return 'meetings'
   }
 </script>
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522): title above its icon-only actions,
-       docked LEFT so the controls stay in the viewing angle near
-       the content columns on wide monitors; search centered; the
-       empty right slot mirrors the left one so the search doesn't
-       drift as the left cluster's width changes.  Same layout as
-       SharesView / FilesView / ContactsView. -->
-  <div
-    class="flex items-center gap-3 px-6 py-3 border-b glass-panel"
-  >
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.talk_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-        <!-- Primary CTA: "New room" stays filled-primary so it still
-             reads as the page's main action.  Icon-only via the
-             shared `plus` glyph; tooltip + aria-label carry the
-             label for keyboard / screen-reader users. -->
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={!accountId}
-          onclick={() => (showCreate = true)}
-          title={m.talk_view_new_room_title()}
-          aria-label={m.talk_view_new_room()}
-        ><Icon name="plus" size={14} /></button>
-        <button
-          class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-          disabled={!accountId || loading}
-          onclick={() => refresh()}
-          title={loading ? m.talk_view_refreshing() : m.talk_view_refresh_title()}
-          aria-label={loading ? m.talk_view_refreshing() : m.talk_view_refresh()}
-        ><Icon name={loading ? 'loading' : 'refresh'} size={14} /></button>
-      </div>
-    </div>
-    <div class="flex-1 flex justify-center min-w-0">
-      <SearchInput
-        bind:value={searchQuery}
-        placeholder={m.talk_view_search_placeholder()}
-        class="w-full max-w-md"
-      />
-    </div>
-    <div class="flex-1"></div>
+<aside class="uk-side" aria-label={m.shell_nav_talk()}>
+  <button class="uk-btn pri flex-none" disabled={!accountId} title={m.talk_view_new_room_title()} onclick={() => (showCreate = true)}>
+    <Icon name="plus" size={18} />
+    {m.talk_view_new_room()}
+  </button>
+  <NcAccountNav {accounts} {accountId} onselect={(id) => void source.select(id)} />
+</aside>
+
+<main class="uk-sheet flex-col">
+  <div class="uk-bar">
+    <h1 class="uk-h2 uk-grow uk-el">{m.shell_nav_talk()}</h1>
+    <SearchInput bind:value={searchQuery} placeholder={m.talk_view_search_placeholder()} class="uk-hide-s w-[220px]" />
+    <button
+      class="uk-ib"
+      disabled={!accountId || loading}
+      title={loading ? m.talk_view_refreshing() : m.talk_view_refresh_title()}
+      aria-label={loading ? m.talk_view_refreshing() : m.talk_view_refresh_title()}
+      onclick={() => refresh()}
+    >
+      <Icon name={loading ? 'loading' : 'refresh'} size={18} />
+    </button>
   </div>
-
-  {#if accounts.length === 0}
-    <div class="p-6 text-sm text-surface-500">
-      {@html m.talk_view_no_account_html()}
-    </div>
-  {:else}
-    {#if accounts.length > 1}
-      <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <label for="talk-account" class="text-xs text-surface-500">{m.talk_view_account_label()}</label>
-        <Select
-          id="talk-account"
-          size="sm"
-          class="w-72 max-w-full"
-          value={accountId}
-          placeholder={m.talk_view_account_placeholder()}
-          options={accounts.map((a) => ({
-            value: a.id,
-            label: `${a.display_name ?? a.username} (${a.server_url})`,
-          }))}
-          onchange={(v) => void source.select(v)}
-        />
-      </div>
-    {/if}
-
-    {#if error}
-      <p class="px-5 py-2 text-sm text-error-500">{error}</p>
-    {/if}
-
-    {#if !accountId}
-      <p class="p-6 text-sm text-surface-500">{m.talk_view_pick_account_hint()}</p>
-    {:else if loading && rooms.length === 0}
-      <p class="p-6 text-sm text-surface-500">{m.talk_view_loading()}</p>
-    {:else if rooms.length === 0}
-      <div class="p-6 text-sm text-surface-500">
-        {m.talk_view_empty({ button: m.talk_view_new_room() })}
-      </div>
-    {:else if filteredRooms.length === 0}
-      <!-- Non-empty room list but the filter narrowed everything
-           to zero — distinct empty state so the user knows the
-           search has hit zero rather than the account having no
-           rooms at all. -->
-      <p class="p-6 text-sm text-surface-500">{m.talk_view_no_matches()}</p>
-    {:else}
-      {#snippet roomRow(room: TalkRoom)}
-        <li class="px-5 py-3 flex items-center gap-3 hover:bg-primary-500/10 {room.is_archived ? 'opacity-60' : ''}">
-          <span class="flex-shrink-0 text-surface-600 dark:text-surface-300"><Icon name={roomTypeIcon(room.room_type)} size={20} /></span>
-
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2">
-              <span class="font-medium truncate">{room.display_name}</span>
-              {#if room.unread_messages > 0}
-                <span
-                  class="badge text-xs flex-shrink-0
-                         {room.unread_mention ? 'preset-filled-error-500' : 'preset-filled-primary-500'}"
-                  title={room.unread_mention ? m.talk_view_mentioned() : m.talk_view_unread()}
-                >{room.unread_messages}</span>
-              {/if}
-            </div>
-            <p class="text-xs text-surface-500 truncate">
-              {formatRelative(room.last_activity)}
-            </p>
-          </div>
-
-          <!-- Per-row icon-only action buttons.  Class string
-               matches the canonical pattern in CLAUDE.md so every
-               row's set of actions reads as siblings of one shape;
-               only the destructive (delete) variant adds the
-               red-on-hover overlay so it stays calm at rest. -->
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-            onclick={() => shareRoom(room)}
-            title={m.talk_view_share_link_title()}
-            aria-label={m.talk_view_share_link()}
-          ><Icon name="share-links" size={14} /></button>
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-            onclick={() => openRoom(room)}
-            title={m.talk_view_open_title()}
-            aria-label={m.talk_view_open()}
-          ><Icon name="open-link" size={14} /></button>
-          <button
-            class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-            disabled={deletingToken === room.token}
-            onclick={() => void deleteRoom(room)}
-            title={deletingToken === room.token ? m.talk_view_deleting() : m.talk_view_delete_title()}
-            aria-label={deletingToken === room.token ? m.talk_view_deleting() : m.talk_view_delete()}
-          ><Icon name={deletingToken === room.token ? 'loading' : 'trash'} size={14} /></button>
-        </li>
-      {/snippet}
-      <div class="flex-1 overflow-y-auto flex flex-col">
-        <ul class="divide-y divide-surface-200 dark:divide-surface-800">
-          {#each activeRooms as room (room.token)}
-            {@render roomRow(room)}
-          {/each}
-        </ul>
-        {#if archivedRooms.length > 0}
-          <!-- Collapsible archived divider — clicking the header
-               toggles a section that lists every archived room.
-               Defaults collapsed; the chevron + count tells the
-               user there's something hidden without forcing
-               them to scroll past dimmed rows they rarely
-               touch. -->
-          <button
-            type="button"
-            class="w-full px-5 py-3 flex items-center gap-3 text-sm text-surface-500 hover:text-surface-700 dark:hover:text-surface-200 group"
-            onclick={() => (showArchived = !showArchived)}
-            aria-expanded={showArchived}
-          >
-            <span class="inline-flex items-center gap-2 shrink-0">
-              <span
-                class="inline-flex transition-transform"
-                style="transform: rotate({showArchived ? 90 : 0}deg)"
-                aria-hidden="true"
-              ><Icon name="caret-right" size={14} /></span>
-              <span class="font-medium">{m.talk_view_archived()}</span>
-              <span class="text-xs">({archivedRooms.length})</span>
-            </span>
-            <span class="flex-1 h-px bg-surface-200 dark:bg-surface-700 group-hover:bg-surface-300 dark:group-hover:bg-surface-600 transition-colors"></span>
-          </button>
-          {#if showArchived}
-            <ul class="divide-y divide-surface-200 dark:divide-surface-800">
-              {#each archivedRooms as room (room.token)}
-                {@render roomRow(room)}
-              {/each}
-            </ul>
-          {/if}
-        {/if}
-      </div>
-    {/if}
+  {#if error}
+    <div class="uk-note err mx-5 mt-4" role="alert"><span class="uk-tx">{error}</span></div>
   {/if}
-</div>
+  <div class="uk-scr uk-tw">
+    {#if accounts.length === 0}
+      <p class="uk-empty">{@html m.talk_view_no_account_html()}</p>
+    {:else if loading && rooms.length === 0}
+      <p class="uk-empty">{m.talk_view_loading()}</p>
+    {:else if rooms.length === 0}
+      <p class="uk-empty">{m.talk_view_empty({ button: m.talk_view_new_room() })}</p>
+    {:else if shownRooms.length === 0}
+      <p class="uk-empty">{m.talk_view_no_matches()}</p>
+    {:else}
+      <table class="uk-tb min-w-[680px]">
+        <thead>
+          <tr>
+            <th scope="col" class="w-[44%]">{m.talk_view_col_room()}</th>
+            <th scope="col" class="w-[14%]">{m.talk_view_col_active()}</th>
+            <th scope="col" class="w-[20%]">{m.talk_view_col_new()}</th>
+            <th scope="col" class="w-[22%]"><span class="uk-vh">{m.table_actions()}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each shownRooms as room (room.token)}
+            <tr>
+              <th scope="row">
+                <span class="uk-r gap-3!">
+                  <span class="uk-av" style="width: 34px; height: 34px"><Icon name={iconOf(room)} size={16} /></span>
+                  <span class="uk-col min-w-0">
+                    <span class={['uk-el', room.unread_messages > 0 && 'font-semibold']}>{room.display_name}</span>
+                    <span class="uk-sm uk-m">{kindOf(room)}</span>
+                  </span>
+                </span>
+              </th>
+              <td><span class="uk-sm uk-s2">{formatDay(new Date(room.last_activity * 1000))}</span></td>
+              <td>
+                {#if room.unread_messages > 0}
+                  <span class="uk-r">
+                    <span class="uk-cnt">{room.unread_messages}</span>
+                    <span class="uk-sm uk-s2">{room.unread_mention ? m.talk_view_mentioned() : m.talk_view_unread()}</span>
+                  </span>
+                {/if}
+              </td>
+              <td>
+                <span class="uk-r justify-end gap-1!">
+                  <button class="uk-btn sml" title={m.talk_view_open_title()} onclick={() => openRoom(room)}>{m.talk_view_open()}</button>
+                  <button class="uk-ib" title={m.talk_view_share_link_title()} aria-label={m.talk_view_share_link()} onclick={() => shareRoom(room)}>
+                    <Icon name="email-envelope" size={18} />
+                  </button>
+                  <button
+                    class="uk-ib d"
+                    disabled={deletingToken === room.token}
+                    title={m.talk_view_delete_title()}
+                    aria-label={m.talk_view_delete()}
+                    onclick={() => void deleteRoom(room)}
+                  >
+                    <Icon name={deletingToken === room.token ? 'loading' : 'trash'} size={18} />
+                  </button>
+                </span>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </div>
+</main>
 
 {#if showCreate && accountId}
-  <CreateTalkRoomModal
-    ncId={accountId}
-    onclose={() => (showCreate = false)}
-    oncreated={onRoomCreated}
-  />
+  <CreateTalkRoomModal ncId={accountId} onclose={() => (showCreate = false)} oncreated={onRoomCreated} />
 {/if}

@@ -1,25 +1,18 @@
 <script lang="ts">
   /**
-   * NextcloudSettings — manage Nextcloud server connection(s).
-   *
-   * Flow for connecting:
-   * 1. User types their NC server URL and clicks "Connect".
-   * 2. We call `start_nextcloud_login` to get a browser URL + poll handle.
-   * 3. We open the URL via `open_url` (system default browser).
-   * 4. We poll `poll_nextcloud_login` every 2s until the server returns
-   *    the app password (user approved in the browser) or the user cancels.
-   *
-   * The app password is stored in the OS keychain by the backend; this
-   * component only ever sees the account metadata.
+   * NextcloudSettings — the connected Nextcloud servers and other sources
+   * of contacts and calendars: what they offer, when they were synced and
+   * what is shown of them.  `NextcloudConnect` adds a server.
    */
 
   import * as api from './api'
   import { formatError } from './errors'
   import NextcloudConnect from './NextcloudConnect.svelte'
   import SyncStatusRow from './SyncStatusRow.svelte'
+  import SettingRow from './SettingRow.svelte'
   import Toggle from './Toggle.svelte'
-  import Badge from './Badge.svelte'
   import Icon from './Icon.svelte'
+  import { hostname } from './names'
   import { ncProbeBundle, ncRestoreBundle } from './settingsBundle'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
@@ -28,8 +21,8 @@
   interface Props {
     /** Fired whenever the connected-account set or its capabilities
      *  change (account added, removed, or capabilities re-probed).
-     *  App.svelte uses this to re-aggregate `ncCaps` so the IconRail
-     *  lights up the new integration icons without waiting for the
+     *  App.svelte uses this to re-aggregate `ncCaps` so the top bar
+     *  shows the new areas without waiting for the
      *  Settings panel to close. */
     onnextcloudchanged?: () => void
   }
@@ -456,7 +449,7 @@
     const wasFirstEverConnect = accounts.length === 0
     await loadAccounts()
     // Surface the new account's capabilities to the rest of
-    // the shell immediately (#318) — without this the IconRail
+    // the shell immediately (#318) — without this the top bar
     // wouldn't show Contacts / Calendar / Files / etc. until
     // the user closed Settings.
     onnextcloudchanged?.()
@@ -515,223 +508,123 @@
       error = formatError(e) || m.nextcloud_settings_disconnect_failed()
     }
   }
+
+  /** What the server offers, in the words of the top bar. */
+  function features(caps: NextcloudCapabilities): string[] {
+    return [
+      caps.talk && 'Talk', // i18n-ignore: name of the app
+      caps.files && m.rail_files(),
+      caps.caldav && m.rail_calendar(),
+      caps.carddav && m.rail_contacts(),
+      caps.tasks && m.rail_tasks(),
+      caps.notes && m.rail_notes(),
+      caps.forms && m.rail_forms(),
+      caps.office && 'Office', // i18n-ignore: name of the app
+    ].filter((name): name is string => !!name)
+  }
 </script>
 
-<div class="space-y-4">
-  <div class="flex items-center justify-between">
-    <div>
-      <h2 class="text-lg font-semibold">Nextcloud</h2>
-      <p class="text-xs text-surface-500">
-        {m.nextcloud_settings_intro()}
-      </p>
-    </div>
-  </div>
+{#snippet shown(name: string, color: string | null, hidden: boolean, onchange: (shown: boolean) => void)}
+  <li class="uk-r min-h-9">
+    <span class="size-3 flex-none rounded" style="background: {color ?? 'var(--uk-acc)'}"></span>
+    <span class="uk-grow uk-el" title={name}>{name}</span>
+    <Toggle checked={!hidden} label={name} {onchange} />
+  </li>
+{/snippet}
 
-  {#if error}
-    <div class="text-sm text-error-500 p-3 bg-error-500/10 rounded-lg">{error}</div>
-  {/if}
+{#if error}
+  <div class="uk-note err" role="alert"><span class="uk-tx">{error}</span></div>
+{/if}
 
-  {#if loading}
-    <p class="text-surface-500 text-sm">{m.shell_loading()}</p>
-  {:else}
-    <!-- Connected accounts -->
-    {#if accounts.length > 0}
-      <div class="space-y-2">
-        {#each accounts as acct (acct.id)}
-          {const cs = $derived(contactsState[acct.id])}
-          <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl space-y-3">
-            <div class="flex items-start justify-between">
-              <div class="flex-1">
-                <p class="font-semibold">{acct.display_name ?? acct.username}</p>
-                {#if (acct.kind ?? 'nextcloud') === 'local'}
-                  <p class="text-sm text-surface-500">{m.nextcloud_settings_kind_local()}</p>
-                {:else}
-                  <p class="text-sm text-surface-500 break-all">{acct.server_url}</p>
-                {/if}
-                {#if (acct.kind ?? 'nextcloud') === 'dav'}
-                  <span class="inline-block mt-1 text-xs px-2 py-0.5 rounded-full bg-surface-200 dark:bg-surface-700">
-                    {m.nextcloud_settings_kind_dav()}
-                  </span>
-                {/if}
-                {#if acct.capabilities}
-                  <div class="flex flex-wrap gap-1.5 mt-2">
-                    {#if acct.capabilities.version}
-                      <span class="text-xs px-2 py-0.5 rounded-full bg-surface-200 dark:bg-surface-700">
-                        v{acct.capabilities.version}
-                      </span>
-                    {/if}
-                    {#if acct.capabilities.talk}
-                      <span class="text-xs px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-600 dark:text-blue-300">Talk</span>
-                    {/if}
-                    <!-- Capability chips are informational, not
-                         categorical — one quiet tone, no rainbow
-                         (docs/UI_CONVENTIONS.md rule 1). -->
-                    {#if acct.capabilities.files}
-                      <Badge label={m.rail_files()} tone="primary" />
-                    {/if}
-                    {#if acct.capabilities.caldav}
-                      <Badge label={m.rail_calendar()} tone="primary" />
-                    {/if}
-                    {#if acct.capabilities.carddav}
-                      <Badge label={m.rail_contacts()} tone="primary" />
-                    {/if}
-                    {#if acct.capabilities.office}
-                      <!-- i18n-ignore: name of the app -->
-                      <Badge label="Office" tone="primary" />
-                    {/if}
-                    {#if acct.capabilities.notes}
-                      <Badge label={m.rail_notes()} tone="primary" />
-                    {/if}
-                    {#if acct.capabilities.tasks}
-                      <Badge label={m.rail_tasks()} tone="primary" />
-                    {/if}
-                    {#if acct.capabilities.forms}
-                      <Badge label={m.rail_forms()} tone="primary" />
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                onclick={() => removeAccount(acct)}
-                title={m.nextcloud_settings_disconnect_button()}
-                aria-label={m.nextcloud_settings_disconnect_button()}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-
-            <!-- Local-only sources have nothing to sync — the cache
-                 is the source of truth (#413). -->
-            {#if (acct.kind ?? 'nextcloud') === 'local'}
-              <p class="text-xs text-surface-500">
-                {m.nextcloud_settings_local_note()}
-              </p>
-            {:else if acct.capabilities?.carddav !== false || acct.capabilities?.caldav !== false}
-              {const cls = $derived(calendarsState[acct.id])}
-              {#if acct.capabilities?.carddav !== false}
-                <SyncStatusRow
-                  label={m.nextcloud_settings_row_contacts()}
-                  count={cs?.count ?? null}
-                  lastSyncedAt={cs?.lastSyncedAt ?? null}
-                  syncing={cs?.syncing ?? false}
-                  error={cs?.error ?? null}
-                  onsync={() => syncContacts(acct)}
-                />
-              {/if}
-              <!-- Calendars sync row — same component, same shape, so
-                   the two surfaces stay visually identical. CalendarView
-                   no longer carries its own sync UI; the user comes
-                   here to refresh. -->
-              {#if acct.capabilities?.caldav !== false}
-                <SyncStatusRow
-                  label={m.nextcloud_settings_row_calendars()}
-                  count={cls?.count ?? null}
-                  lastSyncedAt={cls?.lastSyncedAt ?? null}
-                  syncing={cls?.syncing ?? false}
-                  error={cls?.error ?? null}
-                  onsync={() => syncCalendars(acct)}
-                />
-                <!-- Per-calendar visibility. Drives the `hidden`
-                     column via `set_nextcloud_calendar_hidden`, which
-                     the CalendarView sidebar reads when filtering.
-                     Only renders when there's something to toggle —
-                     a freshly-connected account without a sync yet
-                     sees just the sync row above. -->
-                {#if (calendarsList[acct.id]?.length ?? 0) > 0}
-                  <div class="pl-6 pb-2 pr-3">
-                    <div class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider mb-1">
-                      {m.nextcloud_settings_visibility()}
-                    </div>
-                    <ul class="space-y-0.5">
-                      {#each calendarsList[acct.id] as c (c.id)}
-                        <li>
-                          <div
-                            class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-surface-200/60 dark:hover:bg-surface-700/40 text-xs"
-                          >
-                            <Toggle
-                              checked={!c.hidden}
-                              label={c.display_name}
-                              onchange={(v) =>
-                                void toggleCalendarHidden(acct.id, c.id, !v)}
-                            />
-                            <span
-                              class="w-2.5 h-2.5 rounded-sm shrink-0"
-                              style="background-color: {c.color ?? '#2bb0ed'};"
-                            ></span>
-                            <span class="truncate" title={c.display_name}>
-                              {c.display_name}
-                            </span>
-                          </div>
-                        </li>
-                      {/each}
-                    </ul>
-                  </div>
-                {/if}
-              {/if}
-
-              <!-- Task lists block (#92) — sibling to Contacts /
-                   Calendars, not nested under them.  Same
-                   SyncStatusRow + Visibility list shape so the
-                   three integration surfaces speak one design
-                   language.  Gated on the Tasks app capability
-                   (VTODO storage piggy-backs on CalDAV but the
-                   Tasks app is the user-facing chip).  An account
-                   with Tasks enabled but no list discovered yet
-                   shows just the sync row — clicking Sync runs
-                   discovery + per-list pulls in one batch. -->
-              {#if acct.capabilities?.tasks}
-                {const ts = $derived(tasksState[acct.id])}
-                <SyncStatusRow
-                  label={m.nextcloud_settings_row_task_lists()}
-                  count={ts?.count ?? null}
-                  lastSyncedAt={ts?.lastSyncedAt ?? null}
-                  syncing={ts?.syncing ?? false}
-                  error={ts?.error ?? null}
-                  onsync={() => syncTasks(acct)}
-                />
-                {#if (taskListsList[acct.id]?.length ?? 0) > 0}
-                  <div class="pl-6 pb-2 pr-3">
-                    <div class="text-[10px] font-semibold text-surface-500 uppercase tracking-wider mb-1">
-                      {m.nextcloud_settings_visibility()}
-                    </div>
-                    <ul class="space-y-0.5">
-                      {#each taskListsList[acct.id] as l (l.id)}
-                        <li>
-                          <div
-                            class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-surface-200/60 dark:hover:bg-surface-700/40 text-xs"
-                          >
-                            <Toggle
-                              checked={!l.hidden}
-                              label={l.display_name || l.name}
-                              onchange={(v) =>
-                                void toggleTaskListHidden(acct.id, l.id, !v)}
-                            />
-                            <span
-                              class="w-2.5 h-2.5 rounded-sm shrink-0"
-                              style="background-color: {l.color ?? '#6b7280'};"
-                            ></span>
-                            <span class="truncate" title={l.display_name || l.name}>
-                              {l.display_name || l.name}
-                            </span>
-                          </div>
-                        </li>
-                      {/each}
-                    </ul>
-                  </div>
-                {/if}
-              {/if}
+{#if loading}
+  <p class="uk-m">{m.shell_loading()}</p>
+{:else}
+  {#each accounts as acct (acct.id)}
+    {const kind = $derived(acct.kind ?? 'nextcloud')}
+    <section class="uk-card px-5 pt-1 pb-3">
+      <div class="uk-sr">
+        <span class="uk-av" style="width: 34px; height: 34px"><Icon name={kind === 'local' ? 'home' : 'cloud'} size={18} /></span>
+        <div class="uk-tx">
+          <h2 class="mb-0! text-sm!">{kind === 'local' ? (acct.display_name ?? m.nextcloud_settings_kind_local()) : hostname(acct.server_url)}</h2>
+          <span class="wrap-anywhere">
+            {#if kind === 'local'}{m.nextcloud_settings_local_note()}
+            {:else}
+              {const name = $derived(acct.display_name || acct.username)}
+              {acct.capabilities?.version
+                ? m.nextcloud_settings_signed_in_version({ name, version: acct.capabilities.version })
+                : m.nextcloud_settings_signed_in({ name })}
             {/if}
-          </div>
-        {/each}
+          </span>
+        </div>
+        <button class="uk-btn sml dng" onclick={() => removeAccount(acct)}>{m.nextcloud_settings_disconnect_button()}</button>
       </div>
-    {/if}
 
-    <!-- Connect form — shared with the setup wizard (#413). The
-         component owns the Login Flow v2 polling and the TLS-trust
-         prompt; we only handle the post-connect bookkeeping. -->
-    <div class="card p-4 bg-surface-100 dark:bg-surface-800 rounded-2xl">
-      <NextcloudConnect onconnected={onConnected} />
-    </div>
-  {/if}
-</div>
+      {#if kind !== 'local'}
+        {#if kind === 'nextcloud' && acct.capabilities}
+          <div class="uk-sr">
+            <div class="uk-tx gap-2!">
+              <div>{m.nextcloud_settings_available()}</div>
+              <div class="uk-r flex-wrap gap-1.5!">
+                {#each features(acct.capabilities) as name (name)}<span class="uk-chip">{name}</span>{/each}
+              </div>
+            </div>
+          </div>
+        {/if}
+        {#if acct.capabilities?.carddav !== false}
+          {const row = $derived(contactsState[acct.id])}
+          <SyncStatusRow
+            label={m.nextcloud_settings_row_contacts()}
+            count={row?.count}
+            lastSyncedAt={row?.lastSyncedAt}
+            syncing={row?.syncing}
+            error={row?.error}
+            onsync={() => syncContacts(acct)}
+          />
+        {/if}
+        {#if acct.capabilities?.caldav !== false}
+          {const row = $derived(calendarsState[acct.id])}
+          <SyncStatusRow
+            label={m.nextcloud_settings_row_calendars()}
+            count={row?.count}
+            lastSyncedAt={row?.lastSyncedAt}
+            syncing={row?.syncing}
+            error={row?.error}
+            onsync={() => syncCalendars(acct)}
+          />
+          {#if (calendarsList[acct.id]?.length ?? 0) > 0}
+            <ul class="uk-col my-2 rounded-xl bg-(--uk-raised) px-4 py-1.5" aria-label={m.nextcloud_settings_visibility()}>
+              {#each calendarsList[acct.id] as c (c.id)}
+                {@render shown(c.display_name, c.color, !!c.hidden, (v) => void toggleCalendarHidden(acct.id, c.id, !v))}
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+        {#if acct.capabilities?.tasks}
+          {const row = $derived(tasksState[acct.id])}
+          <SyncStatusRow
+            label={m.nextcloud_settings_row_task_lists()}
+            count={row?.count}
+            lastSyncedAt={row?.lastSyncedAt}
+            syncing={row?.syncing}
+            error={row?.error}
+            onsync={() => syncTasks(acct)}
+          />
+          {#if (taskListsList[acct.id]?.length ?? 0) > 0}
+            <ul class="uk-col my-2 rounded-xl bg-(--uk-raised) px-4 py-1.5" aria-label={m.nextcloud_settings_visibility()}>
+              {#each taskListsList[acct.id] as l (l.id)}
+                {@render shown(l.display_name || l.name, l.color, !!l.hidden, (v) => void toggleTaskListHidden(acct.id, l.id, !v))}
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+      {/if}
+    </section>
+  {/each}
+
+  <section>
+    <h2>{accounts.length > 0 ? m.nextcloud_settings_add_title() : m.nextcloud_settings_first_title()}</h2>
+    <p class="uk-hint pb-3">{m.nextcloud_settings_intro()}</p>
+    <!-- Shared with the setup (#413). -->
+    <NextcloudConnect onconnected={onConnected} />
+  </section>
+{/if}

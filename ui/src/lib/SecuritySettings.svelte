@@ -20,12 +20,13 @@
   import * as api from './api'
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
+  import SettingRow from './SettingRow.svelte'
+  import SettingToggle from './SettingToggle.svelte'
   import {
     enrollFidoCredential,
     evaluateFidoPrf,
     isWebAuthnAvailable,
   } from './webauthnPrf'
-  import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
@@ -75,6 +76,8 @@
   const webauthnAvailable = $state(isWebAuthnAvailable())
 
   let newLabel = $state('')
+  /** The name of a new hardware key is being asked for. */
+  let namingKey = $state(false)
   /** Fixed label for the passphrase entry — there's only ever
    *  one passphrase wrap (it's the recovery slot, not a per-
    *  device thing), so the user doesn't need to name it. */
@@ -268,6 +271,7 @@
         label,
       })
       newLabel = ''
+      namingKey = false
       await loadStatus()
     } catch (e) {
       error = formatError(e) || m.security_add_key_failed()
@@ -344,6 +348,19 @@
     }
   }
 
+  const encryptionHint = $derived.by(() => {
+    if (!keyEncryptionEnabled) return m.security_encryption_off()
+    if (status && !status.hasPlainKey) return m.security_encryption_active()
+    if (safeForFidoOnlyMode(status)) return m.security_encryption_activating()
+    return m.security_encryption_needs_method()
+  })
+
+  function cancelPassphrase() {
+    passphraseEditing = false
+    passphraseValue = ''
+    passphraseConfirm = ''
+  }
+
   function fmtDate(epoch: number): string {
     if (!epoch) return ''
     return new Date(epoch * 1000).toLocaleDateString(getLocale(), {
@@ -354,240 +371,145 @@
   }
 </script>
 
-<section class="space-y-6">
-  <header>
-    <h2 class="text-xl font-semibold">{m.settings_security_category()}</h2>
-    <p class="text-sm text-surface-500 mt-1 max-w-xl">
-      {m.security_intro()}
-    </p>
-  </header>
+{#if error}
+  <div class="uk-note err" role="alert"><span class="uk-tx wrap-break-word">{error}</span></div>
+{/if}
 
-  {#if loading}
-    <p class="text-sm text-surface-500">{m.shell_loading()}</p>
-  {:else}
-    <!-- Master toggle.  Sits above the registration sections,
-         left-aligned, rendered as a true iOS-style switch
-         (track + sliding thumb) rather than a native checkbox.
-         When off, every section below greys out and stops
-         accepting input — clear visual signal that the feature
-         is opt-in. -->
-    <div class="flex items-center gap-3">
-      <Toggle
-        checked={keyEncryptionEnabled}
-        label={m.security_encryption_enable()}
-        onchange={(v) => void setKeyEncryption(v)}
+{#if loading && !status}
+  <p class="uk-m">{m.shell_loading()}</p>
+{:else}
+  <section>
+    <h2>{m.security_storage_title()}</h2>
+    <SettingToggle
+      label={m.security_encryption_title()}
+      hint={encryptionHint}
+      checked={keyEncryptionEnabled}
+      disabled={disablingEncryption}
+      onchange={(v) => void setKeyEncryption(v)}
+    />
+    {#if keyEncryptionEnabled}
+      <SettingToggle
+        label={m.security_wipe_title()}
+        hint={m.security_wipe_hint()}
+        checked={wipePolicy.enabled}
+        disabled={wipeSaving}
+        onchange={onWipeToggle}
       />
-      <div class="max-w-xl">
-        <p class="font-medium leading-tight">{m.security_encryption_title()}</p>
-        <p class="text-xs text-surface-500 leading-snug mt-1">
-          {#if !keyEncryptionEnabled}
-            {m.security_encryption_off()}
-          {:else if status && !status.hasPlainKey}
-            {m.security_encryption_active()}
-          {:else if status && safeForFidoOnlyMode(status)}
-            {m.security_encryption_activating()}
-          {:else}
-            {m.security_encryption_needs_method()}
-          {/if}
-        </p>
-      </div>
-    </div>
-
-    <!-- Wipe-on-failed-authentication policy.  Sits directly
-         under the Key Encryption toggle so users see the
-         destructive companion option while they're still
-         deciding whether to enable encryption at all.  Off by
-         default; when on, exposes a numeric "retries" field
-         whose empty / zero value means unlimited. -->
-    <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3 {keyEncryptionEnabled ? '' : 'opacity-50 pointer-events-none select-none'}">
-      <div class="flex items-start gap-3">
-        <Toggle
-          checked={wipePolicy.enabled}
-          disabled={wipeSaving || !keyEncryptionEnabled}
-          onchange={onWipeToggle}
-          label={m.security_wipe_title()}
-          class="mt-0.5"
-        />
-        <div>
-          <h3 class="font-medium leading-tight">{m.security_wipe_title()}</h3>
-          <p class="text-xs text-surface-500 mt-1">
-            {m.security_wipe_hint()}
-          </p>
-        </div>
-      </div>
-      <div class="ml-12 {wipePolicy.enabled ? '' : 'opacity-50 pointer-events-none'}">
-        <div class="flex items-center gap-3">
-          <label class="text-sm text-surface-700 dark:text-surface-300" for="wipe-max">
-            {m.security_wipe_max_label()}
-          </label>
+      {#if wipePolicy.enabled}
+        <SettingRow label={m.security_wipe_max_label()} for="wipe-max" hint={m.security_wipe_max_hint()}>
           <input
             id="wipe-max"
             type="number"
             min="1"
             placeholder={m.security_wipe_unlimited()}
-            class="input w-32 text-sm px-3 py-1.5 rounded-lg"
+            class="uk-fld w-[110px]!"
             bind:value={wipeMaxAttemptsRaw}
             onchange={onWipeMaxAttemptsChange}
-            disabled={!wipePolicy.enabled || wipeSaving}
+            disabled={wipeSaving}
           />
-        </div>
-        <p class="text-xs text-surface-500 mt-1">
-          {m.security_wipe_max_hint()}
-        </p>
-      </div>
-    </div>
-
-    <div
-      class="space-y-4 transition-opacity {keyEncryptionEnabled
-        ? ''
-        : 'opacity-50 pointer-events-none select-none'}"
-      aria-disabled={!keyEncryptionEnabled}
-    >
-      <!-- Hardware-key enrollment is gated on a working WebAuthn
-           API.  Linux builds whose libwebkit2gtk lacks WebAuthn
-           (the default on most stable distros today) get a
-           warning box instead of the form, but passphrase
-           enrollment below still works and is the recommended
-           path on those systems. -->
-      {#if webauthnAvailable}
-        <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-          <h3 class="font-medium mb-2">{m.security_add_key_title()}</h3>
-          <p class="text-xs text-surface-500 mb-3">
-            {m.security_add_key_hint()}
-          </p>
-          <div class="flex items-center gap-2">
-            <input
-              type="text"
-              class="input flex-1 text-sm px-3 py-1.5 rounded-lg"
-              placeholder={m.security_key_label_placeholder()}
-              bind:value={newLabel}
-              disabled={anyBusy}
-            />
-            <button
-              class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-              disabled={anyBusy}
-              title={m.security_add_key_button()}
-              aria-label={m.security_add_key_button()}
-              onclick={() => void addKey()}
-            ><Icon name={addingKey ? 'loading' : 'plus'} size={14} /></button>
-          </div>
-        </div>
-      {:else}
-        <div class="rounded-lg border border-warning-500/40 bg-warning-500/10 p-4 text-sm text-warning-700 dark:text-warning-300">
-          <p class="font-medium mb-1">{m.security_webauthn_missing_title()}</p>
-          <p class="text-xs">
-            {@html m.security_webauthn_missing_hint_html()}
-          </p>
-        </div>
+        </SettingRow>
       {/if}
+    {/if}
+  </section>
+
+  {#if keyEncryptionEnabled}
+    <section>
+      <h2>{m.security_methods_title()}</h2>
+      {#each status?.credentials ?? [] as c (c.credentialId)}
+        {const isPassphrase = $derived(c.kind === 'passphrase')}
+        <SettingRow
+          label={isPassphrase ? m.security_method_passphrase() : c.label}
+          hint={isPassphrase
+            ? m.security_method_passphrase_added({ date: fmtDate(c.createdAt) })
+            : m.security_method_key_added({ date: fmtDate(c.createdAt) })}
+        >
+          {#if isPassphrase}
+            <button
+              class="uk-btn sml"
+              disabled={anyBusy}
+              title={m.security_passphrase_change_button()}
+              onclick={() => {
+                cancelPassphrase()
+                passphraseEditing = true
+              }}
+            >
+              {m.account_settings_change()}
+            </button>
+          {/if}
+          <button class="uk-btn sml dng" disabled={anyBusy} onclick={() => void removeKey(c)}>{m.settings_remove()}</button>
+        </SettingRow>
+      {/each}
 
       {#if !hasPassphrase || passphraseEditing}
-        <div class="rounded-lg border border-surface-200 dark:border-surface-700 p-4">
-          <h3 class="font-medium mb-2">
-            {hasPassphrase ? m.security_passphrase_change_title() : m.security_passphrase_add_title()}
-          </h3>
-          <p class="text-xs text-surface-500 mb-3">
-            {m.security_passphrase_hint()}
-          </p>
-          <div class="space-y-2">
+        <div class="uk-sr items-start!">
+          <div class="uk-tx">
+            <div>{hasPassphrase ? m.security_passphrase_change_title() : m.security_passphrase_add_title()}</div>
+            <span>{m.security_passphrase_hint()}</span>
+          </div>
+          <div class="uk-col w-[260px] flex-none gap-2">
             <PasswordInput
-              inputClass="text-sm px-3 py-1.5 rounded-lg"
               placeholder={m.security_passphrase_placeholder()}
+              ariaLabel={m.security_passphrase_placeholder()}
               bind:value={passphraseValue}
               disabled={anyBusy}
               autocomplete="new-password"
             />
             <PasswordInput
-              inputClass="text-sm px-3 py-1.5 rounded-lg"
               placeholder={m.security_passphrase_confirm_placeholder()}
+              ariaLabel={m.security_passphrase_confirm_placeholder()}
               bind:value={passphraseConfirm}
               disabled={anyBusy}
               autocomplete="new-password"
             />
-            <div class="flex justify-end gap-2">
+            <div class="uk-r justify-end">
               {#if passphraseEditing}
-                <button
-                  class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                  disabled={anyBusy}
-                  title={m.security_passphrase_cancel_button()}
-                  aria-label={m.security_passphrase_cancel_button()}
-                  onclick={() => {
-                    passphraseEditing = false
-                    passphraseValue = ''
-                    passphraseConfirm = ''
-                  }}
-                ><Icon name="close" size={14} /></button>
+                <button class="uk-btn sml q" disabled={anyBusy} onclick={cancelPassphrase}>{m.security_passphrase_cancel_button()}</button>
               {/if}
-              <button
-                class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-                disabled={anyBusy || passphraseValue.length < 8}
-                title={hasPassphrase ? m.security_passphrase_update_button() : m.security_passphrase_save_button()}
-                aria-label={hasPassphrase ? m.security_passphrase_update_button() : m.security_passphrase_save_button()}
-                onclick={() => void addPassphrase()}
-              ><Icon name={savingPassphrase ? 'loading' : 'save-draft'} size={14} /></button>
+              <button class="uk-btn sml pri" disabled={anyBusy || passphraseValue.length < 8} onclick={() => void addPassphrase()}>
+                {#if savingPassphrase}<Icon name="loading" size={16} />{/if}
+                {m.account_settings_save()}
+              </button>
             </div>
           </div>
         </div>
       {/if}
 
-      <div>
-        <h3 class="font-medium mb-2">{m.security_methods_title()}</h3>
-        {#if status && status.credentials.length === 0}
-          <p class="text-sm text-surface-500 italic">
-            {m.security_methods_empty()}
-          </p>
-        {:else if status}
-          <ul class="divide-y divide-surface-200 dark:divide-surface-700 rounded-lg border border-surface-200 dark:border-surface-700">
-            {#each status.credentials as c (c.credentialId)}
-              <li class="flex items-center gap-3 p-3">
-                <span class="shrink-0 text-surface-600 dark:text-surface-300" aria-hidden="true">
-                  <Icon name={c.kind === 'passphrase' ? 'passphrase' : 'security-key'} size={20} />
-                </span>
-                <div class="flex-1 min-w-0">
-                  <!-- For passphrase entries we surface the kind
-                       directly; the internal label is an
-                       implementation detail the user never set
-                       and shouldn't have to see.  Hardware keys
-                       keep the user-supplied label since that's
-                       what distinguishes one device from another. -->
-                  <p class="font-medium truncate">
-                    {c.kind === 'passphrase' ? m.security_method_passphrase() : c.label}
-                  </p>
-                  <p class="text-xs text-surface-500 truncate">
-                    {c.kind === 'passphrase'
-                      ? m.security_method_passphrase_added({ date: fmtDate(c.createdAt) })
-                      : m.security_method_key_added({ date: fmtDate(c.createdAt) })}
-                  </p>
-                </div>
-                {#if c.kind === 'passphrase'}
-                  <button
-                    class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                    disabled={anyBusy}
-                    title={m.security_passphrase_change_button()}
-                    aria-label={m.security_passphrase_change_button()}
-                    onclick={() => {
-                      passphraseValue = ''
-                      passphraseConfirm = ''
-                      passphraseEditing = true
-                    }}
-                  ><Icon name="compose" size={14} /></button>
-                {/if}
-                <button
-                  class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                  disabled={anyBusy}
-                  title={m.security_remove_key_button()}
-                  aria-label={m.security_remove_key_button()}
-                  onclick={() => void removeKey(c)}
-                ><Icon name="trash" size={14} /></button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-
-      {#if error}
-        <p class="text-sm text-error-500 wrap-break-word">{error}</p>
+      <!-- Some Linux builds have no WebAuthn.  The passphrase works
+           everywhere. -->
+      {#if !webauthnAvailable}
+        <div class="uk-note warn mt-3">
+          <Icon name="warning" size={18} />
+          <div class="uk-tx">
+            <p class="font-semibold">{m.security_webauthn_missing_title()}</p>
+            <p>{@html m.security_webauthn_missing_hint_html()}</p>
+          </div>
+        </div>
+      {:else if namingKey}
+        <SettingRow label={m.security_add_key_title()} for="new-key-label" hint={m.security_add_key_hint()}>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            id="new-key-label"
+            type="text"
+            class="uk-fld w-[180px]!"
+            placeholder={m.security_key_label_placeholder()}
+            bind:value={newLabel}
+            disabled={anyBusy}
+            autofocus
+            onkeydown={(e) => {
+              if (e.key === 'Enter') void addKey()
+              else if (e.key === 'Escape') namingKey = false
+            }}
+          />
+          <button class="uk-btn sml pri" disabled={anyBusy} onclick={() => void addKey()}>
+            {#if addingKey}<Icon name="loading" size={16} />{/if}
+            {m.security_add_key_button()}
+          </button>
+        </SettingRow>
+      {:else}
+        <div class="pt-3">
+          <button class="uk-btn sml" disabled={anyBusy} onclick={() => (namingKey = true)}>{m.security_add_key_title()}</button>
+        </div>
       {/if}
-    </div>
+    </section>
   {/if}
-</section>
+{/if}

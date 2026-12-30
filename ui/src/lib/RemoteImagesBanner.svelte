@@ -19,26 +19,21 @@
   let { from = null, message = m.remote_images_blocked(), onshow }: Props = $props()
 </script>
 
-<div
-  class="flex flex-wrap items-center gap-3 px-6 py-2 bg-warning-500/10 border-b border-warning-500/40 text-sm text-warning-700 dark:text-warning-300"
->
-  <span class="shrink-0 inline-flex items-center gap-2">
-    <Icon name="shield-image-blocked" size={24} />
-    {message}
-  </span>
-  <button type="button" class="btn btn-sm preset-outlined-surface-500" onclick={onshow}>
-    {m.remote_images_show()}
-  </button>
+<div class="uk-note">
+  <span class="uk-s2"><Icon name="shield-image-blocked" size={18} /></span>
+  <span class="uk-tx">{message}</span>
+  <button type="button" class="uk-btn sml" onclick={onshow}>{m.remote_images_show()}</button>
   {#if from}
     <button
       type="button"
-      class="btn btn-sm preset-outlined-surface-500"
+      class="uk-btn sml q max-w-full"
+      title={m.remote_images_always_show({ sender: getSenderAddress(from) })}
       onclick={() => {
         addTrustedSender(from)
         onshow()
       }}
     >
-      {m.remote_images_always_show({ sender: getSenderAddress(from) })}
+      {m.remote_images_always()}
     </button>
   {/if}
 </div>

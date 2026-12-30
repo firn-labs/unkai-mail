@@ -243,6 +243,10 @@ impl UiNotifier for TauriNotifier {
         self.push("mail-imports-changed", ());
     }
 
+    fn mail_checked(&self, failed: &[String]) {
+        self.push("mail-checked", failed);
+    }
+
     /// Deliberately a broadcast (`emit`, not `emit_to`): the
     /// profile registry is machine-global state, so every window of
     /// every profile repaints its profile list — see the trait doc.

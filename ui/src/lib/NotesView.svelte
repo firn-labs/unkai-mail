@@ -39,6 +39,7 @@
   import { formatError } from './errors'
   import type { MessageRef } from './messageRef'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
   import type { ComposeInitial } from './Compose.svelte'
   import Icon from './Icon.svelte'
   import Select from './Select.svelte'
@@ -186,7 +187,7 @@
   /** Show the markdown preview pane alongside the editor.  Off by
    *  default — the source-only view is what most users want most
    *  of the time, the toggle is for double-checking rendering. */
-  let showPreview = $state(false)
+  let showPreview = $state(true)
 
   async function manualSync() {
     if (syncing) return
@@ -802,16 +803,20 @@
     const now = new Date()
     const sameDay = d.toDateString() === now.toDateString()
     if (sameDay) {
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      return d.toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
     }
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    return d.toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' })
   }
 
+  /** The first words, without the marks of Markdown. */
   function preview(note: Note): string {
-    const lines = note.content.split('\n').map((l) => l.trim()).filter(Boolean)
+    const lines = note.content
+      .slice(0, 400)
+      .split('\n')
+      .map((l) => l.replace(/^[\s#>*-]+(\[[ xX]\] )?|[*_`]/g, '').trim())
+      .filter(Boolean)
     const title = note.title.trim()
-    const body = title && lines[0] === title ? lines.slice(1) : lines
-    return body[0] ?? ''
+    return (lines[0] === title ? lines.slice(1) : lines).join(' ')
   }
 
   function selectionMatches(s: Selection, candidate: Selection): boolean {
@@ -828,426 +833,298 @@
     else next.add(path)
     collapsedFolders = next
   }
+
+  const buckets = $derived([
+    { kind: 'all' as const, icon: 'notes' as const, label: m.notes_view_all_notes(), count: totalNotes },
+    { kind: 'favorites' as const, icon: 'star' as const, label: m.notes_view_favorites(), count: favoriteCount },
+    { kind: 'uncategorized' as const, icon: 'save-draft' as const, label: m.notes_view_uncategorized(), count: uncategorizedCount },
+  ])
+  const listTitle = $derived(
+    selection.kind === 'category'
+      ? (selection.path.split('/').at(-1) ?? '')
+      : (buckets.find((b) => b.kind === selection.kind)?.label ?? ''),
+  )
 </script>
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522) — the standard integration-view shell:
-       title above its icon-only actions, docked LEFT so the
-       controls stay in the viewing angle near the columns they act
-       on.  No header search — the list column carries its own
-       SearchInput directly above the rows it filters (the
-       master-detail variant, same as ContactsView).  The header
-       renders even with zero accounts (actions just disable) so
-       its height never changes. -->
-  <div class="flex items-center gap-3 px-6 py-3 border-b glass-panel">
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.notes_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-        <button
-          class="btn btn-sm preset-filled-primary-500 inline-flex items-center justify-center"
-          disabled={!accountId}
-          onclick={newNote}
-          title={m.notes_view_new_note()}
-          aria-label={m.notes_view_new_note()}
-        ><Icon name="plus" size={14} /></button>
-        <button
-          class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-          disabled={!accountId || syncing}
-          onclick={() => void manualSync()}
-          title={syncing ? m.notes_view_syncing() : m.notes_view_sync_title()}
-          aria-label={syncing ? m.notes_view_syncing() : m.notes_view_sync()}
-        ><Icon name={syncing ? 'loading' : 'sync'} size={14} /></button>
-      </div>
-    </div>
+{#snippet folder(node: FolderNode, depth: number)}
+  {const collapsed = $derived(collapsedFolders.has(node.path))}
+  {const menuOpen = $derived(folderMenu?.path === node.path)}
+  <div
+    class="uk-nw"
+    role="treeitem"
+    tabindex="-1"
+    aria-selected={selectionMatches(selection, { kind: 'category', path: node.path })}
+    aria-expanded={node.children.length > 0 ? !collapsed : undefined}
+    oncontextmenu={(e) => {
+      e.preventDefault()
+      const p = cursorAnchor(e)
+      openFolderMenu(node.path, p.x, p.y)
+    }}
+    ondragover={(e) => onFolderDragOver(e, node.path)}
+    ondragleave={() => onFolderDragLeave(node.path)}
+    ondrop={(e) => void onFolderDrop(e, node.path)}
+  >
+    <button
+      type="button"
+      class={[
+        'uk-nr',
+        selectionMatches(selection, { kind: 'category', path: node.path }) && 'on',
+        dragOverFolder === node.path && 'shadow-[inset_0_0_0_1.5px_var(--uk-acc)]',
+      ]}
+      style="padding-left: {10 + depth * 18}px"
+      onclick={() => (selection = { kind: 'category', path: node.path })}
+    >
+      <Icon name="files" size={18} />
+      <span class="uk-el">{node.name}</span>
+      {#if node.descendantCount > 0}<span class="uk-n font-normal!">{node.descendantCount}</span>{/if}
+    </button>
+    {#if node.children.length > 0}
+      <button
+        type="button"
+        class="uk-ib t uk-hov right-8!"
+        title={collapsed ? m.notes_view_expand_folder() : m.notes_view_collapse_folder()}
+        aria-label={collapsed ? m.notes_view_expand_folder() : m.notes_view_collapse_folder()}
+        onclick={() => toggleCollapsed(node.path)}
+      >
+        <Icon name={collapsed ? 'caret-right' : 'caret-down'} size={14} />
+      </button>
+    {/if}
+    <button
+      type="button"
+      class={['uk-ib t uk-hov', menuOpen && 'on']}
+      title={m.notes_view_folder_actions()}
+      aria-label={m.notes_view_folder_actions()}
+      aria-haspopup="menu"
+      onclick={(e) => {
+        const box = anchorRect(e.currentTarget)
+        openFolderMenu(node.path, box.left, box.bottom + 4)
+      }}
+    >
+      <Icon name="more" size={16} />
+    </button>
   </div>
+  {#if !collapsed}
+    {#each node.children as child (child.path)}{@render folder(child, depth + 1)}{/each}
+  {/if}
+{/snippet}
 
-  <div class="flex-1 min-h-0 flex">
-  {#if accounts.length === 0 && !loading}
-    <div class="flex-1 flex items-center justify-center text-sm text-surface-500 p-8 text-center">
-      {m.notes_view_no_account()}
+<aside class="uk-side" aria-label={m.notes_view_title()}>
+  <button class="uk-btn pri flex-none" disabled={!accountId} onclick={newNote}>
+    <Icon name="plus" size={18} />
+    {m.notes_view_new_note()}
+  </button>
+  {#if accounts.length > 1}
+    <Select
+      size="sm"
+      class="my-1 w-full"
+      ariaLabel={m.tasks_view_account()}
+      bind:value={() => accountId, (v) => void selectAccount(v)}
+      options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
+    />
+  {/if}
+  <div class="uk-col gap-1 pt-1">
+    {#each buckets as b (b.kind)}
+      <!-- Dropping a note on "Uncategorized" takes it out of its folder. -->
+      <button
+        class={[
+          'uk-nr',
+          selection.kind === b.kind && 'on',
+          b.kind === 'uncategorized' && dragOverFolder === '' && 'shadow-[inset_0_0_0_1.5px_var(--uk-acc)]',
+        ]}
+        onclick={() => (selection = { kind: b.kind })}
+        ondragover={(e) => b.kind === 'uncategorized' && onFolderDragOver(e, '')}
+        ondragleave={() => b.kind === 'uncategorized' && onFolderDragLeave('')}
+        ondrop={(e) => b.kind === 'uncategorized' && void onFolderDrop(e, '')}
+      >
+        <Icon name={b.icon} size={18} />
+        <span class="uk-el">{b.label}</span>
+        <span class="uk-n font-normal!">{b.count}</span>
+      </button>
+    {/each}
+    <div class="uk-col gap-1" role="tree" aria-label={m.notes_view_folders()}>
+      {#each folderTree as root (root.path)}{@render folder(root, 0)}{/each}
     </div>
-  {:else}
-    <!-- Sidebar: virtuals + folder tree + add-folder.  The New
-         note CTA lives in the view header's action slot (#522),
-         so the column starts with navigation like the other
-         integration views. -->
-    <aside
-      class="shrink-0 border-r glass-panel flex flex-col text-sm"
-      {@attach resizableSidebar({ key: 'notes.navSidebar', defaultWidth: 224, min: 160, max: 480 })}
-    >
-      <div class="flex-1 min-h-0 overflow-y-auto py-2">
-        <!-- Virtuals -->
-        <button
-          class="notes-side-row {selectionMatches(selection, { kind: 'all' }) ? 'is-active' : ''}"
-          onclick={() => (selection = { kind: 'all' })}
-        >
-          <span class="notes-side-icon"><Icon name="notes" size={16} /></span>
-          <span class="flex-1 truncate text-left">{m.notes_view_all_notes()}</span>
-          <span class="notes-side-count">{totalNotes}</span>
-        </button>
-        <button
-          class="notes-side-row {selectionMatches(selection, { kind: 'favorites' }) ? 'is-active' : ''}"
-          onclick={() => (selection = { kind: 'favorites' })}
-        >
-          <!-- Star is warning-yellow when the row is inactive so
-               the Favorites virtual stays semantically obvious in
-               the sidebar.  When selected, it inherits the row's
-               primary colour like every other tab. -->
-          <span
-            class="notes-side-icon {selectionMatches(selection, { kind: 'favorites' })
-              ? ''
-              : 'text-warning-500'}"
-          ><Icon name="star" size={16} /></span>
-          <span class="flex-1 truncate text-left">{m.notes_view_favorites()}</span>
-          <span class="notes-side-count">{favoriteCount}</span>
-        </button>
-        <button
-          class="notes-side-row {selectionMatches(selection, { kind: 'uncategorized' }) ? 'is-active' : ''} {dragOverFolder === '' ? 'is-drop-target' : ''}"
-          onclick={() => (selection = { kind: 'uncategorized' })}
-          ondragover={(e) => onFolderDragOver(e, '')}
-          ondragleave={() => onFolderDragLeave('')}
-          ondrop={(e) => void onFolderDrop(e, '')}
-        >
-          <span class="notes-side-icon text-base font-semibold leading-none">?</span>
-          <span class="flex-1 truncate text-left">{m.notes_view_uncategorized()}</span>
-          <span class="notes-side-count">{uncategorizedCount}</span>
-        </button>
-
-        <div class="my-2 border-t border-surface-200 dark:border-surface-700"></div>
-
-        <!-- Folder tree.  Recursive render via a snippet so a
-             5-level deep Joplin layout looks the same as the
-             flat NC categories. -->
-        {#snippet folder(node: FolderNode, depth: number)}
-          {const isCollapsed = $derived(collapsedFolders.has(node.path))}
-          {const hasChildren = $derived(node.children.length > 0)}
-          {const isSelected = $derived(selectionMatches(selection, { kind: 'category', path: node.path }))}
-          {const menuOpen = $derived(folderMenu?.path === node.path)}
-          <div
-            class="notes-side-row group {isSelected ? 'is-active' : ''} {dragOverFolder === node.path ? 'is-drop-target' : ''}"
-            style="padding-left: {0.5 + depth * 0.75}rem"
-            role="treeitem"
-            tabindex="-1"
-            aria-selected={isSelected}
-            oncontextmenu={(e) => {
+    {#if creatingFolder}
+      <div class="uk-nr hover:bg-transparent!">
+        <Icon name="files" size={18} />
+        <input
+          bind:this={newFolderInput}
+          bind:value={newFolderName}
+          type="text"
+          class="uk-fld h-7! px-2!"
+          placeholder={m.notes_view_new_folder_placeholder()}
+          aria-label={m.notes_view_new_folder_placeholder()}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
               e.preventDefault()
-              const p = cursorAnchor(e)
-              openFolderMenu(node.path, p.x, p.y)
-            }}
-            ondragover={(e) => onFolderDragOver(e, node.path)}
-            ondragleave={() => onFolderDragLeave(node.path)}
-            ondrop={(e) => void onFolderDrop(e, node.path)}
-          >
-            {#if hasChildren}
-              <button
-                type="button"
-                class="notes-side-caret"
-                onclick={(e) => {
-                  e.stopPropagation()
-                  toggleCollapsed(node.path)
-                }}
-                aria-label={isCollapsed ? m.notes_view_expand_folder() : m.notes_view_collapse_folder()}
-              >
-                <Icon name={isCollapsed ? 'caret-right' : 'caret-down'} size={14} />
-              </button>
-            {:else}
-              <span class="notes-side-caret-spacer"></span>
-            {/if}
-            <button
-              type="button"
-              class="flex-1 flex items-center gap-1.5 truncate text-left"
-              onclick={() => (selection = { kind: 'category', path: node.path })}
-            >
-              <span class="notes-side-icon"><Icon name="files" size={16} /></span>
-              <span class="truncate">{node.name}</span>
-            </button>
-            {#if node.descendantCount > 0 && !menuOpen}
-              <span class="notes-side-count group-hover:hidden">{node.descendantCount}</span>
-            {/if}
-            <!-- Three-dot trigger.  Mirrors the right-click menu so
-                 trackpad / touchscreen users get the same actions
-                 (CLAUDE.md: "Three-dot button signals 'this row has
-                 actions' / Right-click does the same thing"). -->
-            <button
-              type="button"
-              class="notes-side-more {menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}"
-              title={m.notes_view_folder_actions()}
-              aria-label={m.notes_view_folder_actions()}
-              onclick={(e) => {
-                e.stopPropagation()
-                const r = anchorRect(e.currentTarget as HTMLElement)
-                openFolderMenu(node.path, r.right + 4, r.top)
-              }}
-            ><Icon name="more" size={14} /></button>
-          </div>
-          {#if hasChildren && !isCollapsed}
-            {#each node.children as child (child.path)}
-              {@render folder(child, depth + 1)}
-            {/each}
-          {/if}
-        {/snippet}
-
-        {#each folderTree as root (root.path)}
-          {@render folder(root, 0)}
-        {/each}
-
-        {#if creatingFolder}
-          <!-- Draft row: matches the regular folder-row layout so
-               the new folder feels like it's already in the tree
-               while the user names it.  Enter / blur commits,
-               Escape cancels (CLAUDE.md inline-rename convention). -->
-          <div class="notes-side-row" style="padding-left: 0.5rem">
-            <span class="notes-side-caret-spacer"></span>
-            <span class="notes-side-icon"><Icon name="files" size={16} /></span>
-            <input
-              bind:this={newFolderInput}
-              bind:value={newFolderName}
-              type="text"
-              class="notes-side-draft-input"
-              placeholder={m.notes_view_new_folder_placeholder()}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  commitAddFolder()
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  cancelAddFolder()
-                }
-              }}
-              onblur={commitAddFolder}
-            />
-          </div>
-        {/if}
-
-        <button
-          type="button"
-          class="notes-side-add inline-flex items-center justify-center gap-1.5"
-          onclick={startAddFolder}
-          disabled={!accountId || creatingFolder}
-        >
-          <Icon name="add-folder" size={14} />
-          <span>{m.notes_view_add_folder()}</span>
-        </button>
-      </div>
-    </aside>
-
-    <!-- List pane: account picker + refresh strip + scrollable
-         note list.  Account picker only shows when more than one
-         NC account is connected; refresh is always there. -->
-    <div
-      class="shrink-0 border-r border-surface-200 dark:border-surface-700 flex flex-col"
-      {@attach resizableSidebar({ key: 'notes.listColumn', defaultWidth: 288, min: 220, max: 600 })}
-    >
-      <!-- Search bar — uses the shared `SearchInput` so the
-           magnifier / clear-X chrome stays in sync with every
-           other "Search …" surface in the app.  Background sync
-           still runs on the polling timer + after every cache
-           load, so an explicit refresh button isn't worth its own
-           affordance.  Filter is layered on top of the sidebar
-           folder filter so search works "within Joplin" /
-           "within Favorites" / "across all notes" depending on
-           the sidebar pick. -->
-      <div class="border-b border-surface-200 dark:border-surface-700 p-2">
-        <SearchInput
-          bind:value={searchQuery}
-          placeholder={m.notes_view_search_placeholder()}
+              commitAddFolder()
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              cancelAddFolder()
+            }
+          }}
+          onblur={commitAddFolder}
         />
       </div>
+    {:else}
+      <button type="button" class="uk-nr" disabled={!accountId} onclick={startAddFolder}>
+        <Icon name="add-folder" size={18} />
+        <span class="uk-el">{m.notes_view_add_folder()}</span>
+      </button>
+    {/if}
+  </div>
+</aside>
 
-      {#if accounts.length > 1}
-        <div class="px-3 py-1.5 border-b border-surface-200 dark:border-surface-700">
-          <Select
-            size="xs"
-            class="w-full"
-            bind:value={() => accountId, (v) => void selectAccount(v)}
-            options={accounts.map((a) => ({ value: a.id, label: a.display_name || a.username }))}
-          />
-        </div>
-      {/if}
-
-      <div class="flex-1 min-h-0 overflow-y-auto">
-        {#if loading && notes.length === 0}
-          <div class="p-6 text-center text-sm text-surface-500">{m.notes_view_loading()}</div>
-        {:else if error && notes.length === 0}
-          <div class="p-4 text-sm text-error-500">{error}</div>
-        {:else if filteredNotes.length === 0}
-          <div class="p-6 text-center text-sm text-surface-500">
-            {#if searchQuery.trim()}
-              {m.notes_view_no_match({ query: searchQuery.trim() })}
-            {:else if selection.kind === 'all'}
-              {m.notes_view_empty()}
-            {:else}
-              {m.notes_view_empty_folder()}
-            {/if}
-          </div>
-        {:else}
-          {#each filteredNotes as n (n.id)}
-            <div
-              class="relative group border-b border-surface-100 dark:border-surface-800"
-              draggable="true"
-              role="listitem"
-              ondragstart={(e) => onNoteDragStart(e, n)}
-            >
-              <button
-                class="w-full text-left px-4 py-3 transition-colors
-                  {selectedId === n.id
-                    ? 'bg-primary-500/10'
-                    : 'hover:bg-primary-500/10'}"
-                onclick={() => openNote(n)}
-              >
-                <div class="flex items-center justify-between mb-1 gap-2">
-                  <span class="text-sm font-medium truncate flex-1 inline-flex items-center gap-1">
-                    {#if n.favorite}
-                      <span class="text-warning-500 shrink-0"><Icon name="star" size={12} /></span>
-                    {/if}
-                    <span class="truncate">{n.title || m.notes_view_untitled()}</span>
-                  </span>
-                  <span class="text-xs text-surface-500 shrink-0">{fmtDate(n.modified)}</span>
-                </div>
-                {#if preview(n)}
-                  <p class="text-xs text-surface-500 truncate">{preview(n)}</p>
-                {/if}
-                {#if n.category}
-                  <p class="text-[10px] text-surface-400 mt-1 truncate inline-flex items-center gap-1">
-                    <Icon name="files" size={11} />{n.category}
-                  </p>
-                {/if}
-              </button>
-
-              <!-- Quick actions — same shape and treatment as the
-                   mail-list quick-action cluster (#138 follows the
-                   pattern at MailList.svelte ≈ line 950).  Shown
-                   bottom-right so they don't overlap the modified
-                   timestamp; pointer-events disabled when hidden so
-                   the row's primary click still hits the area. -->
-              <div
-                class="absolute right-1 bottom-2 flex items-center gap-0.5 opacity-0 pointer-events-none transition-opacity
-                       group-hover:opacity-100 group-hover:pointer-events-auto
-                       focus-within:opacity-100 focus-within:pointer-events-auto"
-              >
-                <button
-                  type="button"
-                  class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn shadow-sm"
-                  title={m.notes_view_move_to_folder()}
-                  aria-label={m.notes_view_move_to_folder()}
-                  onclick={(e) => {
-                    e.stopPropagation()
-                    startMoveNote(n)
-                  }}
-                >
-                  <Icon name="move-to-folder" size={16} />
-                </button>
-                <button
-                  type="button"
-                  class="w-7 h-7 rounded-lg flex items-center justify-center quick-action-btn quick-action-btn-danger shadow-sm"
-                  title={m.notes_view_delete()}
-                  aria-label={m.notes_view_delete()}
-                  onclick={(e) => {
-                    e.stopPropagation()
-                    void deleteNote(n)
-                  }}
-                >
-                  <Icon name="trash" size={16} />
-                </button>
-              </div>
-            </div>
-          {/each}
-        {/if}
-      </div>
+<main class={['uk-sheet', draft && 'uk-rd']}>
+  <section
+    class="uk-list"
+    aria-label={listTitle}
+    {@attach resizableSidebar({ key: 'notes.listColumn', defaultWidth: 300, min: 220, max: 600 })}
+  >
+    <div class="uk-lh">
+      <h2 class="uk-grow uk-el">{listTitle}</h2>
+      <button
+        class="uk-ib t"
+        disabled={!accountId || syncing}
+        title={syncing ? m.notes_view_syncing() : m.notes_view_sync_title()}
+        aria-label={syncing ? m.notes_view_syncing() : m.notes_view_sync()}
+        onclick={() => void manualSync()}
+      >
+        <Icon name={syncing ? 'loading' : 'sync'} size={16} />
+      </button>
     </div>
-
-    <!-- Editor pane -->
-    <div class="flex-1 min-w-0 flex flex-col">
-        {#if !draft}
-          <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
-            {m.notes_view_editor_empty()}
+    <div class="uk-lf"><SearchInput bind:value={searchQuery} placeholder={m.notes_view_search_placeholder()} /></div>
+    {#if error}
+      <div class="uk-note err mx-3.5 mb-2" role="alert"><span class="uk-tx">{error}</span></div>
+    {/if}
+    <div class="uk-scr pb-3">
+      {#if accounts.length === 0 && !loading}
+        <p class="uk-empty">{m.notes_view_no_account()}</p>
+      {:else if loading && notes.length === 0}
+        <p class="uk-empty">{m.notes_view_loading()}</p>
+      {:else}
+        {#each filteredNotes as n (n.id)}
+          <div
+            class={['uk-mr', selectedId === n.id && 'on']}
+            draggable="true"
+            role="listitem"
+            ondragstart={(e) => onNoteDragStart(e, n)}
+          >
+            <button class="uk-col min-w-0 flex-1 gap-0.5 rounded-[10px] px-3 py-2.5 text-start" onclick={() => openNote(n)}>
+              <span class="uk-r w-full">
+                <span class={['uk-grow uk-el', selectedId === n.id && 'font-semibold']}>{n.title || m.notes_view_untitled()}</span>
+                {#if n.favorite}
+                  <span class="text-accent-text" title={m.notes_view_favorites()}><Icon name="star" size={14} /></span>
+                {/if}
+              </span>
+              <span class="uk-sm uk-m uk-el w-full">{fmtDate(n.modified)}{preview(n) ? `, ${preview(n)}` : ''}</span>
+            </button>
+            <div class="uk-qa">
+              <button
+                type="button"
+                class="uk-ib t"
+                title={m.notes_view_move_to_folder()}
+                aria-label={m.notes_view_move_to_folder()}
+                onclick={() => startMoveNote(n)}
+              >
+                <Icon name="move-to-folder" size={16} />
+              </button>
+              <button type="button" class="uk-ib t d" title={m.notes_view_delete()} aria-label={m.notes_view_delete()} onclick={() => void deleteNote(n)}>
+                <Icon name="trash" size={16} />
+              </button>
+            </div>
           </div>
         {:else}
-          {const open = $derived(notes.find((n) => n.id === selectedId))}
-          {#if open}
-            <div class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
+          <p class="uk-empty">
+            {searchQuery.trim()
+              ? m.notes_view_no_match({ query: searchQuery.trim() })
+              : selection.kind === 'all'
+                ? m.notes_view_empty()
+                : m.notes_view_empty_folder()}
+          </p>
+        {/each}
+      {/if}
+    </div>
+  </section>
+
+  <section class="uk-read">
+    {#if draft}
+      {const open = $derived(notes.find((n) => n.id === selectedId))}
+      {#if open}
+        <div class="uk-bar">
+          <button class="uk-ib uk-only-s" title={m.mail_view_back()} aria-label={m.mail_view_back()} onclick={closeNote}>
+            <Icon name="arrow-left" size={18} />
+          </button>
+          <span class={['uk-sm uk-grow uk-el pl-1.5', draft.status === 'error' ? 'text-err' : 'uk-m']} aria-live="polite">
+            {[
+              draft.status === 'saving'
+                ? m.notes_view_saving()
+                : draft.status === 'saved'
+                  ? m.notes_view_saved()
+                  : draft.status === 'error'
+                    ? m.notes_view_save_failed()
+                    : '',
+              ...open.category.split('/'),
+            ]
+              .filter(Boolean)
+              .join(', ')}
+          </span>
+          <button class={['uk-btn sml', showPreview ? 'sel' : 'q']} aria-pressed={showPreview} onclick={() => (showPreview = !showPreview)}>
+            <Icon name="eye" size={16} />
+            {m.notes_view_preview()}
+          </button>
+          <button class="uk-btn sml q" title={m.notes_view_send_as_mail()} onclick={sendAsMail}>
+            <Icon name="sent" size={16} />
+            <span class="uk-hid-m">{m.notes_view_as_mail()}</span>
+          </button>
+          <button
+            class={['uk-ib', open.favorite && 'on']}
+            title={open.favorite ? m.notes_view_unstar() : m.notes_view_star()}
+            aria-label={open.favorite ? m.notes_view_unstar() : m.notes_view_star()}
+            aria-pressed={open.favorite}
+            onclick={toggleFavorite}
+          >
+            <Icon name="star" size={18} />
+          </button>
+          <button class="uk-ib" title={m.notes_view_move_to_folder()} aria-label={m.notes_view_move_to_folder()} onclick={() => startMoveNote(open)}>
+            <Icon name="move-to-folder" size={18} />
+          </button>
+          <button class="uk-ib d" title={m.notes_view_delete_note()} aria-label={m.notes_view_delete_note()} onclick={deleteSelected}>
+            <Icon name="trash" size={18} />
+          </button>
+        </div>
+        <NotesMarkdownEditor
+          bind:value={draft.values.content}
+          {showPreview}
+          accountId={mailAccountId}
+          {onopenmail}
+          noteId={selectedId}
+          {autoLoadRemoteImages}
+        >
+          {#snippet heading()}
+            {#if draft}
               <input
-                class="input flex-1 text-base font-semibold px-3 py-2 rounded-lg"
+                class="uk-bare h-9 text-[23px] font-semibold"
                 placeholder={m.notes_view_title_placeholder()}
+                aria-label={m.notes_view_title_placeholder()}
                 bind:value={draft.values.title}
               />
-              {#if draft.status === 'saving'}
-                <span class="text-xs text-surface-400">{m.notes_view_saving()}</span>
-              {:else if draft.status === 'saved'}
-                <span class="text-xs text-success-500">{m.notes_view_saved()}</span>
-              {:else if draft.status === 'error'}
-                <span class="text-xs text-error-500">{m.notes_view_save_failed()}</span>
-              {/if}
-              <!-- Icon-only action row on the project's single
-                   outlined-surface base (CLAUDE.md button
-                   vocabulary): the star's fill colour carries the
-                   favorite state, the eye toggles the rendered
-                   preview, and Delete stays neutral at rest with
-                   the red hover overlay marking it destructive. -->
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={toggleFavorite}
-                title={open.favorite ? m.notes_view_unstar() : m.notes_view_star()}
-                aria-label={open.favorite ? m.notes_view_unstar() : m.notes_view_star()}
-                aria-pressed={open.favorite}
-              >
-                <Icon
-                  name="star"
-                  size={14}
-                  class={open.favorite ? 'text-warning-500' : ''}
-                />
-              </button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={() => (showPreview = !showPreview)}
-                title={showPreview ? m.notes_view_preview_hide() : m.notes_view_preview_show()}
-                aria-label={showPreview ? m.notes_view_preview_hide() : m.notes_view_preview_show()}
-                aria-pressed={showPreview}
-              >
-                <Icon name={showPreview ? 'eye-off' : 'eye'} size={14} />
-              </button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={sendAsMail}
-                title={m.notes_view_send_as_mail()}
-                aria-label={m.notes_view_send_as_mail_aria()}
-              >
-                <Icon name="email-envelope" size={14} />
-              </button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                onclick={deleteSelected}
-                title={m.notes_view_delete_note()}
-                aria-label={m.notes_view_delete_note()}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
+            {/if}
+          {/snippet}
+        </NotesMarkdownEditor>
+      {/if}
+    {:else}
+      <p class="uk-empty">{m.notes_view_editor_empty()}</p>
+    {/if}
+  </section>
+</main>
 
-            <NotesMarkdownEditor
-              bind:value={draft.values.content}
-              {showPreview}
-              accountId={mailAccountId}
-              {onopenmail}
-              noteId={selectedId}
-              {autoLoadRemoteImages}
-            />
-          {/if}
-        {/if}
-    </div>
-  {/if}
-  </div>
-</div>
-
-<!-- Move-to-folder modal — same shape as `MoveFolderPicker.svelte`
-     in the mail UI: centered backdrop dialog with a filter input
-     and a scrollable folder list.  An "Uncategorized" entry sits
-     at the top so the user can clear a category in one click. -->
 {#if movingNote}
   {const currentCat = $derived(movingNote.category)}
+  {const q = $derived(moveFilter.trim().toLowerCase())}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
     aria-label={m.notes_view_move_to_folder()}
@@ -1256,97 +1133,55 @@
       if (e.target === e.currentTarget) movingNote = null
     }}
   >
-    <div class="glass-float rounded-2xl flex flex-col w-[420px] max-w-[90vw] max-h-[80vh]">
-      <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between">
-        <h2 class="text-base font-semibold">{m.notes_view_move_to_folder()}</h2>
-        <button
-          class="text-surface-500 hover:text-surface-900 dark:hover:text-surface-100"
-          onclick={() => (movingNote = null)}
-          aria-label={m.notes_view_close()}
-        ><Icon name="close" size={18} /></button>
+    <div class="uk-dlg max-h-[min(640px,80vh)] gap-3! p-0! pt-5!">
+      <header class="uk-r pl-6 pr-4">
+        <h2 class="uk-h2 uk-grow">{m.notes_view_move_to_folder()}</h2>
+        <button class="uk-ib" title={m.notes_view_close()} aria-label={m.notes_view_close()} onclick={() => (movingNote = null)}>
+          <Icon name="close" size={18} />
+        </button>
       </header>
-
-      <div class="px-3 py-2 border-b border-surface-200 dark:border-surface-700">
-        <input
-          type="text"
-          class="input w-full text-sm px-2 py-1 rounded-lg"
-          placeholder={m.notes_view_filter_folders()}
-          bind:value={moveFilter}
-        />
-      </div>
-
-      <div class="flex-1 overflow-y-auto px-2 py-2">
-        {#if allFolderPaths.length === 0 && currentCat === ''}
-          <p class="px-3 py-2 text-xs text-surface-500">
-            {m.notes_view_move_no_folders()}
-          </p>
-        {:else}
-          <!-- Uncategorized first; disabled when the note is
-               already there so the user can't move-to-self. -->
+      <div class="px-6"><SearchInput bind:value={moveFilter} placeholder={m.notes_view_filter_folders()} /></div>
+      <div class="uk-scr flex flex-col gap-0.5 px-3.5 pb-4">
+        {#if !q}
           <button
-            class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
-              {currentCat === ''
-                ? 'bg-surface-200/50 dark:bg-surface-700/50'
-                : 'hover:bg-primary-500/10'}"
+            class="uk-nr disabled:opacity-55"
             disabled={currentCat === ''}
-            onclick={() => pickMoveTarget('')}
             title={currentCat === '' ? m.notes_view_already_uncategorized() : m.notes_view_move_to_uncategorized()}
+            onclick={() => pickMoveTarget('')}
           >
-            <span class="text-base font-semibold leading-none w-4 text-center">?</span>
-            <span class="flex-1">{m.notes_view_uncategorized()}</span>
+            <Icon name="save-draft" size={18} />
+            <span class="uk-el">{m.notes_view_uncategorized()}</span>
           </button>
-
-          {const filteredPaths = $derived((() => {
-            const q = moveFilter.trim().toLowerCase()
-            return q
-              ? allFolderPaths.filter((p) => p.toLowerCase().includes(q))
-              : allFolderPaths
-          })())}
-
-          {#if filteredPaths.length > 0}
-            <div class="my-1 border-t border-surface-200 dark:border-surface-700"></div>
-            {#each filteredPaths as path (path)}
-              {const isCurrent = $derived(path === currentCat)}
-              <button
-                class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
-                  {isCurrent
-                    ? 'bg-surface-200/50 dark:bg-surface-700/50'
-                    : 'hover:bg-primary-500/10'}"
-                disabled={isCurrent}
-                onclick={() => pickMoveTarget(path)}
-                title={isCurrent ? m.notes_view_already_in_folder() : m.notes_view_move_to_path({ path })}
-              >
-                <Icon name="files" size={16} class="shrink-0" />
-                <span class="flex-1 truncate">{path}</span>
-              </button>
-            {/each}
-          {:else if moveFilter.trim()}
-            <p class="px-3 py-2 text-xs text-surface-500">{m.notes_view_move_no_match()}</p>
-          {/if}
         {/if}
+        {#each allFolderPaths.filter((path) => path.toLowerCase().includes(q)) as path (path)}
+          <button
+            class="uk-nr disabled:opacity-55"
+            disabled={path === currentCat}
+            title={path === currentCat ? m.notes_view_already_in_folder() : m.notes_view_move_to_path({ path })}
+            onclick={() => pickMoveTarget(path)}
+          >
+            <Icon name="files" size={18} />
+            <span class="uk-el">{path}</span>
+          </button>
+        {:else}
+          <p class="uk-m px-2.5 py-2">{q ? m.notes_view_move_no_match() : m.notes_view_move_no_folders()}</p>
+        {/each}
       </div>
     </div>
   </div>
 {/if}
 
-<!-- Folder action menu — shared between the three-dot trigger
-     and right-click.  `position: fixed` so it floats above the
-     sidebar's overflow:auto without getting clipped. -->
 {#if folderMenu}
   <div
-    class="fixed z-60 min-w-44 rounded-xl glass-float py-1 text-sm"
-    style="left: {folderMenu.x}px; top: {folderMenu.y}px;"
+    class="uk-menu fixed! z-60! min-w-[200px]!"
+    style="left: {folderMenu.x}px; top: {folderMenu.y}px"
     role="menu"
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
   >
-    <button
-      class="flex w-full items-center gap-2 text-left px-3 py-1.5 hover:bg-error-500/10 text-error-600 dark:text-error-400 disabled:opacity-50 disabled:hover:bg-transparent"
-      disabled={folderOpBusy}
-      onclick={() => startRemoveFolder(folderMenu!.path)}
-    >
-      <Icon name="delete-folder" size={16} />
-      <span>{m.notes_view_remove_folder()}</span>
+    <button class="uk-mi d" role="menuitem" disabled={folderOpBusy} onclick={() => startRemoveFolder(folderMenu!.path)}>
+      <Icon name="delete-folder" size={18} />
+      {m.notes_view_remove_folder()}
     </button>
   </div>
 {/if}
@@ -1356,7 +1191,7 @@
      them is a no-op the user shouldn't have to confirm. -->
 {#if folderDeleteConfirm}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
     tabindex="-1"
@@ -1364,24 +1199,21 @@
       if (e.target === e.currentTarget) cancelRemoveFolder()
     }}
   >
-    <div class="glass-float rounded-2xl p-5 max-w-md w-full mx-4">
-      <h2 class="text-base font-semibold mb-2">
+    <div class="uk-dlg">
+      <h2 class="uk-h2">
         {m.notes_view_folder_delete_title({ path: folderDeleteConfirm.path })}
       </h2>
-      <p class="text-sm text-surface-600 dark:text-surface-300 mb-4">
+      <p class="uk-s2">
         {m.notes_view_folder_delete_body({ count: folderDeleteConfirm.affectedCount })}
       </p>
-      <!-- Labelled buttons deliberately — a destructive confirm
-           should read as words, not glyphs (same trade the
-           contact delete confirm makes). -->
-      <div class="flex items-center justify-end gap-2">
+      <div class="uk-r justify-end">
         <button
-          class="btn btn-sm preset-tonal"
+          class="uk-btn q"
           onclick={cancelRemoveFolder}
           disabled={folderOpBusy}
         >{m.notes_view_cancel()}</button>
         <button
-          class="btn btn-sm preset-filled-error-500"
+          class="uk-btn dng"
           onclick={confirmRemoveFolder}
           disabled={folderOpBusy}
         >{folderOpBusy ? m.notes_view_removing() : m.notes_view_remove()}</button>
@@ -1389,121 +1221,3 @@
     </div>
   </div>
 {/if}
-
-<style>
-  /* Sidebar row affordance — flat, hover-tinted, primary-flagged
-     on the active selection.  No box around individual rows; the
-     sidebar's bordered column already does that visually. */
-  :global(.notes-side-row) {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.375rem 0.625rem;
-    color: inherit;
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    text-align: left;
-  }
-  :global(.notes-side-row:hover) {
-    background: var(--color-surface-100);
-  }
-  :global([data-mode='dark'] .notes-side-row:hover) {
-    background: var(--color-surface-800);
-  }
-  :global(.notes-side-row.is-drop-target) {
-    background: rgba(var(--color-primary-500) r g b / 0.2);
-    box-shadow: inset 0 0 0 2px var(--color-primary-500);
-    border-radius: 0.5rem;
-  }
-  :global(.notes-side-row.is-active) {
-    background: rgba(var(--color-primary-500) r g b / 0.15);
-    color: var(--color-primary-600);
-    font-weight: 500;
-  }
-  :global([data-mode='dark'] .notes-side-row.is-active) {
-    color: var(--color-primary-300);
-  }
-  :global(.notes-side-icon) {
-    flex-shrink: 0;
-    width: 1.125rem;
-    text-align: center;
-  }
-  :global(.notes-side-count) {
-    flex-shrink: 0;
-    font-size: 0.6875rem;
-    color: var(--color-surface-500);
-    padding-left: 0.25rem;
-  }
-  :global(.notes-side-caret) {
-    width: 1rem;
-    flex-shrink: 0;
-    color: var(--color-surface-500);
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 0;
-    font-size: 0.625rem;
-  }
-  :global(.notes-side-caret-spacer) {
-    width: 1rem;
-    flex-shrink: 0;
-  }
-  :global(.notes-side-more) {
-    width: 1.25rem;
-    height: 1.25rem;
-    flex-shrink: 0;
-    border-radius: 0.5rem;
-    color: var(--color-surface-500);
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    line-height: 1;
-    font-size: 0.875rem;
-    margin-left: 0.25rem;
-    transition: opacity 80ms ease;
-  }
-  :global(.notes-side-more:hover) {
-    background: var(--color-surface-200);
-  }
-  :global([data-mode='dark'] .notes-side-more:hover) {
-    background: var(--color-surface-700);
-  }
-
-  :global(.notes-side-draft-input) {
-    flex: 1;
-    min-width: 0;
-    background: transparent;
-    border: none;
-    outline: none;
-    font-size: 0.8125rem;
-    color: inherit;
-    padding: 0;
-  }
-  :global(.notes-side-draft-input::placeholder) {
-    color: var(--color-surface-400);
-    font-style: italic;
-  }
-  :global(.notes-side-add) {
-    width: calc(100% - 1rem);
-    margin: 0.5rem 0.5rem 0;
-    padding: 0.375rem 0.5rem;
-    border-radius: 0.5rem;
-    background: transparent;
-    color: var(--color-primary-500);
-    border: 1px dashed var(--color-surface-300);
-    cursor: pointer;
-    font-size: 0.8125rem;
-  }
-  :global(.notes-side-add:hover) {
-    background: rgba(var(--color-primary-500) r g b / 0.08);
-  }
-  :global([data-mode='dark'] .notes-side-add) {
-    border-color: var(--color-surface-700);
-  }
-  :global(.notes-side-add:disabled) {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-</style>

@@ -1,0 +1,9 @@
+/* The colours of the cloud sea (CloudScene.svelte): lock screen, setup and
+   the reader while no mail is open.  Mixed from the accent, so the scene
+   follows the chosen colour. */
+:root {
+  --uk-sky: linear-gradient(color-mix(in oklab, var(--uk-brand) 14%, #f4f7fa), #f3eadb 62%);
+}
+[data-mode="dark"] {
+  --uk-sky: linear-gradient(#0d1219, color-mix(in oklab, var(--uk-brand) 28%, #141b25) 70%);
+}

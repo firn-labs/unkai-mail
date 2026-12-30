@@ -8,37 +8,32 @@
   import { m } from '../paraglide/messages'
   import type { LinkSafetySummary } from './linkSafety'
 
-  let { summary }: { summary: LinkSafetySummary | null } = $props()
+  interface Props {
+    summary: LinkSafetySummary | null
+    /** `chip` is the good news, `note` the bad: they go to different
+     *  places in the reader. */
+    part: 'chip' | 'note'
+  }
+  let { summary, part }: Props = $props()
 </script>
 
-{#if summary && summary.unknown > 0}
-  <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
-    <div
-      class="rounded-lg border border-surface-300 bg-surface-100 dark:border-surface-600 dark:bg-surface-800 p-3 text-sm flex items-center gap-3"
-      data-test="link-safety-unavailable"
-    >
-      <Icon name="warning" size={20} />
-      <div class="flex flex-col min-w-0">
-        <span class="font-medium">{m.mail_view_links_unchecked()}</span>
-        <span class="text-xs opacity-80">{m.mail_view_links_unchecked_detail()}</span>
-      </div>
-    </div>
+{#if part === 'note' && summary && summary.unsafe > 0}
+  <div class="uk-note err" role="alert" data-test="link-safety-unsafe">
+    <span class="text-err"><Icon name="warning" size={18} /></span>
+    <span class="uk-tx"><b class="font-semibold">{m.mail_view_links_unsafe()}</b> {m.mail_view_links_unsafe_detail()}</span>
   </div>
-{:else if summary && summary.unsafe === 0}
-  <!-- #529: padding on both sides and a border, or the scrolled mail
-       slides flush against the box. -->
-  <div class="px-6 py-3 border-b border-surface-200 dark:border-surface-700">
-    <div
-      class="rounded-lg border border-success-300 bg-success-50 dark:border-success-700 dark:bg-success-900/30 p-3 text-sm flex items-center gap-3 text-success-800 dark:text-success-200"
-      data-test="link-safety-all-clear"
-    >
-      <Icon name="success" size={20} />
-      <div class="flex flex-col min-w-0">
-        <span class="font-medium">{m.mail_view_links_all_safe()}</span>
-        <span class="text-xs opacity-80">
-          {m.mail_view_links_all_safe_detail({ count: summary.total })}
-        </span>
-      </div>
-    </div>
+{:else if part === 'note' && summary && summary.unknown > 0}
+  <div class="uk-note" data-test="link-safety-unavailable">
+    <span class="uk-s2"><Icon name="warning" size={18} /></span>
+    <span class="uk-tx"><b class="font-semibold">{m.mail_view_links_unchecked()}</b> {m.mail_view_links_unchecked_detail()}</span>
   </div>
+{:else if part === 'chip' && summary && summary.unknown === 0 && summary.unsafe === 0}
+  <span
+    class="uk-chip ok"
+    title={m.mail_view_links_all_safe_detail({ count: summary.total })}
+    data-test="link-safety-all-clear"
+  >
+    <Icon name="success" size={14} />
+    {m.mail_view_links_all_safe()}
+  </span>
 {/if}

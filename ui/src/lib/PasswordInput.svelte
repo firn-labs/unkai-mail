@@ -1,19 +1,7 @@
 <script lang="ts">
   /**
-   * PasswordInput — the canonical password-field shape (#481).
-   * Packages the Skeleton `.input` field with the reveal-toggle
-   * eye button so every password surface (setup wizard, account
-   * settings, key passphrases, …) speaks the same visual language
-   * without each call site re-inlining the
-   * `<div class="relative">…<input…>…<button>eye</button></div>`
-   * structure.
-   *
-   * Like SearchInput, this is structural rather than cosmetic: the
-   * eye button is absolutely positioned inside the wrapper, the
-   * input reserves right padding to clear it, and the input's
-   * `type` flips between `password` and `text` with the toggle.
-   * The visibility state is component-local and always starts
-   * hidden — revealing is a deliberate per-field, per-mount act.
+   * PasswordInput — a password field with an eye to look at what was
+   * typed (#481).  It always starts hidden.
    *
    * # Adornment slot
    *
@@ -41,10 +29,7 @@
     /** Tailwind class on the outer `relative` wrapper — layout
      *  concerns (width, margins, flex participation) go here. */
     class?: string
-    /** Sizing/border classes on the `<input>` — the component
-     *  supplies `input w-full` and the `pr-9` that clears the eye
-     *  button; callers pass the panel's canonical text/padding/
-     *  radius classes so each surface keeps its local vocabulary. */
+    /** More classes for the `<input>`. */
     inputClass?: string
     onkeydown?: (e: KeyboardEvent) => void
     /** Optional bindable handle on the underlying `<input>` so
@@ -68,7 +53,7 @@
     autocomplete = 'off',
     disabled = false,
     class: cls = '',
-    inputClass = 'text-sm px-3 py-2 rounded-lg',
+    inputClass = '',
     onkeydown,
     inputEl = $bindable(null),
     autofocus = false,
@@ -85,7 +70,7 @@
     type={show ? 'text' : 'password'}
     spellcheck="false"
     autocapitalize="off"
-    class="input w-full pr-9 {inputClass}"
+    class="uk-fld pr-10! {inputClass}"
     {placeholder}
     aria-label={ariaLabel}
     {autocomplete}
@@ -101,13 +86,13 @@
   />
   <button
     type="button"
-    class="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center text-surface-400 hover:text-surface-600 dark:hover:text-surface-300 disabled:opacity-50"
+    class="uk-ib t absolute! top-1/2 right-1 -translate-y-1/2"
     onclick={() => (show = !show)}
     {disabled}
     title={show ? m.hide_password() : m.show_password()}
     aria-label={show ? m.hide_password() : m.show_password()}
     aria-pressed={show}
   >
-    <Icon name={show ? 'eye-off' : 'eye'} size={14} />
+    <Icon name={show ? 'eye-off' : 'eye'} size={16} />
   </button>
 </div>

@@ -18,22 +18,18 @@
   let { domain, servers, onanswer, class: cls = '' }: Props = $props()
 </script>
 
-<div class="p-3 rounded-lg border border-warning-500/40 bg-warning-500/10 text-sm {cls}" role="alert">
-  <p class="flex items-start gap-2">
-    <span class="shrink-0 mt-0.5"><Icon name="warning" size={16} /></span>
-    <span class="min-w-0">{m.account_setup_discovery_confirm_body({ domain })}</span>
-  </p>
-  <ul class="my-2 font-mono text-xs wrap-break-word">
-    {#each servers as server (server)}
-      <li>{server}</li>
-    {/each}
-  </ul>
-  <div class="flex gap-2">
-    <button type="button" class="btn btn-sm preset-outlined-surface-500" onclick={() => onanswer(true)}>
-      {m.account_setup_discovery_confirm_use()}
-    </button>
-    <button type="button" class="btn btn-sm preset-outlined-surface-500" onclick={() => onanswer(false)}>
-      {m.account_setup_discovery_confirm_skip()}
-    </button>
+<div class="uk-note warn {cls}" role="alert">
+  <Icon name="warning" size={18} />
+  <div class="uk-tx uk-col gap-2">
+    <p>{m.account_setup_discovery_confirm_body({ domain })}</p>
+    <ul class="uk-mono wrap-anywhere">
+      {#each servers as server (server)}
+        <li>{server}</li>
+      {/each}
+    </ul>
+    <div class="uk-r">
+      <button type="button" class="uk-btn sml" onclick={() => onanswer(true)}>{m.account_setup_discovery_confirm_use()}</button>
+      <button type="button" class="uk-btn sml q" onclick={() => onanswer(false)}>{m.account_setup_discovery_confirm_skip()}</button>
+    </div>
   </div>
 </div>

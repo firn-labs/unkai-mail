@@ -5,7 +5,7 @@
  * Two halves, one home:
  *
  *   - DOM rendering of the glyph itself lives in the companion
- *     `ProfileGlyph.svelte` (rail bubble, switcher popover rows,
+ *     `ProfileGlyph.svelte` (top bar, profile menu,
  *     the transition screen).  Components never branch on
  *     `icon.kind` themselves.
  *   - Canvas work lives here: compositing the profile badge onto
@@ -95,7 +95,7 @@ export async function renderWindowIcon(
       //
       // Emoji fonts put extra ascent above the visible glyph, so a
       // middle-baseline draw sits low — the small upward nudge is
-      // the canvas twin of the rail bubble's 2px translate.
+      // the canvas twin of the glyph's 2px translate.
       ctx.font =
         `${Math.round(BADGE_RADIUS * 1.7)}px ` +
         '"Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif'
@@ -108,7 +108,7 @@ export async function renderWindowIcon(
       )
     } else {
       // Named icon: tonal primary disc + white glyph, the badge
-      // twin of the rail's primary-tinted profile bubble.
+      // twin of the profile tile in the top bar.
       drawBadgeCircle(ctx, badgePrimaryColor())
       const glyph = await loadNamedIconImage(badge.value, Math.round(BADGE_RADIUS * 1.15))
       if (glyph) {

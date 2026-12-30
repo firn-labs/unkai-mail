@@ -27,7 +27,9 @@ use crate::json_file;
 /// themselves; we don't write implicitly here so tests don't
 /// accidentally touch a real config dir.
 pub fn load_settings(path: &Path) -> Result<AppSettings, UnkaiError> {
-    Ok(json_file::load(path)?.unwrap_or_default())
+    let mut settings: AppSettings = json_file::load(path)?.unwrap_or_default();
+    settings.adopt_new_look();
+    Ok(settings)
 }
 
 /// Like [`load_settings`], for opening a profile.  A file that can't be
@@ -53,6 +55,29 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<(), UnkaiErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_old_default_moves_to_the_new_look() {
+        let read = |json: &str| {
+            let mut settings: AppSettings = serde_json::from_str(json).expect("deserialize");
+            settings.adopt_new_look();
+            (settings.theme_name, settings.logo_style)
+        };
+        let is = |theme: &str, logo: &str| (theme.to_string(), logo.to_string());
+        assert_eq!(
+            read(r#"{"theme_name":"cerberus","logo_style":"storm"}"#),
+            is("unkai", "storm")
+        );
+        assert_eq!(
+            read(r#"{"theme_name":"pine","logo_style":"mint"}"#),
+            is("pine", "mint")
+        );
+        // Picked again after the move
+        assert_eq!(
+            read(r#"{"theme_name":"cerberus","logo_style":"storm","look_version":1}"#),
+            is("cerberus", "storm")
+        );
+    }
 
     #[test]
     fn missing_file_yields_defaults() {

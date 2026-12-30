@@ -1,0 +1,124 @@
+/* Design tokens of the app.
+
+   Components never name a colour.  They use these tokens, or Skeleton's
+   scales where a finer step is needed.  Here the tokens are mixed from the
+   scales of the active theme, so that every stock theme and every imported
+   one gets the same layout in its own colours.  `unkai-theme.css` sets
+   them to exact values for the app's own themes. */
+
+:root {
+  --uk-sans:
+    "Atkinson Hyperlegible Next Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --uk-mono: "Atkinson Hyperlegible Mono Variable", ui-monospace, "Cascadia Mono", Menlo, monospace;
+  --uk-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* The brand colour behind the logo mark.  Stays the same in both modes. */
+  --uk-brand: var(--color-primary-600);
+
+  /* Surfaces: `chrome` is the window, `sheet` the page on top of it,
+     `raised` a quiet area inside the sheet, `menu` what floats. */
+  --uk-chrome: color-mix(in oklab, var(--color-surface-50) 45%, var(--color-surface-100));
+  --uk-sheet: var(--color-surface-50);
+  --uk-raised: color-mix(in oklab, var(--color-surface-950) 5%, var(--color-surface-50));
+  --uk-menu: var(--color-surface-50);
+
+  /* Text, strongest first.  `muted` is the floor: nothing weaker. */
+  --uk-ink: var(--color-surface-950);
+  --uk-ink2: color-mix(in oklab, var(--color-surface-950) 82%, var(--color-surface-400));
+  --uk-muted: color-mix(in oklab, var(--color-surface-950) 72%, var(--color-surface-400));
+
+  --uk-line: color-mix(in oklab, var(--color-surface-950) 12%, transparent);
+  --uk-line2: color-mix(in oklab, var(--color-surface-950) 24%, transparent);
+  --uk-hover: color-mix(in oklab, var(--color-surface-950) 6%, transparent);
+  --uk-press: color-mix(in oklab, var(--color-surface-950) 11%, transparent);
+
+  /* The accent: buttons, selection, links. */
+  --uk-acc: var(--color-primary-600);
+  --uk-acc-h: var(--color-primary-700);
+  --uk-acc-ink: var(--color-primary-contrast-600);
+  /* Some themes hardly get darker towards 950, so text in a colour
+     always gets some of the ink. */
+  --uk-acc-t: color-mix(in oklab, var(--color-primary-700) 45%, var(--uk-ink));
+  --uk-soft: color-mix(in oklab, var(--uk-acc) 13%, transparent);
+  --uk-soft2: color-mix(in oklab, var(--uk-acc) 24%, transparent);
+
+  /* What is new or now: unread mail, today, the current time.  Used for
+     nothing else, so that it keeps its meaning. */
+  --uk-new: color-mix(in oklab, var(--color-warning-600) 45%, var(--uk-ink));
+  --uk-new-bg: var(--color-warning-300);
+  --uk-new-ink: var(--color-warning-contrast-300);
+  --uk-new-soft: color-mix(in oklab, var(--color-warning-400) 24%, transparent);
+
+  --uk-ok: color-mix(in oklab, var(--color-success-700) 45%, var(--uk-ink));
+  --uk-ok-bg: color-mix(in oklab, var(--color-success-500) 13%, transparent);
+  --uk-warn: color-mix(in oklab, var(--color-warning-800) 45%, var(--uk-ink));
+  --uk-warn-bg: color-mix(in oklab, var(--color-warning-400) 22%, transparent);
+  --uk-err: color-mix(in oklab, var(--color-error-700) 45%, var(--uk-ink));
+  --uk-err-bg: color-mix(in oklab, var(--color-error-500) 11%, transparent);
+
+  --uk-pop:
+    0 12px 32px color-mix(in oklab, var(--color-surface-950) 18%, transparent),
+    0 2px 6px color-mix(in oklab, var(--color-surface-950) 9%, transparent);
+}
+
+[data-mode="dark"] {
+  --uk-chrome: var(--color-surface-950);
+  --uk-sheet: var(--color-surface-900);
+  --uk-raised: color-mix(in oklab, var(--color-surface-50) 7%, var(--color-surface-900));
+  --uk-menu: color-mix(in oklab, var(--color-surface-50) 6%, var(--color-surface-900));
+
+  --uk-ink: var(--color-surface-50);
+  --uk-ink2: color-mix(in oklab, var(--color-surface-50) 82%, var(--color-surface-500));
+  --uk-muted: color-mix(in oklab, var(--color-surface-50) 68%, var(--color-surface-500));
+
+  --uk-line: color-mix(in oklab, var(--color-surface-50) 11%, transparent);
+  --uk-line2: color-mix(in oklab, var(--color-surface-50) 22%, transparent);
+  --uk-hover: color-mix(in oklab, var(--color-surface-50) 7%, transparent);
+  --uk-press: color-mix(in oklab, var(--color-surface-50) 11%, transparent);
+
+  --uk-acc: var(--color-primary-500);
+  --uk-acc-h: var(--color-primary-400);
+  --uk-acc-ink: var(--color-primary-contrast-500);
+  --uk-acc-t: color-mix(in oklab, var(--color-primary-300) 65%, var(--uk-ink));
+
+  --uk-new: var(--color-warning-400);
+  --uk-new-bg: var(--color-warning-400);
+  --uk-new-ink: var(--color-warning-contrast-400);
+
+  --uk-ok: color-mix(in oklab, var(--color-success-300) 60%, var(--uk-ink));
+  --uk-warn: color-mix(in oklab, var(--color-warning-300) 60%, var(--uk-ink));
+  --uk-err: color-mix(in oklab, var(--color-error-300) 60%, var(--uk-ink));
+
+  --uk-pop:
+    0 16px 40px rgb(0 0 0 / 0.5),
+    0 0 0 1px color-mix(in oklab, var(--color-surface-50) 9%, transparent);
+}
+
+/* The tokens as Tailwind colours: `bg-sheet`, `text-muted`, `border-line`. */
+@theme inline {
+  --font-sans: var(--uk-sans);
+  --font-mono: var(--uk-mono);
+  --color-chrome: var(--uk-chrome);
+  --color-sheet: var(--uk-sheet);
+  --color-raised: var(--uk-raised);
+  --color-ink: var(--uk-ink);
+  --color-ink2: var(--uk-ink2);
+  --color-muted: var(--uk-muted);
+  --color-line: var(--uk-line);
+  --color-line2: var(--uk-line2);
+  --color-hover: var(--uk-hover);
+  --color-accent: var(--uk-acc);
+  --color-accent-text: var(--uk-acc-t);
+  --color-soft: var(--uk-soft);
+  --color-new: var(--uk-new);
+  --color-ok: var(--uk-ok);
+  --color-ok-bg: var(--uk-ok-bg);
+  --color-warn: var(--uk-warn);
+  --color-warn-bg: var(--uk-warn-bg);
+  --color-err: var(--uk-err);
+  --color-err-bg: var(--uk-err-bg);
+  --radius-sm: 5px;
+  --radius-lg: 9px;
+  --radius-xl: 13px;
+  --radius-2xl: 16px;
+}

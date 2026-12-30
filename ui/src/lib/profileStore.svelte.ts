@@ -24,7 +24,7 @@ class ProfileStore {
 
   startupMode = $state<StartupMode>({ mode: 'last_used' })
 
-  /** Map for O(1) row lookups (rail switcher in chunk 4). */
+  /** Map for O(1) row lookups (profile menu). */
   byId = $derived.by(() => {
     const m = new Map<string, Profile>()
     for (const p of this.profiles) m.set(p.id, p)

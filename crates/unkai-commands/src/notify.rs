@@ -87,6 +87,10 @@ pub trait UiNotifier: Send + Sync + 'static {
     /// dismissed, has ended, or its archive can be opened now.
     fn mail_imports_changed(&self);
 
+    /// A poll over all accounts has ended.  `failed` are the accounts
+    /// that couldn't be reached; the UI shows when mail was last checked.
+    fn mail_checked(&self, failed: &[String]);
+
     /// The profile registry changed (#534): a profile was created,
     /// renamed, re-iconed, or deleted, or the startup mode moved.
     /// The registry is machine-global, so unlike the other push
@@ -269,6 +273,7 @@ impl UiNotifier for SilentNotifier {
     fn custom_themes_changed(&self) {}
     fn mail_import_progress(&self, _: &MailImportProgress) {}
     fn mail_imports_changed(&self) {}
+    fn mail_checked(&self, _: &[String]) {}
     fn profiles_changed(&self) {}
     fn apply_logo_style(&self, _: &str) -> Result<(), UnkaiError> {
         Ok(())

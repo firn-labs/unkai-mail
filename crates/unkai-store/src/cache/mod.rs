@@ -89,6 +89,18 @@ pub struct DueMessageReminder {
     pub subject: String,
 }
 
+/// A reminder that is still to come, for the day horizon.  Produced by
+/// [`Cache::message_reminders_until`] and serialised straight over IPC.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MessageReminder {
+    pub account_id: String,
+    pub folder: String,
+    pub uid: u32,
+    pub subject: String,
+    /// Unix-epoch seconds.
+    pub remind_at: i64,
+}
+
 /// Receipt-tracking state for one sent mail that asked for a read
 /// receipt (RFC 8098, #416).  Produced by
 /// [`Cache::get_receipt_status`] and serialised straight over IPC —
@@ -231,6 +243,9 @@ fn envelope_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EmailEnvelope> {
         reminder_at: r.get("reminder_at")?,
         // #416: wire-only marker, never persisted.
         is_mdn_report: false,
+        has_attachments: r
+            .get::<_, Option<bool>>("has_attachments")?
+            .unwrap_or(false),
     })
 }
 
@@ -955,7 +970,7 @@ impl Cache {
                        AND m2.pending_action IS NULL) AS thread_total_count,
                     COALESCE(b.protection, m.protection) AS protection,
                     m.is_pinned, m.priority, m.priority_override,
-                    m.reminder_at, m.to_addrs, b.signature_status
+                    m.reminder_at, m.to_addrs, b.signature_status, b.has_attachments
              FROM messages m
              LEFT JOIN message_bodies b USING (account_id, folder, uid)
              WHERE m.pending_action IS NULL AND {tail}"
@@ -1687,6 +1702,31 @@ impl Cache {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Every reminder that is set for a time up to `until`, the next one
+    /// first.  Reminders that already fired are gone, so this is what the
+    /// user still waits for.
+    pub fn message_reminders_until(&self, until: i64) -> Result<Vec<MessageReminder>, CacheError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT account_id, folder, uid, subject, reminder_at
+             FROM messages
+             WHERE reminder_at IS NOT NULL
+               AND reminder_at <= ?1
+               AND pending_action IS NULL
+             ORDER BY reminder_at ASC",
+        )?;
+        let rows = stmt.query_map(params![until], |r| {
+            Ok(MessageReminder {
+                account_id: r.get(0)?,
+                folder: r.get(1)?,
+                uid: r.get::<_, i64>(2)? as u32,
+                subject: r.get(3)?,
+                remind_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Read the local-only organizational state for one cached
@@ -2526,6 +2566,7 @@ mod tests {
             priority: None,
             priority_override: None,
             is_mdn_report: false,
+            has_attachments: false,
         }
     }
 
@@ -2738,6 +2779,11 @@ mod tests {
         assert_eq!(due[0].uid, 1);
         assert_eq!(due[0].account_id, "acc");
         assert_eq!(due[0].folder, "INBOX");
+
+        // The day horizon sees it before it is due.
+        assert!(cache.message_reminders_until(999).unwrap().is_empty());
+        let coming = cache.message_reminders_until(5_000).unwrap();
+        assert_eq!((coming.len(), coming[0].remind_at), (1, 1_000));
 
         // A background envelope re-fetch must leave the pending
         // reminder alone (local-only column, like the pin).

@@ -19,6 +19,7 @@
   import { canHoldMail } from './folderTree'
   import { folderGlyph, folderRoles, roleRank } from './folderRole'
   import Icon from './Icon.svelte'
+  import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
 
   interface Folder {
@@ -123,7 +124,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+  class="uk-veil dim"
   role="dialog"
   aria-modal="true"
   aria-label={m.move_folder_picker_label()}
@@ -132,47 +133,33 @@
     if (e.target === e.currentTarget) onclose()
   }}
 >
-  <div class="glass-float rounded-2xl flex flex-col w-[420px] max-w-[90vw] max-h-[80vh]">
-    <header class="px-5 py-3 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between">
-      <h2 class="text-base font-semibold">{m.move_folder_picker_title()}</h2>
-      <button
-        class="text-surface-500 hover:text-surface-900 dark:hover:text-surface-100"
-        onclick={onclose}
-        aria-label={m.move_folder_picker_close()}
-      ><Icon name="close" size={18} /></button>
+  <div class="uk-dlg max-h-[min(640px,80vh)] gap-3! p-0! pt-5!">
+    <header class="uk-r pl-6 pr-4">
+      <h2 class="uk-h2 uk-grow">{m.move_folder_picker_title()}</h2>
+      <button class="uk-ib" title={m.move_folder_picker_close()} aria-label={m.move_folder_picker_close()} onclick={onclose}>
+        <Icon name="close" size={18} />
+      </button>
     </header>
 
-    <div class="px-3 py-2 border-b border-surface-200 dark:border-surface-700">
-      <input
-        type="text"
-        class="input w-full text-sm px-2 py-1 rounded-lg"
-        placeholder={m.move_folder_picker_filter()}
-        bind:value={filterText}
-      />
+    <div class="px-6">
+      <SearchInput bind:value={filterText} placeholder={m.move_folder_picker_filter()} />
     </div>
 
-    <div class="flex-1 overflow-y-auto px-2 py-2">
+    <div class="uk-scr flex flex-col gap-0.5 px-3.5 pb-4">
       {#if loading}
-        <p class="px-3 py-2 text-xs text-surface-500">{m.folders_loading()}</p>
+        <p class="uk-m px-2.5 py-2">{m.folders_loading()}</p>
       {:else if error}
-        <p class="px-3 py-2 text-sm text-error-500">{error}</p>
+        <p class="px-2.5 py-2 text-err" role="alert">{error}</p>
       {:else if visibleFolders.length === 0}
-        <p class="px-3 py-2 text-xs text-surface-500">
-          {filterText ? m.move_folder_picker_no_match() : m.folders_empty()}
-        </p>
+        <p class="uk-m px-2.5 py-2">{filterText ? m.move_folder_picker_no_match() : m.folders_empty()}</p>
       {:else}
         {#each visibleFolders as f (f.name)}
           {const isCurrent = $derived(f.name === currentFolder)}
           {const usable = $derived(canHoldMail(f))}
           {const glyph = $derived(folderGlyph(f.name, roles.get(f.name), account))}
           <button
-            class="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors disabled:text-surface-400 disabled:cursor-not-allowed
-              {isCurrent
-                ? 'bg-surface-200/50 dark:bg-surface-700/50'
-                : usable
-                  ? 'hover:bg-primary-500/10'
-                  : ''}"
-            style:padding-left={`${0.75 + depth(f) * 1.25}rem`}
+            class="uk-nr disabled:cursor-default disabled:opacity-55"
+            style:padding-left={`${10 + depth(f) * 18}px`}
             disabled={isCurrent || !usable}
             onclick={() => onPickFolder(f.name)}
             title={isCurrent
@@ -181,15 +168,9 @@
                 ? m.move_folder_picker_move_to({ folder: displayName(f) })
                 : m.folder_only_subfolders()}
           >
-            {#if glyph.kind === 'icon'}
-              <Icon name={glyph.name} size={16} />
-            {:else}
-              <span>{glyph.value}</span>
-            {/if}
-            <span class="flex-1 truncate">{displayName(f)}</span>
-            {#if isCurrent}
-              <span class="text-[10px] text-surface-500 uppercase tracking-wider">{m.move_folder_picker_current()}</span>
-            {/if}
+            {#if glyph.kind === 'icon'}<Icon name={glyph.name} size={18} />{:else}<span>{glyph.value}</span>{/if}
+            <span class="uk-el">{displayName(f)}</span>
+            {#if isCurrent}<span class="uk-sm uk-m ml-auto">{m.move_folder_picker_current()}</span>{/if}
           </button>
         {/each}
       {/if}

@@ -53,11 +53,11 @@
        receive path swapped the body for a marker string; we replace
        the marker with a more actionable banner here. -->
   <div
-    class="rounded-lg border border-warning-300 bg-warning-50 dark:border-warning-700 dark:bg-warning-900/30 p-3 text-sm flex items-center gap-2"
+    class="uk-note warn"
     data-test="crypto-cannot-decrypt-banner"
   >
-    <Icon name="encrypted" size={20} />
-    <span class="flex-1">{m.mail_view_cannot_decrypt_banner()}</span>
+    <span class="text-warn"><Icon name="encrypted" size={18} /></span>
+    <span class="uk-tx">{m.mail_view_cannot_decrypt_banner()}</span>
   </div>
   {/if}
 {:else if protection && part !== 'banner'}
@@ -74,7 +74,7 @@
              silhouette, the lock state tells you which side of
              the decrypt you're on. -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-primary-100 text-primary-800 dark:bg-primary-900/40 dark:text-primary-200"
+          class="uk-chip acc"
         >
           <Icon name="decrypted" size={14} />
           {m.mail_view_chip_decrypted()}
@@ -84,7 +84,7 @@
              muted tone so it visually pairs with the inline
              Decrypt prompt rendered below the chip strip. -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-warning-100 text-warning-800 dark:bg-warning-900/40 dark:text-warning-200"
+          class="uk-chip warn"
         >
           <Icon name="encrypted" size={14} />
           {m.mail_view_chip_encrypted()}
@@ -95,7 +95,7 @@
       {#if signatureStatus === 'valid'}
         <!-- Green: math sound AND signer trusted (CA chain or TOFU). -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-success-100 text-success-800 dark:bg-success-900/40 dark:text-success-200"
+          class="uk-chip ok"
           title={signerFingerprint ?? ''}
         >
           <Icon name="verified" size={14} />
@@ -108,7 +108,7 @@
       {:else if signatureStatus === 'invalid'}
         <!-- Red: signature does not verify (tampered / wrong key). -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-error-100 text-error-800 dark:bg-error-900/40 dark:text-error-200"
+          class="uk-chip err"
         >
           <Icon name="warning" size={14} />
           {m.mail_view_chip_signed_invalid()}
@@ -116,7 +116,7 @@
       {:else if signatureStatus === 'signer-mismatch' || signatureStatus === 'revoked-key'}
         <!-- Red: the math is fine, but it doesn't vouch for the sender. -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-error-100 text-error-800 dark:bg-error-900/40 dark:text-error-200"
+          class="uk-chip err"
           title={signatureStatus === 'revoked-key' ? m.mail_view_chip_signed_revoked_tooltip() : m.mail_view_chip_signed_mismatch_tooltip()}
         >
           <Icon name="warning" size={14} />
@@ -125,7 +125,7 @@
       {:else if signatureStatus === 'valid-expired-cert'}
         <!-- Amber: math sound but the signing certificate has expired. -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-warning-100 text-warning-800 dark:bg-warning-900/40 dark:text-warning-200"
+          class="uk-chip warn"
           title={m.mail_view_chip_signed_expired_tooltip()}
         >
           <Icon name="signed" size={14} />
@@ -134,7 +134,7 @@
       {:else if signatureStatus === 'valid-untrusted-issuer'}
         <!-- Amber: math sound but the issuer isn't trusted / self-signed. -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-warning-100 text-warning-800 dark:bg-warning-900/40 dark:text-warning-200"
+          class="uk-chip warn"
           title={m.mail_view_chip_signed_untrusted_tooltip()}
         >
           <Icon name="signed" size={14} />
@@ -143,7 +143,7 @@
       {:else}
         <!-- unknown-signer or any other non-valid status -->
         <span
-          class="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-surface-200 text-surface-800 dark:bg-surface-700 dark:text-surface-200"
+          class="uk-chip"
         >
           <Icon name="signed" size={14} />
           {m.mail_view_chip_signed_unknown()}

@@ -1,23 +1,26 @@
 <script lang="ts">
   /**
-   * SearchResults — replaces MailList when a search is active.
+   * SearchResults — the hits in the search panel.
    *
    * Runs `search_emails` against the local FTS5 index, then offers
    * a "Search server too" button for when the user suspects the mail
    * they want isn't cached (e.g. old archive messages they've never
    * opened on this machine).
    *
-   * Hit rows look like mail-list rows plus a highlighted snippet
+   * Each hit has a highlighted snippet
    * rendered from `<mark>` the backend inserted around matches.
    */
 
   import { escapeHtml } from './mailHtml'
   import * as api from './api'
-  import type { SearchScope, SearchFilters } from './SearchBar.svelte'
+  import type { SearchScope, SearchFilters } from './SearchPanel.svelte'
   import { formatError } from './errors'
   import { isSameMessage, messageKey, type MessageRef } from './messageRef'
   import { isArchive } from './archives'
+  import Avatar from './Avatar.svelte'
+  import { parseFromHeader, senderLabel } from './fromHeader'
   import Icon from './Icon.svelte'
+  import { displayFolderName } from './unifiedFolders'
   import { m } from '../paraglide/messages'
 
   interface SearchHit {
@@ -233,125 +236,92 @@
     if (!raw) return ''
     // Escape everything, then unescape the marks we emit ourselves.
     return escapeHtml(raw)
-      .replace(/&lt;mark&gt;/g, '<mark class="bg-warning-500/30 dark:bg-warning-500/40 rounded-sm px-0.5">')
+      .replace(/&lt;mark&gt;/g, '<mark>')
       .replace(/&lt;\/mark&gt;/g, '</mark>')
   }
 </script>
 
-<div class="flex-1 flex flex-col min-w-0">
-  <!-- Result count + server fallback button -->
-  <div class="px-3 py-1.5 text-xs text-surface-600 dark:text-surface-300 flex items-center justify-between border-b border-surface-100 dark:border-surface-800">
-    <span>
-      {#if loading}
-        {m.search_results_searching()}
+{#if failedFolders.length > 0}
+  <div class="flex-none px-[18px] pt-3 uk-sm text-warn" role="status">
+    {m.search_failed_folders({ folders: failedFolders.join(', ') })}
+  </div>
+{/if}
+
+<div class="min-h-0 flex-1 overflow-y-auto px-2" onscroll={onListScroll}>
+  {#if error}
+    <p class="p-4 text-err">{error}</p>
+  {:else if !loading && hits.length === 0}
+    <!-- Without a word about where was searched, "nothing found" would be
+         misleading: the server may have mail that was never opened here. -->
+    <div class="uk-empty">
+      {#if !query.trim() || archived}
+        <p>{m.search_results_none()}</p>
+      {:else if serverSearched}
+        <p>{m.search_results_none_anywhere()}</p>
       {:else}
-        {m.search_results_count({ count: hits.length })}
+        <p class="text-ink font-medium">{m.search_results_none_cached_title()}</p>
+        <p class="mx-auto max-w-md pt-1">{m.search_results_none_cached_body()}</p>
       {/if}
-    </span>
-    {#if query.trim() && !serverSearched && !archived}
-      <button
-        type="button"
-        class="text-primary-600 dark:text-primary-300 hover:underline disabled:opacity-50"
-        disabled={serverSearching}
-        onclick={runServer}
-        title={m.search_results_server_title()}
-      >
-        {serverSearching ? m.search_results_server_searching() : m.search_results_server_button()}
-      </button>
-    {/if}
-  </div>
-
-  {#if failedFolders.length > 0}
-    <div class="px-3 py-1.5 text-xs text-warning-600 dark:text-warning-400" role="status">
-      {m.search_failed_folders({ folders: failedFolders.join(', ') })}
     </div>
-  {/if}
-
-  <div class="flex-1 overflow-y-auto" onscroll={onListScroll}>
-    {#if error}
-      <div class="p-4 text-sm text-error-500">{error}</div>
-    {:else if !loading && hits.length === 0}
-      <!-- Empty-state.  When local FTS5 returned no hits and the
-           user hasn't yet asked the server, we explain *why*
-           (only cached messages were searched) and surface the
-           server-search button prominently — without that nudge
-           a "no results" outcome can be misleading: the server
-           may have matches the cache hasn't seen yet (#194). -->
-      <div class="p-8 text-center max-w-md mx-auto">
-        {#if !query.trim() || archived}
-          <p class="text-sm text-surface-500">{m.search_results_none()}</p>
-        {:else if serverSearched}
-          <p class="text-sm text-surface-500">{m.search_results_none_anywhere()}</p>
-        {:else}
-          <div class="inline-flex items-center justify-center w-12 h-12 mb-3 rounded-full bg-surface-200 dark:bg-surface-800 text-surface-500">
-            <Icon name="search" size={22} />
-          </div>
-          <p class="text-base font-medium mb-1">{m.search_results_none_cached_title()}</p>
-          <p class="text-sm text-surface-500 mb-4">
-            {m.search_results_none_cached_body()}
-          </p>
-          <button
-            type="button"
-            class="btn preset-filled-primary-500 inline-flex items-center gap-2"
-            disabled={serverSearching}
-            onclick={runServer}
-          >
-            <Icon name={serverSearching ? 'loading' : 'sync'} size={14} />
-            {serverSearching ? m.search_results_server_searching() : m.search_results_server_button()}
-          </button>
-        {/if}
-      </div>
-    {:else}
-      {#each hits as hit (messageKey(hit))}
-        <button
-          class="w-full text-left px-4 py-3 border-b border-surface-100 dark:border-surface-800 transition-colors
-            {isSameMessage(selected, hit)
-            ? 'bg-primary-500/10'
-            : 'hover:bg-primary-500/10'}"
-          onclick={() => onselect({ accountId: hit.accountId, folder: hit.folder, uid: hit.uid })}
-        >
-          <div class="flex items-center justify-between mb-1">
-            <span class="text-sm {!hit.isRead ? 'font-semibold' : 'font-normal'} truncate pr-2">
-              {hit.from || m.mail_unknown_sender()}
-            </span>
-            <span class="text-xs text-surface-500 shrink-0">{formatDate(hit.date)}</span>
-          </div>
-          <p class="text-sm {!hit.isRead ? 'font-medium' : ''} truncate">
+  {:else}
+    <p class="uk-sm uk-m px-2.5 pb-1.5 pt-3" aria-live="polite">
+      {loading ? m.search_results_searching() : m.search_results_count({ count: hits.length })}
+    </p>
+    {#each hits as hit (messageKey(hit))}
+      {const from = $derived(senderLabel(parseFromHeader(hit.from)) || m.mail_unknown_sender())}
+      <button
+        class={['uk-mi min-h-[56px]! py-1.5', isSameMessage(selected, hit) && 'bg-soft']}
+        onclick={() => onselect({ accountId: hit.accountId, folder: hit.folder, uid: hit.uid })}
+      >
+        <Avatar displayName={from} size={34} />
+        <span class="uk-grow uk-col">
+          <span class="uk-el {hit.isRead ? 'font-medium' : 'font-semibold'}">
             {hit.subject || m.mail_no_subject()}
-          </p>
-          {#if hit.snippet}
-            <!-- Trusted: see safeSnippet() comment. -->
-            <p class="text-xs text-surface-500 mt-0.5 truncate">
-              <!-- eslint-disable-next-line -->
-              {@html safeSnippet(hit.snippet)}
-            </p>
-          {/if}
-          <div class="flex items-center gap-1 mt-0.5">
-            {#if hit.folder !== currentFolder}
-              <span class="text-[10px] px-1.5 rounded-sm bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300">
-                {hit.folder}
-              </span>
+          </span>
+          <span class="uk-el uk-sm uk-m">
+            {from}{#if hit.folder !== currentFolder}, {displayFolderName(hit.folder)}{/if}{#if hit.snippet}
+              <!-- Trusted: see safeSnippet(). -->
+              <span class="uk-s2 snippet pl-2">{@html safeSnippet(hit.snippet)}</span>
             {/if}
-            {#if hit.hasAttachments}
-              <span class="text-[10px]" title={m.search_results_attachment()}>&#x1F4CE;</span>
-            {/if}
-          </div>
-        </button>
-      {/each}
-
-      <!-- Server-search infinite-scroll status row (#194 follow-up).
-           Only renders once "Search server too" has run and there's
-           something to paginate. -->
-      {#if loadingServerOlder}
-        <div class="px-4 py-3 text-center text-xs text-surface-500 inline-flex items-center justify-center gap-2 w-full">
-          <Icon name="loading" size={14} />
-          {m.search_results_loading_older()}
-        </div>
-      {:else if serverSearched && serverOlderExhausted && hits.length > 0}
-        <div class="px-4 py-3 text-center text-[11px] text-surface-400 uppercase tracking-wider">
-          {m.search_results_end()}
-        </div>
-      {/if}
+          </span>
+        </span>
+        {#if hit.hasAttachments}
+          <span class="uk-m" title={m.search_results_attachment()}><Icon name="attachment" size={14} /></span>
+        {/if}
+        <span class="uk-sm uk-m flex-none">{formatDate(hit.date)}</span>
+      </button>
+    {/each}
+    {#if loadingServerOlder}
+      <p class="uk-sm uk-m flex items-center justify-center gap-2 p-3">
+        <Icon name="loading" size={14} />
+        {m.search_results_loading_older()}
+      </p>
+    {:else if serverSearched && serverOlderExhausted}
+      <p class="uk-sm uk-m p-3 text-center">{m.search_results_end()}</p>
     {/if}
-  </div>
+  {/if}
 </div>
+
+{#if query.trim() && !serverSearched && !archived}
+  <div class="uk-r flex-none flex-wrap justify-between px-[18px] py-2.5">
+    <span class="uk-sm uk-m">{m.search_only_local()}</span>
+    <button
+      class="uk-btn sml"
+      disabled={serverSearching}
+      title={m.search_results_server_title()}
+      onclick={runServer}
+    >
+      {#if serverSearching}<Icon name="loading" size={14} />{/if}
+      {serverSearching ? m.search_results_server_searching() : m.search_results_server_button()}
+    </button>
+  </div>
+{/if}
+
+<style>
+  .snippet :global(mark) {
+    border-radius: 3px;
+    background: var(--uk-new-soft);
+    color: var(--uk-ink);
+    padding: 0 2px;
+  }
+</style>

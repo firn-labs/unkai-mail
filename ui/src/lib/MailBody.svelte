@@ -193,7 +193,7 @@
 
 {#if unsafeLink}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
     aria-labelledby="unsafe-link-title"
@@ -202,47 +202,43 @@
       if (e.target === e.currentTarget) unsafeLink = null
     }}
   >
-    <div class="glass-float rounded-2xl w-md max-w-full mx-4 p-6 space-y-4">
+    <div class="uk-dlg">
       <div class="flex items-start gap-3">
-        <span class="inline-flex text-warning-500 shrink-0" aria-hidden="true"
-          ><Icon name="warning" size={24} /></span
-        >
-        <div class="flex-1 min-w-0">
-          <h3 id="unsafe-link-title" class="text-base font-semibold">{m.link_unsafe_title()}</h3>
-          <p class="text-sm text-surface-600 dark:text-surface-300 mt-1">
+        <span class="flex-none text-err"><Icon name="warning" size={24} /></span>
+        <div class="uk-col min-w-0 flex-1 gap-1">
+          <h2 class="uk-h2" id="unsafe-link-title">{m.link_unsafe_title()}</h2>
+          <p class="uk-s2">
             {unsafeLink.exact ? m.link_unsafe_exact() : m.link_unsafe_domain()}
-            {#if unsafeLink.threat}
-              <br />{m.link_unsafe_threat({ threat: unsafeLink.threat })}
-            {/if}
+            {#if unsafeLink.threat}<br />{m.link_unsafe_threat({ threat: unsafeLink.threat })}{/if}
           </p>
-          <p class="text-xs text-surface-500 mt-2 break-all">{unsafeLink.url}</p>
+          <p class="uk-mono uk-m pt-1 break-all">{unsafeLink.url}</p>
         </div>
       </div>
-      <div class="flex flex-wrap gap-2 justify-end">
+      <div class="uk-r flex-wrap justify-end">
         <button
           type="button"
-          class="btn preset-outlined-surface-500"
-          onclick={() => (unsafeLink = null)}>{m.link_unsafe_cancel()}</button
-        >
-        {#if ondeletemail}
-          <button
-            type="button"
-            class="btn preset-outlined-error-500"
-            onclick={() => {
-              unsafeLink = null
-              ondeletemail()
-            }}>{m.link_unsafe_delete_mail()}</button
-          >
-        {/if}
-        <button
-          type="button"
-          class="btn preset-filled-error-500"
+          class="uk-btn q dng"
           onclick={() => {
             const url = unsafeLink?.url
             unsafeLink = null
             if (url) void openOutside(url)
-          }}>{m.link_unsafe_open()}</button
+          }}
         >
+          {m.link_unsafe_open()}
+        </button>
+        {#if ondeletemail}
+          <button
+            type="button"
+            class="uk-btn"
+            onclick={() => {
+              unsafeLink = null
+              ondeletemail()
+            }}
+          >
+            {m.link_unsafe_delete_mail()}
+          </button>
+        {/if}
+        <button type="button" class="uk-btn pri" onclick={() => (unsafeLink = null)}>{m.link_unsafe_cancel()}</button>
       </div>
     </div>
   </div>

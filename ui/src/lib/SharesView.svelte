@@ -2,10 +2,7 @@
   /**
    * SharesView — sidebar-routed full-pane Nextcloud share manager (#117).
    *
-   * Mirrors TalkView's header + scrollable body shape so the rail-
-   * routed integration views all feel like one app.  Lists every
-   * public link share the user owns across their connected Nextcloud
-   * account(s) and lets them:
+   * Lists every public link of the account in a table, to
    *
    *   - copy the public URL to the clipboard
    *   - open the share in their browser
@@ -22,16 +19,8 @@
    * Same rationale as TalkView's room list: pure UI cache, no SQLite
    * layer.
    *
-   * # Re-using NextcloudShareDialog
-   *
-   * That dialog was built for *creating* shares; the management view
-   * needs an *edit* affordance that pre-fills the existing values and
-   * speaks PUT instead of POST.  Rather than overload the create
-   * dialog with a mode switch (which would also have to seed values
-   * and surface a "leave password as-is" tri-state), this view ships
-   * its own lighter edit modal.  The two dialogs share the same
-   * permission-bitmask vocabulary and DateField for expiry so the
-   * visual language stays consistent.
+   * `NextcloudShareDialog` only creates shares.  Changing one starts from
+   * its values and can keep the password, so it has a dialog of its own.
    */
 
   import * as api from './api'
@@ -39,15 +28,15 @@
   import { SHARE_PERMISSIONS } from './sharePermissions'
   import { openExternalPopout } from './standalonePopoutWindow'
   import { useNextcloudSource } from './nextcloudSource.svelte'
-  import { formatRelative } from './relativeTime'
-  import DateField from './DateField.svelte'
+  import ExpiryField from './ExpiryField.svelte'
   import { formatError } from './errors'
-  import FileTypeIcon from './FileTypeIcon.svelte'
+  import FilesNav, { type FilesAreaProps } from './FilesNav.svelte'
   import Icon from './Icon.svelte'
   import Select from './Select.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   /** Row shape mirrors the Rust `NextcloudShareRow` struct. */
   interface ShareRow {
@@ -68,11 +57,7 @@
     file_id: string | null
   }
 
-  // No props — navigation back to the inbox is owned by the
-  // IconRail (clicking another account avatar or rail entry routes
-  // away).  The view used to carry an `onclose` callback for a
-  // dedicated Close button in the header but that button has been
-  // retired since it duplicated the rail's job.
+  const { areas, ongo }: FilesAreaProps = $props()
 
   const source = useNextcloudSource({
     everyMs: 60_000,
@@ -125,12 +110,6 @@
     }
   }
 
-  function dirname(path: string): string {
-    const parts = path.split('/').filter(Boolean)
-    parts.pop()
-    return parts.length === 0 ? '/' : '/' + parts.join('/')
-  }
-
   /** Format a `YYYY-MM-DD` calendar date the way the user's locale
    *  writes dates (`18.06.2026` in de, `6/18/2026` in en-US, etc.).
    *
@@ -140,13 +119,13 @@
    *  in negative-offset zones rolls back to the previous day and would
    *  silently shift the displayed expiry one day earlier. */
   function formatExpiryDate(iso: string): string {
-    const [yStr, mStr, dStr] = iso.split('-')
+    const [yStr, mStr, dStr] = iso.slice(0, 10).split('-')
     const y = Number(yStr)
     const m = Number(mStr)
     const d = Number(dStr)
     if (!y || !m || !d) return iso
     const date = new Date(y, m - 1, d)
-    return date.toLocaleDateString()
+    return date.toLocaleDateString(getLocale(), { day: '2-digit', month: '2-digit', year: 'numeric' })
   }
 
   /** Strip Nextcloud's "reshare" bit (16) before matching against the
@@ -342,7 +321,7 @@
     editPasswordMode = 'keep'
     editPasswordValue = ''
     editSetExpiration = !!row.expiration
-    editExpireDate = row.expiration ?? ''
+    editExpireDate = row.expiration?.slice(0, 10) ?? ''
     editError = ''
     editing_busy = false
   }
@@ -424,294 +403,168 @@
 
 <svelte:window onkeydown={onEditKeydown} />
 
-<div class="h-full flex flex-col bg-surface-50 dark:bg-surface-900">
-  <!-- Stacked header (#522): title above its icon-only actions,
-       docked LEFT so the controls stay in the viewing angle on
-       wide monitors; search centered.  Each side slot is `flex-1`
-       (the right one an empty spacer) so the centered slot remains
-       visually centered on the window regardless of how wide the
-       left cluster ends up — without the symmetric flex-1 the
-       search drifts off-center as the title/actions change. -->
-  <div
-    class="flex items-center gap-3 px-6 py-3 border-b glass-panel"
-  >
-    <div class="flex-1 min-w-0 flex flex-col items-start gap-2">
-      <h2 class="text-xl font-semibold truncate">{m.shares_view_title()}</h2>
-      <div class="flex items-center gap-2 shrink-0">
-        <button
-          class="btn btn-sm preset-tonal-surface inline-flex items-center justify-center"
-          disabled={!accountId || loading}
-          onclick={() => refresh()}
-          title={loading ? m.shares_view_refreshing() : m.shares_view_refresh_title()}
-          aria-label={loading ? m.shares_view_refreshing() : m.shares_view_refresh()}
-        ><Icon name={loading ? 'loading' : 'refresh'} size={14} /></button>
-      </div>
-    </div>
-    <div class="flex-1 flex justify-center min-w-0">
-      <SearchInput
-        bind:value={searchQuery}
-        placeholder={m.shares_view_search_placeholder()}
-        class="w-full max-w-md"
-      />
-    </div>
-    <div class="flex-1"></div>
+<FilesNav
+  area="shares"
+  {areas}
+  {ongo}
+  {accounts}
+  {accountId}
+  onselect={(id) => void source.select(id)}
+  create={{ label: m.files_view_new_folder(), disabled: !accountId, onclick: () => ongo('files', true) }}
+/>
+
+<main class="uk-sheet flex-col">
+  <div class="uk-bar">
+    <h1 class="uk-h2 uk-grow uk-el">{m.shares_view_title()}</h1>
+    <SearchInput bind:value={searchQuery} placeholder={m.shares_view_search_placeholder()} class="uk-hide-s w-[220px]" />
+    <button
+      class="uk-ib"
+      disabled={!accountId || loading}
+      title={loading ? m.shares_view_refreshing() : m.shares_view_refresh_title()}
+      aria-label={loading ? m.shares_view_refreshing() : m.shares_view_refresh_title()}
+      onclick={() => refresh()}
+    >
+      <Icon name={loading ? 'loading' : 'refresh'} size={18} />
+    </button>
   </div>
-
-  {#if accounts.length === 0}
-    <div class="p-6 text-sm text-surface-500">
-      {@html m.shares_view_no_account_html()}
-    </div>
-  {:else}
-    {#if accounts.length > 1}
-      <div class="px-5 py-2 border-b border-surface-200 dark:border-surface-700 flex items-center gap-2">
-        <label for="shares-account" class="text-xs text-surface-500">{m.shares_view_account_label()}</label>
-        <Select
-          id="shares-account"
-          size="sm"
-          class="w-72 max-w-full"
-          value={accountId}
-          placeholder={m.shares_view_account_placeholder()}
-          options={accounts.map((a) => ({
-            value: a.id,
-            label: `${a.display_name ?? a.username} (${a.server_url})`,
-          }))}
-          onchange={(v) => void source.select(v)}
-        />
-      </div>
-    {/if}
-
-    {#if error}
-      <p class="px-5 py-2 text-sm text-error-500">{error}</p>
-    {/if}
-
-    {#if !accountId}
-      <p class="p-6 text-sm text-surface-500">{m.shares_view_pick_account_hint()}</p>
-    {:else if loading && shares.length === 0}
-      <p class="p-6 text-sm text-surface-500">{m.shares_view_loading()}</p>
-    {:else if shares.length === 0}
-      <div class="p-6 text-sm text-surface-500">
-        {@html m.shares_view_empty_html()}
-      </div>
-    {:else if filteredShares.length === 0}
-      <!-- Non-empty list but filtered down to nothing — separate
-           empty state so the user understands the search has hit
-           zero rather than the account having no shares at all. -->
-      <p class="p-6 text-sm text-surface-500">{m.shares_view_no_matches()}</p>
-    {:else}
-      <div class="flex-1 overflow-y-auto">
-        <ul class="divide-y divide-surface-200 dark:divide-surface-800">
-          {#each filteredShares as row (row.id)}
-            {const folder = $derived(dirname(row.path))}
-            {const isFolder = $derived(row.item_type === 'folder')}
-            <li class="px-5 py-3 flex items-center gap-3 hover:bg-primary-500/10">
-              <span class="flex-shrink-0 text-surface-600 dark:text-surface-300">
-                {#if isFolder}
-                  <Icon name="files" size={20} />
-                {:else}
-                  <FileTypeIcon contentType={row.mimetype} filename={basename(row.path)} class="w-5 h-5" />
-                {/if}
-              </span>
-
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                  <!-- The name is the open affordance (#574): a
-                       text-shaped button so the row still reads
-                       as a list entry, with the primary tint on
-                       hover so it's discoverable as clickable. -->
-                  <button
-                    type="button"
-                    class="font-medium truncate min-w-0 text-left hover:text-primary-500 transition-colors duration-150 ease-out disabled:opacity-60"
-                    disabled={openingId === row.id}
-                    onclick={() => void openDocument(row)}
-                    title={openingId === row.id
-                      ? m.shares_view_opening()
-                      : isFolder
-                        ? m.shares_view_open_folder_title()
-                        : m.shares_view_open_document_title()}
-                  >{basename(row.path)}</button>
-                  {#if openingId === row.id}
-                    <span class="flex-shrink-0 text-surface-500"><Icon name="loading" size={12} /></span>
-                  {/if}
-                  {#if row.label}
-                    <span
-                      class="badge text-xs flex-shrink-0 preset-tonal-surface"
-                      title={m.shares_view_share_label_title()}
-                    >{row.label}</span>
-                  {/if}
-                </div>
-                <p class="text-xs text-surface-500 truncate">
-                  <span class="font-mono">{folder}</span>
-                  <span class="mx-1">·</span>
-                  <span>{formatRelative(row.stime)}</span>
-                </p>
-                <div class="flex items-center gap-3 mt-1 text-[11px] text-surface-500">
-                  <span class="inline-flex items-center gap-1" title={m.shares_view_perm_title()}>
-                    <Icon name="share-links" size={12} />
-                    {permissionLabel(row.permissions)}
-                  </span>
-                  <span class="inline-flex items-center gap-1" title={row.has_password ? m.shares_view_password_set_title() : m.shares_view_password_none_title()}>
-                    <Icon name={row.has_password ? 'lock' : 'unlocked'} size={12} />
-                    {row.has_password ? m.shares_view_password_set() : m.shares_view_password_none()}
-                  </span>
-                  {#if row.expiration}
-                    <span class="inline-flex items-center gap-1" title={m.shares_view_expires_title()}>
-                      <Icon name="time" size={12} />
-                      {m.shares_view_expires_label({ date: formatExpiryDate(row.expiration) })}
-                    </span>
-                  {:else}
-                    <span class="inline-flex items-center gap-1" title={m.shares_view_no_expiry_title()}>
-                      <Icon name="time" size={12} />
-                      {m.shares_view_no_expiry_label()}
-                    </span>
-                  {/if}
-                </div>
-              </div>
-
-              <!-- Per-row icon-only action buttons.  Class string
-                   matches the canonical pattern in CLAUDE.md so
-                   every row's set of actions reads as siblings of
-                   the same shape; only the destructive (revoke)
-                   variant gets the red-on-hover overlay so it
-                   stays calm at rest. -->
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={() => copyUrl(row)}
-                title={copiedId === row.id ? m.shares_view_copied() : m.shares_view_copy_title()}
-                aria-label={copiedId === row.id ? m.shares_view_copied() : m.shares_view_copy_link()}
-              ><Icon name={copiedId === row.id ? 'success' : 'copy'} size={14} /></button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={() => openEdit(row)}
-                title={m.shares_view_edit_title()}
-                aria-label={m.shares_view_edit()}
-              ><Icon name="compose" size={14} /></button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center"
-                onclick={() => openInBrowser(row)}
-                title={m.shares_view_open_title()}
-                aria-label={m.shares_view_open()}
-              ><Icon name="open-link" size={14} /></button>
-              <button
-                class="btn btn-sm preset-outlined-surface-500 inline-flex items-center justify-center hover:bg-error-500/15 hover:text-error-500 hover:border-error-500/40"
-                disabled={deletingId === row.id}
-                onclick={() => void deleteShare(row)}
-                title={deletingId === row.id ? m.shares_view_revoking() : m.shares_view_revoke_title()}
-                aria-label={deletingId === row.id ? m.shares_view_revoking() : m.shares_view_revoke()}
-              ><Icon name={deletingId === row.id ? 'loading' : 'trash'} size={14} /></button>
-            </li>
-          {/each}
-        </ul>
-      </div>
-    {/if}
+  {#if error}
+    <div class="uk-note err mx-5 mt-4" role="alert"><span class="uk-tx">{error}</span></div>
   {/if}
-</div>
+  <div class="uk-scr uk-tw">
+    {#if accounts.length === 0}
+      <p class="uk-empty">{@html m.shares_view_no_account_html()}</p>
+    {:else if loading && shares.length === 0}
+      <p class="uk-empty">{m.shares_view_loading()}</p>
+    {:else if shares.length === 0}
+      <p class="uk-empty">{@html m.shares_view_empty_html()}</p>
+    {:else if filteredShares.length === 0}
+      <p class="uk-empty">{m.shares_view_no_matches()}</p>
+    {:else}
+      <table class="uk-tb min-w-[860px]">
+        <thead>
+          <tr>
+            <th scope="col" class="w-[26%]">{m.shares_view_col_item()}</th>
+            <th scope="col" class="w-[19%]">{m.shares_view_col_permission()}</th>
+            <th scope="col" class="w-[14%]">{m.shares_view_col_protection()}</th>
+            <th scope="col" class="w-[17%]">{m.shares_view_col_expiry()}</th>
+            <th scope="col" class="w-[24%]"><span class="uk-vh">{m.table_actions()}</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each filteredShares as row (row.id)}
+            <tr>
+              <th scope="row">
+                <span class="uk-col min-w-0">
+                  <button
+                    class="uk-el rounded text-start hover:underline"
+                    disabled={openingId === row.id}
+                    title={row.item_type === 'folder' ? m.shares_view_open_folder_title() : m.shares_view_open_document_title()}
+                    onclick={() => void openDocument(row)}
+                  >
+                    {basename(row.path)}
+                    {#if openingId === row.id}<span class="uk-m inline-block align-middle"><Icon name="loading" size={14} /></span>{/if}
+                  </button>
+                  <span class="uk-sm uk-m uk-el" title={row.path}>{row.label || m.shares_view_no_label()}</span>
+                </span>
+              </th>
+              <td><span class="uk-s2">{permissionLabel(row.permissions)}</span></td>
+              <td>
+                <span class={['uk-chip', row.has_password && 'ok']}>
+                  <Icon name={row.has_password ? 'lock' : 'unlocked'} size={14} />
+                  {row.has_password ? m.shares_view_password() : m.shares_view_password_none()}
+                </span>
+              </td>
+              <td>
+                <span class="uk-sm uk-s2">
+                  {row.expiration ? m.shares_view_expires_label({ date: formatExpiryDate(row.expiration) }) : m.shares_view_no_expiry_label()}
+                </span>
+              </td>
+              <td>
+                <span class="uk-r justify-end gap-0.5!">
+                  <button class="uk-btn sml" title={m.shares_view_copy_title()} onclick={() => copyUrl(row)}>
+                    {copiedId === row.id ? m.shares_view_copied() : m.shares_view_copy_link()}
+                  </button>
+                  <button class="uk-ib" title={m.shares_view_open_title()} aria-label={m.shares_view_open()} onclick={() => openInBrowser(row)}>
+                    <Icon name="open-link" size={18} />
+                  </button>
+                  <button class="uk-ib" title={m.shares_view_edit_title()} aria-label={m.shares_view_edit()} onclick={() => openEdit(row)}>
+                    <Icon name="signed" size={18} />
+                  </button>
+                  <button
+                    class="uk-ib d"
+                    disabled={deletingId === row.id}
+                    title={m.shares_view_revoke_title()}
+                    aria-label={m.shares_view_revoke()}
+                    onclick={() => void deleteShare(row)}
+                  >
+                    <Icon name={deletingId === row.id ? 'loading' : 'block'} size={18} />
+                  </button>
+                </span>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </div>
+</main>
 
 {#if editing}
   <div
-    class="fixed inset-0 flex items-center justify-center bg-black/50"
-    style="z-index: 50"
+    class="uk-veil dim"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="share-edit-title"
     tabindex="-1"
     onmousedown={(e) => {
       if (e.target === e.currentTarget && !editing_busy) cancelEdit()
     }}
   >
-    <div class="glass-float rounded-2xl w-[28rem] max-w-full p-5">
-      <h3 class="text-base font-semibold mb-1">{m.shares_edit_title()}</h3>
-      <p class="text-xs text-surface-500 mb-3 truncate" title={editing.path}>
-        {basename(editing.path)}
-      </p>
-
-      <!-- Permissions ------------------------------------------------ -->
-      <label class="block text-xs text-surface-500 mb-1" for="shares-edit-perms">
-        {m.shares_edit_perm_label()}
-      </label>
-      <Select
-        id="shares-edit-perms"
-        size="sm"
-        class="w-full mb-3"
-        bind:value={editPermissions}
-        options={editPermissionOptions}
-        disabled={editing_busy}
-      />
-
-      <!-- Password --------------------------------------------------- -->
-      <fieldset class="mb-3">
-        <legend class="text-xs text-surface-500 mb-1">{m.shares_edit_password_legend()}</legend>
-        <div class="flex flex-col gap-1.5 text-sm">
-          <label class="inline-flex items-center gap-2 cursor-pointer">
-            <input type="radio" class="radio" bind:group={editPasswordMode} value="keep" disabled={editing_busy} />
-            <span>{editing.has_password ? m.shares_edit_password_keep_set() : m.shares_edit_password_keep_none()}</span>
-          </label>
-          {#if editing.has_password}
-            <label class="inline-flex items-center gap-2 cursor-pointer">
-              <input type="radio" class="radio" bind:group={editPasswordMode} value="clear" disabled={editing_busy} />
-              <span>{m.shares_edit_password_remove()}</span>
-            </label>
-          {/if}
-          <label class="inline-flex items-center gap-2 cursor-pointer">
-            <input type="radio" class="radio" bind:group={editPasswordMode} value="replace" disabled={editing_busy} />
-            <span>{editing.has_password ? m.shares_edit_password_set_new() : m.shares_edit_password_set_first()}</span>
-          </label>
-          {#if editPasswordMode === 'replace'}
-            <PasswordInput
-              class="mt-1"
-              inputClass="text-sm px-2 py-1.5 rounded-lg"
-              placeholder={m.shares_edit_password_placeholder()}
-              bind:value={editPasswordValue}
-              disabled={editing_busy}
-            />
-          {/if}
-        </div>
-      </fieldset>
-
-      <!-- Expiry ----------------------------------------------------- -->
-      <label class="flex items-center gap-2 mb-2 text-xs text-surface-700 dark:text-surface-300 cursor-pointer">
-        <input
-          type="checkbox"
-          class="checkbox"
-          bind:checked={editSetExpiration}
+    <div class="uk-dlg">
+      <div class="uk-col gap-0.5">
+        <h2 class="uk-h2" id="share-edit-title">{m.shares_edit_title()}</h2>
+        <p class="uk-sm uk-m uk-el" title={editing.path}>{basename(editing.path)}</p>
+      </div>
+      <div class="uk-col gap-1.5">
+        <label class="uk-lab" for="shares-edit-perms">{m.shares_edit_perm_label()}</label>
+        <Select
+          id="shares-edit-perms"
+          class="w-full"
+          bind:value={editPermissions}
+          options={editPermissionOptions}
           disabled={editing_busy}
-          onchange={() => {
-            if (editSetExpiration && !editExpireDate) {
-              const d = new Date()
-              d.setDate(d.getDate() + 7)
-              const pad = (n: number) => String(n).padStart(2, '0')
-              editExpireDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-            }
-          }}
         />
-        <span>{m.shares_edit_expiration_label()}</span>
-      </label>
-      {#if editSetExpiration}
-        <div class="mb-3">
-          <DateField
-            bind:value={editExpireDate}
-            ariaLabel={m.shares_edit_expiration_aria()}
-          />
-          <p class="text-[11px] text-surface-500 mt-1">
-            {m.shares_edit_expiration_hint()}
-          </p>
-        </div>
-      {/if}
-
+      </div>
+      <!-- An empty password field would be unclear, so keeping, removing
+           and replacing are three answers. -->
+      <fieldset class="uk-col gap-2" disabled={editing_busy}>
+        <legend class="uk-lab mb-1.5">{m.shares_edit_password_legend()}</legend>
+        <label class="uk-r cursor-pointer">
+          <input type="radio" class="uk-rb" bind:group={editPasswordMode} value="keep" />
+          {editing.has_password ? m.shares_edit_password_keep_set() : m.shares_edit_password_keep_none()}
+        </label>
+        {#if editing.has_password}
+          <label class="uk-r cursor-pointer">
+            <input type="radio" class="uk-rb" bind:group={editPasswordMode} value="clear" />
+            {m.shares_edit_password_remove()}
+          </label>
+        {/if}
+        <label class="uk-r cursor-pointer">
+          <input type="radio" class="uk-rb" bind:group={editPasswordMode} value="replace" />
+          {editing.has_password ? m.shares_edit_password_set_new() : m.shares_edit_password_set_first()}
+        </label>
+        {#if editPasswordMode === 'replace'}
+          <PasswordInput placeholder={m.shares_edit_password_placeholder()} bind:value={editPasswordValue} />
+        {/if}
+      </fieldset>
+      <ExpiryField bind:enabled={editSetExpiration} bind:date={editExpireDate} disabled={editing_busy} />
       {#if editError}
-        <p class="text-xs text-error-500 mb-3 wrap-break-word">{editError}</p>
+        <div class="uk-note err" role="alert"><span class="uk-tx">{editError}</span></div>
       {/if}
-
-      <div class="flex justify-end gap-2">
-        <button
-          class="btn preset-outlined-surface-500 shrink-0"
-          disabled={editing_busy}
-          onclick={cancelEdit}
-        >{m.shares_edit_cancel()}</button>
-        <button
-          class="btn preset-filled-primary-500 shrink-0 whitespace-nowrap"
-          disabled={editing_busy}
-          onclick={() => void commitEdit()}
-        >
-          {#if editing_busy}{m.shares_edit_saving()}{:else}{m.shares_edit_save()}{/if}
+      <div class="uk-r justify-end">
+        <button class="uk-btn q" disabled={editing_busy} onclick={cancelEdit}>{m.shares_edit_cancel()}</button>
+        <button class="uk-btn pri" disabled={editing_busy} onclick={() => void commitEdit()}>
+          {editing_busy ? m.shares_edit_saving() : m.shares_edit_save()}
         </button>
       </div>
     </div>

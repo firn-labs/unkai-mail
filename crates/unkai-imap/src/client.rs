@@ -2168,6 +2168,7 @@ fn envelope_from_fetch(fetch: &Fetch, folder: &str) -> Option<EmailEnvelope> {
         priority: extract_envelope_priority(fetch),
         // #416
         is_mdn_report: extract_envelope_mdn_report(fetch),
+        has_attachments: false,
         // The rest exists only in the cache, which fills it in.
         account_id: String::new(),
         replied_kind: None,

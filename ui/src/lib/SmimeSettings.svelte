@@ -43,8 +43,6 @@
     replace: m.smime_replace_button(),
     remove: m.smime_remove_button(),
     importNew: m.smime_import_button(),
-    loading: m.smime_status_loading(),
-    active: m.smime_active_cert_label(),
     unlock: m.smime_unlock_auto_label(),
     unlockSaved: m.smime_unlock_auto_saved(),
     unlockHint: m.smime_unlock_auto_hint_off(),
@@ -71,9 +69,7 @@
   onchanged={oncrypto_changed}
 >
   {#snippet source(busy)}
-    <!-- Hidden native picker; the visible button triggers it so the
-         control matches the panel's button vocabulary rather than a
-         raw browser file input. -->
+    <!-- The button stands for the file field, which can't be styled. -->
     <input
       bind:this={fileInput}
       type="file"
@@ -81,18 +77,9 @@
       class="hidden"
       onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)}
     />
-    <div class="flex items-center gap-2">
-      <button
-        type="button"
-        class="btn btn-sm preset-tonal-surface"
-        onclick={() => fileInput?.click()}
-        disabled={busy}
-      >
-        {m.smime_file_choose_button()}
-      </button>
-      <span class="text-xs text-surface-500 break-all min-w-0 truncate">
-        {file?.name ?? m.smime_file_none_selected()}
-      </span>
+    <div class="uk-r">
+      <button type="button" class="uk-btn sml" disabled={busy} onclick={() => fileInput?.click()}>{m.smime_file_choose_button()}</button>
+      <span class="uk-m uk-el">{file?.name ?? m.smime_file_none_selected()}</span>
     </div>
   {/snippet}
 </PrivateKeySettings>

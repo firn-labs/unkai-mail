@@ -86,9 +86,9 @@
   }
 </script>
 
-<div class="h-screen w-screen flex flex-col bg-surface-50 dark:bg-surface-900">
+<div class="h-screen w-screen flex flex-col bg-sheet text-ink">
   {#if loadError}
-    <div class="flex-1 flex items-center justify-center text-sm text-error-500 p-6">
+    <div class="flex-1 flex items-center justify-center text-sm text-err p-6">
       {loadError}
     </div>
   {:else if payload && accounts.length > 0}
@@ -106,7 +106,7 @@
       onclose={closeWindow}
     />
   {:else}
-    <div class="flex-1 flex items-center justify-center text-sm text-surface-500">
+    <div class="flex-1 flex items-center justify-center text-sm text-muted">
       {m.shell_loading()}
     </div>
   {/if}
