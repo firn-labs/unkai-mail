@@ -1817,6 +1817,13 @@ async fn sync_folder_list(
     // Nothing may be stored for an account that was removed meanwhile.
     load_account(cache, account_id)?;
 
+    // Before the list is stored, as it shows which folders are new here.
+    if !client.kind().is_local()
+        && let Err(e) = cache.forget_missing_folders(account_id, &folders, &before)
+    {
+        tracing::warn!("cache.forget_missing_folders failed: {e}");
+    }
+
     // Write-through — cache failures are non-fatal; the live list is
     // still returned so the UI can render something useful.
     if let Err(e) = cache.refresh_folders(account_id, &folders, &before) {
@@ -3501,6 +3508,20 @@ mod unread_tests {
         let folders = list(&mut server, &cache).await;
         assert_eq!(folders[0].unread_count, Some(0));
         assert_eq!(numbers(&cache), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn mail_of_a_folder_that_is_gone_is_not_found_anymore() {
+        let cache = cache();
+        let mut server = Server::new([(1, true)]);
+        poll(&mut server, &cache, 20).await;
+        let mut old = Server::envelope(1, true);
+        old.folder = "Old".into();
+        cache.upsert_envelopes_for_account(ACC, &[old]).unwrap();
+
+        list(&mut server, &cache).await;
+        assert!(cache.list_envelope_uids(ACC, "Old").unwrap().is_empty());
+        assert_eq!(cache.list_envelope_uids(ACC, INBOX).unwrap(), [1]);
     }
 
     #[tokio::test]
