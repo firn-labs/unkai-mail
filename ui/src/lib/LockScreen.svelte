@@ -128,7 +128,7 @@
 
 <section class="uk-full z-[1000] items-center px-[max(20px,9%)]" aria-label={m.lock_screen_title()}>
   <CloudScene />
-  <div class="uk-pn flex max-h-[calc(100%-40px)] w-[min(384px,100%)] flex-col gap-5 overflow-y-auto p-7">
+  <div class="uk-pn flex max-h-[calc(100%-2*max(20px,var(--uk-win-h)))] w-[min(384px,100%)] flex-col gap-5 overflow-y-auto p-7">
     <LogoMark size={52} />
     <div class="uk-col gap-1">
       <h1 class="text-[23px] leading-[30px] font-semibold">{m.lock_screen_title()}</h1>

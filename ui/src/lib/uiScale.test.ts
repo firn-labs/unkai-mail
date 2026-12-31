@@ -17,7 +17,7 @@ describe('narrowSteps', () => {
   })
 
   it('knows every width the blocks use', () => {
-    const used = new Set([...css.matchAll(/data-narrow~='(\d+)'/g)].map((found) => found[1]))
+    const used = new Set([...css.matchAll(/data-narrow(?:-bar)?~='(\d+)'/g)].map((found) => found[1]))
     expect([...used].sort()).toEqual(narrowSteps(1, 1).split(' ').sort())
     expect(css).not.toMatch(/@media \((max|min)-width/)
   })

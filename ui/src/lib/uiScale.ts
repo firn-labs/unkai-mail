@@ -98,14 +98,21 @@ export function narrowSteps(windowWidth: number, scale: number): string {
   return NARROW_STEPS.filter((step) => windowWidth / scale <= step).join(' ')
 }
 
+/** What the window buttons take from the top bar, in layout pixels. */
+let takenFromBar = 0
+
 function markNarrow(): void {
   const root = document.documentElement
-  root.dataset.narrow = narrowSteps(window.innerWidth, Number(root.style.zoom) || 1)
+  const scale = Number(root.style.zoom) || 1
+  root.dataset.narrow = narrowSteps(window.innerWidth, scale)
+  root.dataset.narrowBar = narrowSteps(window.innerWidth - takenFromBar * scale, scale)
 }
 
 /** Keep `data-narrow` on the root up to date, which the CSS uses instead of
- *  `@media (max-width: …)`.  Once per window. */
-export function watchNarrow(): void {
+ *  `@media (max-width: …)`, and `data-narrow-bar`, the same for the room
+ *  the top bar has next to the window buttons.  Once per window. */
+export function watchNarrow(takenByButtons = 0): void {
+  takenFromBar = takenByButtons
   markNarrow()
   window.addEventListener('resize', markNarrow)
 }

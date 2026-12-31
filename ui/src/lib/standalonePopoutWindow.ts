@@ -32,6 +32,7 @@ import { m } from '../paraglide/messages'
 import * as api from './api'
 import { parseWithBytes, stringifyWithBytes } from './bytes'
 import { parentWindowLabel } from './windowContext'
+import { hasOwnFrame } from './windowFrame'
 
 /** The `WebviewWindow` options the popouts actually use. */
 export interface PopoutWindowOptions {
@@ -88,6 +89,8 @@ export async function openPopout(spec: PopoutSpec): Promise<WebviewWindow> {
 
   return new WebviewWindow(label, {
     url: `index.html?${params.toString()}`,
+    // On Windows the page brings the buttons (`WindowFrame.svelte`).
+    ...(hasOwnFrame && { decorations: false }),
     ...spec.window,
   })
 }
@@ -96,7 +99,8 @@ export async function openPopout(spec: PopoutSpec): Promise<WebviewWindow> {
  * Open a popout onto an external URL (the NC attachment viewer) —
  * same window plumbing, no app bundle, no payload.  The label
  * still gets a fresh UUID under the given prefix; no profile
- * registration, because the external page never issues IPC.
+ * registration, because the external page never issues IPC.  It keeps the
+ * system frame everywhere: a foreign page has no buttons of ours.
  *
  * Throws unless it is a web address: a server can put anything into the
  * links it sends us.

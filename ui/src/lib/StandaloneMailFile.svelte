@@ -169,7 +169,7 @@
   <title>{email?.subject || 'Unkai Mail'}</title>
 </svelte:head>
 
-<div class="flex h-screen flex-col bg-sheet text-ink">
+<div class="flex h-full flex-col bg-sheet text-ink">
   {#if loading}
     <p class="uk-m m-auto">{m.shell_loading()}</p>
   {:else if loadError}

@@ -3,6 +3,8 @@ import './app.css'
 import App from './App.svelte'
 import { installLinkGuard } from './lib/links'
 import { watchNarrow } from './lib/uiScale'
+import { FRAME_BUTTONS_WIDTH, frameOf } from './lib/windowFrame'
+import WindowFrame from './lib/WindowFrame.svelte'
 import StandaloneMail from './lib/StandaloneMail.svelte'
 import StandaloneMailFile from './lib/StandaloneMailFile.svelte'
 import StandaloneCompose from './lib/StandaloneCompose.svelte'
@@ -35,7 +37,14 @@ const view = params.get('view')
 
 // A link must never replace the app with a website.
 installLinkGuard()
-watchNarrow()
+
+// Before the app, so that it is laid out next to the buttons at once.
+const frame = frameOf(view)
+if (frame) {
+  document.documentElement.dataset.frame = frame
+  mount(WindowFrame, { target: document.body })
+}
+watchNarrow(frame ? FRAME_BUTTONS_WIDTH : 0)
 
 let app
 if (view === 'mail') {

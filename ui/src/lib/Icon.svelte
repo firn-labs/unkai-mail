@@ -79,6 +79,8 @@
     // v14 — disclosure carets + window minimize (#568): replace raw
     // ▸/▾/– glyphs so these affordances share the stroke vocabulary.
     | 'caret-right' | 'caret-down' | 'minimize'
+    // v18 — the other window buttons (WindowFrame.svelte)
+    | 'maximize' | 'restore'
     // v15 — Nextcloud Forms (#572): a sheet with short field
     // rows; the Files view and Compose's "Form" insert button.
     | 'forms'
@@ -236,6 +238,8 @@
   import CaretRight from './icons/CaretRight.svelte'
   import CaretDown from './icons/CaretDown.svelte'
   import Minimize from './icons/Minimize.svelte'
+  import Maximize from './icons/Maximize.svelte'
+  import Restore from './icons/Restore.svelte'
   import Forms from './icons/Forms.svelte'
   import ImportMail from './icons/ImportMail.svelte'
   // v15
@@ -390,6 +394,8 @@
     'caret-right': CaretRight,
     'caret-down': CaretDown,
     'minimize': Minimize,
+    'maximize': Maximize,
+    'restore': Restore,
     'forms': Forms,
     'import-mail': ImportMail,
     'inbox': Inbox,

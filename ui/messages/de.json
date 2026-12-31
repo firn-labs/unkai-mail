@@ -2538,5 +2538,9 @@
   "settings_design_icon_hint": "Gilt für das Symbol im Infobereich, die Titelleiste und (unter Windows) die Taskleiste. Das Symbol der Programmdatei im Dateimanager bleibt gleich.",
   "maillist_filter_older": "Ältere Mails durchsuchen",
   "shell_close_sidebar": "Seitenleiste schließen",
-  "sidebar_move_other_account": "Mails lassen sich nur in Ordner des eigenen Kontos verschieben."
+  "sidebar_move_other_account": "Mails lassen sich nur in Ordner des eigenen Kontos verschieben.",
+  "window_minimize": "Minimieren",
+  "window_maximize": "Maximieren",
+  "window_restore": "Wiederherstellen",
+  "window_close": "Schließen"
 }

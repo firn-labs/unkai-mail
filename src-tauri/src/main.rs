@@ -283,6 +283,7 @@ fn main() {
             }
 
             if let Some(main_window) = app.get_webview_window("main") {
+                windows::use_own_frame(&main_window);
                 let should_hide_on_start = ctx.settings.blocking_read().start_minimized;
                 if !should_hide_on_start {
                     let _ = main_window.show();

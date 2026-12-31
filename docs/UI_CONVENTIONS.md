@@ -97,6 +97,13 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 - The app has to work in a narrow window too. Below 900 px the left side becomes a drawer behind the menu button (`uk-only-s`), below 700 px a view shows its list or its page, not both. The day at the right of the mail (`uk-day`) needs more room and is a drawer below 1330 px (`uk-only-d`).
 - These widths are what is left at the interface size the user picked. Write `:where([data-narrow~='900']) { … }` in `components.css` (`watchNarrow` in `uiScale.ts` sets it), not `@media (max-width: …)`, which only knows the window.
 
+### 11. The window buttons on Windows
+
+- On Windows the app has no system title bar. `WindowFrame.svelte` (`uk-win`) draws minimise, maximise and close in the upper right corner of every window, over dialogs too. `main.ts` mounts it; no view does.
+- `--uk-win-w` and `--uk-win-h` are the room it takes, and 0 on macOS and Linux. Whatever reaches the upper edge of the window without being below the top bar keeps clear of it, as `uk-veil` and `WizardShell` do.
+- The free area of the top bar moves the window (`dragRegion` in `windowFrame.ts`). Where there is no top bar, or a dialog lies over it, `uk-win-drag` does. A popout has a strip of 40 px above its content for it, so its root is `h-full`, never `h-screen`.
+- The top bar has less room than the window, so its rules ask `data-narrow-bar` instead of `data-narrow`.
+
 ## The shape of a view
 
 ```svelte

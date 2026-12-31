@@ -46,7 +46,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<section class="uk-full p-5" aria-label={label}>
+<section class="uk-full p-5 pt-[max(20px,var(--uk-win-h))]" aria-label={label}>
   <CloudScene />
   <!-- As high as the step, and it scrolls if the window is smaller.  Its
        top stays in place from step to step. -->
