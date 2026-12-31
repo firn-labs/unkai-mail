@@ -156,6 +156,8 @@ The backend twin of the `api/` layer above. Every `#[tauri::command]` body and t
 
 ## UI Conventions
 
+**The design is settled.** Read [`docs/DESIGN_HANDOFF.md`](docs/DESIGN_HANDOFF.md) before any UI change. Do only what was asked, copy the nearest existing block, and ask before adding or changing colours, fonts, radii, shadows, animations, tokens, blocks or layout. Don't run redesign or "polish" skills or tools on this app. If something looks off, say so instead of changing it.
+
 **[`docs/UI_CONVENTIONS.md`](docs/UI_CONVENTIONS.md) says how everything looks — read it before writing or editing any Svelte component.** It has the tokens, the blocks (`uk-*` in `ui/src/design/components.css`), the shape of a view and a list to grep for violations. This section is about behaviour.
 
 Skeleton provides the colour scales of the themes, nothing else: its classes (`btn`, `input`, `preset-*`) are not used. The app's own themes are in `ui/src/design/unkai-theme.css`; every other theme gets the same layout, because `design/tokens.css` mixes the tokens from its scales. `AppSettings::adopt_new_look` moves settings from before the redesign to it once (`look_version`), but only if the old defaults were still set.
