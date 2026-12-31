@@ -1783,11 +1783,10 @@
   async function onSetupComplete(imported?: { archiveId?: string; accountId?: string }) {
     setupImporting = false
     addAccountOpen = false
-    // Whether this wizard run was the true first launch (no account
-    // existed before it) — captured before `checkAccounts()` mutates
-    // the list.  Adding a *second* account also routes through the
-    // wizard, and that flow must never re-trigger the welcome tour.
-    const wasFirstRun = accounts.length === 0
+    // The first launch, and not a further account, which must not start
+    // the tour again.  Don't ask the account list: the wizard has saved
+    // the account already, and whatever loaded the list since knows it.
+    const wasFirstRun = currentView === 'setup'
     // After adding an account, refresh the account list so we pick
     // up the new account's ID, then switch to the inbox.
     await checkAccounts()

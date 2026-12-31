@@ -17,7 +17,7 @@
 
   import * as api from './api'
   import { setupSave, type SetupEntry } from './accountSetup'
-  import { accountsStore, changeAccount } from './accountsStore.svelte'
+  import { changeAccount } from './accountsStore.svelte'
   import type { ProbedCert, TrustedCert } from './api'
   import CertFingerprints from './CertFingerprints.svelte'
   import { looksLikeCertError, mergeTrustedCerts, toTrustedCerts } from './certTrust'
@@ -545,7 +545,6 @@
   async function finish(imported?: ImportTarget) {
     if (signature.trim()) {
       try {
-        await accountsStore.load()
         await changeAccount(createdId, { signature: signature.trim() })
       } catch (e) {
         // It can be written again in the settings.

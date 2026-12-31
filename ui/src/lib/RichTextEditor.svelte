@@ -541,7 +541,11 @@
             const handle = document.createElement('span')
             handle.className = 'ev-resize-handle'
             handle.setAttribute('aria-hidden', 'true')
-            wrap.appendChild(handle)
+            // The corner measures itself against the image through this.
+            const frame = document.createElement('span')
+            frame.className = 'ev-resize-frame'
+            frame.appendChild(handle)
+            wrap.appendChild(frame)
 
             handle.addEventListener('pointerdown', (e) => {
               e.preventDefault()
@@ -1631,14 +1635,23 @@
   :global(.tiptap .ev-resizable-img) {
     line-height: 0;
   }
+  :global(.tiptap .ev-resize-frame) {
+    position: absolute;
+    inset: 0;
+    container-type: size;
+    pointer-events: none;
+  }
+  /* A share of the shorter side of the image, but never too small to
+     grab. */
   :global(.tiptap .ev-resize-handle) {
     position: absolute;
     right: -4px;
     bottom: -4px;
-    width: 16px;
-    height: 16px;
+    width: max(14px, 15cqmin);
+    height: max(14px, 15cqmin);
     border: solid var(--uk-acc);
-    border-width: 0 3px 3px 0;
+    border-width: 0 max(3px, 3cqmin) max(3px, 3cqmin) 0;
+    pointer-events: auto;
     cursor: nwse-resize;
     opacity: 0;
     transition: opacity 120ms ease;
