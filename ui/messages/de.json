@@ -2236,7 +2236,7 @@
   "maillist_unread_count": "{count} ungelesen",
   "maillist_selected": "{count} ausgewählt",
   "maillist_select": "Nachricht von {name} auswählen",
-  "maillist_bulk_cancel": "Abbrechen",
+  "maillist_clear_selection": "Auswahl aufheben",
   "maillist_action_archive": "Archivieren",
   "maillist_more": "Weitere Aktionen",
   "undo_button": "Rückgängig",
