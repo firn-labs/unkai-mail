@@ -13,11 +13,12 @@
   import Icon, { type IconName } from './Icon.svelte'
   import SearchInput from './SearchInput.svelte'
   import {
-    countPick, inTone, loadEmojis, mostPicked, parseHabits, searchEmojis, SKIN_TONES,
+    countPick, inTone, loadEmojis, mostPicked, opensWithUsed, parseHabits, searchEmojis, SKIN_TONES,
     type Emoji, type EmojiGroup, type EmojiHabits, type SkinTone,
   } from './emoji/emojis'
   import { closePickerOnEscape } from './dialogs'
-  import { canvasProbe, drawable } from './emoji/emojiSupport'
+  import { CELL, columnsIn, numbersInPage } from './emoji/emojiGrid'
+  import { canDraw, prepareEmojis } from './emoji/emojiSupport'
   import { profileScopedKey } from './profileLocalStorage'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
@@ -69,19 +70,21 @@
   }
 
   let habits = $state.raw(readHabits())
-  const emojis = loadEmojis(getLocale()).then((all) => {
-    const probe = canvasProbe()
-    return probe ? drawable(all, probe) : all
-  })
-  /** The group the user chose; at first the ones picked most, if any. */
-  let chosenTab = $state<Tab | null>(null)
-  const tab = $derived(chosenTab ?? (Object.keys(habits.picked).length ? 'used' : 'smileys'))
+  const emojis = loadEmojis(getLocale())
+  // The other groups, while the user looks at the first one.
+  void prepareEmojis(getLocale())
+  let tab = $state<Tab>(untrack(() => (opensWithUsed(habits) ? 'used' : 'smileys')))
   let query = $state('')
   let tonesOpen = $state(false)
   let searchEl = $state<HTMLInputElement | null>(null)
   let grid: HTMLDivElement | undefined = $state()
   /** The emoji the keyboard is on. */
   let at = $state(0)
+  let width = $state(0)
+  let height = $state(0)
+  let scrollTop = $state(0)
+  const columns = $derived(columnsIn(width))
+  const firstRow = $derived(Math.floor(scrollTop / CELL))
   $effect(() => {
     void [query, tab]
     at = 0
@@ -92,8 +95,10 @@
   })
 
   function shownOf(all: Emoji[]): Emoji[] {
-    if (query.trim()) return searchEmojis(all, query)
-    return tab === 'used' ? mostPicked(all, habits) : all.filter((e) => e.group === tab)
+    const found = query.trim()
+      ? searchEmojis(all, query)
+      : tab === 'used' ? mostPicked(all, habits) : all.filter((e) => e.group === tab)
+    return found.filter(canDraw)
   }
 
   function pick(emoji: Emoji) {
@@ -115,7 +120,6 @@
   }
 
   function onGridKey(e: KeyboardEvent, count: number) {
-    const columns = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 1
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key]
     const to = e.key === 'Home' ? 0 : e.key === 'End' ? count - 1 : step && at + step
     if (to === undefined) return
@@ -133,6 +137,19 @@
       e.preventDefault()
       if (query.trim() && shown.length) pick(shown[0])
     }
+  }
+
+  /** The size of the grid, already before it is drawn for the first time. */
+  const measured: Attachment<HTMLElement> = (el) => {
+    const measure = () => {
+      width = el.clientWidth
+      height = el.clientHeight
+    }
+    measure()
+    scrollTop = el.scrollTop
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
   }
 
   /** One listener for all emojis. */
@@ -187,7 +204,7 @@
             aria-label={label()}
             aria-pressed={on}
             onclick={() => {
-              chosenTab = id
+              tab = id
               query = ''
             }}
           >
@@ -214,18 +231,31 @@
     {const shown = $derived(shownOf(all))}
     {@render search(shown)}
     {#if shown.length}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      {const rows = $derived(Math.ceil(shown.length / Math.max(columns, 1)))}
       <div
         bind:this={grid}
         class="uk-emo h-[240px] content-start overflow-y-auto"
+        style:grid-template-rows="repeat({rows}, {CELL}px)"
+        role="listbox"
+        tabindex="-1"
+        aria-label={query.trim() ? m.emoji_picker_search() : TABS.find((t) => t.id === tab)?.label()}
         onkeydown={(e) => onGridKey(e, shown.length)}
+        onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
+        {@attach measured}
         {@attach picks(shown)}
       >
-        {#each shown as emoji, i (emoji.char)}
+        {#each numbersInPage({ count: shown.length, columns, firstRow, rows: Math.ceil(height / CELL), at }) as i (shown[i].char)}
+          {const emoji = $derived(shown[i])}
           {const char = $derived(inTone(emoji, habits.tone))}
+          {const on = $derived(value === char || value === emoji.char)}
           <button
             type="button"
-            class={[(value === char || value === emoji.char) && 'on']}
+            role="option"
+            aria-selected={on}
+            aria-setsize={shown.length}
+            aria-posinset={i + 1}
+            class={[on && 'on']}
+            style:grid-area="{Math.floor(i / columns) + 1} / {(i % columns) + 1}"
             data-i={i}
             tabindex={i === at ? 0 : -1}
             title={emoji.name}

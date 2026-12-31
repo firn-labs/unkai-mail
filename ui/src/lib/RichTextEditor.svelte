@@ -45,9 +45,11 @@
   import type { Range } from '@tiptap/core'
   import Avatar from './Avatar.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
+  import { prepareEmojis } from './emoji/emojiSupport'
   import FileTypeIcon from './FileTypeIcon.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
   import { thumbUrlSync } from './AttachmentThumb.svelte'
   import * as api from './api'
   import { webAddress } from './links'
@@ -1247,6 +1249,8 @@
   let systemFonts = $state<string[]>(systemFontsCache)
   // `onMount`, not `$effect`: the cache is reactive, so an empty font
   // list would load again and again.
+  onMount(() => void prepareEmojis(getLocale()))
+
   onMount(() => {
     if (systemFontsCache.length > 0) {
       systemFonts = systemFontsCache
@@ -1453,9 +1457,18 @@
    *  own when it is narrow (#267).  Upwards if the row is at the bottom. */
   let popoverPlace = $state('')
 
+  /** Back to writing, where the cursor was. */
+  function closePopover() {
+    popover = null
+    fontPickerQuery = ''
+    // `commands.focus()` waits for the next frame, and a key pressed before
+    // that would be lost.
+    $editor?.view.focus()
+  }
+
   function openPopover(name: Popover, e: MouseEvent) {
     if (popover === name) {
-      popover = null
+      closePopover()
       return
     }
     const button = anchorRect(e.currentTarget as HTMLElement)
@@ -1479,7 +1492,7 @@
       if (e.key !== 'Escape') return
       // Only the popover, not the whole Compose.
       e.stopPropagation()
-      close()
+      closePopover()
     }
     const timer = setTimeout(() => document.addEventListener('mousedown', close), 0)
     document.addEventListener('keydown', onKey, true)

@@ -110,6 +110,8 @@ export interface EmojiHabits {
 const KEPT = 60
 /** …and so many shown. */
 const SHOWN = 32
+/** Two full rows, also in the widest picker. */
+const ENOUGH = 24
 
 /** From what was saved; anything odd in it is left out. */
 export function parseHabits(saved: string | null): EmojiHabits {
@@ -146,4 +148,10 @@ export function mostPicked(emojis: Emoji[], { picked }: EmojiHabits): Emoji[] {
     .sort((a, b) => b[1] - a[1])
     .flatMap(([char]) => byChar.get(char) ?? [])
     .slice(0, SHOWN)
+}
+
+/** Does the picker open with the ones picked most?  With only a few of them
+ *  it would look empty. */
+export function opensWithUsed({ picked }: EmojiHabits): boolean {
+  return Object.keys(picked).length >= ENOUGH
 }

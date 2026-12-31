@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import list from './list.json'
 import de from './names.de.json'
 import en from './names.en.json'
-import { drawable, type EmojiProbe } from './emojiSupport'
+import { drawableBy, type EmojiProbe } from './emojiSupport'
 import {
-  buildEmojis, countPick, EMOJI_GROUPS, inTone, mostPicked, parseHabits, searchEmojis,
+  buildEmojis, countPick, EMOJI_GROUPS, inTone, mostPicked, opensWithUsed, parseHabits, searchEmojis,
   type EmojiHabits, type EmojiRow, type NameRow,
 } from './emojis'
 
@@ -74,6 +74,14 @@ describe('habits', () => {
     expect(habits.picked[german[199].char]).toBe(1)
   })
 
+  it('opens the picker with them once they fill it', () => {
+    const some = german.slice(0, 24).map((e) => e.char)
+    expect(opensWithUsed(none)).toBe(false)
+    expect(opensWithUsed(pickAll(['🎉', '🎉', '🎉']))).toBe(false)
+    expect(opensWithUsed(pickAll(some.slice(1)))).toBe(false)
+    expect(opensWithUsed(pickAll(some))).toBe(true)
+  })
+
   it('survives what is not its own', () => {
     expect(parseHabits(null)).toEqual(none)
     expect(parseHabits('{')).toEqual(none)
@@ -84,6 +92,7 @@ describe('habits', () => {
 })
 
 describe('what the system can draw', () => {
+  const drawable = (emojis: typeof german, by: EmojiProbe) => emojis.filter(drawableBy(by))
   const probe = (missing: string[], wide: string[] = []): EmojiProbe => ({
     isColoured: (char) => !missing.includes(char),
     width: (char) => (wide.includes(char) ? 200 : 100),
@@ -95,7 +104,16 @@ describe('what the system can draw', () => {
     expect(drawable(german, probe([], ['🙂‍↔️'])).some((e) => e.char === '🙂‍↔️')).toBe(false)
   })
 
+  it('measures only what is asked for, and once', () => {
+    const measured: string[] = []
+    const canDraw = drawableBy({ isColoured: () => true, width: (char) => (measured.push(char), 100) })
+    const [plain, combined] = [find('🎉'), find('🙂‍↔️')]
+    for (const emoji of [plain, combined, combined]) expect(canDraw(emoji)).toBe(true)
+    expect(measured).toEqual(['😀', combined.char])
+  })
+
   it('shows all if there is nothing to go by', () => {
+    expect(german.filter(drawableBy(null))).toHaveLength(german.length)
     expect(drawable(german, probe(german.map((e) => e.char)))).toHaveLength(german.length)
   })
 })
