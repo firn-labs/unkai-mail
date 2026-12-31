@@ -116,7 +116,8 @@ gtk = "0.19"
 # `set_app_user_model_id` in `windows.rs`.  The property-system /
 # structured-storage features serve the per-window AUMID assignment
 # behind the profile taskbar identity (#536) — see
-# `windows::set_window_app_user_model_id`.
+# `windows::set_window_app_user_model_id`.  The two last ones move a
+# window without a title bar, see `windows::start_drag`.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -125,6 +126,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Direct WinRT toast access on Windows (#415).  Same crate the
 # notification plugin uses via notify-rust, but used directly so we

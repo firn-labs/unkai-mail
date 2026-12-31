@@ -49,6 +49,68 @@ pub fn use_own_frame(win: &WebviewWindow) {
 #[cfg(not(windows))]
 pub fn use_own_frame(_win: &WebviewWindow) {}
 
+/// Let the pressed mouse button move a window without a title bar, as if
+/// it were on one.  Windows does the rest: snapping, and restoring a
+/// maximised window that is pulled down.
+///
+/// Not `start_dragging()` from Tauri: a click on a maximised window that
+/// doesn't move it leaves it "dragging" there for good, and from then on
+/// the window can't be moved at all.
+///
+/// MUST run on the UI thread, which has the mouse capture.
+#[cfg(windows)]
+pub fn start_drag(win: &tauri::Window) {
+    use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
+    };
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetSystemMetrics, HTCAPTION, PostMessageW, SM_SWAPBUTTON, WM_NCLBUTTONDOWN,
+    };
+
+    let Ok(hwnd) = win.hwnd() else { return };
+    let mut at = POINT::default();
+    // SAFETY: plain calls without memory of ours, apart from `at`, which
+    // outlives its call.  An outdated `hwnd` only makes the post fail.
+    let posted = unsafe {
+        // The user may have let go before the call from the page arrived,
+        // and the window would stick to the pointer.
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        if GetAsyncKeyState(i32::from(button.0)) >= 0 {
+            return;
+        }
+        GetCursorPos(&mut at)
+            .and_then(|()| ReleaseCapture())
+            .and_then(|()| {
+                PostMessageW(
+                    Some(HWND(hwnd.0)),
+                    WM_NCLBUTTONDOWN,
+                    WPARAM(HTCAPTION as usize),
+                    LPARAM(screen_point(at.x, at.y)),
+                )
+            })
+    };
+    if let Err(e) = posted {
+        tracing::warn!("window '{}' can't be moved: {e}", win.label());
+    }
+}
+
+/// macOS and Linux have a title bar for it.
+#[cfg(not(windows))]
+pub fn start_drag(_win: &tauri::Window) {}
+
+/// A place on the screen as mouse messages carry it: x in the lower and y
+/// in the upper 16 bits, both signed, as screens can be left of or above
+/// the main one.
+#[cfg(windows)]
+fn screen_point(x: i32, y: i32) -> isize {
+    (((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff)) as i32 as isize
+}
+
 /// Show + unminimize + focus, with the #470 Linux decoration
 /// repair every un-hide needs.
 pub fn raise(win: &WebviewWindow) {
@@ -646,7 +708,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 mod tests {
     /// Windows with foreign pages must never get rights over the window.
     #[test]
-    fn only_windows_of_the_app_may_move_themselves() {
+    fn only_windows_of_the_app_have_buttons() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/windows-frame.json"))
                 .expect("valid JSON");
@@ -662,5 +724,14 @@ mod tests {
         for foreign in ["*", "att-*", "form-*", "share-*"] {
             assert!(!labels.contains(&foreign), "{foreign}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_point_on_any_screen_fits_into_a_mouse_message() {
+        assert_eq!(super::screen_point(3, 2), 0x0002_0003);
+        // Left of and above the main screen
+        assert_eq!(super::screen_point(-1, 5), 0x0005_ffff);
+        assert_eq!(super::screen_point(7, -1), 0xffff_0007_u32 as i32 as isize);
     }
 }

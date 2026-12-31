@@ -186,6 +186,14 @@ pub fn set_window_identity(
     )
 }
 
+/// Move the calling window with the pressed mouse button, on Windows,
+/// where the app has no system title bar.  Synchronous on purpose, as it
+/// has to run on the main thread.
+#[tauri::command]
+pub fn start_window_drag(window: tauri::Window) {
+    windows::start_drag(&window);
+}
+
 /// Cross-platform "open the OS Default Apps panel" — used by the
 /// settings page button so users can mark Unkai as the default
 /// handler for `.ics` / `.eml` (which OS APIs don't let us do

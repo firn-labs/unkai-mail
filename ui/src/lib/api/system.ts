@@ -111,6 +111,12 @@ export function setWindowIdentity(args: {
   return call('set_window_identity', args)
 }
 
+/** Lets the pressed mouse button move this window.  Only `dragRegion` in
+ *  `windowFrame.ts` calls it. */
+export function startWindowDrag(): Promise<void> {
+  return call('start_window_drag')
+}
+
 export function listSystemFonts(): Promise<string[]> {
   return call('list_system_fonts')
 }

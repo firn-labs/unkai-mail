@@ -591,6 +591,7 @@ fn main() {
             commands::system::take_pending_mailto_urls,
             // #536 — per-window profile identity (title + icon)
             commands::system::set_window_identity,
+            commands::system::start_window_drag,
             // #57 — end-to-end mail encryption: key management
             commands::crypto::pgp_import_private_key,
             commands::crypto::pgp_remove_private_key,
