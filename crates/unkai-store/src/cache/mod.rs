@@ -72,7 +72,7 @@ use rusqlite::{OptionalExtension, params};
 use thiserror::Error;
 use tracing::{debug, info, warn};
 use unkai_core::UnkaiError;
-use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::models::{Email, EmailEnvelope, Folder, MessageRef};
 
 use crate::cache::pool::SqlitePool;
 
@@ -1648,12 +1648,46 @@ impl Cache {
         Ok(())
     }
 
-    /// Set or clear the per-message reminder (#415).  `remind_at` is
-    /// unix-epoch seconds at which the reminder should fire, or
-    /// `None` to drop a pending reminder.  Local-only like the pin —
-    /// there is nothing to propagate, so this write IS the whole
-    /// operation.  The background scanner also calls this with
-    /// `None` to mark a reminder as fired.
+    /// Set or clear the reminder of all these messages (#415), in one
+    /// transaction: an error leaves every one of them as it was.
+    /// `remind_at` is unix-epoch seconds at which the reminder should
+    /// fire, or `None` to drop a pending reminder.  Local-only like the
+    /// pin — there is nothing to propagate, so this write IS the whole
+    /// operation.
+    ///
+    /// Returns the messages that aren't in the cache (any more).
+    pub fn set_message_reminders(
+        &self,
+        messages: &[MessageRef],
+        remind_at: Option<i64>,
+    ) -> Result<Vec<MessageRef>, CacheError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let mut missing = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE messages SET reminder_at = ?4
+                 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+            )?;
+            for message in messages {
+                let changed = stmt.execute(params![
+                    message.account_id,
+                    message.folder,
+                    message.uid as i64,
+                    remind_at
+                ])?;
+                if changed == 0 {
+                    missing.push(message.clone());
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(missing)
+    }
+
+    /// [`Self::set_message_reminders`] for one message, where it doesn't
+    /// matter whether it still exists.  The background scanner calls this
+    /// with `None` to mark a reminder as fired.
     pub fn set_message_reminder(
         &self,
         account_id: &str,
@@ -1661,12 +1695,12 @@ impl Cache {
         uid: u32,
         remind_at: Option<i64>,
     ) -> Result<(), CacheError> {
-        let conn = self.conn()?;
-        conn.execute(
-            "UPDATE messages SET reminder_at = ?4
-             WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-            params![account_id, folder, uid as i64, remind_at],
-        )?;
+        let message = MessageRef {
+            account_id: account_id.into(),
+            folder: folder.into(),
+            uid,
+        };
+        self.set_message_reminders(&[message], remind_at)?;
         Ok(())
     }
 
@@ -2797,6 +2831,53 @@ mod tests {
         assert!(cache.due_message_reminders(2_000).unwrap().is_empty());
         let got = cache.get_envelopes("acc", "INBOX", 10).unwrap();
         assert!(got.iter().all(|e| e.reminder_at.is_none()));
+    }
+
+    /// Several mails at once: the same UID in another folder or account
+    /// stays as it is, and a mail that is gone is named.
+    #[test]
+    fn reminders_of_several_mails() {
+        let cache = open_test_cache();
+        for (account, folder) in [("a", "INBOX"), ("a", "Archive"), ("b", "INBOX")] {
+            let envs = [make_envelope(1, folder, 60), make_envelope(2, folder, 5)];
+            cache.upsert_envelopes_for_account(account, &envs).unwrap();
+        }
+        let mail = |account_id: &str, folder: &str, uid| MessageRef {
+            account_id: account_id.into(),
+            folder: folder.into(),
+            uid,
+        };
+        let reminders = || -> Vec<(String, String, u32, i64)> {
+            let mut all: Vec<_> = cache
+                .message_reminders_until(i64::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.account_id, r.folder, r.uid, r.remind_at))
+                .collect();
+            all.sort();
+            all
+        };
+
+        let some = [
+            mail("a", "INBOX", 1),
+            mail("a", "INBOX", 9),
+            mail("b", "INBOX", 2),
+        ];
+        let missing = cache.set_message_reminders(&some, Some(1_000)).unwrap();
+        assert_eq!(missing, [mail("a", "INBOX", 9)]);
+        let expected = |when| {
+            vec![
+                ("a".to_string(), "INBOX".to_string(), 1, when),
+                ("b".to_string(), "INBOX".to_string(), 2, when),
+            ]
+        };
+        assert_eq!(reminders(), expected(1_000));
+
+        // A new time replaces the old one, `None` removes it.
+        cache.set_message_reminders(&some, Some(2_000)).unwrap();
+        assert_eq!(reminders(), expected(2_000));
+        cache.set_message_reminders(&some, None).unwrap();
+        assert!(reminders().is_empty());
     }
 
     #[test]

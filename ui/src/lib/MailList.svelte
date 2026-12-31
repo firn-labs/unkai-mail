@@ -24,8 +24,10 @@
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
   import { parseFromHeader, senderLabel } from './fromHeader'
   import { dayHeading, rowTime } from './mailGroups'
+  import DatePicker from './DatePicker.svelte'
   import ReminderField from './ReminderField.svelte'
-  import { formatReminderTime } from './mailReminders'
+  import { REMINDER_TIMES } from './dateSuggestions'
+  import { formatReminderTime, reminderMoment, reminderState, setReminders } from './mailReminders'
   import SelectionBar from './SelectionBar.svelte'
   import { removals } from './undo.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -1753,23 +1755,31 @@
 
   // ── Message reminders (#415) ───────────────────────────────────
 
-  /** Set (or clear, with `null`) the reminder on a message.
-   *  Optimistic like the pin toggle — the row marker updates
-   *  immediately and rolls back if the cache write fails. */
-  async function setEnvelopeReminder(env: EmailEnvelope, when: number | null) {
-    const prev = env.reminder_at
-    env.reminder_at = when
+  async function remind(rows: EmailEnvelope[], when: number | null): Promise<boolean> {
+    const { saved, problem } = await setReminders(rows, when)
+    // Also takes away the message of a try that failed before.
+    error = problem
+    if (saved) onreminderchanged?.()
+    return saved
+  }
+
+  function setEnvelopeReminder(env: EmailEnvelope, when: number | null) {
     closeContextMenu()
-    try {
-      await api.mail.setMessageReminder({
-        ...refOf(env),
-        remindAt: when,
-      })
-      onreminderchanged?.()
-    } catch (e) {
-      console.warn('set_message_reminder failed:', e)
-      env.reminder_at = prev
-    }
+    return remind([env], when)
+  }
+
+  /** The button in the bar of the selection, while its picker is open. */
+  let bulkReminder = $state<HTMLElement | null>(null)
+  const bulkReminders = $derived(reminderState(selectedEnvelopes))
+  $effect(() => {
+    if (selectedEnvelopes.length === 0) bulkReminder = null
+  })
+  async function remindSelected(when: number | null) {
+    const rows = selectedEnvelopes
+    bulkReminder = null
+    clearSelection()
+    // Another try takes the same mails again.
+    if (!(await remind(rows, when)) && multiSelected.size === 0) multiSelected = new Set(rows.map(envKey))
   }
 
   /** Encryption and signature (#57, #644) as one mark.  Not checked yet
@@ -1907,8 +1917,39 @@
     {@render bulkAction('archive', m.maillist_action_archive_group({ count }), () => archiveAll(selectedEnvelopes))}
   {/if}
   {@render bulkAction('move-to-folder', m.maillist_action_move_group({ count }), () => (movingGroup = selectedEnvelopes))}
+  {#if !archived}
+    <button
+      class={['uk-ib t', bulkReminder && 'on']}
+      title={m.maillist_action_remind_group({ count })}
+      aria-label={m.maillist_action_remind_group({ count })}
+      aria-haspopup="dialog"
+      aria-expanded={!!bulkReminder}
+      onclick={(e) => (bulkReminder = bulkReminder ? null : e.currentTarget)}
+    >
+      <Icon name="snooze" size={16} />
+    </button>
+  {/if}
   {@render bulkAction('trash', m.maillist_action_delete_group({ count }), () => deleteAll(selectedEnvelopes), true)}
 </SelectionBar>
+{#if bulkReminder}
+  <DatePicker
+    kind="datetime"
+    anchor={bulkReminder}
+    label={m.maillist_action_remind_group({ count: selectedEnvelopes.length })}
+    suggestions={REMINDER_TIMES}
+    confirm={m.mail_reminder_set_custom()}
+    onchoose={(at) => void remindSelected(reminderMoment(at))}
+    onclose={() => (bulkReminder = null)}
+    note={bulkReminders.set ? remindersSet : undefined}
+    action={bulkReminders.set ? removeReminders : undefined}
+  />
+{/if}
+{#snippet remindersSet()}{bulkReminders.text}{/snippet}
+{#snippet removeReminders()}
+  <button type="button" class="uk-btn q sml px-2.5!" onclick={() => void remindSelected(null)}>
+    {m.mail_reminder_remove_group({ count: bulkReminders.set })}
+  </button>
+{/snippet}
 
 <div class="uk-scr uk-sel-room" bind:this={scrollContainer} onscroll={loadOlderIfNearBottom}>
   {#if loading}

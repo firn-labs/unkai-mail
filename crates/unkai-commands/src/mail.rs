@@ -15,6 +15,7 @@ use unkai_core::models::Account;
 use unkai_core::models::Email;
 use unkai_core::models::EmailEnvelope;
 use unkai_core::models::Folder;
+use unkai_core::models::MessageRef;
 use unkai_core::search::MailQuery;
 use unkai_store::Cache;
 use unkai_store::SharedCache;
@@ -1441,29 +1442,32 @@ pub async fn set_message_priority(
         .map_err(|e| UnkaiError::Other(format!("cache priority update failed: {e}")))
 }
 
-/// Set or clear a per-message reminder (#415).  `remind_at` is
+/// Set or clear the reminder of one or several mails (#415), all of
+/// them or, after an error, none.  Returns the mails that no longer
+/// exist, which only the user can make sense of.  `remind_at` is
 /// unix-epoch seconds at which the reminder should fire, or `None`
 /// to remove a pending reminder.  Local-only like the pin — the
 /// cache write IS the whole operation; the background scanner
 /// (`check_message_reminders_inner`) picks the row up once its
 /// time elapses, and the DB persistence is what lets a reminder
 /// survive an app restart.
-pub async fn set_message_reminder(
-    account_id: String,
-    folder: String,
-    uid: u32,
+pub fn set_message_reminders(
+    mails: &[MessageRef],
     remind_at: Option<i64>,
     cache: &Cache,
-) -> Result<(), UnkaiError> {
+) -> Result<Vec<MessageRef>, UnkaiError> {
     // The reminder loop only looks at the main cache, so one set on an
     // archived mail would never fire.
-    if unkai_core::archive_id::is_archive(&account_id) {
+    if mails
+        .iter()
+        .any(|mail| unkai_core::archive_id::is_archive(&mail.account_id))
+    {
         return Err(UnkaiError::Other(
             "Reminders aren't possible in an archive".into(),
         ));
     }
     cache
-        .set_message_reminder(&account_id, &folder, uid, remind_at)
+        .set_message_reminders(mails, remind_at)
         .map_err(|e| UnkaiError::Other(format!("cache reminder update failed: {e}")))
 }
 

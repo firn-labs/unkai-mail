@@ -502,6 +502,68 @@
   "mail_reminder_in_3h": "In 3 Stunden",
   "mail_reminder_tomorrow": "Morgen 9:00",
   "mail_reminder_set_custom": "Erinnerung setzen",
+  "mail_reminder_some_set": [
+    {
+      "declarations": [
+        "input set",
+        "input count",
+        "local plural = set: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 von {count} hat schon eine Erinnerung. Eine neue Zeit ersetzt sie.",
+        "plural=other": "{set} von {count} haben schon eine Erinnerung. Eine neue Zeit ersetzt sie."
+      }
+    }
+  ],
+  "mail_reminder_remove_group": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 Erinnerung entfernen",
+        "plural=other": "{count} Erinnerungen entfernen"
+      }
+    }
+  ],
+  "mail_reminder_gone": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "1 Nachricht gibt es nicht mehr. An sie werden Sie nicht erinnert.",
+        "plural=other": "{count} Nachrichten gibt es nicht mehr. An sie werden Sie nicht erinnert."
+      }
+    }
+  ],
+  "mail_reminder_failed": "Die Erinnerung konnte nicht gespeichert werden.",
+  "maillist_action_remind_group": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "An 1 Nachricht erinnern",
+        "plural=other": "An {count} Nachrichten erinnern"
+      }
+    }
+  ],
   "mail_reminder_toast_title": "Erinnerung: {subject}",
   "folder_name_inbox": "Posteingang",
   "folder_name_outbox": "Postausgang",
