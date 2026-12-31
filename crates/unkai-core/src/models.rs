@@ -141,10 +141,13 @@ pub struct AppSettings {
     /// existed counts as 0.
     #[serde(default)]
     pub look_version: u32,
-    /// Show today's events, tasks and reminders as a line at the bottom
-    /// of the window.
+    /// Show the day: today's events, tasks and reminders as a line at the
+    /// bottom of the window, or what `day_horizon_position` says.
     #[serde(default = "default_true")]
     pub day_horizon_enabled: bool,
+    /// Where the day is shown while `day_horizon_enabled` is on.
+    #[serde(default)]
+    pub day_horizon_position: DayHorizonPosition,
     /// Manual UI-scale multiplier (#191).  Applied via CSS
     /// `zoom` on the document root, so it scales every visual
     /// element including icons / SVGs / pixel-pinned widths
@@ -333,6 +336,20 @@ pub enum ShareOpenMode {
     Desktop,
 }
 
+/// Where the user sees the day.  Lowercase on the wire, like `ThemeMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DayHorizonPosition {
+    /// A bar at the right of the mail with one day as in the calendar.
+    Right,
+    /// The line at the bottom of the window.  Also stands for a value this
+    /// version doesn't know, which would otherwise make the whole settings
+    /// file unreadable.
+    #[default]
+    #[serde(other)]
+    Bottom,
+}
+
 fn default_logo_style() -> String {
     "storm".to_string()
 }
@@ -448,6 +465,7 @@ impl Default for AppSettings {
             logo_style: default_logo_style(),
             look_version: LOOK_VERSION,
             day_horizon_enabled: true,
+            day_horizon_position: DayHorizonPosition::default(),
             ui_scale: default_ui_scale(),
             ui_scale_auto: true,
             ui_locale: String::new(),

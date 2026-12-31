@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { hoursOf, nextOf, placeEvents, positionOf, spanOf } from './dayHorizon'
+import { dayPlace, hoursOf, nextOf, placeEvents, positionOf, spanOf } from './dayHorizon'
 
 const at = (h: number, m = 0, day = 13) => new Date(2027, 0, day, h, m)
 const event = (from: Date, to: Date) => ({ start: from, end: to })
@@ -55,4 +55,18 @@ test('of two events at the same time only one title is shown', () => {
     at(10),
   )
   expect(placed.map((e) => e.titleShare > 0)).toEqual([false, true])
+})
+
+test('the day is at the bottom unless the user moved or hid it', () => {
+  expect(dayPlace(null, true)).toBe('bottom')
+  expect(dayPlace({}, true)).toBe('bottom')
+  expect(dayPlace({ day_horizon_position: 'right' }, true)).toBe('right')
+  expect(dayPlace({ day_horizon_position: 'left' }, true)).toBe('bottom')
+})
+
+test('hiding the day counts for both places', () => {
+  for (const day_horizon_position of ['bottom', 'right']) {
+    expect(dayPlace({ day_horizon_enabled: false, day_horizon_position }, true)).toBe('off')
+    expect(dayPlace({ day_horizon_enabled: true, day_horizon_position }, false)).toBe('off')
+  }
 })

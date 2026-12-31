@@ -31,6 +31,8 @@
   import Icon from './lib/Icon.svelte'
   import TopBar, { type ShellView } from './lib/TopBar.svelte'
   import DayHorizon from './lib/DayHorizon.svelte'
+  import { dayPlace } from './lib/dayHorizon'
+  import DayPanel from './lib/DayPanel.svelte'
   import { logoStyle } from './lib/logoStyle.svelte'
   import { initUpdater, type AppSettingsUpdater } from './lib/updaterStore.svelte'
   import Sidebar from './lib/Sidebar.svelte'
@@ -676,6 +678,7 @@
     theme_name: string
     theme_mode: ThemeMode
     day_horizon_enabled?: boolean
+    day_horizon_position?: 'bottom' | 'right'
     mail_html_white_background: boolean
     auto_load_remote_images: boolean
     auto_advance_after_remove: boolean
@@ -734,7 +737,11 @@
   /** The settings as they were last loaded. */
   let appPrefs = $state<AppPrefs | null>(null)
 
-  const horizonOn = $derived((appPrefs?.day_horizon_enabled ?? true) && ncCaps.hasAny)
+  /** The day is the line at the bottom of every view, or a bar at the right
+   *  of the mail.  Never both. */
+  const place = $derived(dayPlace(appPrefs, ncCaps.hasAny))
+  const horizonOn = $derived(place === 'bottom')
+  const dayPanelOn = $derived(place === 'right' && currentView === 'inbox' && !!activeAccountId && !!mailAccountId)
   /** Shown in the bar at the bottom.  With the line off, the bar is only
    *  there while it holds one of these; the page gets its place. */
   const draftsAside = $derived(
@@ -1678,7 +1685,15 @@
 
   /** A tab in the top bar. */
   function onSelectView(view: ShellView) {
+    calendarDay = null
     currentView = view
+  }
+
+  /** The day the calendar opens with; null is today. */
+  let calendarDay = $state.raw<Date | null>(null)
+  function openCalendar(day: Date | null = null) {
+    onSelectView('calendar')
+    calendarDay = day
   }
 
   /** Between files, share links and forms. */
@@ -1690,10 +1705,13 @@
 
   /** The sidebar of a view lies over it in a narrow window. */
   let sideOpen = $state(false)
+  /** So does the day at the right, and it needs more room. */
+  let dayOpen = $state(false)
   // It has done its job once the user picked something in it.
   $effect(() => {
     void [currentView, unifiedMode, activeArchiveId, activeAccountId, selectedFolder, activeComposeId]
     sideOpen = false
+    dayOpen = false
   })
 
   // ── Light and dark ──────────────────────────────────────────
@@ -2640,7 +2658,7 @@
        A view brings its own sidebar (`uk-side`) and its page
        (`uk-sheet`). -->
   <div
-    class={['uk-app', sideOpen && 'uk-side-open', !horizonOn && draftsAside.length === 0 && 'flat']}
+    class={['uk-app', sideOpen && 'uk-side-open', dayPanelOn && 'uk-with-day', dayOpen && 'uk-day-open', !horizonOn && draftsAside.length === 0 && 'flat']}
     inert={mailImportOpen || addAccountOpen}
   >
     <!-- Keyed on the switch epoch (#535): a switch-in-place remounts the
@@ -2656,6 +2674,7 @@
         onopensearch={() => (searchOpen = true)}
         ontogglemode={toggleMode}
         ontoggleside={() => (sideOpen = !sideOpen)}
+        ontoggleday={dayPanelOn ? () => (dayOpen = !dayOpen) : undefined}
         onlock={lock}
         onswitchprofile={(id) => void switchProfile(id)}
         onmanageprofiles={openProfileSettings}
@@ -2727,6 +2746,7 @@
       <CalendarView
         focusEventId={calendarFocusEventId}
         oneventfocused={() => (calendarFocusEventId = null)}
+        startDay={calendarDay}
       />
     {:else if currentView === 'files'}
       <FilesView oncompose={openCompose} areas={ncCaps} ongo={goToFiles} newFolder={newFolderAsked} />
@@ -2851,6 +2871,23 @@
         />
       {/if}
       </main>
+      <!-- Next to the page and not in it, so that what sits in a corner of
+           the page stays clear of it. -->
+      {#if dayPanelOn}
+        {#if dayOpen}
+          <button
+            class="uk-day-veil"
+            aria-label={m.day_panel_close()}
+            onclick={() => (dayOpen = false)}
+            {@attach () => {
+              const onKey = (e: KeyboardEvent) => e.key === 'Escape' && (dayOpen = false)
+              document.addEventListener('keydown', onKey)
+              return () => document.removeEventListener('keydown', onKey)
+            }}
+          ></button>
+        {/if}
+        <DayPanel refreshToken={horizonToken} onopencalendar={openCalendar} />
+      {/if}
     {/if}
     {/key}
     </div>
@@ -2864,7 +2901,7 @@
         drafts={draftsAside}
         refreshToken={horizonToken}
         onsync={syncNow}
-        onopencalendar={() => onSelectView('calendar')}
+        onopencalendar={() => openCalendar()}
         onopentasks={() => onSelectView('tasks')}
         onopenmail={openMailInMainView}
         onrestoredraft={restoreCompose}

@@ -9,6 +9,16 @@ export interface DaySpan {
   end: number
 }
 
+/** Where the user sees the day.  Off without a calendar to read, and at the
+ *  bottom for a value this version doesn't know. */
+export function dayPlace(
+  settings: { day_horizon_enabled?: boolean; day_horizon_position?: string } | null,
+  hasCalendars: boolean,
+): 'off' | 'bottom' | 'right' {
+  if (!hasCalendars || settings?.day_horizon_enabled === false) return 'off'
+  return settings?.day_horizon_position === 'right' ? 'right' : 'bottom'
+}
+
 const WORKDAY: DaySpan = { start: 8 * 60, end: 20 * 60 }
 
 export interface Timed {

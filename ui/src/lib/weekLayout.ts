@@ -101,7 +101,7 @@ function dayKey(d: Date): string {
   const dd = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${dd}`
 }
-function isAllDay(s: Date, e: Date): boolean {
+export function isAllDay(s: Date, e: Date): boolean {
   // The backend (`unkai-caldav::ical`) stores `VALUE=DATE` events
   // as midnight UTC → 23:59:59 UTC of the last covered day. Detect
   // on the UTC fields, not local ones — otherwise a user east of UTC

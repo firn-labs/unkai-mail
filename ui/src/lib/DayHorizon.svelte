@@ -9,15 +9,19 @@
    *
    * It only reads what is cached, so it costs no request: the calendars and
    * tasks are synced by their own views and loops.  The user can switch the
-   * line off in the settings; the rest of the bar stays.
+   * line off in the settings or have the day at the right (`DayPanel`); the
+   * rest of the bar stays.
    */
 
   import { untrack } from 'svelte'
   import * as api from './api'
-  import type { CalendarEvent, MessageReminder } from './api'
+  import type { MessageReminder } from './api'
+  import { answeredWith, cardOf, clock, type EventCardData } from './calendarEvents'
+  import { dayRange } from './calendarRange'
+  import { keepFresh, readEvents } from './dayEvents'
   import { hoursOf, minutesOf, nextOf, placeEvents, positionOf, spanOf } from './dayHorizon'
+  import EventCard from './EventCard.svelte'
   import Icon from './Icon.svelte'
-  import { meetingUrl } from './meetingUrl'
   import type { MessageRef } from './messageRef'
   import { isNextcloudSource } from './ncSources'
   import { formatDistance } from './relativeTime'
@@ -65,15 +69,12 @@
     ondiscarddraft,
   }: Props = $props()
 
-  interface Entry {
+  interface Entry extends EventCardData {
     id: string
-    title: string
     start: Date
     end: Date
-    place: string | null
     color: string | null
     tentative: boolean
-    url: string | null
   }
 
   let now = $state(new Date())
@@ -87,7 +88,6 @@
   }
   let tasks = $state<DueTask[]>([])
   let reminders = $state<MessageReminder[]>([])
-  let ownAddresses: string[] = []
 
   $effect(() => {
     const timer = window.setInterval(() => (now = new Date()), 30_000)
@@ -95,39 +95,15 @@
   })
 
   const DAY_MS = 86_400_000
-  function dayOf(date: Date): { from: Date; to: Date } {
-    const from = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-    return { from, to: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) }
-  }
-
-  function isTentative(event: CalendarEvent): boolean {
-    return (event.attendees ?? []).some(
-      (a: { email: string; status?: string | null }) =>
-        a.status?.toUpperCase() === 'TENTATIVE' && ownAddresses.includes(a.email.toLowerCase()),
-    )
-  }
 
   /** Requests are numbered: a slow answer must not replace a newer one. */
   let latest = 0
   async function load() {
     const call = ++latest
-    const { from, to } = dayOf(new Date())
+    const day = dayRange(new Date())
+    const { start: from, end: to } = day
     try {
-      const accounts = await api.nextcloud.getNextcloudAccounts()
-      ownAddresses = (await api.accounts.getAccounts()).map((a) => a.email.toLowerCase())
-      const calendars = (
-        await Promise.all(accounts.map((a) => api.calendar.getCachedCalendars({ ncId: a.id })))
-      )
-        .flat()
-        .filter((c) => !c.hidden && !c.muted)
-      const colors = new Map(calendars.map((c) => [c.id, c.color]))
-      const found = calendars.length
-        ? await api.calendar.getCachedEvents({
-            calendarIds: calendars.map((c) => c.id),
-            rangeStart: from.toISOString(),
-            rangeEnd: to.toISOString(),
-          })
-        : []
+      const [found, accounts] = await Promise.all([readEvents(day), api.nextcloud.getNextcloudAccounts()])
       const lists = await Promise.all(
         accounts
           .filter((a) => isNextcloudSource(a) && a.capabilities?.tasks)
@@ -137,16 +113,14 @@
         until: Math.floor(to.getTime() / 1000),
       })
       if (call !== latest) return
-      events = found
+      events = found.events
         .map((e) => ({
+          ...cardOf(e),
           id: e.id,
-          title: e.summary || m.event_untitled(),
           start: new Date(e.start),
           end: new Date(e.end),
-          place: e.location && !/^https?:/i.test(e.location) ? e.location : null,
-          color: colors.get(calendarOf(e.id, colors)) ?? null,
-          tentative: isTentative(e),
-          url: meetingUrl(e),
+          color: found.colorOf(e),
+          tentative: answeredWith(e, found.own, 'TENTATIVE'),
         }))
         // All-day events have no place on a line of hours.
         .filter((e) => e.end.getTime() - e.start.getTime() < DAY_MS && e.end > from && e.start < to)
@@ -162,28 +136,15 @@
     }
   }
 
-  /** Event IDs start with the ID of their calendar. */
-  function calendarOf(eventId: string, calendars: Map<string, unknown>): string {
-    for (const id of calendars.keys()) if (eventId.startsWith(`${id}::`)) return id
-    return ''
-  }
-
   // Again when something may have changed, every five minutes, and at
   // midnight, when `today` becomes another day.
-  const today = $derived(dayOf(now).from.getTime())
+  const today = $derived(dayRange(now).start.getTime())
   $effect(() => {
     void refreshToken
     void today
     if (!enabled) return
     untrack(() => void load())
-    const timer = window.setInterval(() => void load(), 300_000)
-    const unlisten = (['calendars-updated', 'message-reminder'] as const).map((name) =>
-      api.subscribe(name, () => void load()),
-    )
-    return () => {
-      window.clearInterval(timer)
-      for (const fn of unlisten) fn()
-    }
+    return keepFresh(() => void load(), ['calendars-updated', 'message-reminder'])
   })
 
   // ── What is drawn ───────────────────────────────────────────
@@ -221,30 +182,12 @@
     })),
   ])
 
-  function clock(date: Date): string {
-    return date.toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
-  }
-  const range = (e: Entry) => m.horizon_time_range({ start: clock(e.start), end: clock(e.end) })
-
   function join(url: string) {
-    openEvent = null
     void api.system.openUrl({ url }).catch((e) => console.warn('open_url for a meeting failed', e))
   }
 
   // ── The event the user clicked ──────────────────────────────
   let openEvent = $state<(Entry & { x: number }) | null>(null)
-  $effect(() => {
-    if (!openEvent) return
-    const close = () => (openEvent = null)
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
-    const timer = setTimeout(() => document.addEventListener('mousedown', close), 0)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('keydown', onKey)
-    }
-  })
 
   const syncText = $derived(
     syncing
@@ -257,7 +200,7 @@
   )
 </script>
 
-<footer class="uk-hz" data-tour="horizon">
+<footer class="uk-hz" data-tour={enabled ? 'horizon' : undefined}>
   <div class="uk-st">
     <button
       class="uk-ib t -ml-2"
@@ -284,7 +227,7 @@
         <span class="uk-hr" style="left: {positionOf(h * 60, span)}%">{h}</span>
       {/each}
       {#each placed as e (e.id)}
-        {const tip = $derived(m.horizon_event_tip({ title: e.title, time: range(e) }))}
+        {const tip = $derived(m.horizon_event_tip({ title: e.title, time: e.time }))}
         <button
           class={['uk-ev', e.past && 'past', e.tentative && 'ten']}
           style="left: {e.x}%; width: {e.width}%; --uk-ev: {e.color ?? 'var(--uk-acc)'}"
@@ -305,35 +248,13 @@
       <span class="uk-nowt" style="left: {at(now)}%"></span>
 
       {#if openEvent}
-        <div
-          class="uk-menu bottom-14 w-[340px] gap-3 p-4"
+        <EventCard
+          event={openEvent}
+          class="bottom-14"
           style="left: clamp(0px, {openEvent.x}%, calc(100% - 340px))"
-          role="dialog"
-          tabindex="-1"
-          aria-label={openEvent.title}
-          onmousedown={(e) => e.stopPropagation()}
-        >
-          <div class="uk-col gap-0.5">
-            <b class="text-base font-semibold leading-[22px]">{openEvent.title}</b>
-            <span class="uk-s2">{range(openEvent)}</span>
-            {#if openEvent.place}<span class="uk-sm uk-m">{openEvent.place}</span>{/if}
-          </div>
-          <div class="uk-r">
-            {#if openEvent.url}
-              {const url = $derived(openEvent.url)}
-              <button class="uk-btn pri sml" onclick={() => join(url)}>{m.horizon_join()}</button>
-            {/if}
-            <button
-              class="uk-btn sml"
-              onclick={() => {
-                openEvent = null
-                onopencalendar()
-              }}
-            >
-              {m.horizon_open_calendar()}
-            </button>
-          </div>
-        </div>
+          onclose={() => (openEvent = null)}
+          onopencalendar={() => onopencalendar()}
+        />
       {/if}
     </div>
   {:else}

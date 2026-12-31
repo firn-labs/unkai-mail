@@ -37,7 +37,7 @@ Each of these was a real bug. Check them after touching the file.
 
 | Must stay true | File |
 |---|---|
-| Opening the calendar shows the current time without scrolling | `CalendarView.svelte` (`startAtNow`) |
+| Opening the calendar shows the current time without scrolling | `CalendarGrid.svelte` (`startAtNow`) |
 | All buttons of the Compose footer stay visible in a narrow window; below 680 px the labels of Insert, Encrypt and Sign go away | `Compose.svelte` |
 | The hover actions of a mail row cover only its first line, so the button that opens the thread stays clickable | `design/components.css` (`.uk-mr .uk-qa`) |
 | The app icon choices are boxes of equal size, also with a long name | `SettingsView.svelte` |
@@ -46,9 +46,9 @@ Each of these was a real bug. Check them after touching the file.
 
 | Area | Start here |
 |---|---|
-| Shell, top bar, line of the day | `App.svelte`, `TopBar.svelte`, `DayHorizon.svelte` |
+| Shell, top bar, line of the day | `App.svelte`, `TopBar.svelte`, `DayHorizon.svelte`, `DayPanel.svelte` |
 | Mail | `Sidebar.svelte`, `MailList.svelte`, `MailView.svelte`, `Compose.svelte` |
-| Calendar | `CalendarView.svelte`, `MiniMonth.svelte`, `EventEditor.svelte` |
+| Calendar | `CalendarView.svelte`, `CalendarGrid.svelte`, `MiniMonth.svelte`, `EventEditor.svelte` |
 | Notes, contacts, tasks (list and page) | `NotesView.svelte`, `ContactsView.svelte`, `TasksView.svelte` |
 | Talk and files (table) | `TalkView.svelte`, `FilesView.svelte` |
 | Settings | `SettingsView.svelte`, `SettingRow.svelte`, `SettingToggle.svelte` |

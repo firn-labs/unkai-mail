@@ -90,7 +90,7 @@ export function applyUiScale(scale: number): void {
 }
 
 /** The widths at which `components.css` changes the layout. */
-const NARROW_STEPS = [1330, 1120, 900, 820, 700]
+const NARROW_STEPS = [1640, 1330, 1120, 900, 820, 700]
 
 /** The steps a window has reached.  A media query would ask for the width
  *  of the window and not know that a larger interface has less room. */

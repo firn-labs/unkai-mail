@@ -1,6 +1,6 @@
 /**
- * Which part of the calendar is in memory.  `CalendarView` keeps more than
- * the shown week, so that going back and forth needs no reload.
+ * Days, and which part of the calendar is in memory.  `CalendarView` keeps
+ * more than the shown week, so that going back and forth needs no reload.
  */
 
 export interface DateRange {
@@ -17,6 +17,14 @@ export function addDays(date: Date, days: number): Date {
   const out = new Date(date)
   out.setDate(out.getDate() + days)
   return out
+}
+
+/** From midnight to midnight, also when the clock changes in between. */
+export function dayRange(date: Date): DateRange {
+  return {
+    start: new Date(date.getFullYear(), date.getMonth(), date.getDate()),
+    end: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1),
+  }
 }
 
 /** The range to load for the week from `week` on, or null if `loaded` has

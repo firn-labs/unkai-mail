@@ -115,6 +115,31 @@ mod tests {
     }
 
     #[test]
+    fn the_day_is_at_the_bottom_unless_the_user_moved_it() {
+        use unkai_core::models::DayHorizonPosition::{Bottom, Right};
+        let read = |json: &str| {
+            let settings: AppSettings = serde_json::from_str(json).expect("deserialize");
+            settings.day_horizon_position
+        };
+        // A file from before the setting
+        assert_eq!(read(r#"{"day_horizon_enabled":true}"#), Bottom);
+        assert_eq!(read(r#"{"day_horizon_position":"right"}"#), Right);
+        // One from a version that knows more places
+        assert_eq!(read(r#"{"day_horizon_position":"left"}"#), Bottom);
+
+        for (position, saved) in [(Bottom, "bottom"), (Right, "right")] {
+            let settings = AppSettings {
+                day_horizon_position: position,
+                ..AppSettings::default()
+            };
+            let json = serde_json::to_value(&settings).expect("serialize");
+            assert_eq!(json["day_horizon_position"], saved);
+            let again: AppSettings = serde_json::from_value(json).expect("deserialize");
+            assert_eq!(again.day_horizon_position, position);
+        }
+    }
+
+    #[test]
     fn missing_fields_fall_back_to_default() {
         // A forward-compat check: an older settings file that
         // predates a new field should still parse.
