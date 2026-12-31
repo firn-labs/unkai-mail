@@ -1641,21 +1641,36 @@
     container-type: size;
     pointer-events: none;
   }
-  /* A share of the shorter side of the image, but never too small to
-     grab. */
+  /* The part that can be grabbed.  It reaches a bit over the image and
+     covers the corner, but at least 10px of the image so that it can be
+     hit, and never more than 40% of a tiny one, which stays clickable. */
   :global(.tiptap .ev-resize-handle) {
+    --over: 6px;
+    --corner: 20cqmin;
+    --line: 3.5cqmin;
     position: absolute;
-    right: -4px;
-    bottom: -4px;
-    width: max(14px, 15cqmin);
-    height: max(14px, 15cqmin);
-    border: solid var(--uk-acc);
-    border-width: 0 max(3px, 3cqmin) max(3px, 3cqmin) 0;
+    right: calc(-1 * var(--over));
+    bottom: calc(-1 * var(--over));
+    width: calc(max(var(--corner), min(10px, 40cqmin)) + var(--over));
+    aspect-ratio: 1;
     pointer-events: auto;
     cursor: nwse-resize;
     opacity: 0;
     transition: opacity 120ms ease;
     touch-action: none;
+  }
+  /* The visible corner, always the same share of the shorter side of the
+     image. */
+  :global(.tiptap .ev-resize-handle)::after {
+    content: '';
+    position: absolute;
+    box-sizing: border-box;
+    right: max(0px, var(--over) - var(--line));
+    bottom: max(0px, var(--over) - var(--line));
+    width: var(--corner);
+    height: var(--corner);
+    border: solid var(--uk-acc);
+    border-width: 0 var(--line) var(--line) 0;
   }
   :global(.tiptap .ev-resizable-img:hover .ev-resize-handle) {
     opacity: 1;
