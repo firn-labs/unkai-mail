@@ -16,6 +16,7 @@
    */
 
   import * as api from './api'
+  import { setupSave, type SetupEntry } from './accountSetup'
   import { accountsStore, changeAccount } from './accountsStore.svelte'
   import type { ProbedCert, TrustedCert } from './api'
   import CertFingerprints from './CertFingerprints.svelte'
@@ -317,6 +318,7 @@
           )
         }
         davConfigured = { kind: 'dav', name }
+        davPassword = ''
       } else {
         const name = davDisplayName.trim() || m.account_setup_dav_local_default_name()
         await api.nextcloud.addLocalDavAccount({
@@ -553,27 +555,26 @@
     oncomplete(imported)
   }
 
-  /** What the account is saved with, to see whether the user changed it
-   *  after going back. */
-  const entered = $derived(
-    JSON.stringify([
-      displayName, personName, email, password, imapHost, imapPort,
-      smtpHost, smtpPort, useJmap, jmapUrl, trustedCerts,
-    ]),
-  )
-  /** The mailbox itself.  Another one gets an account of its own, so that
-   *  mail that was already fetched from the first doesn't stay in it. */
-  const mailbox = $derived(JSON.stringify([email, imapHost, useJmap, jmapUrl]))
-  let saved = { entered: '', mailbox: '' }
+  const entry = $derived<SetupEntry>({
+    displayName, personName, email, imapHost, imapPort, smtpHost, smtpPort, useJmap, jmapUrl,
+  })
+  /** What the account was saved with. */
+  let saved = $state.raw<SetupEntry | null>(null)
 
   // ── Submit ──────────────────────────────────────────────────
   async function submit() {
     error = ''
-    if (useJmap && (!serverOrigin(jmapUrl) || !password)) {
+    const save = setupSave(createdId ? saved : null, entry, password !== '')
+    if (save === 'nothing') {
+      step = submitStep + 1
+      return
+    }
+    const needsPassword = save !== 'details' && !password
+    if (useJmap && (!serverOrigin(jmapUrl) || needsPassword)) {
       error = m.account_setup_validation_jmap()
       return
     }
-    if (!useJmap && (!imapHost.trim() || !password)) {
+    if (!useJmap && (!imapHost.trim() || needsPassword)) {
       error = m.account_setup_validation_step1()
       return
     }
@@ -581,13 +582,8 @@
       error = m.account_setup_validation_step2()
       return
     }
-    if (createdId && entered === saved.entered) {
-      step = submitStep + 1
-      return
-    }
     saving = true
-    // Editing goes on while the login is tested.
-    const attempt = { entered, mailbox }
+    const attempt = entry
 
     try {
       // Probe the mail server with the entered credentials *before*
@@ -603,7 +599,9 @@
         trustedCerts: trustedCerts.length > 0 ? trustedCerts : null,
       }
       const jmapServer = serverOrigin(jmapUrl)
-      if (useJmap) await api.accounts.testJmapConnection({ jmapUrl: jmapServer ?? '', ...login })
+      if (save === 'details') {
+        // No login to test, and the password is in the keychain.
+      } else if (useJmap) await api.accounts.testJmapConnection({ jmapUrl: jmapServer ?? '', ...login })
       else await api.accounts.testConnection({ host: imapHost.trim(), port: imapPort, ...login })
 
       const account = {
@@ -620,14 +618,14 @@
         // user accepted each cert, so it ships through unchanged.
         trusted_certs: trustedCerts,
       }
-      if (createdId && attempt.mailbox !== saved.mailbox) {
+      if (createdId && save === 'mailbox') {
         await api.accounts.removeAccount({ id: createdId })
         createdId = ''
       }
       // The password is a separate argument, so the Rust side can put it
       // into the OS keychain; it never gets into the account record.
       if (createdId) {
-        await api.accounts.setAccountPassword({ id: createdId, password })
+        if (password) await api.accounts.setAccountPassword({ id: createdId, password })
         await changeAccount(createdId, account)
       } else {
         const id = crypto.randomUUID()
@@ -638,6 +636,8 @@
         createdId = id
       }
       saved = attempt
+      // From here on only the keychain has it.
+      password = ''
 
       // Success! The mail account exists now — move on to the
       // optional Nextcloud step instead of closing the wizard.
@@ -776,7 +776,11 @@
       <span>{m.account_setup_password_label()}</span>
       <PasswordInput
         bind:value={password}
-        placeholder={useJmap ? m.account_setup_jmap_password_placeholder() : m.account_setup_password_placeholder()}
+        placeholder={createdId
+          ? m.account_setup_password_saved_placeholder()
+          : useJmap
+            ? m.account_setup_jmap_password_placeholder()
+            : m.account_setup_password_placeholder()}
         autocomplete="current-password"
       />
       <span class={['uk-sm', !useJmap && activePreset?.hint === 'app-password' ? 'text-warn' : 'uk-m']}>

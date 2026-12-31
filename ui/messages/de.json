@@ -107,6 +107,7 @@
   "account_setup_port_label": "Port",
   "account_setup_password_label": "Passwort",
   "account_setup_password_placeholder": "Wird im Schlüsselbund gespeichert",
+  "account_setup_password_saved_placeholder": "Gespeichert, nur für ein neues ausfüllen",
   "account_setup_password_hint": "Kommt in den Schlüsselbund Ihres Computers, nie in eine Datei",
   "show_password": "Passwort anzeigen",
   "hide_password": "Passwort verbergen",
