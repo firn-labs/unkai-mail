@@ -121,11 +121,22 @@ pub(crate) fn open_sized_pool(
 /// Open the database once, so a wrong key or a damaged file is reported
 /// at once.  A pool would keep retrying for 30 seconds.
 pub(crate) fn check_key(path: &Path, key_hex: &str) -> Result<(), CacheError> {
+    open_once(path, |conn| apply_pragmas(conn, key_hex))
+}
+
+/// Create or open the database with a single connection, before a pool
+/// opens several at the same time.  In a new file each of those would
+/// switch to WAL, and SQLite lets only one of them do that: the others
+/// fail with "database is locked" at once, whatever the busy timeout is.
+fn open_once(
+    path: &Path,
+    init: impl FnOnce(&mut Connection) -> rusqlite::Result<()>,
+) -> Result<(), CacheError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| CacheError::Open(format!("create cache dir: {e}")))?;
+            .map_err(|e| CacheError::Open(format!("create database dir: {e}")))?;
     }
-    apply_pragmas(&mut Connection::open(path)?, key_hex)?;
+    init(&mut Connection::open(path)?)?;
     Ok(())
 }
 
@@ -137,12 +148,18 @@ pub(crate) fn check_key(path: &Path, key_hex: &str) -> Result<(), CacheError> {
 /// which profile unlocks it?) to protect data anyone can download.
 /// Every profile-scoped database keeps going through [`open_pool`].
 pub(crate) fn open_plain_pool(path: &Path) -> Result<SqlitePool, CacheError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| CacheError::Open(format!("create shared-cache dir: {e}")))?;
-    }
+    plain_pool(path, apply_scaling_pragmas)
+}
 
-    let manager = SqliteConnectionManager::file(path).with_init(apply_scaling_pragmas);
+/// [`open_plain_pool`] with the setup of a connection as an argument, so
+/// that a test can watch it.
+fn plain_pool<F>(path: &Path, init: F) -> Result<SqlitePool, CacheError>
+where
+    F: Fn(&mut Connection) -> rusqlite::Result<()> + Send + Sync + 'static,
+{
+    open_once(path, &init)?;
+
+    let manager = SqliteConnectionManager::file(path).with_init(init);
 
     // Smaller than the mail-cache pool: the shared DB serves point
     // lookups plus one hourly bulk rewrite — two connections cover
@@ -207,6 +224,8 @@ pub(crate) fn open_memory_pool() -> Result<SqlitePool, CacheError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     /// The key and page format must survive an update of SQLCipher or
@@ -241,5 +260,32 @@ mod tests {
         drop(conn);
         drop(pool);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// See [`open_once`].  The pool tries again, so a failure only shows
+    /// up in the log and as a slower start.
+    #[test]
+    fn a_new_plain_database_is_set_up_without_a_failed_connection() {
+        // Test-only scratch space, unpredictable and without secrets.
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let dir = std::env::temp_dir().join(format!("unkai-pool-{}", uuid::Uuid::new_v4()));
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        // Whether two connections meet is a matter of luck, so try often.
+        for i in 0..50 {
+            let seen = Arc::clone(&errors);
+            let pool = plain_pool(&dir.join(format!("{i}.db")), move |conn| {
+                apply_scaling_pragmas(conn)
+                    .inspect_err(|e| seen.lock().unwrap().push(e.to_string()))
+            })
+            .unwrap();
+            let mode: String = pool
+                .get()
+                .unwrap()
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(*errors.lock().unwrap(), Vec::<String>::new());
     }
 }
