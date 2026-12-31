@@ -1,6 +1,7 @@
 # Unkai UI Conventions — the hard rules
 
 **Audience:** AI agents and human contributors touching anything under `ui/src/`.
+**Changing something?** [`DESIGN_HANDOFF.md`](DESIGN_HANDOFF.md) says what is settled and when to ask first.  
 **Status:** Authoritative for everything you can see. When this document and existing code disagree, this document wins. `CLAUDE.md` has the behaviour: menus, anchoring, dismissal, saving.
 
 Read this before writing or editing any Svelte component. The companion spec for icons is [`icons/ICON_DESIGN_REFERENCE.md`](../icons/ICON_DESIGN_REFERENCE.md).
@@ -113,12 +114,12 @@ Settings are `uk-set` sections made of `SettingRow` and `SettingToggle`: name an
 
 ## Grep-able ban list
 
-If any of these matches inside `ui/src/` (tests and the exemptions above aside), it's a violation:
+If any of these matches inside `ui/src/` (tests and the exemptions above aside), it's a violation. `designRules.test.ts` and `nativeSelect.test.ts` in `ui/src/lib/` check it; keep them in step with this list:
 
 ```
-bg-gradient- | bg-clip-text | transition-all | hover:scale- | backdrop-blur
-rounded-md | rounded-3xl | uppercase | tracking-wide
-(bg|text|border|ring)-(red|blue|green|purple|violet|indigo|pink|rose|cyan|sky|slate|emerald|orange|yellow)-
+bg-gradient- | bg-linear- | bg-clip-text | transition-all | hover:scale- | backdrop-blur
+rounded-md | rounded-3xl | uppercase (but `first-letter:uppercase` is fine) | tracking-wide
+(bg|text|border|ring)-(red|blue|green|purple|violet|indigo|pink|rose|cyan|sky|slate|emerald|orange|yellow|gray|zinc|neutral|stone|amber|lime|teal|fuchsia)-
 (bg|text|border|ring)-(surface|primary|secondary|tertiary|success|warning|error)-[0-9]
 <select | preset- | glass-
 ```
