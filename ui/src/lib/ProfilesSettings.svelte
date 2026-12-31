@@ -18,6 +18,7 @@
   import type { Profile, ProfileIcon, StartupMode } from './api'
   import { profileStore } from './profileStore.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
+  import DeleteDialog from './DeleteDialog.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ProfileGlyph from './ProfileGlyph.svelte'
   import Select from './Select.svelte'
@@ -310,28 +311,13 @@
 {/if}
 
 {#if deleteConfirm}
-  <div
-    class="uk-veil dim"
-    role="alertdialog"
-    aria-modal="true"
-    aria-labelledby="profile-delete-title"
-    tabindex="-1"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget && !deleteBusy) deleteConfirm = null
-    }}
-  >
-    <div class="uk-dlg">
-      <h2 class="uk-h2 mb-0!" id="profile-delete-title">{m.profiles_delete_title()}</h2>
-      <p class="uk-s2">{m.profiles_delete_body({ name: deleteConfirm.name })}</p>
-      {#if deleteError}
-        <div class="uk-note err" role="alert"><span class="uk-tx">{deleteError}</span></div>
-      {/if}
-      <div class="uk-r justify-end">
-        <button class="uk-btn q" disabled={deleteBusy} onclick={() => (deleteConfirm = null)}>{m.profiles_delete_cancel()}</button>
-        <button class="uk-btn dng" disabled={deleteBusy} onclick={() => void confirmDelete()}>
-          {deleteBusy ? m.profiles_delete_busy() : m.profiles_delete_confirm()}
-        </button>
-      </div>
-    </div>
-  </div>
+  <DeleteDialog
+    title={m.profiles_delete_title()}
+    text={m.profiles_delete_body({ name: deleteConfirm.name })}
+    label={deleteBusy ? m.profiles_delete_busy() : m.profiles_delete_confirm()}
+    busy={deleteBusy}
+    error={deleteError}
+    onconfirm={() => void confirmDelete()}
+    oncancel={() => (deleteConfirm = null)}
+  />
 {/if}

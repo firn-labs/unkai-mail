@@ -41,6 +41,7 @@
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
   import type { ComposeInitial } from './Compose.svelte'
+  import DeleteDialog from './DeleteDialog.svelte'
   import Icon from './Icon.svelte'
   import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
@@ -1197,35 +1198,12 @@
      folders skip this — they have no notes attached, so dropping
      them is a no-op the user shouldn't have to confirm. -->
 {#if folderDeleteConfirm}
-  <div
-    class="uk-veil dim"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget) cancelRemoveFolder()
-    }}
-    {@attach closeOnEscape(cancelRemoveFolder)}
-  >
-    <div class="uk-dlg">
-      <h2 class="uk-h2">
-        {m.notes_view_folder_delete_title({ path: folderDeleteConfirm.path })}
-      </h2>
-      <p class="uk-s2">
-        {m.notes_view_folder_delete_body({ count: folderDeleteConfirm.affectedCount })}
-      </p>
-      <div class="uk-r justify-end">
-        <button
-          class="uk-btn q"
-          onclick={cancelRemoveFolder}
-          disabled={folderOpBusy}
-        >{m.notes_view_cancel()}</button>
-        <button
-          class="uk-btn dng"
-          onclick={confirmRemoveFolder}
-          disabled={folderOpBusy}
-        >{folderOpBusy ? m.notes_view_removing() : m.notes_view_remove()}</button>
-      </div>
-    </div>
-  </div>
+  <DeleteDialog
+    title={m.notes_view_folder_delete_title({ path: folderDeleteConfirm.path })}
+    text={m.notes_view_folder_delete_body({ count: folderDeleteConfirm.affectedCount })}
+    label={folderOpBusy ? m.notes_view_removing() : m.notes_view_remove()}
+    busy={folderOpBusy}
+    onconfirm={confirmRemoveFolder}
+    oncancel={cancelRemoveFolder}
+  />
 {/if}

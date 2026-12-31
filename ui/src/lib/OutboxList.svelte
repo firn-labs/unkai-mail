@@ -10,7 +10,6 @@
 
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import * as api from './api'
-  import { displayFolderName } from './unifiedFolders'
   import OutboxCard from './OutboxCard.svelte'
   import { m } from '../paraglide/messages'
 
@@ -130,7 +129,7 @@
 </script>
 
 <section class="uk-grow uk-col">
-  <div class="uk-lh"><h2>{displayFolderName('Outbox')}</h2></div>
+  <div class="uk-lh"><h2>{m.folder_name_outbox()}</h2></div>
   <div class="uk-scr">
     <div class="mx-auto flex max-w-[808px] flex-col gap-4 px-6 pb-12 pt-1.5">
       {#if error}

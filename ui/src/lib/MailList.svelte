@@ -28,7 +28,8 @@
   import { removals } from './undo.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
   import Icon, { type IconName } from './Icon.svelte'
-  import { unifiedSpecialKind, displayFolderName } from './unifiedFolders'
+  import { folderRolesStore } from './folderRolesStore.svelte'
+  import { unifiedSpecialKind } from './unifiedFolders'
   import { isArchive } from './archives'
   import { m } from '../paraglide/messages'
 
@@ -1839,24 +1840,35 @@
   }
 </script>
 
+{#snippet bulkAction(icon: IconName, label: string, run: () => void, danger = false)}
+  <button class={['uk-ib t', danger && 'd']} title={label} aria-label={label} onclick={run}>
+    <Icon name={icon} size={16} />
+  </button>
+{/snippet}
+
 {#if multiSelected.size > 0}
   <div class="uk-lh">
     <h2 class="uk-grow">{m.maillist_selected({ count: multiSelected.size })}</h2>
-    <button class="uk-btn sml q" onclick={() => (multiSelected = new Set())}>{m.maillist_bulk_cancel()}</button>
+    {@render bulkAction('close', m.maillist_bulk_cancel(), () => (multiSelected = new Set()))}
   </div>
-  <div class="uk-lf uk-r gap-1.5!">
-    <button class="uk-btn sml" onclick={markSelected}>
-      {selectedEnvelopes.some((e) => !e.is_read) ? m.maillist_bulk_read() : m.maillist_bulk_unread()}
-    </button>
+  {const allRead = $derived(selectedEnvelopes.every((e) => e.is_read))}
+  {const count = $derived(selectedEnvelopes.length)}
+  <!-- The same icons as on a single mail. -->
+  <div class="uk-lf uk-r min-h-[34px] box-content! gap-1!" role="toolbar" aria-label={m.maillist_selected({ count })}>
+    {@render bulkAction(
+      allRead ? 'unread' : 'read',
+      allRead ? m.maillist_action_mark_group_unread({ count }) : m.maillist_action_mark_group_read({ count }),
+      markSelected,
+    )}
     {#if !archived}
-      <button class="uk-btn sml" onclick={() => archiveAll(selectedEnvelopes)}>{m.maillist_bulk_archive()}</button>
+      {@render bulkAction('archive', m.maillist_action_archive_group({ count }), () => archiveAll(selectedEnvelopes))}
     {/if}
-    <button class="uk-btn sml" onclick={() => (movingGroup = selectedEnvelopes)}>{m.maillist_bulk_move()}</button>
-    <button class="uk-btn sml dng" onclick={() => deleteAll(selectedEnvelopes)}>{m.maillist_bulk_delete()}</button>
+    {@render bulkAction('move-to-folder', m.maillist_action_move_group({ count }), () => (movingGroup = selectedEnvelopes))}
+    {@render bulkAction('trash', m.maillist_action_delete_group({ count }), () => deleteAll(selectedEnvelopes), true)}
   </div>
 {:else}
   <div class="uk-lh">
-    <h2 class="uk-el max-w-[70%] flex-none" title={folder}>{displayFolderName(folder)}</h2>
+    <h2 class="uk-el max-w-[70%] flex-none" title={folder}>{folderRolesStore.nameOf(accountId, folder)}</h2>
     <span class="uk-grow uk-sm uk-m uk-el pt-[3px]">
       {folderUnread > 0 ? m.maillist_unread_count({ count: folderUnread }) : ''}
     </span>
@@ -1905,7 +1917,7 @@
   {#if loading}
     <p class="uk-empty">{m.shell_loading()}</p>
   {:else if envelopes.length === 0}
-    <p class="uk-empty">{m.maillist_empty_in_folder({ folder: displayFolderName(folder) })}</p>
+    <p class="uk-empty">{m.maillist_empty_in_folder({ folder: folderRolesStore.nameOf(accountId, folder) })}</p>
   {:else}
     {#each headedRows as row (`${row.env.account_id}:${row.env.folder}:${row.env.uid}:${row.isSibling ? 's' : 'h'}`)}
       {const env = $derived(row.env)}

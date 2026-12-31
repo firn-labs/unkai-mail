@@ -131,6 +131,8 @@ Each of these replaced several copies that had drifted apart. Use them instead o
 
 - **A mail is a `MessageRef`** (`messageRef.ts`: account + folder + UID). UIDs repeat across folders and accounts, so never select, compare or key mails by UID alone, and never fill in the active account for a mail: in the unified inbox and in search the row knows its own. Replies, moves and drafts go out from the mail's account. `mailLink` / `parseMailLink` handle `mail://` links.
 - **Folder roles come from `folderRole.ts` / `folderRolesStore`**, never from matching names in a component. The name list is the same as `FolderRole::names` in Rust.
+- **A folder's name on screen comes from `displayFolderName`**, or from `folderRolesStore.nameOf` if only the name is known. Only standard folders are translated, never the user's own, and the server always gets the real name.
+- **Every question before deleting uses `DeleteDialog`.**
 - **Settings are changed with `changeAppSettings(change)`, accounts with `changeAccount(id, change)`.** The backend takes whole objects. Both read the current one first and save in turn, so an older copy on screen can't undo what another window wrote. Never call `updateAppSettings` or `updateAccount` directly.
 - **Views of a Nextcloud account use `useNextcloudSource`** for account choice and polling. Take `source.watch()` (or `watchList()` for a whole list) before an `await` and ask it afterwards; call `source.wrote()` after every change on the server.
 - **Editors that save by themselves use `OpenDraft` + `autosave`.** They send only changed fields, one save after the other, keep the rest when the user moves on (`mayLeave`), and ask when the item was changed elsewhere. Other changes to the open item (move, star) go through `draft.change()`.
