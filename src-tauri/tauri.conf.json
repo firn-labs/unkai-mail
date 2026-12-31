@@ -30,7 +30,7 @@
         "img-src": "'self' data: blob: http: https: contact-photo: unkai-logo:",
         "media-src": "'self' data: blob:",
         "font-src": "'self' data:",
-        "connect-src": "'self' ipc: http://ipc.localhost https://cdn.jsdelivr.net",
+        "connect-src": "'self' ipc: http://ipc.localhost",
         "frame-src": "https://www.openstreetmap.org",
         "object-src": "'none'",
         "base-uri": "'none'",

@@ -685,6 +685,7 @@
               value={iconDrafts[account.id].icon || null}
               widthClass="w-full"
               allowClear={false}
+              onclose={() => (pickingRuleIcon = false)}
               onpick={(emoji) => {
                 iconDrafts[account.id].icon = emoji ?? ''
                 pickingRuleIcon = false

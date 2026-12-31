@@ -1791,7 +1791,7 @@
 
 {#if popover}
   <div
-    class={['uk-menu fixed! z-60!', popover === 'emoji' && 'min-w-0! bg-transparent! p-0! shadow-none!', popover === 'align' && 'min-w-0!']}
+    class={['uk-menu fixed! z-60!', popover === 'emoji' && 'min-w-0! p-0!', popover === 'align' && 'min-w-0!']}
     style={popoverPlace}
     role={popover === 'link' || popover === 'image-url' ? 'dialog' : 'menu'}
     aria-label={popover === 'link' ? m.editor_link_title() : popover === 'image-url' ? m.editor_image_web_title() : undefined}

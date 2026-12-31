@@ -85,6 +85,8 @@
     // v16 — importing mail from a file (#658): the envelope of
     // `email-envelope`, open at the top, with an arrow going in.
     | 'import-mail'
+    // v17 — groups of the emoji picker, next to icons from above
+    | 'leaf' | 'cup' | 'light-bulb'
     // v15
     | 'inbox' | 'menu' | 'moon' | 'eraser'
 </script>
@@ -226,6 +228,9 @@
   import GraduationCap from './icons/GraduationCap.svelte'
   import Gamepad from './icons/Gamepad.svelte'
   import MusicNote from './icons/MusicNote.svelte'
+  import Leaf from './icons/Leaf.svelte'
+  import Cup from './icons/Cup.svelte'
+  import LightBulb from './icons/LightBulb.svelte'
   // v13
   import Check from './icons/Check.svelte'
   import CaretRight from './icons/CaretRight.svelte'
@@ -378,6 +383,9 @@
     'graduation-cap': GraduationCap,
     'gamepad': Gamepad,
     'music-note': MusicNote,
+    'leaf': Leaf,
+    'cup': Cup,
+    'light-bulb': LightBulb,
     'check': Check,
     'caret-right': CaretRight,
     'caret-down': CaretDown,

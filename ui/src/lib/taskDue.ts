@@ -6,6 +6,8 @@
  * So nothing else reads `task.due`.
  */
 
+import { localDate, localTime } from './dateInput'
+
 export interface Due {
   /** RFC 3339. */
   due?: string | null
@@ -18,13 +20,6 @@ export interface DueFields {
   date: string
   /** `HH:MM` */
   time: string
-}
-
-const pad = (n: number) => String(n).padStart(2, '0')
-
-/** `YYYY-MM-DD` of a moment, in the user's zone. */
-export function localDate(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 /** When the task is due.  A day is its midnight in the user's zone. */
@@ -40,7 +35,7 @@ export function dueFields(task: Due): DueFields {
   if (!d) return { date: '', time: '' }
   return {
     date: localDate(d),
-    time: task.due_is_day ? '' : `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    time: task.due_is_day ? '' : localTime(d),
   }
 }
 

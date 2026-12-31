@@ -1,6 +1,7 @@
 <script lang="ts">
   /** When a share link ends, for a new link and for one that exists. */
   import DateField from './DateField.svelte'
+  import { localDate } from './dateInput'
   import Toggle from './Toggle.svelte'
   import { m } from '../paraglide/messages'
 
@@ -15,8 +16,7 @@
   function inAWeek(): string {
     const d = new Date()
     d.setDate(d.getDate() + 7)
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    return localDate(d)
   }
 </script>
 
@@ -35,7 +35,7 @@
     />
   </div>
   {#if enabled}
-    <DateField bind:value={date} ariaLabel={m.shares_edit_expiration_aria()} />
+    <DateField required bind:value={date} ariaLabel={m.shares_edit_expiration_aria()} />
     <p class="uk-sm uk-m">{m.shares_edit_expiration_hint()}</p>
   {/if}
 </div>

@@ -24,6 +24,7 @@
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
   import { parseFromHeader, senderLabel } from './fromHeader'
   import { dayHeading, rowTime } from './mailGroups'
+  import DateTimeField from './DateTimeField.svelte'
   import { formatReminderTime, reminderFromInput, reminderPresets } from './mailReminders'
   import { removals } from './undo.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -1741,7 +1742,7 @@
 
   // ── Message reminders (#415) ───────────────────────────────────
 
-  /** Value of the custom `datetime-local` input in the context
+  /** Value of the custom date and time field in the context
    *  menu's reminder section.  Reset whenever a menu opens so a
    *  half-typed time from one mail doesn't leak into the next. */
   let reminderCustomValue = $state('')
@@ -2287,12 +2288,7 @@
       {/each}
     </div>
     <div class="uk-r px-2.5 pb-2">
-      <input
-        type="datetime-local"
-        class="uk-fld h-8! text-[13px]!"
-        bind:value={reminderCustomValue}
-        aria-label={m.mail_reminder_custom_label()}
-      />
+      <DateTimeField size="sm" class="uk-grow" ariaLabel={m.mail_reminder_custom_label()} bind:value={reminderCustomValue} />
       <button
         class="uk-ib t"
         title={m.mail_reminder_set_custom()}

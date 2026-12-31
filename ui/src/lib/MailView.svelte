@@ -33,6 +33,7 @@
   import { formatReminderTime, reminderFromInput, reminderPresets } from './mailReminders'
   import ThreadStrip, { type ThreadMail } from './ThreadStrip.svelte'
   import PasswordInput from './PasswordInput.svelte'
+  import DateTimeField from './DateTimeField.svelte'
   import CryptoChips from './CryptoChips.svelte'
   import AttachmentThumb, { seedThumbFromBase64 } from './AttachmentThumb.svelte'
   import CalendarInviteCard, { type InviteSummary } from './CalendarInviteCard.svelte'
@@ -1701,7 +1702,7 @@
             <div class="uk-lab px-2.5 pb-2 pt-1">
               <label for="reader-reminder">{m.mail_reminder_custom_label()}</label>
               <div class="uk-r">
-                <input id="reader-reminder" type="datetime-local" class="uk-fld h-8! text-[13px]!" bind:value={reminderInput} />
+                <DateTimeField id="reader-reminder" size="sm" class="uk-grow" bind:value={reminderInput} />
                 <button
                   class="uk-ib t"
                   title={m.mail_reminder_set_custom()}

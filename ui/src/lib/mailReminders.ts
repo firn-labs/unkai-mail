@@ -27,7 +27,7 @@ export function formatReminderTime(when: Moment): string {
   return new Date(when * 1000).toLocaleString(getLocale(), { dateStyle: 'short', timeStyle: 'short' })
 }
 
-/** The value of a `datetime-local` field, `null` if it is empty.  A time in
+/** The value of a `DateTimeField`, `null` if it is empty.  A time in
  *  the past is fine: the reminder comes right away. */
 export function reminderFromInput(value: string): Moment | null {
   const time = value ? new Date(value).getTime() : NaN
