@@ -416,7 +416,7 @@
   .uk-tabs {
     display: flex;
     gap: 2px;
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
@@ -445,8 +445,8 @@
     font-weight: 600;
     box-shadow: 0 0 0 1px var(--uk-line);
   }
+  /* In the middle of what the tabs leave free */
   .uk-find {
-    width: 276px;
     height: 38px;
     border-radius: 10px;
     padding: 0 10px;
@@ -456,9 +456,19 @@
     color: var(--uk-muted);
     background: var(--uk-sheet);
     box-shadow: inset 0 0 0 1px var(--uk-line);
-    flex: 0 1 276px;
+    flex: 1 1 276px;
+    max-width: 480px;
+    margin-inline: auto;
     min-width: 44px;
     overflow: hidden;
+  }
+  /* The panel opens over the field, but never leaves the window.
+     `--uk-find-mid` is the middle of the field, set by the top bar. */
+  .uk-find-panel {
+    --uk-find-w: min(720px, 100% - 24px);
+    width: var(--uk-find-w);
+    top: 8px;
+    left: clamp(12px, var(--uk-find-mid, 100%) - var(--uk-find-w) / 2, 100% - var(--uk-find-w) - 12px);
   }
   .uk-find:hover {
     box-shadow: inset 0 0 0 1px var(--uk-line2);
@@ -1726,6 +1736,7 @@
   :where([data-narrow~='1120']) {
     .uk-find {
       flex: 0 0 40px;
+      margin-right: 0;
       padding: 0 11px;
     }
     .uk-find span {
@@ -1825,9 +1836,6 @@
     .uk-tabs {
       order: 9;
       flex: 1 0 100%;
-    }
-    .uk-find {
-      margin-left: auto;
     }
   }
   :where([data-narrow~='700']) {

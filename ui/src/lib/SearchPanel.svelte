@@ -357,7 +357,7 @@
 
 <div
   bind:this={panelEl}
-  class="uk-menu right-3 top-2 w-[min(720px,calc(100vw-24px))] gap-0! p-0!"
+  class="uk-menu uk-find-panel gap-0! p-0!"
   role="dialog"
   aria-label={m.shell_search_label()}
 >

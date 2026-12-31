@@ -210,11 +210,27 @@
     )
   })
 
+  // ── Search ──────────────────────────────────────────────────
+  // The field moves with everything to its left, and the panel opens over
+  // it.  Measured in layout pixels, so the scale of the interface is in it.
+  let barWidth = $state(0)
+  let tabsWidth = $state(0)
+  let findEl = $state<HTMLButtonElement>()
+  let findMiddle = $state<number>()
+  $effect(() => {
+    void [barWidth, tabsWidth, importShown && percentDone(importShown)]
+    if (findEl) findMiddle = findEl.offsetLeft + findEl.offsetWidth / 2
+  })
+
   const modeLabel = $derived(dark ? m.shell_mode_to_light() : m.shell_mode_to_dark())
   const isMac = navigator.userAgent.includes('Mac')
 </script>
 
-<header class="uk-top">
+<header
+  class="uk-top"
+  bind:clientWidth={barWidth}
+  style:--uk-find-mid={findMiddle === undefined ? undefined : `${findMiddle}px`}
+>
   <button
     class="uk-ib uk-only-s"
     title={m.shell_show_side()}
@@ -297,6 +313,7 @@
     class="uk-tabs"
     aria-label={m.shell_nav_label()}
     data-tour="tabs"
+    bind:clientWidth={tabsWidth}
     onwheel={(e) => {
       if (!e.ctrlKey) e.currentTarget.scrollLeft += e.deltaY
     }}
@@ -338,7 +355,7 @@
     </button>
   {/if}
 
-  <button class="uk-find" aria-label={m.shell_search_label()} data-tour="search" onclick={onopensearch}>
+  <button bind:this={findEl} class="uk-find" aria-label={m.shell_search_label()} data-tour="search" onclick={onopensearch}>
     <Icon name="search" size={18} class="shrink-0" />
     <span class="uk-grow">{m.shell_search()}</span>
     <span class="uk-kbd">{isMac ? '⌘ F' : m.shell_search_key()}</span>
