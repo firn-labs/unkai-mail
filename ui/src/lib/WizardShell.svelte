@@ -48,12 +48,12 @@
 
 <section class="uk-full p-5" aria-label={label}>
   <CloudScene />
-  <!-- As tall as the longest usual step.  A smaller window makes it
-       shorter, a larger one leaves it, so the buttons stay in place. -->
-  <div class="uk-pn flex max-h-[760px] w-[min(560px,100%)] flex-col overflow-hidden">
+  <!-- As high as the step, and it scrolls if the window is smaller.  Its
+       top stays in place from step to step. -->
+  <div class="uk-pn flex max-h-full w-[min(560px,100%)] flex-col self-start overflow-hidden">
     <!-- Every step starts at its top. -->
     {#key step}
-      <div class="uk-scr flex flex-col gap-6 px-10 pt-9 pb-6">
+      <div class="uk-scr gutter flex flex-auto! flex-col gap-6 px-8 pt-9 pb-6">
         <div class="uk-r gap-3!">
           <LogoMark size={40} />
           <span class="uk-s2 uk-grow">{m.tour_step_of({ n: step + 1, total: steps.length })}</span>
@@ -75,6 +75,15 @@
         {@render children()}
       </div>
     {/key}
-    <div class="uk-r flex-none px-10 pt-4 pb-7">{@render actions()}</div>
+    <div class="uk-r gutter flex-none overflow-hidden px-8 pt-4 pb-7">{@render actions()}</div>
   </div>
 </section>
+
+<style>
+  /* Keeps the place of the scrollbar free, so that a choice that makes the
+     step longer doesn't move its text.  The buttons line up with it. */
+  .gutter {
+    scrollbar-width: thin;
+    scrollbar-gutter: stable both-edges;
+  }
+</style>
