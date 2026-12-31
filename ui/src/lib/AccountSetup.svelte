@@ -7,7 +7,9 @@
    * Nextcloud or another source of contacts and calendars, the signature.
    *
    * The account is saved at the end of the second step, after a login
-   * worked.  The rest is optional and works on a saved account.
+   * worked.  The rest is optional and works on a saved account.  Going
+   * back keeps what was entered, and another login is tested and saved
+   * again.
    *
    * `oncomplete` fires at the end, `oncancel` before the account exists.
    * On the first launch there is no way to cancel.
@@ -23,6 +25,7 @@
   import { probeCertificates } from './probeCertificates'
   import ConfirmServers from './ConfirmServers.svelte'
   import JmapServerFields from './JmapServerFields.svelte'
+  import MailImport from './MailImport.svelte'
   import NextcloudConnect from './NextcloudConnect.svelte'
   import Toggle from './Toggle.svelte'
   import PasswordInput from './PasswordInput.svelte'
@@ -33,11 +36,15 @@
   import RichTextEditor from './RichTextEditor.svelte'
   import { m } from '../paraglide/messages'
 
+  type ImportTarget = { archiveId?: string; accountId?: string }
+
   // ── Props ───────────────────────────────────────────────────
   interface Props {
-    /** The account is saved and the wizard done.  `importMail` if the
-     *  user wants to bring in old mail next. */
-    oncomplete: (importMail?: boolean) => void
+    /** The account is saved and the wizard done.  `imported` is what
+     *  the user wants to see of an import that ended meanwhile. */
+    oncomplete: (imported?: ImportTarget) => void
+    /** The import wizard is open on top of this one. */
+    importing?: boolean
     /** When true, the wizard renders an "X" close button.  Set by
      *  the parent only when the user has at least one account
      *  configured already — first-launch must finish the wizard. */
@@ -46,7 +53,7 @@
      *  `canCancel` is true. */
     oncancel?: () => void
   }
-  let { oncomplete, canCancel = false, oncancel }: Props = $props()
+  let { oncomplete, importing = $bindable(false), canCancel = false, oncancel }: Props = $props()
 
   // ── Wizard state ────────────────────────────────────────────
   // Which step of the wizard we're on (0-indexed)
@@ -96,9 +103,10 @@
     hint: 'app-password' | 'enable-remote-access' | null
   }
   let presets = $state<ProviderPreset[]>([])
-  // 'auto' = no preset picked; run network discovery on email blur.
+  /** A preset, 'auto' to find out, or 'other': none of the presets, for
+   *  example the user's own server. */
   let selectedPresetId = $state('auto')
-  /** True when the preset was matched from the typed email domain
+  /** True when the provider was found from the typed email domain
    *  rather than picked by hand — an auto-match may be revised when
    *  the email changes; an explicit pick is sticky. */
   let presetAutoApplied = $state(false)
@@ -119,7 +127,10 @@
   function applyPreset(id: string, auto = false) {
     selectedPresetId = id
     presetAutoApplied = auto
-    if (id === 'auto') {
+    if (id === 'auto' || id === 'other') {
+      // Nothing to look up if discovery already found this.
+      if (id === 'other' && filled.domain) return
+      filled.domain = ''
       discoveryHint = null
       void autoFillServers()
       return
@@ -194,6 +205,7 @@
   /** Set once `add_account` succeeded. */
   let createdId = $state('')
   let ncAccount = $state<NcAccountLite | null>(null)
+  let ncServer = $state('')
 
   function onNcConnected(acct: NcAccountLite) {
     ncAccount = acct
@@ -411,15 +423,7 @@
       { host: found.imap_host, port: found.imap_port },
       { host: found.smtp_host, port: found.smtp_port },
     )
-    const label =
-      found.source === 'autoconfig-domain'
-        ? m.account_setup_discovery_label_provider()
-        : found.source === 'autoconfig-ispdb'
-          ? m.account_setup_discovery_label_ispdb()
-          : found.source === 'preset'
-            ? m.account_setup_discovery_label_preset()
-            : m.account_setup_discovery_label_srv()
-    discoveryHint = m.account_setup_discovery_hint_found({ source: label })
+    discoveryHint = m.account_setup_discovery_hint_found()
   }
 
   /** When discovery returns nothing. */
@@ -437,18 +441,19 @@
     // the user explicitly chose it. Auto-matched presets get
     // re-evaluated so changing the address to another provider's
     // domain doesn't leave stale settings behind.
-    if (selectedPresetId !== 'auto' && !presetAutoApplied) return
-    const matched = presets.find((p) =>
-      p.domains.includes(domain),
-    )
+    if (activePreset && !presetAutoApplied) return
+    const noPreset = selectedPresetId === 'other' && !presetAutoApplied
+    const matched = noPreset ? undefined : presets.find((p) => p.domains.includes(domain))
     if (matched) {
       if (matched.id !== selectedPresetId) applyPreset(matched.id, true)
       return
     }
     if (domain === filled.domain && (unconfirmed || (imapHost && smtpHost))) return
     unconfirmed = null
-    selectedPresetId = 'auto'
-    presetAutoApplied = false
+    if (!noPreset) {
+      selectedPresetId = 'auto'
+      presetAutoApplied = false
+    }
     // Only what the user typed stays.
     if (imapHost === filled.imapHost) imapHost = ''
     if (smtpHost === filled.smtpHost) smtpHost = ''
@@ -464,6 +469,7 @@
       })
       // Meanwhile the address or the provider was changed.
       if (filled.domain !== domain) return
+      notAPreset()
       if (found) {
         if (found.confirm) unconfirmed = { servers: found, domain }
         else fillFound(found)
@@ -476,7 +482,15 @@
     }
     if (filled.domain !== domain) return
 
+    notAPreset()
     fillGuess(domain)
+  }
+
+  /** Discovery is done and none of the presets fits. */
+  function notAPreset() {
+    if (selectedPresetId !== 'auto') return
+    selectedPresetId = 'other'
+    presetAutoApplied = true
   }
 
   // ── TLS-trust prompt state ─────────────────────────────────
@@ -526,7 +540,7 @@
   }
 
   /** Save the signature and close. */
-  async function finish(importMail = false) {
+  async function finish(imported?: ImportTarget) {
     if (signature.trim()) {
       try {
         await accountsStore.load()
@@ -536,8 +550,21 @@
         console.warn('failed to save the signature', e)
       }
     }
-    oncomplete(importMail)
+    oncomplete(imported)
   }
+
+  /** What the account is saved with, to see whether the user changed it
+   *  after going back. */
+  const entered = $derived(
+    JSON.stringify([
+      displayName, personName, email, password, imapHost, imapPort,
+      smtpHost, smtpPort, useJmap, jmapUrl, trustedCerts,
+    ]),
+  )
+  /** The mailbox itself.  Another one gets an account of its own, so that
+   *  mail that was already fetched from the first doesn't stay in it. */
+  const mailbox = $derived(JSON.stringify([email, imapHost, useJmap, jmapUrl]))
+  let saved = { entered: '', mailbox: '' }
 
   // ── Submit ──────────────────────────────────────────────────
   async function submit() {
@@ -554,7 +581,13 @@
       error = m.account_setup_validation_step2()
       return
     }
+    if (createdId && entered === saved.entered) {
+      step = submitStep + 1
+      return
+    }
     saving = true
+    // Editing goes on while the login is tested.
+    const attempt = { entered, mailbox }
 
     try {
       // Probe the mail server with the entered credentials *before*
@@ -573,39 +606,42 @@
       if (useJmap) await api.accounts.testJmapConnection({ jmapUrl: jmapServer ?? '', ...login })
       else await api.accounts.testConnection({ host: imapHost.trim(), port: imapPort, ...login })
 
-      // Generate a simple unique ID for this account.
-      // crypto.randomUUID() is available in all modern browsers
-      // (and Tauri's webview).
-      const id = crypto.randomUUID()
-
-      // Call the Rust backend to save this account. The password is
-      // handed over as a separate argument so the Rust side can stash
-      // it in the OS keychain — it never gets written to accounts.json.
-      await api.accounts.addAccount({
-        account: {
-          id,
-          display_name: displayName.trim(),
-          person_name: personName.trim() || null,
-          email: email.trim(),
-          imap_host: imapHost.trim(),
-          imap_port: imapPort,
-          smtp_host: smtpHost.trim(),
-          smtp_port: smtpPort,
-          use_jmap: useJmap,
-          jmap_url: jmapServer,
-          signature: null,
-          folder_icons: [],
-          // `trustedCerts` already carries `added_at` from when the
-          // user accepted each cert, so it ships through unchanged.
-          trusted_certs: trustedCerts,
-        },
-        password,
-      })
+      const account = {
+        display_name: displayName.trim(),
+        person_name: personName.trim() || null,
+        email: email.trim(),
+        imap_host: imapHost.trim(),
+        imap_port: imapPort,
+        smtp_host: smtpHost.trim(),
+        smtp_port: smtpPort,
+        use_jmap: useJmap,
+        jmap_url: jmapServer,
+        // `trustedCerts` already carries `added_at` from when the
+        // user accepted each cert, so it ships through unchanged.
+        trusted_certs: trustedCerts,
+      }
+      if (createdId && attempt.mailbox !== saved.mailbox) {
+        await api.accounts.removeAccount({ id: createdId })
+        createdId = ''
+      }
+      // The password is a separate argument, so the Rust side can put it
+      // into the OS keychain; it never gets into the account record.
+      if (createdId) {
+        await api.accounts.setAccountPassword({ id: createdId, password })
+        await changeAccount(createdId, account)
+      } else {
+        const id = crypto.randomUUID()
+        await api.accounts.addAccount({
+          account: { id, ...account, signature: null, folder_icons: [] },
+          password,
+        })
+        createdId = id
+      }
+      saved = attempt
 
       // Success! The mail account exists now — move on to the
       // optional Nextcloud step instead of closing the wizard.
       // `oncomplete` fires when the user finishes or skips it.
-      createdId = id
       error = ''
       step = submitStep + 1
     } catch (e: any) {
@@ -647,6 +683,10 @@
   </div>
 {/snippet}
 
+{#if importing}
+  <!-- Back leads here again, with everything as it was. -->
+  <MailImport ondone={(target) => void finish(target)} oncancel={() => (importing = false)} fromSetup />
+{:else}
 <WizardShell label={m.account_setup_welcome_title()} {steps} {step} oncancel={canCancel ? handleCancel : undefined}>
   <!-- DNS may answer after the user went on. -->
   {#if unconfirmed && !useJmap && step <= submitStep}
@@ -699,12 +739,15 @@
         options={[
           { value: 'auto', label: m.account_setup_provider_auto() },
           ...presets.map((p) => ({ value: p.id, label: p.display_name })),
+          { value: 'other', label: m.account_setup_provider_other() },
         ]}
         onchange={(v) => applyPreset(v)}
       />
     </div>
   {:else if step === 1}
     {#if discoveryHint}<Notice text={discoveryHint} />{/if}
+    <!-- Above the fields it changes, so that it stays where it is. -->
+    <JmapServerFields bind:useJmap bind:url={jmapUrl} {email} mailHost={imapHost} />
     {#if !useJmap}
       <!-- Some providers have IMAP switched off at first (#413). -->
       {#if activePreset?.hint === 'enable-remote-access'}
@@ -744,7 +787,6 @@
             : m.account_setup_password_hint()}
       </span>
     </label>
-    <JmapServerFields bind:useJmap bind:url={jmapUrl} {email} mailHost={imapHost} />
     {#if trustedCerts.length > 0 && pendingCerts.length === 0}
       <Notice icon="verified" text={m.account_setup_cert_trusting({ count: trustedCerts.length })} />
     {/if}
@@ -758,7 +800,7 @@
         })}
       />
     {:else}
-      <NextcloudConnect onconnected={onNcConnected} />
+      <NextcloudConnect bind:server={ncServer} onconnected={onNcConnected} />
     {/if}
 
     <hr class="border-(--uk-line)" />
@@ -841,7 +883,7 @@
     <div class="uk-note">
       <Icon name="import-mail" size={18} />
       <span class="uk-tx">{m.account_setup_import_offer()}</span>
-      <button class="uk-btn sml" onclick={() => void finish(true)}>{m.settings_archives_import_button()}</button>
+      <button class="uk-btn sml" onclick={() => (importing = true)}>{m.settings_archives_import_button()}</button>
     </div>
   {/if}
 
@@ -851,14 +893,10 @@
   {/if}
 
   {#snippet actions()}
-    <!-- No way back once the account is saved: changes to the login
-         wouldn't be sent again. -->
-    {#if step === submitStep}
+    {#if step > 0}
       <button class="uk-btn q" disabled={saving} onclick={prevStep}>{m.account_setup_button_back()}</button>
-    {:else if step === 0 && canCancel}
+    {:else if canCancel && !createdId}
       <button class="uk-btn q" onclick={handleCancel}>{m.account_setup_cert_button_cancel()}</button>
-    {:else if step === 3}
-      <button class="uk-btn q" onclick={prevStep}>{m.account_setup_button_back()}</button>
     {/if}
     <span class="uk-grow"></span>
     {#if step === 0}
@@ -877,3 +915,4 @@
     {/if}
   {/snippet}
 </WizardShell>
+{/if}

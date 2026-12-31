@@ -1623,7 +1623,7 @@
   :global(.tiptap ol) { list-style-type: decimal; }
   :global(.tiptap a) { color: var(--uk-acc-t); text-decoration: underline; }
 
-  /* Image resize handle styling. Positioned at the bottom-right
+  /* Image resize handle styling: a corner. Positioned at the bottom-right
      corner of the wrapper span inserted by our NodeView (see
      `addNodeView` on the Image extension). The handle stays
      invisible until the image or wrapper is hovered so the editor
@@ -1635,11 +1635,10 @@
     position: absolute;
     right: -4px;
     bottom: -4px;
-    width: 12px;
-    height: 12px;
-    border: 2px solid var(--uk-acc);
-    background: var(--uk-sheet);
-    border-radius: 2px;
+    width: 16px;
+    height: 16px;
+    border: solid var(--uk-acc);
+    border-width: 0 3px 3px 0;
     cursor: nwse-resize;
     opacity: 0;
     transition: opacity 120ms ease;

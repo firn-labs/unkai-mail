@@ -1435,6 +1435,8 @@
    *  far would be lost. */
   let mailImportOpen = $state(false)
   let mailImportsDialogOpen = $state(false)
+  /** The same wizard, opened from the setup wizard. */
+  let setupImporting = $state(false)
 
   async function onMailImported(target: { archiveId?: string; accountId?: string }) {
     mailImportOpen = false
@@ -1456,7 +1458,7 @@
     // New mail in an open account shows up right away.
     refreshToken++
     if (job.state === 'done' && job.report.contacts) void contactsStore.load()
-    const watching = document.hasFocus() && (mailImportOpen || mailImportsDialogOpen)
+    const watching = document.hasFocus() && (mailImportOpen || mailImportsDialogOpen || setupImporting)
     if (watching || job.cancelled || !notifications.wanted) return
     void notifications.toast(
       hasProblem(job) ? m.mail_import_ended_problem() : m.mail_import_ended_well(),
@@ -1778,7 +1780,8 @@
     }
   })
 
-  async function onSetupComplete(importMail = false) {
+  async function onSetupComplete(imported?: { archiveId?: string; accountId?: string }) {
+    setupImporting = false
     addAccountOpen = false
     // Whether this wizard run was the true first launch (no account
     // existed before it) — captured before `checkAccounts()` mutates
@@ -1798,8 +1801,7 @@
     // matters — the tour frames the tabs in the top bar, which
     // depend on `ncCaps`.
     if (wasFirstRun && !tourCompleted()) showTour = true
-    // On top of the tour, which goes on after it.
-    if (importMail) mailImportOpen = true
+    if (imported) await onMailImported(imported)
   }
 
   // ── Guided welcome tour (#420) ──────────────────────────────
@@ -2632,7 +2634,7 @@
   <FullscreenState label={m.shell_loading()} />
 {:else if currentView === 'setup'}
   <!-- First launch: there is no way around the wizard. -->
-  <AccountSetup oncomplete={onSetupComplete} />
+  <AccountSetup oncomplete={onSetupComplete} bind:importing={setupImporting} />
 {:else}
   <!-- The shell: top bar, one view, day horizon.  Both bars are mounted
        *once* around the views, so changing the area never remounts them.
@@ -2929,6 +2931,7 @@
     <div class="fixed inset-0 z-50 bg-chrome">
       <AccountSetup
         oncomplete={onSetupComplete}
+        bind:importing={setupImporting}
         canCancel
         oncancel={() => (addAccountOpen = false)}
       />

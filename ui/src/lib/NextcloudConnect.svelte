@@ -66,11 +66,12 @@
     /** Fired once the login flow completes and the backend has
      *  persisted the new account. */
     onconnected: (account: NextcloudAccount) => void
+    /** The address as typed, for a caller that shows this again later. */
+    server?: string
   }
-  let { onconnected }: Props = $props()
+  let { onconnected, server: serverInput = $bindable('') }: Props = $props()
 
   // ── State ───────────────────────────────────────────────────
-  let serverInput = $state('')
   let error = $state('')
   let connecting = $state(false)      // true while a login is in flight
   /** The login that is on now.  Cancel and a new start change it. */
