@@ -568,10 +568,31 @@
     position: absolute;
     right: 3px;
     opacity: 0;
+  }
+  /* A line between groups of rows, with a button that adds to the group
+     below.  It is where the buttons of the rows are. */
+  .uk-part {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 3px 0 10px;
+    flex: none;
+  }
+  .uk-part hr {
+    flex: 1;
+    border-color: var(--uk-line);
+  }
+  .uk-part .uk-ib {
+    position: relative;
+    color: var(--uk-muted);
+  }
+  .uk-nw .uk-hov,
+  .uk-part .uk-ib {
     background: none;
     isolation: isolate;
   }
-  .uk-nw .uk-hov::before {
+  .uk-nw .uk-hov::before,
+  .uk-part .uk-ib::before {
     content: '';
     position: absolute;
     inset: 5px;
@@ -579,10 +600,12 @@
     border-radius: 6px;
     transition: background-color 0.14s var(--uk-ease);
   }
-  .uk-nw .uk-hov:is(:hover, .on) {
+  .uk-nw .uk-hov:is(:hover, .on),
+  .uk-part .uk-ib:hover:where(:not(:disabled)) {
     color: var(--uk-ink);
   }
-  .uk-nw .uk-hov:is(:hover, .on)::before {
+  .uk-nw .uk-hov:is(:hover, .on)::before,
+  .uk-part .uk-ib:hover:where(:not(:disabled))::before {
     background: var(--uk-press);
   }
   .uk-nw:is(:hover, :has(> .uk-hov.on)) .uk-hov,
