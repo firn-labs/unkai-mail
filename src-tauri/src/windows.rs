@@ -72,6 +72,7 @@ pub fn start_drag(win: &tauri::Window) {
     let mut at = POINT::default();
     // SAFETY: plain calls without memory of ours, apart from `at`, which
     // outlives its call.  An outdated `hwnd` only makes the post fail.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let posted = unsafe {
         // The user may have let go before the call from the page arrived,
         // and the window would stick to the pointer.
