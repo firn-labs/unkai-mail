@@ -569,18 +569,11 @@
     right: 3px;
     opacity: 0;
   }
-  /* A line between groups of rows, with a button that adds to the group
-     below.  It is where the buttons of the rows are. */
+  /* The heading (`uk-nh`) of a group within a list, with a button that adds
+     to it.  The button is where those of the rows are. */
   .uk-part {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 0 3px 0 10px;
-    flex: none;
-  }
-  .uk-part hr {
-    flex: 1;
-    border-color: var(--uk-line);
+    margin-top: 0;
+    padding-right: 3px;
   }
   .uk-part .uk-ib {
     position: relative;

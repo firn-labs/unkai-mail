@@ -1329,6 +1329,7 @@
   "sidebar_folder_create_failed": "Ordner konnte nicht erstellt werden",
   "sidebar_folder_delete_failed": "Ordner konnte nicht gelöscht werden",
   "sidebar_folder_actions": "Ordner-Aktionen",
+  "sidebar_own_folders": "Eigene Ordner",
   "sidebar_new_folder": "Neuer Ordner",
   "sidebar_new_subfolder": "Neuer Unterordner",
   "sidebar_new_subfolder_placeholder": "Neuer Unterordner in {folder}",

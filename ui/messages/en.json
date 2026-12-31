@@ -1329,6 +1329,7 @@
   "sidebar_folder_create_failed": "Failed to create folder",
   "sidebar_folder_delete_failed": "Failed to delete folder",
   "sidebar_folder_actions": "Folder actions",
+  "sidebar_own_folders": "Your folders",
   "sidebar_new_folder": "New folder",
   "sidebar_new_subfolder": "New subfolder",
   "sidebar_new_subfolder_placeholder": "New subfolder in {folder}",
