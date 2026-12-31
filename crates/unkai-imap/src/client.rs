@@ -950,19 +950,10 @@ type ImapSession = Session<Compat<SilenceLimit>>;
 /// Pure ASCII names round-trip unchanged so this is a no-op for the
 /// common case (`INBOX`, `Sent`, `Drafts`, …).
 ///
-/// **Quoting is the caller's responsibility — but the `async-imap`
-/// crate handles it for most commands.**  `select`, `examine`,
-/// `create`, `delete`, `subscribe`, `unsubscribe`, `status`,
-/// `append`, `rename`, `list`, etc. all run their mailbox argument
-/// through `validate_str` internally, which calls the `quote!`
-/// macro and emits `"<name>"` on the wire when needed.  The one
-/// exception is `uid_copy` (and `uid_move`), which passes the
-/// mailbox argument straight through to the wire — names with
-/// atom-special characters (space, `(`, `)`, `{`, `*`, `%`, `\`,
-/// `"`, controls) get parsed up to the first such char and the
-/// rest becomes syntax junk.  Use [`quoted_mailbox_arg`] at those
-/// call sites; everywhere else, hand the bare `to_wire` result
-/// straight to async-imap and let its built-in quoter do its job.
+/// The result is not quoted: `async-imap` does that itself for every
+/// command that takes a mailbox, including `uid_copy`.  Quoting here
+/// as well makes the quotes part of the name, and the server then has
+/// no folder of that name.
 fn to_wire(name: &str) -> String {
     mutf7::encode(name)
 }
@@ -972,40 +963,6 @@ fn to_wire(name: &str) -> String {
 fn internal_date(date: DateTime<Utc>) -> Option<String> {
     (date.timestamp() > 0 && date.year() <= 9999)
         .then(|| date.format("\"%d-%b-%Y %H:%M:%S +0000\"").to_string())
-}
-
-/// Wrap a `to_wire`-encoded mailbox name in IMAP quoted-string
-/// form (`"..."`, with `\` and `"` backslash-escaped) when it
-/// contains any RFC 3501 atom-special character.  Pure-ASCII
-/// names without specials round-trip unquoted.  Used **only**
-/// for `uid_copy` / `uid_move` arguments — async-imap doesn't
-/// auto-quote those, and a folder named `"Audi TT"` would
-/// otherwise be parsed by the server as the bare atom `Audi`
-/// with `TT` becoming dangling syntax.
-fn quoted_mailbox_arg(name: &str) -> String {
-    let encoded = to_wire(name);
-    let needs_quoting = encoded.bytes().any(|b| {
-        matches!(
-            b,
-            b' ' | b'(' | b')' | b'{' | b'*' | b'%' | b'\\' | b'"' | 0x00..=0x1f | 0x7f
-        )
-    });
-    if !needs_quoting {
-        return encoded;
-    }
-    let mut out = String::with_capacity(encoded.len() + 2);
-    out.push('"');
-    for c in encoded.chars() {
-        match c {
-            '\\' | '"' => {
-                out.push('\\');
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// Open a TCP+TLS connection to the IMAP server, returning a stream
@@ -1803,7 +1760,7 @@ impl ImapClient {
         self.check_uidvalidity(from_folder, uidvalidity)?;
         for uid_set in uid_sets(uids) {
             self.session()?
-                .uid_copy(&uid_set, quoted_mailbox_arg(to_folder))
+                .uid_copy(&uid_set, to_wire(to_folder))
                 .await
                 .map_err(failed("Copying messages to", to_folder))?;
             self.expunge_uids(&uid_set).await?;
@@ -2566,7 +2523,7 @@ fn parse_rfc2822(s: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{internal_date, quoted_mailbox_arg, to_wire};
+    use super::{internal_date, to_wire};
 
     #[test]
     fn internal_dates_have_the_form_imap_wants() {
@@ -2596,45 +2553,6 @@ mod tests {
         assert_eq!(to_wire("INBOX/Projects"), "INBOX/Projects");
         let unicode = to_wire("Bücher");
         assert!(unicode.is_ascii());
-    }
-
-    #[test]
-    fn quoted_mailbox_arg_passes_simple_atoms_unquoted() {
-        // The uid_copy helper only quotes when the name contains
-        // atom-specials.  Bare ASCII names without specials stay
-        // unquoted so they round-trip identically to the
-        // pre-quoting behaviour for the common case.
-        assert_eq!(quoted_mailbox_arg("INBOX"), "INBOX");
-        assert_eq!(quoted_mailbox_arg("Sent"), "Sent");
-        assert_eq!(quoted_mailbox_arg("INBOX/Projects"), "INBOX/Projects");
-        assert_eq!(quoted_mailbox_arg("Foo.Bar"), "Foo.Bar");
-    }
-
-    #[test]
-    fn quoted_mailbox_arg_quotes_names_with_spaces() {
-        // Regression: names like "Audi TT" used to be sent as a
-        // bare atom for UID COPY, and the IMAP server
-        // interpreted everything before the first space as the
-        // mailbox.  Only `uid_copy` / `uid_move` need this
-        // helper; everywhere else async-imap's own quoter runs.
-        assert_eq!(quoted_mailbox_arg("Audi TT"), "\"Audi TT\"");
-        assert_eq!(quoted_mailbox_arg("Sent Items"), "\"Sent Items\"");
-    }
-
-    #[test]
-    fn quoted_mailbox_arg_quotes_other_atom_specials() {
-        assert_eq!(quoted_mailbox_arg("(work)"), "\"(work)\"");
-        assert_eq!(quoted_mailbox_arg("a*b"), "\"a*b\"");
-        assert_eq!(quoted_mailbox_arg("100%"), "\"100%\"");
-    }
-
-    #[test]
-    fn quoted_mailbox_arg_escapes_quote_and_backslash() {
-        assert_eq!(
-            quoted_mailbox_arg("She said \"hi\""),
-            "\"She said \\\"hi\\\"\""
-        );
-        assert_eq!(quoted_mailbox_arg("path\\to"), "\"path\\\\to\"");
     }
 
     // ── PGP/MIME receive interceptor (#57) ─────────────────────
@@ -3588,6 +3506,21 @@ mod server_tests {
             client.move_messages_batch("f", &[4, 3], "g").await.unwrap();
             assert_eq!(uids(&folder), [1]);
             assert!(folder.lock().unwrap().messages[&1].contains("\\Deleted"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_name_is_quoted_exactly_once() {
+        for (name, on_the_wire) in [
+            ("Deleted Messages", r#""Deleted Messages""#),
+            ("Sent", r#""Sent""#),
+            ("Say \"hi\"", r#""Say \"hi\"""#),
+        ] {
+            let (mut client, folder) = connect(&[1], true).await;
+            client.move_message("f", 1, name).await.unwrap();
+            let commands = &folder.lock().unwrap().commands;
+            let copy = commands.iter().find(|c| c.starts_with("UID COPY"));
+            assert_eq!(copy.unwrap(), &format!("UID COPY 1 {on_the_wire}"));
         }
     }
 

@@ -662,14 +662,14 @@
     color: var(--uk-muted);
     justify-content: flex-end;
   }
+  /* Over the first line only: the second one has the thread button. */
   .uk-mr .uk-qa {
     position: absolute;
-    right: 8px;
-    top: 50%;
-    transform: translateY(-50%);
+    right: 4px;
+    top: 0;
     display: flex;
     gap: 2px;
-    padding: 3px;
+    padding: 1px;
     border-radius: 10px;
     background: var(--uk-sheet);
     box-shadow:
@@ -677,6 +677,9 @@
       0 2px 8px rgba(23, 33, 46, 0.1);
     opacity: 0;
     pointer-events: none;
+  }
+  .uk-mr .uk-qa .uk-ib {
+    height: 28px;
   }
   .uk-mr:hover .uk-qa,
   .uk-mr .uk-qa:focus-within {

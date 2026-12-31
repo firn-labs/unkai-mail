@@ -2876,7 +2876,9 @@
     </div>
   {/if}
 
-  <footer class="uk-r uk-cft relative min-h-[60px] flex-none gap-0.5! px-3.5 shadow-[inset_0_1px_0_var(--uk-line)]">
+  <!-- In a narrow window the three actions keep only their icon, so that
+       Save and Send stay in view. -->
+  <footer class="uk-r uk-cft relative z-[3] min-h-[60px] flex-none flex-wrap gap-0.5! px-3.5 py-2 shadow-[inset_0_1px_0_var(--uk-line)]">
     <input bind:this={fileInput} type="file" multiple class="hidden" onchange={onPickFiles} />
     <button
       class={['uk-ib', showFormatting && 'on']}
@@ -2889,31 +2891,35 @@
     </button>
     <button
       class="uk-btn sml q"
+      title={m.compose_insert()}
+      aria-label={m.compose_insert()}
       aria-haspopup="menu"
       aria-expanded={menu === 'insert'}
       onmousedown={(e) => menu === 'insert' && e.stopPropagation()}
       onclick={() => (menu = menu === 'insert' ? null : 'insert')}
     >
       <Icon name="attachment" size={16} />
-      {m.compose_insert()}
+      <span class="uk-cft-l">{m.compose_insert()}</span>
     </button>
     <button
       class={['uk-btn sml', encryptEnabled ? 'sel' : 'q']}
       aria-pressed={encryptEnabled}
+      aria-label={encryptEnabled ? m.compose_crypto_encrypt_active() : m.compose_crypto_encrypt()}
       title={encryptEnabled ? m.compose_crypto_encrypt_title_active() : m.compose_crypto_encrypt_title()}
       onclick={toggleEncrypt}
     >
       <Icon name="encrypted" size={16} />
-      {encryptEnabled ? m.compose_crypto_encrypt_active() : m.compose_crypto_encrypt()}
+      <span class="uk-cft-l">{encryptEnabled ? m.compose_crypto_encrypt_active() : m.compose_crypto_encrypt()}</span>
     </button>
     <button
       class={['uk-btn sml', signOnlyEnabled ? 'sel' : 'q']}
       aria-pressed={signOnlyEnabled}
+      aria-label={signOnlyEnabled ? m.compose_crypto_sign_active() : m.compose_crypto_sign()}
       title={signOnlyEnabled ? m.compose_crypto_sign_title_active() : m.compose_crypto_sign_title()}
       onclick={toggleSign}
     >
       <Icon name="verified" size={16} />
-      {signOnlyEnabled ? m.compose_crypto_sign_active() : m.compose_crypto_sign()}
+      <span class="uk-cft-l">{signOnlyEnabled ? m.compose_crypto_sign_active() : m.compose_crypto_sign()}</span>
     </button>
     <button
       class={['uk-ib', (menu === 'options' || requestReadReceipt || requestDeliveryReceipt) && 'on']}
@@ -2968,7 +2974,7 @@
       </div>
     {:else if menu === 'options'}
       <div
-        class="uk-menu bottom-14 left-[210px] w-[312px] px-4! py-2!"
+        class="uk-menu bottom-14 left-[min(210px,calc(100%-320px))] w-[312px] px-4! py-2!"
         role="dialog"
         tabindex="-1"
         aria-label={m.compose_tab_options()}
@@ -3161,6 +3167,14 @@
 
 <style>
   /* The text starts where the fields above it start. */
+  .uk-cft {
+    container-type: inline-size;
+  }
+  @container (max-width: 680px) {
+    .uk-cft-l {
+      display: none;
+    }
+  }
   .uk-compose-text :global(.tiptap) {
     padding: 18px 20px 24px;
   }
