@@ -956,8 +956,9 @@
 
       {const newRoot = $derived(newFolderInput?.parent === null ? newFolderInput : null)}
       <!-- The user's own folders start here, also while there are none. -->
-      <div class="uk-part">
-        <hr />
+      <hr class="mx-2.5 mt-1.5 mb-0.5 flex-none border-(--uk-line)" />
+      <div class="uk-nh uk-part">
+        <span class="uk-el">{m.sidebar_own_folders()}</span>
         <button
           class="uk-ib t"
           title={m.sidebar_new_folder()}
