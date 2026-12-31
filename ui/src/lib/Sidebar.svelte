@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * Sidebar — the mail side of the window: "Compose" and one tree with all
-   * accounts, their folders and the local archives.
+   * Sidebar — the mail side of the window: one tree with all accounts,
+   * their folders and the local archives.
    *
    * With more than one account the first entry is "All accounts" with the
    * unified views.  Which trees are open is remembered per profile; the
@@ -51,7 +51,6 @@
     onselectfolder: (name: string) => void
     /** A folder of any other one. */
     onselectaccountfolder: (accountId: string, name: string) => void
-    oncompose: () => void
     onaccountschanged: () => void
     onmessagemoved: (moved: MessageRef) => void
     onmovesfailed: () => void
@@ -72,7 +71,6 @@
     onmanagearchives,
     onselectfolder,
     onselectaccountfolder,
-    oncompose,
     onaccountschanged,
     onmessagemoved,
     onmovesfailed,
@@ -225,11 +223,6 @@
   aria-label={m.sidebar_label()}
   {@attach resizableSidebar({ key: 'shell.side', defaultWidth: 236, min: 188, max: 420 })}
 >
-  <button class="uk-btn pri mb-1 w-full" data-tour="compose" onclick={oncompose}>
-    <Icon name="compose" size={18} />
-    {m.sidebar_compose_button()}
-  </button>
-
   {#if accounts.length > 1}
     <section class="uk-col gap-0.5">
       <div class="uk-nh">{@render header(ALL, m.sidebar_all_accounts(), totalUnread)}</div>

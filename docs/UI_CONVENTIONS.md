@@ -37,7 +37,7 @@ The blocks are in the layer `components`, so a Tailwind utility at the call site
 ### 2. Surfaces
 
 - Three levels: `chrome` for the window, `sheet` for the page on it, `--uk-raised` for a quiet area inside the page. No card inside a card.
-- What floats uses `.uk-menu` (menus, pickers), `.uk-dlg` in `.uk-veil.dim` (dialogs) or `.uk-toast`. They bring their shadow; nothing else has one.
+- What floats uses `.uk-menu` (menus, pickers), `.uk-dlg` in `.uk-veil.dim` (dialogs) or `.uk-toast`, and the corner button `.uk-fab`. They bring their shadow; nothing else has one.
 - Lines are `--uk-line`, drawn as an inset shadow or by the block. A border around a whole area is `.uk-card`, used for an account in the settings and similar.
 - HTML mail lies on `.uk-paper` when it is shown on white.
 
@@ -62,6 +62,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 | `uk-btn q` | Quiet: Cancel, and actions in a bar |
 | `uk-btn dng` | Deletes or removes |
 | `uk-ib t` | Icon only, with `title` and `aria-label`. For actions everybody knows from the icon, and next to others of their kind |
+| `uk-fab` | The main action of a page, icon only, in the lower right corner of its `uk-sheet`. The mail view has one ("Compose"), because Compose opens there |
 
 `sml` makes a text button smaller, for settings and rows. While something runs, the icon becomes `loading` and the button stays as wide as it is. In a dialog the buttons are at the right, Cancel first. A dangerous action is never the default: the safe one is `pri` (see the dialog for dangerous links).
 
@@ -98,7 +99,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 ## The shape of a view
 
 ```svelte
-<aside class="uk-side">            <!-- main button, then rows -->
+<aside class="uk-side">            <!-- main button (in mail it is the uk-fab), then rows -->
   <button class="uk-btn pri">…</button>
   <button class="uk-nr" aria-current={…}>…</button>
   <div class="uk-nh">Heading <button class="uk-ib t">+</button></div>
