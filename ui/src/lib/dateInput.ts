@@ -139,6 +139,19 @@ export function timeFor(date: string, now = new Date()): string {
   return now.getHours() === 23 ? '23:59' : `${pad(now.getHours() + 1)}:00`
 }
 
+/** The hour and the minute of `HH:MM`, or null if there is no time. */
+export function splitTime(time: string): [hour: string, minute: string] | null {
+  const parts = /^(\d{2}):(\d{2})$/.exec(time)
+  return parts && [parts[1], parts[2]]
+}
+
+/** `time` with another hour or minute.  Without a time, an hour starts at
+ *  its first minute, and a minute belongs to the hour of now. */
+export function timeWith(time: string, part: 'hour' | 'minute', number: string, now = new Date()): string {
+  const [hour, minute] = splitTime(time) ?? [pad(now.getHours()), '00']
+  return part === 'hour' ? `${number}:${minute}` : `${hour}:${number}`
+}
+
 /** A typed day with a time after it as `YYYY-MM-DDTHH:MM`, or null.  Only a
  *  time means today, only a day gets the one of `timeFor`. */
 export function typedDateTime(text: string, locale: string, now = new Date()): string | null {

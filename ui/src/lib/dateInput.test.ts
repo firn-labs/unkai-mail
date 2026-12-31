@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  addMonths, showDateTime, showDay, localDate, moveOnSheet, parseDay, timeFor, typedDateTime, typedDay, typedTime,
+  addMonths, showDateTime, showDay, localDate, moveOnSheet, parseDay, splitTime, timeFor, timeWith, typedDateTime, typedDay, typedTime,
 } from './dateInput'
 
 const now = new Date(2026, 11, 31, 14, 41)
@@ -64,6 +64,25 @@ describe('times', () => {
     ['24:00', null], ['12:60', null], ['13 pm', null], ['abc', null], ['', null],
   ])('reads %s', (text, time) => {
     expect(typedTime(text)).toBe(time)
+  })
+})
+
+describe('hours and minutes', () => {
+  it('change one and keep the other', () => {
+    expect(timeWith('08:15', 'hour', '17', now)).toBe('17:15')
+    expect(timeWith('08:15', 'minute', '40', now)).toBe('08:40')
+  })
+
+  it('start at the full hour, or in the hour of now', () => {
+    expect(timeWith('', 'hour', '17', now)).toBe('17:00')
+    expect(timeWith('', 'minute', '45', now)).toBe('14:45')
+    expect(timeWith('', 'minute', '05', new Date(2026, 0, 1, 0, 3))).toBe('00:05')
+  })
+
+  it('are none if there is no time', () => {
+    expect(splitTime('08:15')).toEqual(['08', '15'])
+    expect(splitTime('')).toBeNull()
+    expect(splitTime('8:15')).toBeNull()
   })
 })
 

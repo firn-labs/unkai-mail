@@ -1,13 +1,14 @@
 <script lang="ts">
   /**
    * TimeColumns — hours and minutes next to each other to pick a time from.
-   * Picking one keeps the other, and the first pick of an empty field starts
-   * at the full hour.
+   * Picking one keeps the other.  Without a time the columns show the one of
+   * now, but nothing is picked.
    *
    * Keyboard: up and down change the number, left and right the column.
    */
 
   import type { Attachment } from 'svelte/attachments'
+  import { localTime, splitTime, timeWith } from './dateInput'
   import { m } from '../paraglide/messages'
 
   interface Props {
@@ -23,23 +24,26 @@
   const uid = $props.id()
   const upTo = (n: number) => Array.from({ length: n }, (_, i) => String(i).padStart(2, '0'))
   const columns = [
-    { label: m.time_field_hours(), values: upTo(24) },
-    { label: m.time_field_minutes_short(), values: upTo(60) },
+    { part: 'hour' as const, label: m.time_field_hours(), values: upTo(24) },
+    { part: 'minute' as const, label: m.time_field_minutes_short(), values: upTo(60) },
   ]
-  const picked = $derived(/^\d{2}:\d{2}$/.test(value) ? value.split(':') : [])
+  const now = splitTime(localTime(new Date()))!
+  const picked = $derived(splitTime(value))
+  const shown = $derived(picked ?? now)
 
   function pick(column: number, number: string) {
-    const [hour = '00', minute = '00'] = picked
-    onpick(column === 0 ? `${number}:${minute}` : `${hour}:${number}`)
+    onpick(timeWith(value, columns[column].part, number))
   }
 
   function onkeydown(e: KeyboardEvent & { currentTarget: HTMLElement }, column: number) {
     const { values } = columns[column]
-    const at = values.indexOf(picked[column])
+    const at = values.indexOf(shown[column])
     const last = values.length - 1
+    // Without a time the first arrow picks the number that is shown.
+    const step = picked ? 1 : 0
     const to = {
-      ArrowDown: at === last ? 0 : at + 1,
-      ArrowUp: at <= 0 ? last : at - 1,
+      ArrowDown: (at + step) % values.length,
+      ArrowUp: (at - step + values.length) % values.length,
       Home: 0,
       End: last,
       PageDown: Math.min(last, at + 5),
@@ -54,10 +58,10 @@
     e.preventDefault()
   }
 
-  /** Keeps the picked number in view, at first in the middle. */
-  const inView = (number: string | undefined): Attachment<HTMLElement> => {
+  /** Keeps a number in view, at first in the middle. */
+  const inView = (number: string): Attachment<HTMLElement> => {
     return (list) => {
-      const option = list.querySelector<HTMLElement>(`[data-n="${number ?? '08'}"]`)
+      const option = list.querySelector<HTMLElement>(`[data-n="${number}"]`)
       if (!option) return
       // Not `scrollIntoView`, which would also move what is around the panel.
       const top = option.offsetTop - list.offsetTop
@@ -76,10 +80,10 @@
         role="listbox"
         tabindex="0"
         aria-label={label}
-        aria-activedescendant={picked[column] && `${uid}-${column}-${picked[column]}`}
+        aria-activedescendant={picked ? `${uid}-${column}-${picked[column]}` : undefined}
         data-start={(start && column === 0) || undefined}
         onkeydown={(e) => onkeydown(e, column)}
-        {@attach inView(column === 0 ? picked[0] : (picked[1] ?? '00'))}
+        {@attach inView(shown[column])}
       >
         {#each values as number (number)}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -87,9 +91,9 @@
             id="{uid}-{column}-{number}"
             role="option"
             tabindex="-1"
-            aria-selected={number === picked[column]}
+            aria-selected={number === picked?.[column]}
             data-n={number}
-            class={['flex-none cursor-pointer tabular-nums', number === picked[column] && 'on']}
+            class={['flex-none cursor-pointer tabular-nums', number === picked?.[column] && 'on']}
             onclick={() => pick(column, number)}
           >
             {number}
