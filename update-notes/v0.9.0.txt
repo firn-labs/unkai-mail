@@ -12,6 +12,7 @@ New
 
 Fixed
 - Unread numbers are the same everywhere and match the server
+- Deleting and moving mail works with folders that have a space in their name
 - Self-signed Nextcloud and DAV servers can be trusted
 
 After this update, don't go back to an older version: it can't read everything the new one stores.

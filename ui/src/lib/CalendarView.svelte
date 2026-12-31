@@ -785,9 +785,11 @@
     )
   }
 
-  /** Open where the day starts, not at midnight. */
-  function startAtMorning(grid: HTMLElement) {
-    grid.scrollTop = 7 * HOUR_HEIGHT_PX
+  /** Open with the time of day it is now in view, a third from the top.
+   *  Reads the clock itself: reading `now` would scroll back every minute. */
+  function startAtNow(grid: HTMLElement) {
+    const at = new Date()
+    grid.scrollTop = (at.getHours() * 60 + at.getMinutes()) * PX_PER_MINUTE - grid.clientHeight / 3
   }
 
   function isToday(d: Date): boolean {
@@ -1259,7 +1261,7 @@
   {:else}
     <!-- Days and hours scroll together, with the days pinned, so that both
          have the same columns whatever the scrollbar does. -->
-    <div class="uk-scr" style="scrollbar-gutter: stable" {@attach startAtMorning}>
+    <div class="uk-scr" style="scrollbar-gutter: stable" {@attach startAtNow}>
       <div class="uk-cal sticky top-0 z-30 bg-(--uk-sheet) shadow-[0_-1px_0_var(--uk-line),0_1px_0_var(--uk-line2)]">
         <span></span>
         {#each weekBuckets as b (b.dayKey)}

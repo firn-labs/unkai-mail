@@ -870,12 +870,12 @@
           <section>
             <h2>{m.settings_design_icon()}</h2>
             <p class="uk-sm uk-m pb-3">{m.settings_design_icon_hint()}</p>
-            <div class="grid grid-cols-[repeat(auto-fill,minmax(80px,1fr))] gap-2">
+            <div class="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2">
               {#each LOGO_STYLES as logo (logo.id)}
                 {const on = $derived(appSettings.logo_style === logo.id)}
                 <button
                   class={[
-                    'uk-col items-center gap-1.5 rounded-xl px-1 py-2.5',
+                    'uk-col items-center justify-center gap-1.5 rounded-xl px-1 py-2.5 text-center wrap-anywhere',
                     on ? 'shadow-[inset_0_0_0_2px_var(--uk-acc)]' : 'shadow-[inset_0_0_0_1px_var(--uk-line)] hover:bg-(--uk-hover)',
                   ]}
                   aria-pressed={on}
