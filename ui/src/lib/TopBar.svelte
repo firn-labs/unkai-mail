@@ -215,10 +215,11 @@
   // it.  Measured in layout pixels, so the scale of the interface is in it.
   let barWidth = $state(0)
   let tabsWidth = $state(0)
+  let findWidth = $state(0)
   let findEl = $state<HTMLButtonElement>()
   let findMiddle = $state<number>()
   $effect(() => {
-    void [barWidth, tabsWidth, importShown && percentDone(importShown)]
+    void [barWidth, tabsWidth, findWidth, importShown && percentDone(importShown)]
     if (findEl) findMiddle = findEl.offsetLeft + findEl.offsetWidth / 2
   })
 
@@ -355,7 +356,7 @@
     </button>
   {/if}
 
-  <button bind:this={findEl} class="uk-find" aria-label={m.shell_search_label()} data-tour="search" onclick={onopensearch}>
+  <button bind:this={findEl} bind:clientWidth={findWidth} class="uk-find" aria-label={m.shell_search_label()} data-tour="search" onclick={onopensearch}>
     <Icon name="search" size={18} class="shrink-0" />
     <span class="uk-grow">{m.shell_search()}</span>
     <span class="uk-kbd">{isMac ? '⌘ F' : m.shell_search_key()}</span>
