@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "windows-frame",
-  "description": "What the window buttons and the drag area of the app need on Windows, where its windows have no system title bar (ui/src/lib/windowFrame.ts). Only for windows that show the app itself, never for those with foreign pages (att-*, form-*, share-*).",
+  "description": "What the window buttons of the app need on Windows, where its windows have no system title bar (ui/src/lib/windowFrame.ts). Only for windows that show the app itself, never for those with foreign pages (att-*, form-*, share-*).",
   "platforms": ["windows"],
   "windows": [
     "main",
@@ -13,7 +13,6 @@
     "signature-editor-*"
   ],
   "permissions": [
-    "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize"
   ]

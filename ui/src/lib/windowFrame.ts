@@ -7,10 +7,11 @@
  * draws the frame and nothing in here does anything.
  *
  * This is the only place that knows the platform and calls the window.
- * The Rust side is `use_own_frame` in `src-tauri/src/windows.rs`.
+ * The Rust side is `use_own_frame` and `start_drag` in `src-tauri/src/windows.rs`.
  */
 
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { startWindowDrag } from './api/system'
 
 /** `main` has the top bar, `popout` a strip above its content. */
 export type FrameKind = 'main' | 'popout'
@@ -38,17 +39,22 @@ export function frameOf(view: string | null, own = hasOwnFrame): FrameKind | nul
 /**
  * Lets the user move the window by the free area of an element, and
  * maximise it with a double click.  What is inside of it stays clickable.
+ *
+ * Not `data-tauri-drag-region`: a click on the bar of a maximised window
+ * would switch off moving for good (`start_drag` in `windows.rs`).
  */
 export function dragRegion(node: HTMLElement): (() => void) | void {
   if (!hasOwnFrame) return
-  node.setAttribute('data-tauri-drag-region', '')
-  // Tauri stops this click before it reaches the document, where open
-  // menus wait for it to close.
-  const closeMenus = (e: MouseEvent) => {
-    if (e.target === node) document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  const onDown = (e: MouseEvent) => {
+    if (e.target !== node || e.button !== 0) return
+    // No text cursor and no selection.  The click still reaches the
+    // document, where open menus wait for it to close.
+    e.preventDefault()
+    if (e.detail === 2) toggleMaximizeWindow()
+    else if (e.detail === 1) report(startWindowDrag())
   }
-  node.addEventListener('mousedown', closeMenus)
-  return () => node.removeEventListener('mousedown', closeMenus)
+  node.addEventListener('mousedown', onDown)
+  return () => node.removeEventListener('mousedown', onDown)
 }
 
 function report(action: Promise<unknown>) {
