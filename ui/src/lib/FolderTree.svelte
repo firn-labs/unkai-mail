@@ -805,22 +805,7 @@
       <span class="uk-el">{account.display_name || account.email}</span>
       {#if refreshing}<Icon name="loading" size={12} class="shrink-0" />{/if}
     </button>
-    {#if open}
-      <button
-        class="uk-ib t"
-        title={m.sidebar_new_folder()}
-        aria-label={m.sidebar_new_folder()}
-        disabled={folderOpBusy}
-        onclick={() => {
-          renamingFolder = null
-          contextMenu = null
-          folderOpError = ''
-          newFolderInput = { parent: null, value: '' }
-        }}
-      >
-        <Icon name="plus" size={16} />
-      </button>
-    {:else if unread > 0}
+    {#if !open && unread > 0}
       <span class="uk-n" title={m.shell_unread({ count: unread })}>{unread}</span>
     {/if}
   </div>
@@ -961,17 +946,33 @@
       <p class="uk-sm uk-m px-2.5 py-1.5">{m.folders_loading()}</p>
     {:else if error}
       <p class="uk-sm px-2.5 py-1.5 text-err">{error}</p>
-    {:else if folders.length === 0}
-      <p class="uk-sm uk-m px-2.5 py-1.5">{m.folders_empty()}</p>
     {:else}
+      {#if folders.length === 0}
+        <p class="uk-sm uk-m px-2.5 py-1.5">{m.folders_empty()}</p>
+      {/if}
       {#each folderRows.standard as row (row.folder.name)}
         {@render folderRow(row.folder, row.depth)}
       {/each}
 
       {const newRoot = $derived(newFolderInput?.parent === null ? newFolderInput : null)}
-      {#if folderRows.standard.length > 0 && (folderRows.custom.length > 0 || newRoot)}
-        <hr class="mx-2.5 my-1.5 flex-none border-(--uk-line)" />
-      {/if}
+      <!-- The user's own folders start here, also while there are none. -->
+      <div class="uk-part">
+        <hr />
+        <button
+          class="uk-ib t"
+          title={m.sidebar_new_folder()}
+          aria-label={m.sidebar_new_folder()}
+          disabled={folderOpBusy}
+          onclick={() => {
+            renamingFolder = null
+            contextMenu = null
+            folderOpError = ''
+            newFolderInput = { parent: null, value: '' }
+          }}
+        >
+          <Icon name="plus" size={16} />
+        </button>
+      </div>
 
       {#if newRoot}
         {@render newFolderRow(newRoot, 0)}
