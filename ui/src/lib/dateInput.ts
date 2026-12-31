@@ -165,6 +165,11 @@ export const hasMinutes = (text: string) => /\d[:.]\d{2}$/.test(text.trim())
 /** The same behind a day, where a dot could still belong to the day. */
 export const endsWithTime = (text: string) => /\d:\d{2}$/.test(text.trim())
 
+/** The midnight so many days later; over a clock change too. */
+export function addDays(day: Date, days: number): Date {
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days)
+}
+
 export function addMonths(day: Date, months: number): Date {
   const first = new Date(day.getFullYear(), day.getMonth() + months, 1)
   const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
@@ -178,7 +183,7 @@ export type SheetMode = 'days' | 'months' | 'years'
 
 /** Where a key leads from `day`, or null if it isn't one for moving. */
 export function moveOnSheet(day: Date, key: string, mode: SheetMode, shift = false): Date | null {
-  const days = (n: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + n)
+  const days = (n: number) => addDays(day, n)
   const page = key === 'PageUp' ? -1 : key === 'PageDown' ? 1 : 0
   if (mode === 'days') {
     const weekday = (day.getDay() + 6) % 7

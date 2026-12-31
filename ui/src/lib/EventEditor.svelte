@@ -38,6 +38,7 @@
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import DateField from './DateField.svelte'
+  import { UPCOMING_DAYS } from './dateSuggestions'
   import { localDate, localTime } from './dateInput'
   import TimeField from './TimeField.svelte'
   import Select from './Select.svelte'
@@ -1586,7 +1587,7 @@
         <div class={['grid gap-3', allDay ? 'grid-cols-2' : 'grid-cols-[minmax(0,1fr)_112px]']}>
           <div class="uk-lab">
             <span>{m.event_editor_start()}</span>
-            <DateField id="event-start-date" ariaLabel={m.event_editor_start_date()} required bind:value={startDate} />
+            <DateField id="event-start-date" ariaLabel={m.event_editor_start_date()} required suggestions={UPCOMING_DAYS} bind:value={startDate} />
           </div>
           {#if !allDay}
             <div class="self-end">
@@ -1595,7 +1596,7 @@
           {/if}
           <div class="uk-lab">
             <span>{m.event_editor_end()}</span>
-            <DateField id="event-end-date" ariaLabel={m.event_editor_end_date()} required bind:value={endDate} />
+            <DateField id="event-end-date" ariaLabel={m.event_editor_end_date()} required suggestions={UPCOMING_DAYS} min={startDate} bind:value={endDate} />
           </div>
           {#if !allDay}
             <div class="self-end">
