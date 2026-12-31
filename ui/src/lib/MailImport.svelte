@@ -44,8 +44,10 @@
     /** Finished; the user wants to see the mail. */
     ondone: (target: { archiveId?: string; accountId?: string }) => void
     oncancel: () => void
+    /** Opened from the setup wizard, where cancelling leads back. */
+    fromSetup?: boolean
   }
-  let { ondone, oncancel }: Props = $props()
+  let { ondone, oncancel, fromSetup = false }: Props = $props()
 
   const steps: ReadonlyArray<WizardStep> = [
     { title: m.mail_import_title, text: m.mail_import_file_explainer },
@@ -572,7 +574,7 @@
 
   {#snippet actions()}
     {#if step === 0}
-      <button class="uk-btn q" onclick={close}>{m.account_setup_cert_button_cancel()}</button>
+      <button class="uk-btn q" onclick={close}>{fromSetup ? m.account_setup_button_back() : m.account_setup_cert_button_cancel()}</button>
     {:else if step < 3}
       <button class="uk-btn q" onclick={back}>{m.account_setup_button_back()}</button>
     {/if}

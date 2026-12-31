@@ -194,7 +194,7 @@ Skeleton provides the colour scales of the themes, nothing else: its classes (`b
 - **`loading` replaces the icon of a button that is busy**, not its text, so the button keeps its width.
 - **Files, share links and forms are one tab.** Their side is `FilesNav`. `NextcloudFileBrowser` is shared with the picker and keeps the state of the folder; the parent calls what it exports (`refresh`, `startCreateFolder`, `selectAccount`) through `bind:this`.
 - **Settings are `SettingsView` with one component per larger section.** Rows are `SettingRow` and `SettingToggle`, never markup of their own.
-- **Wizards (first account, import) use `WizardShell`.** The first setup saves the account after the second step, so closing it later loses nothing.
+- **Wizards (first account, import) use `WizardShell`.** The first setup saves the account after the second step, so closing it later loses nothing. Every step has a way back that keeps what was entered: a changed login is tested and saved again, and another mailbox replaces the account. The setup opens the import on top of itself (`importing`), so cancelling the import leads back.
 - **Localised dates via `toLocaleDateString`**, never the raw `YYYY-MM-DD` from the server. Build them with `new Date(y, m - 1, d)`; `new Date("YYYY-MM-DD")` means UTC midnight and is a day early west of it. `formatDay` in `relativeTime.ts` does it.
 - **Every dropdown is `Select.svelte`, never a native `<select>`.** The OS draws the native list and follows the theme only partly. `nativeSelect.test.ts` enforces this.
 - **Shared `EmojiPicker` for any emoji input.** Set `allowClear={false}` only when "no emoji" is meaningless.

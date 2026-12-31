@@ -48,7 +48,9 @@
 
 <section class="uk-full p-5" aria-label={label}>
   <CloudScene />
-  <div class="uk-pn flex w-[min(560px,100%)] flex-col overflow-hidden">
+  <!-- As tall as the longest usual step.  A smaller window makes it
+       shorter, a larger one leaves it, so the buttons stay in place. -->
+  <div class="uk-pn flex max-h-[760px] w-[min(560px,100%)] flex-col overflow-hidden">
     <!-- Every step starts at its top. -->
     {#key step}
       <div class="uk-scr flex flex-col gap-6 px-10 pt-9 pb-6">
