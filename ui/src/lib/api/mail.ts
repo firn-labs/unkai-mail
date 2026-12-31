@@ -8,6 +8,7 @@
  * parameter names (camelCased, as Tauri expects on the wire).
  */
 
+import type { MessageRef } from '../messageRef'
 import type { OlderPage } from '../olderPages'
 import { call, callForBytes } from './core'
 import type {
@@ -241,13 +242,10 @@ export function setMessageRead(args: {
   return call('set_message_read', args)
 }
 
-export function setMessageReminder(args: {
-  accountId: string
-  folder: string
-  uid: number
-  remindAt?: number | null
-}): Promise<void> {
-  return call('set_message_reminder', args)
+/** Sets or removes (`null`) the reminder of all these mails, or of none if
+ *  it fails.  Answers with the mails that no longer exist. */
+export function setMessageReminders(args: { mails: MessageRef[]; remindAt: number | null }): Promise<MessageRef[]> {
+  return call('set_message_reminders', args)
 }
 
 /** The mails the user wants to be reminded of until `until` (unix

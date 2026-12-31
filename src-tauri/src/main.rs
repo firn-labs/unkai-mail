@@ -385,7 +385,7 @@ fn main() {
             commands::mail::set_message_flagged,
             commands::mail::set_message_pinned,
             commands::mail::set_message_priority,
-            commands::mail::set_message_reminder,
+            commands::mail::set_message_reminders,
             commands::mail::list_message_reminders,
             commands::mail::respond_mdn_request,
             commands::mail::get_receipt_status,

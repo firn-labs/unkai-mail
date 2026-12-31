@@ -30,7 +30,7 @@
   import { parseFromHeader, senderLabel } from './fromHeader'
   import { extensionLabel } from './names'
   import Icon, { type IconName } from './Icon.svelte'
-  import { formatReminderTime } from './mailReminders'
+  import { formatReminderTime, setReminders } from './mailReminders'
   import ThreadStrip, { type ThreadMail } from './ThreadStrip.svelte'
   import PasswordInput from './PasswordInput.svelte'
   import ReminderField from './ReminderField.svelte'
@@ -1541,15 +1541,14 @@
     menu = null
     const mail = { accountId, folder, uid }
     const stillOpen = whileOpen()
-    const before = shownReminder
+    const row = { account_id: accountId, folder, uid, reminder_at: shownReminder }
     email.reminder_at = when
     onreminderchanged?.(mail, when)
-    try {
-      await api.mail.setMessageReminder({ ...mail, remindAt: when })
-    } catch (e) {
-      console.warn('set_message_reminder failed:', e)
-      if (stillOpen() && email) email.reminder_at = before
-      onreminderchanged?.(mail, before)
+    const { problem } = await setReminders([row], when)
+    if (problem) onreminderchanged?.(mail, row.reminder_at)
+    if (stillOpen() && email) {
+      email.reminder_at = row.reminder_at
+      actionError = problem
     }
   }
 
