@@ -1566,7 +1566,7 @@
     cancel()
   }}
 >
-  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[calc(100vh-max(48px,2*var(--uk-win-h)))] w-[min(980px,calc(100%-32px))]! gap-0! overflow-hidden p-0!'}>
+  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[min(100vh-48px,var(--uk-dlg-h))] w-[min(980px,calc(100%-32px))]! gap-0! overflow-hidden p-0!'}>
     <header class="uk-r h-14 flex-none pl-6 pr-3 shadow-[inset_0_-1px_0_var(--uk-line)]">
       <h2 class="uk-h2 uk-grow">{mode === 'create' ? m.event_editor_title_create() : m.event_editor_title_edit()}</h2>
       <button class="uk-ib" title={m.event_editor_close()} aria-label={m.event_editor_close()} onclick={() => cancel()}>

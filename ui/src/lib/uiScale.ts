@@ -86,6 +86,8 @@ export function applyUiScale(scale: number): void {
   // Use `String(scale)` rather than `${scale}rem`-style: zoom
   // takes a unitless number (1.0 = 100%).
   document.documentElement.style.zoom = String(scale)
+  // `100vh` doesn't know about the zoom, see `--uk-h` in `components.css`.
+  document.documentElement.style.setProperty('--uk-zoom', String(scale))
   markNarrow()
 }
 
