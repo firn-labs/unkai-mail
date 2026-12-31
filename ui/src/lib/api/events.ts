@@ -98,6 +98,16 @@ export function onAppEvent<K extends AppEventName>(
   return getCurrentWebviewWindow().listen(name, handler)
 }
 
+/** `onAppEvent` for an `$effect`: returns the function that ends it, which
+ *  also works while the subscription is still being set up. */
+export function subscribe<K extends AppEventName>(
+  name: K,
+  handler: (event: Event<AppEventPayloads[K]>) => void,
+): UnlistenFn {
+  const listening = onAppEvent(name, handler)
+  return () => void listening.then((stop) => stop())
+}
+
 /** Broadcast to every window — reach for the targeted variants
  *  below first; with several profile windows open a broadcast
  *  fires every shell's handler at once. */

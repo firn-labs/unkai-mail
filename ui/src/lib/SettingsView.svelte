@@ -5,6 +5,7 @@
    * others only write `AppSettings` and are here.
    */
 
+  import { untrack } from 'svelte'
   import * as api from './api'
   import { accountsStore } from './accountsStore.svelte'
   import { isNextcloudSource } from './ncSources'
@@ -97,6 +98,9 @@
         `$effect` it drives — in sync. Optional so callers that don't
         care about live updates aren't forced to handle it. */
     onappprefschanged?: (prefs: AppSettings) => void
+    /** What can be changed from outside while the settings are open: the
+        mode in the top bar and the size with the mouse wheel. */
+    outside?: Pick<AppSettings, 'theme_mode' | 'ui_scale' | 'ui_scale_auto'> | null
     /** Notify the parent when the set of mail accounts changes
         (currently: an account was removed) so the accounts in the sidebar
         and the active-account selection update immediately, without
@@ -128,6 +132,7 @@
     onarchiveschanged,
     onaccountschanged,
     onappprefschanged,
+    outside = null,
     onnextcloudchanged,
     onreplaytour,
     activeCategory = $bindable('general'),
@@ -527,6 +532,24 @@
     appSettings = fresh
     savedSettings = $state.snapshot(appSettings)
   }
+
+  // Without this the panel would show the old mode, and the next change in it
+  // would bring that mode back.  What comes from the panel itself is already
+  // the same here and still has to be saved.
+  $effect(() => {
+    if (!outside) return
+    const { theme_mode, ui_scale, ui_scale_auto } = outside
+    untrack(() => {
+      const theirs = changedFields($state.snapshot(appSettings), {
+        ...$state.snapshot(appSettings),
+        theme_mode,
+        ui_scale,
+        ui_scale_auto,
+      })
+      Object.assign(appSettings, theirs)
+      Object.assign(savedSettings, theirs)
+    })
+  })
 
   /** Another section saved the settings itself. */
   function takeSettings(fresh: AppSettings) {

@@ -23,9 +23,9 @@
 // before mount.  Keep `shrink-0` so the element doesn't get squeezed
 // when its siblings demand space.
 //
-// The handle is 4px wide visually, but the hit-target extends 4px
-// either side via negative offsets + transparent padding so users
-// don't have to be pixel-precise.  Hover and active states fade the
+// The handle is 4px wide visually, but its hit-target is 8px, all of it
+// inside the sidebar: a part outside would make the sidebar scroll
+// sideways.  Hover and active states fade the
 // primary-500 accent in, matching the rest of the chrome.
 
 import type { Attachment } from 'svelte/attachments'
@@ -33,6 +33,9 @@ import { anchorRect, visualDeltaToLayout } from './coords'
 import { m } from '../paraglide/messages'
 
 const STORAGE_PREFIX = 'unkai.resize.'
+
+/** The most a column takes of its row, however wide the user made it. */
+const MAX_SHARE = '42%'
 
 export interface ResizableSidebarOptions {
   /** Stable identifier — becomes `unkai.resize.<key>` in localStorage.
@@ -94,14 +97,13 @@ function buildHandle(): HTMLDivElement {
   handle.setAttribute('role', 'separator')
   handle.setAttribute('aria-orientation', 'vertical')
   handle.setAttribute('aria-label', m.chrome_sidebar_resize_handle_label())
-  // The visible 4px bar sits flush with the right edge; the
-  // transparent padding extends the pointer hit-target 4px in
-  // either direction so the user doesn't have to land on a hairline.
+  // The visible 4px bar sits flush with the right edge, the other 4px
+  // are there so that the user doesn't have to land on a hairline.
   handle.style.cssText = [
     'position: absolute',
     'top: 0',
     'bottom: 0',
-    'right: -4px',
+    'right: 0',
     'width: 8px',
     'cursor: col-resize',
     'z-index: 20',
@@ -147,7 +149,9 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
 
   const applyWidth = (w: number) => {
     const clamped = clamp(w, state.options.min, state.options.max)
-    el.style.width = `${clamped}px`
+    // An inline width beats the narrower widths of the style sheet, so it
+    // has to leave room for the column next to it by itself.
+    el.style.width = `min(${clamped}px, ${MAX_SHARE})`
     el.style.flexShrink = '0'
     return clamped
   }
@@ -160,6 +164,10 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
 
   ensurePositioned()
   el.appendChild(state.handle)
+  // The handle is as high as the visible part, so it has to come along when
+  // a sidebar scrolls.
+  const follow = () => (state.handle.style.transform = `translateY(${el.scrollTop}px)`)
+  el.addEventListener('scroll', follow, { passive: true })
 
   state.onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return
@@ -211,6 +219,7 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
 
   return () => {
     state.cleanupDrag?.()
+    el.removeEventListener('scroll', follow)
     state.handle.removeEventListener('pointerdown', state.onPointerDown)
     state.handle.remove()
   }

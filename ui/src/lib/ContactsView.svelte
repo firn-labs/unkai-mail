@@ -25,6 +25,7 @@
   import DateField from './DateField.svelte'
   import AddressSuggestField from './AddressSuggestField.svelte'
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
+  import { closeOnEscape } from './dialogs'
   import { resizableSidebar } from './resizableSidebar'
 
   // ── Types (mirror the Rust models) ──────────────────────────
@@ -2736,6 +2737,7 @@
     onmousedown={(e) => {
       if (e.target === e.currentTarget) groupForm = null
     }}
+    {@attach closeOnEscape(() => (groupForm = null))}
   >
     <div class="uk-dlg max-h-[80vh]">
       <h3 class="uk-h2">{m.contact_groups_new()}</h3>

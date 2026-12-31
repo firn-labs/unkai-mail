@@ -33,7 +33,7 @@
    */
 
   import * as api from './api'
-  import { anchorRect, clampToViewport, cursorAnchor } from './coords'
+  import { anchorRect, cursorAnchor, keepOnScreen } from './coords'
   import { useNextcloudSource } from './nextcloudSource.svelte'
   import { autosave, mayLeave, OpenDraft } from './openDraft.svelte'
   import { formatError } from './errors'
@@ -45,6 +45,7 @@
   import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
   import NotesMarkdownEditor from './NotesMarkdownEditor.svelte'
+  import { closeOnEscape } from './dialogs'
   import { resizableSidebar } from './resizableSidebar'
 
   /** Mirrors `unkai_core::models::Note`. */
@@ -454,7 +455,7 @@
   /** `x`/`y` are layout-space coordinates — callers convert via
    *  `cursorAnchor` / `anchorRect` before handing them over. */
   function openFolderMenu(path: string, x: number, y: number) {
-    folderMenu = { path, ...clampToViewport({ x, y }, 200, 80) }
+    folderMenu = { path, x, y }
   }
 
   function startRemoveFolder(path: string) {
@@ -735,6 +736,11 @@
     draft?.discard()
     draft = null
     selectedId = null
+  }
+
+  /** Back to the list, with the open text saved first. */
+  async function clearSelection() {
+    if (await mayLeave(draft)) closeNote()
   }
 
   /** The list as a sync found it, and the open note with it. */
@@ -1052,7 +1058,7 @@
       {const open = $derived(notes.find((n) => n.id === selectedId))}
       {#if open}
         <div class="uk-bar">
-          <button class="uk-ib uk-only-s" title={m.mail_view_back()} aria-label={m.mail_view_back()} onclick={closeNote}>
+          <button class="uk-ib uk-only-s" title={m.mail_view_back()} aria-label={m.mail_view_back()} onclick={clearSelection}>
             <Icon name="arrow-left" size={18} />
           </button>
           <span class={['uk-sm uk-grow uk-el pl-1.5', draft.status === 'error' ? 'text-err' : 'uk-m']} aria-live="polite">
@@ -1175,6 +1181,7 @@
   <div
     class="uk-menu fixed! z-60! min-w-[200px]!"
     style="left: {folderMenu.x}px; top: {folderMenu.y}px"
+    {@attach keepOnScreen}
     role="menu"
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
@@ -1198,6 +1205,7 @@
     onmousedown={(e) => {
       if (e.target === e.currentTarget) cancelRemoveFolder()
     }}
+    {@attach closeOnEscape(cancelRemoveFolder)}
   >
     <div class="uk-dlg">
       <h2 class="uk-h2">

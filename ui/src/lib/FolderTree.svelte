@@ -9,7 +9,7 @@
    */
 
   import * as api from './api'
-  import { anchorRect, clampToViewport, cursorAnchor } from './coords'
+  import { anchorRect, cursorAnchor, keepOnScreen } from './coords'
   import { formatError } from './errors'
   import { groupByFolder, type MessageRef } from './messageRef'
   import EmojiPicker from './EmojiPicker.svelte'
@@ -220,6 +220,12 @@
     // rapid connection recycling — `move_messages` does the whole
     // group in one COPY + STORE + EXPUNGE round-trip on a single
     // session, which both fixes the race and is much faster.
+    // The server of one account knows nothing of the mail of another.
+    folderOpError = ''
+    if (payload.some((mail) => mail.accountId !== accountId)) {
+      folderOpError = m.sidebar_move_other_account()
+      return
+    }
     const moving = payload.filter((mail) => mail.folder !== target.name)
 
     // Optimistic: drop the moved rows from the parent's bound
@@ -252,7 +258,7 @@
         }
       }
       if (failures.length > 0) {
-        error =
+        folderOpError =
           succeeded.length === 0
             ? formatError(failures[0]) || m.sidebar_move_failed()
             : m.sidebar_move_partly_failed({ moved: succeeded.length, total })
@@ -381,7 +387,7 @@
     renamingFolder = null
     newFolderInput = null
     folderOpError = ''
-    contextMenu = { folder, ...clampToViewport(cursorAnchor(e), 200, 220) }
+    contextMenu = { folder, ...cursorAnchor(e) }
   }
 
   /** Join a parent path with a child segment using the parent's
@@ -893,7 +899,7 @@
           onclick={(e) => {
             const r = anchorRect(e.currentTarget as HTMLElement)
             folderOpError = ''
-            contextMenu = { folder, ...clampToViewport({ x: r.right + 4, y: r.top }, 236, 260) }
+            contextMenu = { folder, x: r.right + 4, y: r.top }
           }}
         >
           <Icon name="more" size={16} />
@@ -937,7 +943,12 @@
 
   {#if open}
     {#if folderOpError}
-      <p class="uk-sm px-2.5 py-1 text-err wrap-break-word">{folderOpError}</p>
+      <!-- With many folders this place is often scrolled out of sight. -->
+      <p
+        class="uk-sm px-2.5 py-1 text-err wrap-break-word"
+        role="alert"
+        {@attach (el) => el.scrollIntoView({ block: 'nearest' })}
+      >{folderOpError}</p>
     {/if}
     {#if loading}
       <p class="uk-sm uk-m px-2.5 py-1.5">{m.folders_loading()}</p>
@@ -978,6 +989,7 @@
   <div
     class="uk-menu fixed! z-60!"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
+    {@attach keepOnScreen}
     role="menu"
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}

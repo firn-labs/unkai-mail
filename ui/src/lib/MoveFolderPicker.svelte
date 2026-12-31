@@ -16,6 +16,7 @@
 
   import * as api from './api'
   import { formatError } from './errors'
+  import { closeOnEscape } from './dialogs'
   import { canHoldMail } from './folderTree'
   import { folderGlyph, folderRoles, roleRank } from './folderRole'
   import Icon from './Icon.svelte'
@@ -132,6 +133,7 @@
   onclick={(e) => {
     if (e.target === e.currentTarget) onclose()
   }}
+  {@attach closeOnEscape(() => onclose())}
 >
   <div class="uk-dlg max-h-[min(640px,80vh)] gap-3! p-0! pt-5!">
     <header class="uk-r pl-6 pr-4">

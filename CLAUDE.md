@@ -141,6 +141,9 @@ Each of these replaced several copies that had drifted apart. Use them instead o
 - **Certificates to compare are shown with `CertFingerprints`.** The trust prompt opens only if the error names the certificate (`looksLikeCertError`), so in Rust a failed HTTP request becomes an error through `unkai_core::http::network_error` (#736), never with `{e}`.
 - **Address suggestions come from `AddressSearchInput`**, which also holds the consent to ask Nominatim.
 - **Files picked in Nextcloud are downloaded with `NextcloudDownloads`** and shown with `DownloadList`. What is selected comes from `selected` and `selectedDirs`, never from the open folder.
+- **A menu gets `{@attach keepOnScreen}`** (`coords.ts`), which measures it. Don't guess its size: it depends on the language and on which entries apply.
+- **Escape closes only what is on top.** Dialogs use `{@attach closeOnEscape(…)}` (`dialogs.ts`), which doesn't let the key through to the view below. In Compose, Escape puts the draft into the bar at the bottom and never discards it.
+- **An `$effect` that listens to an app event returns `api.subscribe(…)`.** With `onAppEvent` the listener stays if the effect ends before the subscription is ready.
 - **`initials` and `basename` are in `names.ts`.**
 - **`App.svelte` holds the state of the shell, not the logic of a feature.** What Compose starts with for an answer is in `mailAnswers.ts`, a meeting from a mail or `.ics` file in `meetingDraft.ts`, notes and tasks from a mail in `mailToNextcloud.ts`, notifications in `notifications.ts`. They get what they need as arguments and have tests.
 

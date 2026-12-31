@@ -57,3 +57,29 @@ export function nextOf<T extends Timed>(events: T[], now: Date): T | null {
       .find((e) => e.start.getTime() >= joinable && e.end > now) ?? null
   )
 }
+
+/** Shorter than this, a title is only an ellipsis. */
+const SHORTEST_TITLE = 3
+
+/** Where the events go, in percent of the line.  A title may run on until
+ *  the next event starts, but never into the title of that one; `events` are
+ *  sorted by their start. */
+export function placeEvents<T extends Timed>(events: T[], span: DaySpan, now: Date) {
+  const at = (date: Date) => positionOf(minutesOf(date, now), span)
+  return events.map((e, i) => {
+    const x = at(e.start)
+    const bar = Math.max(at(e.end) - x, 0.4)
+    const free = (events[i + 1] ? at(events[i + 1].start) : 100) - x - 0.5
+    const title = free < SHORTEST_TITLE ? 0 : free
+    const width = Math.max(bar, title)
+    return {
+      ...e,
+      x,
+      width,
+      /** Bar and title in percent of `width`. */
+      barShare: (bar / width) * 100,
+      titleShare: (title / width) * 100,
+      past: e.end <= now,
+    }
+  })
+}

@@ -199,10 +199,8 @@
   // state so the popup renders declaratively below the editor.
   // Two independent slots so `@` and `/` can't both be open at once
   // wins out by sharing `pickerKey` \u2014 only one is mounted at a time.
-  interface PickerPosition {
-    left: number
-    top: number
-  }
+  /** A style attribute, see `anchorBelow`. */
+  type PickerPosition = string
   interface MentionPickerState {
     visible: boolean
     items: ContactSuggestion[]
@@ -220,7 +218,7 @@
     items: [],
     participantsCount: 0,
     selectedIndex: 0,
-    position: { left: 0, top: 0 },
+    position: '',
     command: null,
   })
 
@@ -235,33 +233,29 @@
     visible: false,
     items: [],
     selectedIndex: 0,
-    position: { left: 0, top: 0 },
+    position: '',
     command: null,
   })
-  /** Always true — kept as a $state flag so the {#if} below
-   *  doesn't fall back to constant folding (which Svelte would
-   *  treat as unconditional anyway, but the named flag makes
-   *  the intent obvious).  Mounting the popup DOM eagerly
-   *  with the editor itself means even the very first `/` is
-   *  a CSS flag flip, no DOM allocation cost on the critical
-   *  path.  The hidden <ul> is one detached element — a
-   *  rounding-error memory cost for the latency win. */
-  const attachmentPickerEverShown = true
-
   /** Compute the popup anchor from the trigger char's bounding
    *  rect. Clamped to the viewport so a `@` typed near the right
    *  edge of the modal doesn't push the popup off-screen. */
+  /** The most a picker grows to (`max-h-72`). */
+  const PICKER_HEIGHT = 288
   function anchorBelow(rect: DOMRect | null | undefined): PickerPosition {
-    if (!rect) return { left: 8, top: 8 }
+    if (!rect) return 'left: 8px; top: 8px'
     const gap = 4
     // Tiptap hands us a visual-space DOMRect — convert into the
     // fixed-position (layout) space the popup is styled in.
     const ratio = visualToLayoutRatio()
     const vp = layoutViewport()
-    return {
-      left: Math.max(8, Math.min(rect.left * ratio, vp.width - 280)),
-      top: rect.bottom * ratio + gap,
-    }
+    const left = Math.max(8, Math.min(rect.left * ratio, vp.width - 320))
+    // Compose sits at the bottom of the window, so the list often has more
+    // room above the text.
+    const above = rect.top * ratio - gap
+    const below = vp.height - rect.bottom * ratio - gap
+    return below < PICKER_HEIGHT && above > below
+      ? `left: ${left}px; bottom: ${vp.height - above}px`
+      : `left: ${left}px; top: ${rect.bottom * ratio + gap}px`
   }
 
   /** Forward editor keystrokes to the visible picker (arrows /
@@ -1753,8 +1747,10 @@
     <div class="px-3 pt-3"><RemoteImagesBanner onshow={showRemote} /></div>
   {/if}
 
-  <div class="uk-scr">
-    <EditorContent editor={$editor} />
+  <!-- The text takes the whole height, so that a click below its last line
+       puts the cursor there. -->
+  <div class="uk-scr flex flex-col">
+    <EditorContent editor={$editor} class="flex shrink-0 grow flex-col *:grow" />
     {@render below?.()}
   </div>
 
@@ -1920,7 +1916,7 @@
 {#if mentionPicker.visible}
   <ul
     class="uk-menu fixed! z-60! max-h-72 min-w-72 overflow-y-auto"
-    style="left: {mentionPicker.position.left}px; top: {mentionPicker.position.top}px;"
+    style={mentionPicker.position}
     role="listbox"
   >
     {#if mentionPicker.items.length === 0}
@@ -1963,16 +1959,12 @@
      Same shape as the contact picker, narrower because rows are
      just a filename + a paperclip glyph. Only attachments with a
      `content_id` show up — everything else has nothing to link to. -->
-{#if attachmentPickerEverShown}
-  <!-- Keep the DOM mounted across opens — `display: none` when
-       hidden so the first open mints the rows once and every
-       subsequent `/` is just a CSS flag flip plus a coordinate
-       update.  Mounting only flips on first reach to avoid
-       allocating the popup at all in the common case where the
-       user never types `/`. -->
+<!-- Only there while it is open: an open listbox tells the dialogs around it
+     to leave Escape alone. -->
+{#if attachmentPicker.visible}
   <ul
     class="uk-menu fixed! z-60! max-h-72 min-w-64 overflow-y-auto"
-    style="left: {attachmentPicker.position.left}px; top: {attachmentPicker.position.top}px; display: {attachmentPicker.visible ? 'flex' : 'none'};"
+    style={attachmentPicker.position}
     role="listbox"
   >
     {#if attachmentPicker.items.length === 0}

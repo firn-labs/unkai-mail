@@ -289,7 +289,15 @@
     </div>
   {/if}
 
-  <nav class="uk-tabs" aria-label={m.shell_nav_label()} data-tour="tabs">
+  <!-- With a large interface not all tabs fit, and their scrollbar is hidden. -->
+  <nav
+    class="uk-tabs"
+    aria-label={m.shell_nav_label()}
+    data-tour="tabs"
+    onwheel={(e) => {
+      if (!e.ctrlKey) e.currentTarget.scrollLeft += e.deltaY
+    }}
+  >
     {#each tabs as tab (tab.label)}
       {const active = $derived((tab.views as string[]).includes(currentView))}
       <button

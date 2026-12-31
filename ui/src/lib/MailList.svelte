@@ -13,7 +13,7 @@
 
   import { untrack } from 'svelte'
   import * as api from './api'
-  import { anchorRect, clampToViewport, cursorAnchor } from './coords'
+  import { anchorRect, cursorAnchor, keepOnScreen } from './coords'
   import { formatError } from './errors'
   import { groupByFolder, isSameMessage, messageKey, refOf, type MessageRef } from './messageRef'
   import { mergeEnvelopes, reconcileEnvelopes } from './envelopeMerge'
@@ -174,6 +174,11 @@
      *  always sees the latest map without one-shot fire-and-forget
      *  semantics. */
     threadMembersByEnv?: Map<string, EmailEnvelope[]>
+    /** Bindable: whether the filter lets a mail through.  The parent asks
+     *  it which mail comes next. */
+    shows?: (mail: EmailEnvelope) => boolean
+    /** A reminder was set or removed in the menu. */
+    onreminderchanged?: () => void
     /** Render conversation grouping (#334).  Default `true` — reply
      *  chains collapse under one row with an expand chevron.  Set
      *  `false` to fall back to the pre-#277 flat list where every
@@ -206,6 +211,8 @@
     onmessagemoved,
     refreshing = $bindable(false),
     threadMembersByEnv = $bindable(new Map<string, EmailEnvelope[]>()),
+    shows = $bindable(() => true),
+    onreminderchanged,
     conversationView = true,
     onconversationview,
     onremove,
@@ -710,6 +717,16 @@
   // ── Filter ──────────────────────────────────────────────────
   type ListFilter = 'all' | 'unread' | 'flagged' | 'attachment'
   let filter = $state<ListFilter>('all')
+  /** Pages fetched for the filter without the user scrolling.  With few
+   *  matches the list never fills up, and going on by itself would fetch
+   *  the whole folder. */
+  let filterPages = $state(0)
+  const FILTER_PAGES = 4
+  const filterPaused = $derived(filter !== 'all' && filterPages >= FILTER_PAGES)
+  $effect(() => {
+    void [filter, accountId, folder, unified]
+    filterPages = 0
+  })
   const filters = $derived<{ value: ListFilter; label: string }[]>([
     { value: 'all', label: m.maillist_filter_all() },
     { value: 'unread', label: m.maillist_filter_unread() },
@@ -749,6 +766,7 @@
       return { ...row, heading: starts ? heading : null }
     })
   })
+  shows = passes
   // Mirror the derived map into the bindable prop so App.svelte sees
   // each fresh bucketing pass.  `$effect` (not `$derived`) because
   // we already declared `threadMembersByEnv` as a bindable prop
@@ -1430,8 +1448,14 @@
     if (!el || el.clientHeight === 0 || olderFailed) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     if (distanceFromBottom < PAGER_PREFETCH_PX) {
+      if (filterPaused) return
+      if (filter !== 'all') filterPages++
       void loadOlder()
     }
+  }
+  function searchFurther() {
+    filterPages = 0
+    void loadOlder()
   }
 
   // Scroll events alone aren't enough (#650): when a page adds little
@@ -1546,7 +1570,7 @@
   }
 
   function openMenuFor(env: EmailEnvelope, at: { x: number; y: number }) {
-    contextMenu = { ...clampToViewport(at, 300, archived ? 340 : 500), env }
+    contextMenu = { ...at, env }
     // #415: fresh menu, fresh custom-reminder input.
     reminderCustomValue = ''
   }
@@ -1622,19 +1646,8 @@
     )
   }
 
-  function quickMove(env: EmailEnvelope) {
-    // Re-uses the multi-select "group" picker plumbing — a single-row
-    // quick-action move is just a 1-element group from its
-    // perspective.  affectedEnvelopes does the right thing here:
-    // when this row is part of a multi-select group, the picker
-    // moves the whole group; otherwise just the one row.  When the
-    // targeted row is a thread head, expand to all members so the
-    // picker move sweeps the whole conversation (#289 follow-up).
-    movingGroup = affectedEnvelopes(env, { expandThread: true })
-  }
-
   /** Restore a trashed row back to the Inbox (#504).  Move-shaped,
-      so it gets the same scoping as `quickMove`: multi-select group
+      so it gets the same scoping as "Move to folder": multi-select group
       + whole-thread expansion when the target is a thread head.
       `moveGroupToFolder` supplies the optimistic removal, rollback
       on failure, and per-account batching — important in the
@@ -1744,6 +1757,7 @@
         ...refOf(env),
         remindAt: when,
       })
+      onreminderchanged?.()
     } catch (e) {
       console.warn('set_message_reminder failed:', e)
       env.reminder_at = prev
@@ -1811,7 +1825,12 @@
     folderUnread = 0
     try {
       if (!unified) await api.mail.markFolderRead({ accountId, folder })
-      else for (const env of unread) await api.mail.setMessageRead({ ...refOf(env), read: true })
+      else {
+        while (unread.length > 0) {
+          await api.mail.setMessageRead({ ...refOf(unread[0]), read: true })
+          unread.shift()
+        }
+      }
     } catch (e) {
       error = formatError(e) || m.sidebar_mark_all_read_failed()
       for (const env of unread) env.is_read = false
@@ -2053,6 +2072,10 @@
         {m.maillist_load_older_failed()}
         <button class="uk-lnk" onclick={() => void loadOlder()}>{m.maillist_load_older_retry()}</button>
       </p>
+    {:else if filterPaused && !olderExhausted}
+      <p class="p-[18px] text-center">
+        <button class="uk-btn sml" onclick={searchFurther}>{m.maillist_filter_older()}</button>
+      </p>
     {:else if olderExhausted}
       <p class="uk-sm uk-m p-[18px] text-center">{m.maillist_end_of_folder()}</p>
     {/if}
@@ -2084,6 +2107,7 @@
   <div
     class="uk-menu fixed! w-[300px]"
     style="top: {contextMenu.y}px; left: {contextMenu.x}px;"
+    {@attach keepOnScreen}
     role="menu"
     tabindex="-1"
     onclick={(e) => e.stopPropagation()}
@@ -2167,6 +2191,23 @@
         {/if}
       </span>
     </button>
+    {#if !archived && !isTrashFolder}
+      <button
+        type="button"
+        class="uk-mi"
+        onclick={() => {
+          archiveAll(ctxGroupForMove)
+          closeContextMenu()
+        }}
+      >
+        <Icon name="archive" size={18} />
+        <span>
+          {moveGroupSize > 1
+            ? m.maillist_action_archive_group({ count: moveGroupSize })
+            : m.maillist_action_archive()}
+        </span>
+      </button>
+    {/if}
     {#if isTrashFolder}
       <!-- Restore from trash (#504).  Move-shaped, so it scopes to
            `ctxGroupForMove` — right-clicking a thread head restores

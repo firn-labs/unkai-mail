@@ -13,10 +13,9 @@
    */
 
   import { untrack } from 'svelte'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
   import * as api from './api'
   import type { CalendarEvent, MessageReminder, Task } from './api'
-  import { hoursOf, minutesOf, nextOf, positionOf, spanOf } from './dayHorizon'
+  import { hoursOf, minutesOf, nextOf, placeEvents, positionOf, spanOf } from './dayHorizon'
   import Icon from './Icon.svelte'
   import { meetingUrl } from './meetingUrl'
   import type { MessageRef } from './messageRef'
@@ -169,10 +168,9 @@
     if (!enabled) return
     untrack(() => void load())
     const timer = window.setInterval(() => void load(), 300_000)
-    const unlisten: UnlistenFn[] = []
-    for (const name of ['calendars-updated', 'message-reminder'] as const) {
-      void api.onAppEvent(name, () => void load()).then((fn) => unlisten.push(fn))
-    }
+    const unlisten = (['calendars-updated', 'message-reminder'] as const).map((name) =>
+      api.subscribe(name, () => void load()),
+    )
     return () => {
       window.clearInterval(timer)
       for (const fn of unlisten) fn()
@@ -184,16 +182,7 @@
   const at = (date: Date) => positionOf(minutesOf(date, now), span)
   const next = $derived(enabled ? nextOf(events, now) : null)
 
-  /** The title may run on until the next event starts. */
-  const placed = $derived(
-    events.map((e, i) => {
-      const x = at(e.start)
-      const own = Math.max(at(e.end) - x, 0.4)
-      const following = events[i + 1] ? at(events[i + 1].start) : 100
-      const room = Math.max(own, following - x - 0.5)
-      return { ...e, x, room, bar: (own / room) * 100, past: e.end <= now }
-    }),
-  )
+  const placed = $derived(placeEvents(events, span, now))
 
   const ticks = $derived([
     ...tasks.map((t) => ({
@@ -279,13 +268,13 @@
         {const tip = $derived(m.horizon_event_tip({ title: e.title, time: range(e) }))}
         <button
           class={['uk-ev', e.past && 'past', e.tentative && 'ten']}
-          style="left: {e.x}%; width: {e.room}%; --uk-ev: {e.color ?? 'var(--uk-acc)'}"
+          style="left: {e.x}%; width: {e.width}%; --uk-ev: {e.color ?? 'var(--uk-acc)'}"
           title={tip}
           aria-label={tip}
           onclick={() => (openEvent = e)}
         >
-          <span class="uk-tl">{e.past ? '' : e.title}</span>
-          <span class="uk-bk" style="width: {e.bar}%"></span>
+          <span class="uk-tl" style="width: {e.titleShare}%">{e.past ? '' : e.title}</span>
+          <span class="uk-bk" style="width: {e.barShare}%"></span>
         </button>
       {/each}
       {#each ticks as t (t.key)}
