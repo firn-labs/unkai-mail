@@ -570,9 +570,11 @@
     opacity: 0;
   }
   /* The heading (`uk-nh`) of a group within a list, with a button that adds
-     to it.  The button is where those of the rows are. */
+     to it.  The button is where those of the rows are.  Smaller than the
+     rows and further away from them, or it looks like one of them. */
   .uk-part {
-    margin-top: 0;
+    margin: 0 0 8px;
+    font-size: 12px;
     padding-right: 3px;
   }
   .uk-part .uk-ib {
