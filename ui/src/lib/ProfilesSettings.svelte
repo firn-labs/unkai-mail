@@ -290,6 +290,7 @@
             value={draft.icon.kind === 'emoji' ? draft.icon.value : null}
             widthClass="w-full"
             allowClear={false}
+            onclose={() => (emojiOpen = false)}
             onpick={(emoji) => {
               if (emoji) draft!.icon = { kind: 'emoji', value: emoji }
               emojiOpen = false

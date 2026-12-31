@@ -37,7 +37,7 @@ The blocks are in the layer `components`, so a Tailwind utility at the call site
 ### 2. Surfaces
 
 - Three levels: `chrome` for the window, `sheet` for the page on it, `--uk-raised` for a quiet area inside the page. No card inside a card.
-- What floats uses `.uk-menu` (menus, pickers), `.uk-dlg` in `.uk-veil.dim` (dialogs) or `.uk-toast`, and the corner button `.uk-fab`. They bring their shadow; nothing else has one.
+- What floats uses `.uk-menu` (menus, pickers), `.uk-dlg` in `.uk-veil.dim` (dialogs) or `.uk-toast`, the corner button `.uk-fab`, and the bar of a selection `.uk-sel`. They bring their shadow; nothing else has one.
 - Lines are `--uk-line`, drawn as an inset shadow or by the block. A border around a whole area is `.uk-card`, used for an account in the settings and similar.
 - HTML mail lies on `.uk-paper` when it is shown on white.
 
@@ -62,6 +62,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 | `uk-btn q` | Quiet: Cancel, and actions in a bar |
 | `uk-btn dng` | Deletes or removes |
 | `uk-ib t` | Icon only, with `title` and `aria-label`. For actions everybody knows from the icon, and next to others of their kind |
+| `uk-sel` | The actions for several selected rows, icon only, at the lower edge of the list (`SelectionBar.svelte`). The header and the filters of the list stay as they are. The list gets `uk-sel-room` |
 | `uk-fab` | The main action of a page, icon only, in the lower right corner of its `uk-sheet`. The mail view has one ("Compose"), because Compose opens there |
 
 `sml` makes a text button smaller, for settings and rows. While something runs, the icon becomes `loading` and the button stays as wide as it is. In a dialog the buttons are at the right, Cancel first; a question before deleting is `DeleteDialog.svelte`. `dng` is never combined with `pri`. A disabled button is grey and doesn't react to the pointer; the blocks do that. A dangerous action is never the default: the safe one is `pri` (see the dialog for dangerous links).
@@ -69,7 +70,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 ### 6. Fields
 
 - `uk-fld` for a field with a frame, `uk-bare` for one that is part of a page (title of a note, subject of a mail). `uk-lab` puts the label above it. A label is always visible, a placeholder is only an example.
-- `Select` for every dropdown, `DateField` and `TimeField` for dates, `PasswordInput` for passwords, `uk-cb` / `uk-rb` / `uk-sw` for boxes, radios and switches, `uk-seg` for two to four choices that are always visible.
+- `Select` for every dropdown, `DateField`, `TimeField` and `DateTimeField` for dates and times, `EmojiPicker` for emojis, `PasswordInput` for passwords, `uk-cb` / `uk-rb` / `uk-sw` for boxes, radios and switches, `uk-seg` for two to four choices that are always visible.
 - A mistake is shown at the field or in `.uk-note.err` above the buttons, never only in a message that goes away.
 
 ### 7. Notes and empty places

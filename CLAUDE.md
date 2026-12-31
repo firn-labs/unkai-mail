@@ -201,7 +201,8 @@ Skeleton provides the colour scales of the themes, nothing else: its classes (`b
 - **Wizards (first account, import) use `WizardShell`.** The first setup saves the account after the second step, so closing it later loses nothing. Every step has a way back that keeps what was entered, except the password, which only the keychain has after saving. `accountSetup.ts` decides what has to be saved again: another mailbox replaces the account. The setup opens the import on top of itself (`importing`), so cancelling the import leads back.
 - **Localised dates via `toLocaleDateString`**, never the raw `YYYY-MM-DD` from the server. Build them with `new Date(y, m - 1, d)`; `new Date("YYYY-MM-DD")` means UTC midnight and is a day early west of it. `formatDay` in `relativeTime.ts` does it.
 - **Every dropdown is `Select.svelte`, never a native `<select>`.** The OS draws the native list and follows the theme only partly. `nativeSelect.test.ts` enforces this.
-- **Shared `EmojiPicker` for any emoji input.** Set `allowClear={false}` only when "no emoji" is meaningless.
+- **Shared `EmojiPicker` for any emoji input.** Set `allowClear={false}` only when "no emoji" is meaningless. Where the picker can be closed, pass `onclose`, so that Escape closes only it. The lists in `ui/src/lib/emoji/` come with the app and are made by `ui/scripts/build-emoji-data.mjs`; never load emojis from the network.
+- **`DateField`, `TimeField` and `DateTimeField` for every date and time**, never the native inputs (`nativeSelect.test.ts` checks it). They are thin: `PickerField` has the field, the panel and the keyboard, `CalendarSheet` and `TimeColumns` are what to pick from, `dateInput.ts` reads what is typed. Never give a day such as `2026-04-28` to `new Date(…)`, which reads it in UTC; use `parseDay` and `localDate`. Pass `required` where an empty value makes no sense.
 - **Imports of `.vcf` and `.ics` files use `FileImportDialog`.**
 
 ### Icons with a fixed meaning

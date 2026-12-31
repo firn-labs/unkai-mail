@@ -661,12 +661,46 @@
     padding: 0 14px 10px;
     flex: none;
   }
+  /* The filters move closer together where the list is too narrow for them,
+     or the last one would be cut off. */
+  .uk-lf:has(> .uk-seg) {
+    container-type: inline-size;
+  }
+  @container (max-width: 284px) {
+    .uk-lf > .uk-seg button {
+      padding-inline: 7px;
+    }
+  }
   .uk-scr {
     overflow-y: auto;
     min-height: 0;
     flex: 1 1 0;
     scrollbar-width: thin;
     scrollbar-color: var(--uk-line2) transparent;
+  }
+  /* What can be done with the selected rows (SelectionBar.svelte), at the
+     lower edge of the list.  `uk-sel-room` keeps the last row clear of it,
+     always, so that the list never jumps. */
+  .uk-sel {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 12px;
+    z-index: 11;
+    width: max-content;
+    max-width: calc(100% - 16px);
+    margin-inline: auto;
+    padding: 6px 6px 6px 12px;
+    display: flex;
+    align-items: center;
+    border-radius: 13px;
+    background: var(--uk-sheet);
+    color: var(--uk-ink);
+    box-shadow: var(--uk-pop);
+    animation: uk-drop 0.18s var(--uk-ease);
+  }
+  .uk-sel-room {
+    padding-bottom: 64px;
   }
   .uk-gh {
     font-size: 13px;
@@ -1302,6 +1336,52 @@
   .uk-mm .o {
     color: var(--uk-muted);
   }
+  /* As a picker (CalendarSheet, TimeColumns): larger, with a picked one */
+  .uk-mm.l {
+    font-size: 14px;
+    line-height: 32px;
+    gap: 2px;
+  }
+  .uk-mm.l > span {
+    font-size: 12px;
+    line-height: 26px;
+  }
+  .uk-mm.l :is(button, [role="option"]) {
+    height: 32px;
+    border-radius: 7px;
+  }
+  .uk-mm.l [role="option"]:hover {
+    background: var(--uk-hover);
+  }
+  .uk-mm.l .on,
+  .uk-mm.l .on:hover {
+    background: var(--uk-acc);
+    color: var(--uk-acc-ink);
+    font-weight: 600;
+  }
+
+  /* ── Emoji picker ── */
+  .uk-emo {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  }
+  .uk-emo button {
+    height: 36px;
+    border-radius: 8px;
+    font-size: 22px;
+    line-height: 36px;
+    text-align: center;
+  }
+  .uk-emo button:hover {
+    background: var(--uk-hover);
+  }
+  /* The list would cut off a ring around it. */
+  .uk-emo button:focus-visible {
+    outline-offset: -2px;
+  }
+  .uk-emo button.on {
+    background: var(--uk-soft);
+  }
 
   /* ── Settings ── */
   .uk-set {
@@ -1391,6 +1471,10 @@
     gap: 14px;
     box-shadow: var(--uk-pop);
     max-width: calc(100% - 32px);
+  }
+  /* Above the bar of a selection */
+  :where(body:has(.uk-sel)) .uk-toast {
+    bottom: 128px;
   }
   .uk-toast button {
     height: 32px;
@@ -1886,6 +1970,10 @@
     }
     .uk-sheet:has(> .uk-fab) > .uk-list > .uk-scr {
       padding-bottom: 80px;
+    }
+    .uk-sheet:has(> .uk-fab) > .uk-list > .uk-sel {
+      right: 80px;
+      max-width: calc(100% - 88px);
     }
     .uk-rd .uk-read {
       display: flex;

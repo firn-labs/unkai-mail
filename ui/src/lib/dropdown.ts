@@ -71,3 +71,24 @@ export function typeaheadMatch(labels: string[], typed: string, from: number): n
   }
   return -1
 }
+
+/**
+ * Where a panel of a known size goes: below its field, above if it only fits
+ * there, and otherwise as far inside the window as possible, even over the
+ * field.
+ */
+export function placePanel(
+  anchor: { left: number; top: number; bottom: number },
+  panel: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  const inside = (at: number, size: number, room: number) =>
+    Math.max(MARGIN, Math.min(at, room - MARGIN - size))
+  const below = anchor.bottom + GAP
+  const above = anchor.top - GAP - panel.height
+  const fitsBelow = below + panel.height <= viewport.height - MARGIN
+  return {
+    left: inside(anchor.left, panel.width, viewport.width),
+    top: inside(fitsBelow || above < MARGIN ? below : above, panel.height, viewport.height),
+  }
+}
