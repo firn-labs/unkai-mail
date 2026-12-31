@@ -122,6 +122,10 @@
     background: var(--uk-err-bg);
     color: var(--uk-err);
   }
+  /* It is grey, and a click does nothing: that says enough. */
+  .uk-ib:disabled {
+    cursor: default;
+  }
   .uk-ib.t {
     width: 30px;
     height: 30px;
@@ -545,38 +549,34 @@
     display: flex;
     align-items: center;
   }
-  /* The buttons of a row are inside its highlight, also while the pointer
-     is on them or their menu is open.  They lie on its text, so they need
-     the same colour without transparency. */
-  .uk-nw {
-    --uk-nw-bg: color-mix(in oklab, var(--uk-ink) 6%, var(--uk-chrome));
-  }
-  .uk-nw:has(> .uk-nr.on) {
-    --uk-nw-bg: color-mix(in oklab, var(--uk-acc) 13%, var(--uk-chrome));
-  }
-  .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))) > .uk-nr {
-    background: var(--uk-nw-bg);
-    color: var(--uk-ink);
-  }
-  .uk-nw > .uk-nr.on.on {
-    color: var(--uk-acc-t);
-  }
+  /* The buttons of a row belong to it: the row keeps its highlight while
+     the pointer is on them or their menu is open, and they have none of
+     their own.  The text makes room, so nothing has to cover it. */
   .uk-nw .uk-hov {
     position: absolute;
     right: 3px;
     opacity: 0;
-    background: var(--uk-nw-bg);
+    background: none;
   }
   .uk-nw .uk-hov:is(:hover, .on) {
-    background: color-mix(in oklab, var(--uk-ink) 8%, var(--uk-nw-bg));
     color: var(--uk-ink);
   }
   .uk-nw:is(:hover, :has(> .uk-hov.on)) .uk-hov,
   .uk-nw .uk-hov:focus-visible {
     opacity: 1;
   }
+  .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))) > .uk-nr:not(.on) {
+    background: var(--uk-hover);
+    color: var(--uk-ink);
+  }
+  .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))):has(> .uk-hov) > .uk-nr {
+    padding-right: 34px;
+  }
+  .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))):has(> .uk-hov ~ .uk-hov) > .uk-nr {
+    padding-right: 62px;
+  }
   .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))):has(> .uk-hov) .uk-n {
-    visibility: hidden;
+    display: none;
   }
   .uk-dot {
     width: 8px;
