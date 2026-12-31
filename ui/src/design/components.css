@@ -661,6 +661,16 @@
     padding: 0 14px 10px;
     flex: none;
   }
+  /* The filters move closer together where the list is too narrow for them,
+     or the last one would be cut off. */
+  .uk-lf:has(> .uk-seg) {
+    container-type: inline-size;
+  }
+  @container (max-width: 284px) {
+    .uk-lf > .uk-seg button {
+      padding-inline: 7px;
+    }
+  }
   .uk-scr {
     overflow-y: auto;
     min-height: 0;
