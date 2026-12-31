@@ -1206,6 +1206,13 @@
   :root {
     --uk-win-w: 0px;
     --uk-win-h: 0px;
+    /* The height of the window in layout pixels: `100vh` is too much as soon
+       as the interface is enlarged. */
+    --uk-h: calc(100vh / var(--uk-zoom, 1));
+    /* What a dialog can be high without reaching the window buttons, as
+       `.uk-veil.dim` pads it.  Every dialog with a height of its own has it
+       as its limit. */
+    --uk-dlg-h: calc(var(--uk-h) - 2 * max(16px, var(--uk-win-h)));
   }
   :root[data-frame] {
     --uk-win-w: 132px;

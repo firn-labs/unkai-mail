@@ -39,7 +39,7 @@
     if (e.target === e.currentTarget) onclose()
   }}
 >
-  <div class="uk-dlg max-h-[80vh] w-[min(560px,100%)]! gap-2! overflow-y-auto">
+  <div class="uk-dlg max-h-[min(80vh,var(--uk-dlg-h))] w-[min(560px,100%)]! gap-2! overflow-y-auto">
     <header class="uk-r">
       <h2 class="uk-h2 uk-grow" id="mail-imports-title">{m.mail_imports_title()}</h2>
       <button type="button" class="uk-ib" onclick={onclose} title={m.account_setup_close_label()} aria-label={m.account_setup_close_label()}>

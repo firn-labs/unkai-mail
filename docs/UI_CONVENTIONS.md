@@ -101,6 +101,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 
 - On Windows the app has no system title bar. `WindowFrame.svelte` (`uk-win`) draws minimise, maximise and close in the upper right corner of every window, over dialogs too. `main.ts` mounts it; no view does.
 - `--uk-win-w` and `--uk-win-h` are the room it takes, and 0 on macOS and Linux. Whatever reaches the upper edge of the window without being below the top bar keeps clear of it, as `uk-veil` and `WizardShell` do.
+- A dialog with a height of its own is limited by `--uk-dlg-h`: `max-h-[min(80vh,var(--uk-dlg-h))]`. `100vh` alone is too much when the interface is enlarged; `--uk-h` is the real height.
 - The free area of the top bar moves the window (`dragRegion` in `windowFrame.ts`). Where there is no top bar, or a dialog lies over it, `uk-win-drag` does. A popout has a strip of 40 px above its content for it, so its root is `h-full`, never `h-screen`.
 - The top bar has less room than the window, so its rules ask `data-narrow-bar` instead of `data-narrow`.
 

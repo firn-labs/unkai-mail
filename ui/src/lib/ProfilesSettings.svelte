@@ -243,7 +243,7 @@
       if (e.target === e.currentTarget && !busy) draft = null
     }}
   >
-    <div class="uk-dlg max-h-[85vh] overflow-y-auto">
+    <div class="uk-dlg max-h-[min(85vh,var(--uk-dlg-h))] overflow-y-auto">
       <h2 class="uk-h2 mb-0!" id="profile-dialog-title">{draft.id ? m.profiles_edit_title() : m.profiles_create_title()}</h2>
       <div class="uk-col gap-1.5">
         <label class="uk-lab" for="profile-name">{m.profiles_name_label()}</label>

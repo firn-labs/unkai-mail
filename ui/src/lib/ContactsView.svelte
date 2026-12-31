@@ -2631,7 +2631,7 @@
     tabindex="-1"
     onmousedown={(e) => { if (e.target === e.currentTarget) newListForm = null }}
   >
-    <div class="uk-dlg max-h-[85vh] overflow-y-auto">
+    <div class="uk-dlg max-h-[min(85vh,var(--uk-dlg-h))] overflow-y-auto">
       <h2 class="uk-h2">{m.mailing_lists_new()}</h2>
       <label class="uk-lab" for="new-ml-name">
       <span>{m.mailing_lists_new_name()}</span>
@@ -2735,7 +2735,7 @@
     }}
     {@attach closeOnEscape(() => (groupForm = null))}
   >
-    <div class="uk-dlg max-h-[80vh]">
+    <div class="uk-dlg max-h-[min(80vh,var(--uk-dlg-h))]">
       <h3 class="uk-h2">{m.contact_groups_new()}</h3>
       <label class="uk-lab">
         <span>{m.contact_groups_new_prompt()}</span>

@@ -1140,7 +1140,7 @@
       if (e.target === e.currentTarget) movingNote = null
     }}
   >
-    <div class="uk-dlg max-h-[min(640px,80vh)] gap-3! p-0! pt-5!">
+    <div class="uk-dlg max-h-[min(640px,80vh,var(--uk-dlg-h))] gap-3! p-0! pt-5!">
       <header class="uk-r pl-6 pr-4">
         <h2 class="uk-h2 uk-grow">{m.notes_view_move_to_folder()}</h2>
         <button class="uk-ib" title={m.notes_view_close()} aria-label={m.notes_view_close()} onclick={() => (movingNote = null)}>

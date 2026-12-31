@@ -135,7 +135,7 @@
   }}
   {@attach closeOnEscape(() => onclose())}
 >
-  <div class="uk-dlg max-h-[min(640px,80vh)] gap-3! p-0! pt-5!">
+  <div class="uk-dlg max-h-[min(640px,80vh,var(--uk-dlg-h))] gap-3! p-0! pt-5!">
     <header class="uk-r pl-6 pr-4">
       <h2 class="uk-h2 uk-grow">{m.move_folder_picker_title()}</h2>
       <button class="uk-ib" title={m.move_folder_picker_close()} aria-label={m.move_folder_picker_close()} onclick={onclose}>

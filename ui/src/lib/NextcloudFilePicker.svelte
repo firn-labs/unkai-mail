@@ -174,7 +174,7 @@
 <svelte:window onkeydown={onPickerKeydown} />
 
 <div class="uk-veil dim" role="dialog" aria-modal="true" aria-labelledby="nc-picker-title">
-  <div class="uk-dlg h-[min(680px,85vh)] w-[min(760px,100%)]! gap-0! overflow-hidden p-0!">
+  <div class="uk-dlg h-[min(680px,85vh,var(--uk-dlg-h))] w-[min(760px,100%)]! gap-0! overflow-hidden p-0!">
     <header class="uk-r px-5 pt-4 pb-1">
       <h2 class="uk-sm uk-m uk-grow" id="nc-picker-title">
         {pickFolderMode ? m.nextcloud_file_picker_title_save() : m.nextcloud_file_picker_title_attach()}
