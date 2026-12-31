@@ -40,6 +40,11 @@
   }
 
   /* ── Buttons ── */
+  /* A button that can't do anything is grey and doesn't react: no hover, no
+     press and no forbidden sign.  Hence `:where(:not(:disabled))` below. */
+  button:disabled {
+    cursor: default;
+  }
   .uk-btn {
     height: 36px;
     padding: 0 14px;
@@ -57,10 +62,10 @@
       transform 0.14s var(--uk-ease);
     flex: none;
   }
-  .uk-btn:hover {
+  .uk-btn:hover:where(:not(:disabled)) {
     background: var(--uk-raised);
   }
-  .uk-btn:active {
+  .uk-btn:active:where(:not(:disabled)) {
     transform: scale(0.98);
   }
   .uk-btn.pri {
@@ -68,14 +73,14 @@
     color: var(--uk-acc-ink);
     box-shadow: none;
   }
-  .uk-btn.pri:hover {
+  .uk-btn.pri:hover:where(:not(:disabled)) {
     background: var(--uk-acc-h);
   }
   .uk-btn.q {
     background: none;
     box-shadow: none;
   }
-  .uk-btn.q:hover {
+  .uk-btn.q:hover:where(:not(:disabled)) {
     background: var(--uk-hover);
   }
   .uk-btn.sel {
@@ -86,7 +91,7 @@
   .uk-btn.dng {
     color: var(--uk-err);
   }
-  .uk-btn.dng:hover {
+  .uk-btn.dng:hover:where(:not(:disabled)) {
     background: var(--uk-err-bg);
   }
   .uk-btn.sml {
@@ -107,24 +112,20 @@
     flex: none;
     position: relative;
   }
-  .uk-ib:hover {
+  .uk-ib:hover:where(:not(:disabled)) {
     background: var(--uk-hover);
     color: var(--uk-ink);
   }
-  .uk-ib:active {
+  .uk-ib:active:where(:not(:disabled)) {
     background: var(--uk-press);
   }
   .uk-ib.on {
     background: var(--uk-soft);
     color: var(--uk-acc-t);
   }
-  .uk-ib.d:hover {
+  .uk-ib.d:hover:where(:not(:disabled)) {
     background: var(--uk-err-bg);
     color: var(--uk-err);
-  }
-  /* It is grey, and a click does nothing: that says enough. */
-  .uk-ib:disabled {
-    cursor: default;
   }
   .uk-ib.t {
     width: 30px;
@@ -560,16 +561,29 @@
     align-items: center;
   }
   /* The buttons of a row belong to it: the row keeps its highlight while
-     the pointer is on them or their menu is open, and they have none of
-     their own.  The text makes room, so nothing has to cover it. */
+     the pointer is on them or their menu is open, and only a small area
+     around the icon answers to the pointer, not the whole button.  The
+     text makes room, so nothing has to cover it. */
   .uk-nw .uk-hov {
     position: absolute;
     right: 3px;
     opacity: 0;
     background: none;
+    isolation: isolate;
+  }
+  .uk-nw .uk-hov::before {
+    content: '';
+    position: absolute;
+    inset: 5px;
+    z-index: -1;
+    border-radius: 6px;
+    transition: background-color 0.14s var(--uk-ease);
   }
   .uk-nw .uk-hov:is(:hover, .on) {
     color: var(--uk-ink);
+  }
+  .uk-nw .uk-hov:is(:hover, .on)::before {
+    background: var(--uk-press);
   }
   .uk-nw:is(:hover, :has(> .uk-hov.on)) .uk-hov,
   .uk-nw .uk-hov:focus-visible {
@@ -901,7 +915,7 @@
     gap: 10px;
     width: 100%;
   }
-  .uk-mi:hover {
+  .uk-mi:hover:where(:not(:disabled)) {
     background: var(--uk-hover);
   }
   .uk-mi .uk-i {

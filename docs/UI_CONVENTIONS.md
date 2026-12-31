@@ -64,7 +64,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 | `uk-ib t` | Icon only, with `title` and `aria-label`. For actions everybody knows from the icon, and next to others of their kind |
 | `uk-fab` | The main action of a page, icon only, in the lower right corner of its `uk-sheet`. The mail view has one ("Compose"), because Compose opens there |
 
-`sml` makes a text button smaller, for settings and rows. While something runs, the icon becomes `loading` and the button stays as wide as it is. In a dialog the buttons are at the right, Cancel first; a question before deleting is `DeleteDialog.svelte`. `dng` is never combined with `pri`. A dangerous action is never the default: the safe one is `pri` (see the dialog for dangerous links).
+`sml` makes a text button smaller, for settings and rows. While something runs, the icon becomes `loading` and the button stays as wide as it is. In a dialog the buttons are at the right, Cancel first; a question before deleting is `DeleteDialog.svelte`. `dng` is never combined with `pri`. A disabled button is grey and doesn't react to the pointer; the blocks do that. A dangerous action is never the default: the safe one is `pri` (see the dialog for dangerous links).
 
 ### 6. Fields
 
