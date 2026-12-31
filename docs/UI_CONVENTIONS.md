@@ -93,6 +93,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 
 - Steps of 4 px. Rows are 32–36 px high, rows with two lines 56 px, the click area of an icon button at least 30 px.
 - The app has to work in a narrow window too. Below 900 px the left side becomes a drawer behind the menu button (`uk-only-s`), below 700 px a view shows its list or its page, not both.
+- These widths are what is left at the interface size the user picked. Write `:where([data-narrow~='900']) { … }` in `components.css` (`watchNarrow` in `uiScale.ts` sets it), not `@media (max-width: …)`, which only knows the window.
 
 ## The shape of a view
 

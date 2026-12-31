@@ -15,6 +15,7 @@
   import { autosave, mayLeave, OpenDraft } from './openDraft.svelte'
   import { formatError } from './errors'
   import { parseMailLink, type MessageRef } from './messageRef'
+  import { dueDate, dueFields, dueOfFields, localDate, type DueFields } from './taskDue'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
   import DateField from './DateField.svelte'
@@ -55,8 +56,9 @@
     description?: string | null
     status: string
     priority: number
-    /** RFC 3339 / ISO 8601 (serde DateTime<Utc>). */
+    /** RFC 3339 / ISO 8601 (serde DateTime<Utc>), read with `dueDate`. */
     due?: string | null
+    due_is_day?: boolean
     completed?: string | null
     created?: string | null
     last_modified?: string | null
@@ -213,10 +215,14 @@
     d.setHours(0, 0, 0, 0)
     return d.getTime()
   })
-  const endOfTodayUtcMs = $derived(startOfTodayUtcMs + 24 * 60 * 60 * 1000)
+  const endOfTodayUtcMs = $derived.by(() => {
+    // Not every day has 24 hours.
+    const d = new Date(startOfTodayUtcMs)
+    return d.setDate(d.getDate() + 1)
+  })
 
   function dueMs(t: Task): number | null {
-    return t.due ? new Date(t.due).getTime() : null
+    return dueDate(t)?.getTime() ?? null
   }
 
   /** Lists rendered in the sidebar — anything not `hidden`.  The
@@ -385,15 +391,15 @@
       summary: t.summary,
       description: t.description ?? '',
       priority: t.priority,
-      ...utcIsoToLocalSplit(t.due),
+      ...dueFields(t),
     }
   }
 
   /** The reminder for the server.  The zone goes with it, so the task
    *  keeps its local time in other clients. */
-  function dueOf({ date, time }: { date: string; time: string }) {
-    const dueUnix = localSplitToUnixSecs(date || (time ? todayLocalDate() : ''), time)
-    return { dueUnix, dueTz: localIanaZone(), clearDue: dueUnix === null }
+  function dueOf(fields: DueFields) {
+    const due = dueOfFields(fields)
+    return { ...due, dueTz: localIanaZone(), clearDue: due.dueUnix === null }
   }
 
   /** The open task is gone, or makes room for another account. */
@@ -411,38 +417,6 @@
 
   async function clearSelection() {
     if (await mayLeave(draft)) closeTask()
-  }
-
-  /** Convert a UTC RFC-3339 instant to the split DateField /
-   *  TimeField values the editor binds (`YYYY-MM-DD` + `HH:MM`),
-   *  both in the user's local zone.  Returns empty strings when
-   *  `iso` is null so the picker reads "Pick a date" rather than
-   *  whatever today is.  Same idiom EventEditor uses to feed the
-   *  same component pair. */
-  function utcIsoToLocalSplit(
-    iso: string | null | undefined,
-  ): { date: string; time: string } {
-    if (!iso) return { date: '', time: '' }
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return { date: '', time: '' }
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return {
-      date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-      time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
-    }
-  }
-
-  /** Combine the DateField + TimeField split values into a UTC
-   *  epoch in seconds.  `null` when no date is set; an empty time
-   *  defaults to midnight local (we don't model "all-day due"
-   *  separately — VTODO's DUE is always a single instant).  Browsers
-   *  parse `YYYY-MM-DDTHH:MM` (no offset) as local time, so the
-   *  Date constructor stores it as the correct UTC instant. */
-  function localSplitToUnixSecs(date: string, time: string): number | null {
-    if (!date) return null
-    const ms = new Date(`${date}T${time || '00:00'}`).getTime()
-    if (Number.isNaN(ms)) return null
-    return Math.round(ms / 1000)
   }
 
   let firstNewListId = $derived(sidebarLists[0]?.id ?? '')
@@ -463,17 +437,9 @@
     }
   }
 
-  /** `YYYY-MM-DD` for today in the user's local zone — same
-   *  shape DateField's `value` accepts. */
-  function todayLocalDate(): string {
-    const d = new Date()
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  }
-
   // A time without a date means today.
   $effect(() => {
-    if (draft && draft.values.time && !draft.values.date) draft.values.date = todayLocalDate()
+    if (draft && draft.values.time && !draft.values.date) draft.values.date = localDate(new Date())
   })
 
   async function toggleCompletion(t: Task) {
@@ -619,19 +585,12 @@
     if (!summary) return
     creatingInFlight = true
     try {
-      // Auto-fill the reminder date to today when the user picked
-      // a time first — mirrors the editor's reminder $effect.  A
-      // time without a date has no instant to save, so we'd drop
-      // it silently otherwise.
-      const dateForSave =
-        newReminder.date || (newReminder.time ? todayLocalDate() : '')
-      const dueUnix = localSplitToUnixSecs(dateForSave, newReminder.time)
       const created = await api.tasks.createNextcloudTask({
         ncId: accountId,
         listId: newTaskListId,
         summary,
         description: newDescription.trim() || null,
-        dueUnix,
+        ...dueOfFields(newReminder),
         // Sending the user's IANA zone routes the backend through
         // the TZID-anchored DUE writer (see `saveNow` for the
         // longer note on why).
@@ -661,10 +620,9 @@
   }
 
   // ── Display helpers ─────────────────────────────────────────
-  function fmtDue(iso: string | null | undefined): string {
-    if (!iso) return ''
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return ''
+  function fmtDue(t: Task): string {
+    const d = dueDate(t)
+    if (!d) return ''
     const today = new Date()
     today.setHours(0, 0, 0, 0)
     const due = new Date(d)
@@ -873,7 +831,7 @@
                 <span class="uk-sq size-2.5!" style="background: {listColor(t.task_list_id)}" title={listName(t.task_list_id)}></span>
               {/if}
               <span class={['uk-sm min-w-[64px] text-end', !done && due != null && due < startOfTodayUtcMs ? 'text-err' : 'uk-m']}>
-                {fmtDue(t.due)}
+                {fmtDue(t)}
               </span>
             </button>
             <div class="uk-qa">

@@ -168,6 +168,7 @@ pub async fn create_nextcloud_task(
     description: Option<String>,
     due_unix: Option<i64>,
     due_tz: Option<String>,
+    due_is_day: Option<bool>,
     priority: Option<u8>,
     url: Option<String>,
     cache: &Cache,
@@ -190,6 +191,7 @@ pub async fn create_nextcloud_task(
         status: "NEEDS-ACTION".to_string(),
         priority: priority.unwrap_or(0),
         due,
+        due_is_day: due.is_some() && due_is_day.unwrap_or(false),
         completed: None,
         created: Some(now),
         last_modified: Some(now),
@@ -247,6 +249,7 @@ pub async fn update_nextcloud_task(
     priority: Option<u8>,
     due_unix: Option<i64>,
     due_tz: Option<String>,
+    due_is_day: Option<bool>,
     clear_due: Option<bool>,
     completed_unix: Option<i64>,
     clear_completed: Option<bool>,
@@ -281,8 +284,10 @@ pub async fn update_nextcloud_task(
     }
     if clear_due.unwrap_or(false) {
         task.due = None;
+        task.due_is_day = false;
     } else if let Some(ts) = due_unix {
         task.due = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0);
+        task.due_is_day = task.due.is_some() && due_is_day.unwrap_or(false);
     }
     if clear_completed.unwrap_or(false) {
         task.completed = None;
@@ -358,6 +363,8 @@ fn merge_task(base: &Task, mine: &Task, theirs: Task) -> Task {
     // The date of completion belongs to the status.
     let done = |task: &Task| (task.status.clone(), task.completed);
     let (status, completed) = merge::value(done(base), done(mine), done(&theirs));
+    let due = |task: &Task| (task.due, task.due_is_day);
+    let (due, due_is_day) = merge::value(due(base), due(mine), due(&theirs));
     macro_rules! merged {
         ($how:ident: $field:ident) => {
             merge::$how(base.$field.clone(), mine.$field.clone(), theirs.$field)
@@ -369,7 +376,8 @@ fn merge_task(base: &Task, mine: &Task, theirs: Task) -> Task {
         status,
         completed,
         priority: merged!(value: priority),
-        due: merged!(value: due),
+        due,
+        due_is_day,
         url: merged!(value: url),
         categories: merged!(list: categories),
         last_modified: mine.last_modified,
@@ -472,6 +480,7 @@ pub async fn create_nextcloud_task_from_mail(
         list_id,
         summary,
         description,
+        None,
         None,
         None,
         None,

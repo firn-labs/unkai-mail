@@ -42,5 +42,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // Otherwise every CSS file is empty in the tests that check the design.
+    css: true,
   },
 })

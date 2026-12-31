@@ -1989,6 +1989,13 @@ const MIGRATIONS: &[&str] = &[
         server     TEXT NOT NULL
     );
     "#,
+    // v58 → v59: whether a task is due on a day or at a time.  Taken from
+    // the stored text, because the server only sends a task again when it
+    // changes.
+    r#"
+    ALTER TABLE tasks ADD COLUMN due_is_day INTEGER NOT NULL DEFAULT 0;
+    UPDATE tasks SET due_is_day = 1 WHERE ics_raw LIKE '%DUE;VALUE=DATE:%';
+    "#,
 ];
 
 const SCHEMA_VERSION_SQL: &str = r#"
@@ -2240,6 +2247,30 @@ mod tests {
 
         conn.execute("DELETE FROM messages", []).unwrap();
         assert!(all("SELECT uid || '' FROM attachment_previews").is_empty());
+    }
+
+    #[test]
+    fn v59_finds_the_tasks_due_on_a_day() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_to(&mut conn, 58).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO nextcloud_accounts (id, server_url, username) VALUES ('nc', '', '');
+               INSERT INTO task_lists (id, nextcloud_account_id, path, name)
+                   VALUES ('l', 'nc', '', '');
+               INSERT INTO tasks (task_list_id, uid, href, etag, cached_at, ics_raw) VALUES
+                   ('l', 'day', 'a', '', 0, 'DUE;VALUE=DATE:20260420'),
+                   ('l', 'time', 'b', '', 0, 'DTSTART;VALUE=DATE:20260420 DUE:20260420T000000Z');"#,
+        )
+        .unwrap();
+        run_migrations(&mut conn).unwrap();
+        let days: Vec<String> = conn
+            .prepare("SELECT uid FROM tasks WHERE due_is_day")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(days, ["day"]);
     }
 
     #[test]

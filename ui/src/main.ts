@@ -2,6 +2,7 @@ import { mount } from 'svelte'
 import './app.css'
 import App from './App.svelte'
 import { installLinkGuard } from './lib/links'
+import { watchNarrow } from './lib/uiScale'
 import StandaloneMail from './lib/StandaloneMail.svelte'
 import StandaloneMailFile from './lib/StandaloneMailFile.svelte'
 import StandaloneCompose from './lib/StandaloneCompose.svelte'
@@ -34,6 +35,7 @@ const view = params.get('view')
 
 // A link must never replace the app with a website.
 installLinkGuard()
+watchNarrow()
 
 let app
 if (view === 'mail') {
