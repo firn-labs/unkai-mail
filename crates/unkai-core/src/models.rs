@@ -5,6 +5,16 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Names one mail, like `MessageRef` in the frontend.  UIDs repeat across
+/// folders and accounts, so it takes all three.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRef {
+    pub account_id: String,
+    pub folder: String,
+    pub uid: u32,
+}
+
 /// App-wide user preferences (not per-account).
 ///
 /// Persisted to a single JSON file (`app_settings.json`) alongside

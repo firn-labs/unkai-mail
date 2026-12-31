@@ -688,9 +688,14 @@
     right: 8px;
     bottom: 12px;
     z-index: 11;
-    width: max-content;
-    max-width: calc(100% - 16px);
-    margin-inline: auto;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+    container-type: inline-size;
+  }
+  .uk-sel > div {
+    pointer-events: auto;
+    max-width: 100%;
     padding: 6px 6px 6px 12px;
     display: flex;
     align-items: center;
@@ -699,6 +704,18 @@
     color: var(--uk-ink);
     box-shadow: var(--uk-pop);
     animation: uk-drop 0.18s var(--uk-ease);
+  }
+  /* The number has to do where the words leave no room for the icons. */
+  .uk-sel > div > span + span {
+    display: none;
+  }
+  @container (max-width: 310px) {
+    .uk-sel > div > span:first-child {
+      display: none;
+    }
+    .uk-sel > div > span + span {
+      display: block;
+    }
   }
   .uk-sel-room {
     padding-bottom: 64px;
@@ -2050,7 +2067,6 @@
     }
     .uk-sheet:has(> .uk-fab) > .uk-list > .uk-sel {
       right: 80px;
-      max-width: calc(100% - 88px);
     }
     .uk-rd .uk-read {
       display: flex;

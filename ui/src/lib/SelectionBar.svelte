@@ -27,11 +27,15 @@
 
 <span class="uk-vh" role="status">{label}</span>
 {#if count > 0}
-  <div class="uk-sel" role="toolbar" aria-label={label} {@attach releaseOnEscape(() => onclear())}>
-    <span class="uk-sm uk-el mr-1 tabular-nums" aria-hidden="true">{label}</span>
-    {@render children()}
-    <button class="uk-ib t" title={m.maillist_clear_selection()} aria-label={m.maillist_clear_selection()} onclick={onclear}>
-      <Icon name="close" size={16} />
-    </button>
+  <div class="uk-sel" {@attach releaseOnEscape(() => onclear())}>
+    <div role="toolbar" aria-label={label}>
+      <span class="uk-sm uk-el mr-1 tabular-nums" aria-hidden="true">{label}</span>
+      <!-- In a narrow list -->
+      <span class="uk-sm mr-1 tabular-nums" aria-hidden="true">{count}</span>
+      {@render children()}
+      <button class="uk-ib t" title={m.maillist_clear_selection()} aria-label={m.maillist_clear_selection()} onclick={onclear}>
+        <Icon name="close" size={16} />
+      </button>
+    </div>
   </div>
 {/if}

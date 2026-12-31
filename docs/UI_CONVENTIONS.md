@@ -62,7 +62,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 | `uk-btn q` | Quiet: Cancel, and actions in a bar |
 | `uk-btn dng` | Deletes or removes |
 | `uk-ib t` | Icon only, with `title` and `aria-label`. For actions everybody knows from the icon, and next to others of their kind |
-| `uk-sel` | The actions for several selected rows, icon only, at the lower edge of the list (`SelectionBar.svelte`). The header and the filters of the list stay as they are. The list gets `uk-sel-room` |
+| `uk-sel` | The actions for several selected rows, icon only, at the lower edge of the list (`SelectionBar.svelte`). The header and the filters of the list stay as they are. The list gets `uk-sel-room`. In a narrow list only the number is left of the text; an icon more has to fit at 280 px |
 | `uk-fab` | The main action of a page, icon only, in the lower right corner of its `uk-sheet`. The mail view has one ("Compose"), because Compose opens there |
 
 `sml` makes a text button smaller, for settings and rows. While something runs, the icon becomes `loading` and the button stays as wide as it is. In a dialog the buttons are at the right, Cancel first; a question before deleting is `DeleteDialog.svelte`. `dng` is never combined with `pri`. A disabled button is grey and doesn't react to the pointer; the blocks do that. A dangerous action is never the default: the safe one is `pri` (see the dialog for dangerous links).

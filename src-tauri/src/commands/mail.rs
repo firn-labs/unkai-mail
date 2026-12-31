@@ -8,7 +8,7 @@ use unkai_commands::mail::{
     AttachmentPreviewView, InlineImageView, LinkCheckStatusView, LinkVerdict, UrlhausError,
 };
 use unkai_core::UnkaiError;
-use unkai_core::models::{Email, EmailEnvelope, Folder};
+use unkai_core::models::{Email, EmailEnvelope, Folder, MessageRef};
 use unkai_store::cache::{SearchFilters, SearchHit, SearchScope};
 
 use super::raw;
@@ -596,18 +596,15 @@ pub async fn set_message_read(
     cmds::mail::set_message_read(account_id, folder, uid, read, &cache, h.ctx.ui.as_ref()).await
 }
 
-#[tauri::command]
-pub async fn set_message_reminder(
-    account_id: String,
-    folder: String,
-    uid: u32,
+#[tauri::command(async)]
+pub fn set_message_reminders(
+    mails: Vec<MessageRef>,
     remind_at: Option<i64>,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
-) -> Result<(), UnkaiError> {
+) -> Result<Vec<MessageRef>, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    let cache = h.ctx.cache_for(&account_id)?;
-    cmds::mail::set_message_reminder(account_id, folder, uid, remind_at, &cache).await
+    cmds::mail::set_message_reminders(&mails, remind_at, &h.ctx.cache)
 }
 
 #[tauri::command(async)]
