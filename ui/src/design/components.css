@@ -463,6 +463,21 @@
     overflow: hidden;
     position: relative;
   }
+  /* The day at the right of the mail (DayPanel.svelte): a second page */
+  .uk-day {
+    width: 288px;
+    flex: none;
+    margin-left: 12px;
+    display: flex;
+    flex-direction: column;
+    background: var(--uk-sheet);
+    border-radius: 14px;
+    box-shadow: 0 0 0 1px var(--uk-line);
+    overflow: hidden;
+  }
+  .uk-day-veil {
+    display: none;
+  }
   .uk-nh {
     display: flex;
     align-items: center;
@@ -1361,7 +1376,8 @@
   }
 
   /* ── Smaller windows ── */
-  .uk-only-s {
+  .uk-only-s,
+  .uk-only-d {
     display: none;
   }
   .uk-el {
@@ -1584,7 +1600,61 @@
     border-radius: 8px;
   }
 
+  /* The day takes its width from the mail, which then has the room of a
+     smaller window. */
+  :where([data-narrow~='1640']:not([data-narrow~='1330'])) {
+    .uk-with-day .uk-hid-m {
+      display: none;
+    }
+    .uk-with-day .uk-bar {
+      gap: 0;
+      height: auto;
+      min-height: 56px;
+      flex-wrap: wrap;
+      padding: 0 6px 0 8px;
+    }
+    .uk-with-day .uk-bar > .uk-ib {
+      width: 32px;
+    }
+    .uk-with-day .uk-bar > .uk-btn.q {
+      padding: 0 8px;
+    }
+    .uk-with-day .uk-bar > .uk-sep {
+      margin: 0 4px;
+    }
+  }
+  /* Compose stays next to the day. */
+  :where(html:not([data-narrow~='1330'])) {
+    .uk-with-day .uk-cmp {
+      right: 312px;
+      width: min(var(--uk-cmp-w, 796px), calc(100% - 324px));
+    }
+  }
   :where([data-narrow~='1330']) {
+    /* No room for the day next to the mail: a drawer behind a button in the
+       top bar, also over an open Compose */
+    .uk-only-d {
+      display: inline-grid;
+    }
+    .uk-day {
+      position: absolute;
+      z-index: 48;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      box-shadow: var(--uk-pop);
+      border-radius: 14px 0 0 14px;
+      display: none;
+    }
+    .uk-day-open .uk-day {
+      display: flex;
+    }
+    .uk-day-veil {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 47;
+    }
     .uk-find {
       flex-basis: 200px;
     }

@@ -4,15 +4,16 @@ import { narrowSteps } from './uiScale'
 
 describe('narrowSteps', () => {
   it('counts the width that is left at the scale', () => {
-    expect(narrowSteps(1400, 1)).toBe('')
-    expect(narrowSteps(1400, 1.4)).toBe('1330 1120')
+    expect(narrowSteps(1700, 1)).toBe('')
+    expect(narrowSteps(1400, 1)).toBe('1640')
+    expect(narrowSteps(1400, 1.4)).toBe('1640 1330 1120')
     expect(narrowSteps(1400, 0.7)).toBe('')
-    expect(narrowSteps(600, 1)).toBe('1330 1120 900 820 700')
+    expect(narrowSteps(600, 1)).toBe('1640 1330 1120 900 820 700')
   })
 
   it('includes the width itself, like max-width', () => {
-    expect(narrowSteps(900, 1)).toBe('1330 1120 900')
-    expect(narrowSteps(901, 1)).toBe('1330 1120')
+    expect(narrowSteps(900, 1)).toBe('1640 1330 1120 900')
+    expect(narrowSteps(901, 1)).toBe('1640 1330 1120')
   })
 
   it('knows every width the blocks use', () => {

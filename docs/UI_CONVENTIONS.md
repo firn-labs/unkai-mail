@@ -10,7 +10,7 @@ Read this before writing or editing any Svelte component. The companion spec for
 
 ## The design in one paragraph
 
-*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the tabs, the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
+*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the tabs, the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. Who prefers it can have the day at the right of the mail instead, as the calendar shows it (`uk-day`). There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
 
 ## Where it is defined
 
@@ -92,7 +92,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 ### 10. Space and size
 
 - Steps of 4 px. Rows are 32–36 px high, rows with two lines 56 px, the click area of an icon button at least 30 px.
-- The app has to work in a narrow window too. Below 900 px the left side becomes a drawer behind the menu button (`uk-only-s`), below 700 px a view shows its list or its page, not both.
+- The app has to work in a narrow window too. Below 900 px the left side becomes a drawer behind the menu button (`uk-only-s`), below 700 px a view shows its list or its page, not both. The day at the right of the mail (`uk-day`) needs more room and is a drawer below 1330 px (`uk-only-d`).
 - These widths are what is left at the interface size the user picked. Write `:where([data-narrow~='900']) { … }` in `components.css` (`watchNarrow` in `uiScale.ts` sets it), not `@media (max-width: …)`, which only knows the window.
 
 ## The shape of a view

@@ -65,6 +65,8 @@
     ontogglemode: () => void
     /** Show or hide the sidebar in a small window. */
     ontoggleside: () => void
+    /** The same for the day at the right, if it is there. */
+    ontoggleday?: () => void
     onlock: () => void
     /** Switch THIS window to the given profile in place (#535). */
     onswitchprofile: (id: string) => void
@@ -83,6 +85,7 @@
     onopensearch,
     ontogglemode,
     ontoggleside,
+    ontoggleday,
     onlock,
     onswitchprofile,
     onmanageprofiles,
@@ -341,6 +344,11 @@
     <span class="uk-kbd">{isMac ? '⌘ F' : m.shell_search_key()}</span>
   </button>
 
+  {#if ontoggleday}
+    <button class="uk-ib uk-only-d" title={m.shell_show_day()} aria-label={m.shell_show_day()} onclick={ontoggleday}>
+      <Icon name="calendar" size={18} />
+    </button>
+  {/if}
   <button class="uk-ib" title={modeLabel} aria-label={modeLabel} onclick={ontogglemode}>
     <Icon name={dark ? 'sun' : 'moon'} size={18} />
   </button>

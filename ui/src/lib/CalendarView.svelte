@@ -29,21 +29,22 @@
    * read-only week renderer.
    */
 
+  import { untrack } from 'svelte'
   import * as api from './api'
   import type { ImportCalendarReport } from './api/types'
-  import { layoutWeek } from './weekLayout'
+  import CalendarGrid from './CalendarGrid.svelte'
+  import { calendarIdOf } from './calendarEvents'
   import { addDays, rangeAround } from './calendarRange'
-  import { anchorRect, cursorAnchor, keepOnScreen, pointerOffsetIn } from './coords'
+  import { anchorRect, cursorAnchor, keepOnScreen } from './coords'
   import { formatError } from './errors'
   import FileImportDialog from './FileImportDialog.svelte'
   import Icon from './Icon.svelte'
-  import { meetingUrl } from './meetingUrl'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import Select from './Select.svelte'
   import MiniMonth from './MiniMonth.svelte'
-  import { weekNumber } from './monthGrid'
+  import { mondayOf, weekNumber } from './monthGrid'
 
   interface Props {
     /** When set (by the in-app reminder card's "Show event"
@@ -54,10 +55,13 @@
      *  re-trigger on a later mount. */
     focusEventId?: string | null
     oneventfocused?: () => void
+    /** Opens with the week of this day instead of the current one. */
+    startDay?: Date | null
   }
   const {
     focusEventId = null,
     oneventfocused,
+    startDay = null,
   }: Props = $props()
 
   // ── Types (mirror the Rust models) ──────────────────────────
@@ -110,23 +114,6 @@
     reminders?: EventReminder[]
   }
 
-  // ── Layout constants ────────────────────────────────────────
-  // 48px per hour gives each 30-minute slot a readable 24px band.
-  // Pixel-per-minute math elsewhere derives from this single number
-  // so tweaking density is a one-line change.
-  const HOUR_HEIGHT_PX = 60
-  const PX_PER_MINUTE = HOUR_HEIGHT_PX / 60
-  // ISO-day number for Monday. Users expect a Mon-start week for a
-  // European-flavoured app; the backend is already storing in UTC so
-  // switching to Sunday later is purely a UI change.
-  const WEEK_STARTS_ON = 1
-  // Top/bottom strips for all-day events — each row is a colored pill.
-  // If more than `ALL_DAY_VISIBLE_ROWS` events fall on the same day,
-  // the surplus collapses into a "+N more" affordance rather than
-  // pushing the time grid off-screen.
-  const ALL_DAY_ROW_HEIGHT_PX = 26
-  const ALL_DAY_VISIBLE_ROWS = 3
-
   // ── Fetch-window constants ──────────────────────────────────
   // Initial load covers ±6 months — almost every week-nav stays
   // inside this span without hitting the backend. Picked empirically:
@@ -146,11 +133,8 @@
   let syncErrors = $state<string[]>([])
 
   // Current navigation focus: the Monday of the visible week.
-  let currentWeekStart = $state<Date>(startOfWeek(new Date()))
-  // Live "now" — drives the today-column current-time line and
-  // the gray "past" overlay on today.  Ticked every 30s; cheap
-  // because Svelte 5's reactivity only re-renders the dependent
-  // overlay/line, not the whole grid.
+  let currentWeekStart = $state<Date>(mondayOf(untrack(() => startDay) ?? new Date()))
+  // Live "now", for the line at the current time and for what is past.
   let now = $state(new Date())
   $effect(() => {
     const id = setInterval(() => {
@@ -158,7 +142,6 @@
     }, 30_000)
     return () => clearInterval(id)
   })
-  const nowMinutes = $derived(now.getHours() * 60 + now.getMinutes())
   // What range of data we currently have fetched. Tracked so week
   // nav can tell whether it's crossing into uncached territory and
   // trigger an extension.
@@ -467,45 +450,6 @@
     allDay?: boolean
   } | null>(null)
 
-  // ── Click-and-drag-to-create state ──────────────────────────
-  // Tracks an in-progress drag inside one of the day columns. While a
-  // drag is active we render a translucent overlay block that follows
-  // the pointer, and on mouseup we open the editor with the swept
-  // range as the draft. Confined to a single day — multi-day drags are
-  // a follow-up.
-  type DragState = {
-    dayKey: string
-    startMinute: number
-    currentMinute: number
-    /** Event id the drag started on top of, if any.  Lets a
-     *  no-movement mouseup fall back to "open this event"
-     *  while still allowing real drags that originate inside
-     *  an event block to create a new draft. */
-    startEventId: string | null
-    /** Raw clientY (px) of the mousedown — kept alongside the
-     *  snapped `startMinute` so we can tell a real drag from a
-     *  jittery click that just happened to cross a 15-minute
-     *  snap boundary (#236).  Without this, pressing on an
-     *  event near :07 and releasing near :08 would snap from
-     *  minute 0 to 15 and be treated as a drag, creating a
-     *  ghost event the user didn't ask for. */
-    startClientY: number
-    /** True once the cursor has moved past `CLICK_PIXEL_SLOP`
-     *  pixels from `startClientY` (#236 follow-up).  Gates
-     *  the drag-overlay render so a plain click doesn't
-     *  flash a 2-pixel sliver of "you're creating an event"
-     *  preview between mousedown and mouseup. */
-    hasMoved: boolean
-  }
-  let drag = $state<DragState | null>(null)
-  /** Pixel slop for the "this was a click, not a drag" check
-   *  (#236).  4px matches the OS-level click vs drag threshold
-   *  most platforms use; keeps the snapped-minute logic in
-   *  place for genuine sweeping drags while letting clicks on
-   *  an event block always open it for edit, even when they
-   *  land right on a snap boundary. */
-  const CLICK_PIXEL_SLOP = 4
-
   // Derived: calendar id → colour (for the coloured stripe on each
   // event block and the all-day pills).
   const colorById = $derived.by(() => {
@@ -528,18 +472,8 @@
     return out
   })
 
-  // Derived: events filtered to the current week, bucketed by day
-  // and by all-day-ness. `timed` events get absolute layout inside
-  // the grid; `allDay` events stack in the header strip.
-  const weekBuckets = $derived(
-    layoutWeek(
-      weekDays,
-      // "Uncheck a calendar to hide its events".
-      events.filter((ev) => !mutedCalendarIds.has(eventCalendarId(ev))),
-      PX_PER_MINUTE,
-    ),
-  )
-  type WeekBucket = (typeof weekBuckets)[number]
+  // "Uncheck a calendar to hide its events".
+  const shownEvents = $derived(events.filter((ev) => !mutedCalendarIds.has(calendarIdOf(ev.id))))
 
   $effect(() => {
     void init()
@@ -582,7 +516,8 @@
       const now = new Date()
       const start = addDays(now, -INITIAL_PAST_DAYS)
       const end = addDays(now, INITIAL_FUTURE_DAYS)
-      await reloadFromCache(start, end)
+      const range = rangeAround(currentWeekStart, { start, end }) ?? { start, end }
+      await reloadFromCache(range.start, range.end)
     } catch (e) {
       error = formatError(e) || m.calendar_view_load_failed()
     } finally {
@@ -591,69 +526,6 @@
     // Background sync for anything new server-side. Completes silently
     // except for the banner below the header when errors occur.
     void syncInBackground()
-  }
-
-  /** True when the user's own ATTENDEE row on this event
-   *  carries `PARTSTAT=DECLINED`.  Drives the declined
-   *  visual treatment in the grid — transparent fill with a
-   *  calendar-coloured border so the slot is visible but
-   *  clearly de-committed. */
-  function userDeclined(ev: CalendarEvent): boolean {
-    return userPartstatIs(ev, 'DECLINED')
-  }
-  /** True when the user's own ATTENDEE row carries
-   *  `PARTSTAT=TENTATIVE`.  Drives the tentative visual
-   *  (diagonal stripes).  Sourced from PARTSTAT — not from the
-   *  event's `TRANSP` property — because TRANSP is event-level
-   *  metadata that gets overwritten by CalDAV sync after our
-   *  surgical RSVP PUT (we only edit the ATTENDEE row, not
-   *  TRANSP), so the stripe class would otherwise drop off as
-   *  soon as the next sync round-trips the body.  PARTSTAT is
-   *  stored on the user's ATTENDEE row server-side and survives
-   *  every sync round-trip. */
-  function userTentative(ev: CalendarEvent): boolean {
-    return userPartstatIs(ev, 'TENTATIVE')
-  }
-  function userPartstatIs(ev: CalendarEvent, want: string): boolean {
-    if (userIdentities.size === 0) return false
-    for (const a of ev.attendees ?? []) {
-      if (
-        userIdentities.has(a.email.toLowerCase()) &&
-        (a.status ?? '').toUpperCase() === want
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
-  /** True when the current clock is within the ±5-minute join
-   *  window around the event's start, so the camera button only
-   *  appears when it's actually useful (5 min ahead = "drop in
-   *  early"; 5 min after = "I just joined late, where's the
-   *  link?").  Reactive on `now`, so the button auto-shows /
-   *  hides as time passes without needing an explicit refresh. */
-  const FIVE_MIN_MS = 5 * 60 * 1000
-  function inJoinWindow(ev: CalendarEvent): boolean {
-    const start = new Date(ev.start).getTime()
-    const t = now.getTime()
-    return t >= start - FIVE_MIN_MS && t <= start + FIVE_MIN_MS
-  }
-  /** Label rendered under the time line on each event block.
-   *  Replaces a URL-shaped LOCATION (or an empty LOCATION on
-   *  events whose URL/DESCRIPTION carry a meeting link) with
-   *  the word "Online" — clearer than a 200-character Zoom
-   *  URL crammed into a 110-pixel column.  Returns `null` when
-   *  the event has no useful location to surface, so the
-   *  caller can elide the line entirely. */
-  function displayLocation(ev: CalendarEvent): string | null {
-    const loc = (ev.location ?? '').trim()
-    if (loc) {
-      if (/^https?:\/\//i.test(loc)) return m.calendar_view_online()
-      return loc
-    }
-    if (meetingUrl(ev)) return m.calendar_view_online()
-    return null
   }
 
   /** Counts the reloads: a slow answer must not replace a newer one. */
@@ -727,7 +599,7 @@
 
   // ── Navigation ──────────────────────────────────────────────
   function goToToday() {
-    void navigateTo(startOfWeek(new Date()))
+    void navigateTo(mondayOf(new Date()))
   }
   function prevWeek() {
     void navigateTo(addDays(currentWeekStart, -7))
@@ -745,23 +617,6 @@
 
   // ── Formatting & geometry helpers ───────────────────────────
 
-  function startOfWeek(d: Date): Date {
-    const out = new Date(d.getFullYear(), d.getMonth(), d.getDate())
-    // JS `getDay()` returns 0 for Sunday. We want ISO (Mon=1), so
-    // shift back to the previous Monday — or today if it *is* Monday.
-    const jsDay = out.getDay() // 0=Sun … 6=Sat
-    const isoDay = jsDay === 0 ? 7 : jsDay // 1=Mon … 7=Sun
-    const diff = isoDay - WEEK_STARTS_ON
-    out.setDate(out.getDate() - diff)
-    return out
-  }
-  function fmtTime(iso: string): string {
-    return new Date(iso).toLocaleTimeString(getLocale(), {
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
-
   function weekRangeLabel(): string {
     // Leaves out what both days share, in the order of the language.
     return new Intl.DateTimeFormat(getLocale(), { month: 'long', day: 'numeric', year: 'numeric' }).formatRange(
@@ -770,60 +625,8 @@
     )
   }
 
-  /** Open with the time of day it is now in view, a third from the top.
-   *  Reads the clock itself: reading `now` would scroll back every minute. */
-  function startAtNow(grid: HTMLElement) {
-    const at = new Date()
-    grid.scrollTop = (at.getHours() * 60 + at.getMinutes()) * PX_PER_MINUTE - grid.clientHeight / 3
-  }
-
-  function isToday(d: Date): boolean {
-    const now = new Date()
-    return (
-      d.getDate() === now.getDate() &&
-      d.getMonth() === now.getMonth() &&
-      d.getFullYear() === now.getFullYear()
-    )
-  }
-
-  /**
-   * True for any calendar day strictly before today (in the user's local
-   * timezone). Used to grey out past columns so the user can tell at a
-   * glance which part of the week has already happened.
-   *
-   * Why local time, not UTC: the visible grid is rendered in local time
-   * — a Tuesday column shows the user's local Tuesday, even if the user
-   * is east of UTC and the day starts as Monday in UTC. The "past day"
-   * decision needs to match what the user sees.
-   */
-  function isPast(d: Date): boolean {
-    const now = new Date()
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-    const day = new Date(d.getFullYear(), d.getMonth(), d.getDate())
-    return day.getTime() < today.getTime()
-  }
-
-  function eventCalendarId(ev: CalendarEvent): string {
-    // Event ids come out of the store as `{nc_id}::{cal_path}::{uid}`
-    // or the expanded `{…}::occ::{epoch}` form. Calendar ids are the
-    // first two `::`-delimited segments. Slice those off either shape
-    // to recover the owning calendar id.
-    const parts = ev.id.split('::')
-    return parts.slice(0, 2).join('::')
-  }
   function eventColor(ev: CalendarEvent): string {
-    return colorById.get(eventCalendarId(ev)) ?? '#2bb0ed'
-  }
-
-  // All-day overflow: if a day has more than the visible cap, show
-  // the first N and a "+M more" affordance. Collapsed detail UI is a
-  // follow-up — today this just prevents the strip from growing
-  // unbounded.
-  function allDayVisible(list: CalendarEvent[]): CalendarEvent[] {
-    return list.slice(0, ALL_DAY_VISIBLE_ROWS)
-  }
-  function allDayOverflow(list: CalendarEvent[]): number {
-    return Math.max(0, list.length - ALL_DAY_VISIBLE_ROWS)
+    return colorById.get(calendarIdOf(ev.id)) ?? '#2bb0ed'
   }
 
   // ── Editor open / close ─────────────────────────────────────
@@ -861,6 +664,12 @@
       start,
       end,
     }
+    editingEvent = null
+  }
+
+  /** For the time the user swept over in the grid. */
+  function openCreateAt(start: Date, end: Date) {
+    creatingDraft = { calendarId: defaultCalendarId(), start, end }
     editingEvent = null
   }
 
@@ -968,128 +777,6 @@
     }
   }
 
-  // ── Click-and-drag in the time grid ─────────────────────────
-  /** Map a vertical pixel offset inside a day column to a minute of
-      the day, snapped to 15-minute increments so dragged events line
-      up with the visual half-hour grid. */
-  function pxToMinuteSnapped(yPx: number): number {
-    const raw = Math.max(0, Math.min(24 * 60, yPx / PX_PER_MINUTE))
-    return Math.round(raw / 15) * 15
-  }
-
-  function onDayMouseDown(ev: MouseEvent, bucket: WeekBucket) {
-    if (ev.button !== 0) return
-    const target = ev.currentTarget as HTMLElement
-    // `pointerOffsetIn` converts the cursor into the column's own
-    // layout pixels — the space `PX_PER_MINUTE` positions events
-    // in — so drags stay under the cursor with the UI-scale zoom
-    // (#191) active (#480).
-    const minute = pxToMinuteSnapped(pointerOffsetIn(ev, target).y)
-    // If the press lands inside an event block we still start a
-    // drag — that lets the user sweep across an existing event
-    // to create a new one in the same slot.  The event id is
-    // remembered so a no-movement mouseup falls back to "open
-    // this event" instead of creating a one-hour overlay.
-    const evEl = (ev.target as HTMLElement).closest('[data-event-id]') as HTMLElement | null
-    drag = {
-      dayKey: bucket.dayKey,
-      startMinute: minute,
-      currentMinute: minute,
-      startEventId: evEl?.dataset.eventId ?? null,
-      startClientY: ev.clientY,
-      hasMoved: false,
-    }
-  }
-
-  function onDayMouseMove(ev: MouseEvent, bucket: WeekBucket) {
-    if (!drag || drag.dayKey !== bucket.dayKey) return
-    const target = ev.currentTarget as HTMLElement
-    // Flip `hasMoved` only after the cursor crosses the
-    // click-vs-drag threshold (#236) so the drag overlay
-    // doesn't render — and the mouseup branch doesn't
-    // create a ghost event — for what was really just a click.
-    const pixelDelta = Math.abs(ev.clientY - drag.startClientY)
-    drag = {
-      ...drag,
-      currentMinute: pxToMinuteSnapped(pointerOffsetIn(ev, target).y),
-      hasMoved: drag.hasMoved || pixelDelta > CLICK_PIXEL_SLOP,
-    }
-  }
-
-  function onDayMouseUp(ev: MouseEvent, bucket: WeekBucket) {
-    if (!drag || drag.dayKey !== bucket.dayKey) return
-    const a = Math.min(drag.startMinute, drag.currentMinute)
-    const b = Math.max(drag.startMinute, drag.currentMinute)
-    // Pixel-distance check (#236): the snapped-minute test
-    // alone treats a tiny mouse jiggle that crossed a 15-min
-    // boundary as a drag, creating a phantom event the user
-    // didn't ask for.  A press whose release lands within a
-    // few pixels is a click no matter what the snapped
-    // minutes say — open the event under the cursor and bail.
-    const pixelDelta = Math.abs(ev.clientY - drag.startClientY)
-    const isClick = pixelDelta <= CLICK_PIXEL_SLOP
-    if (isClick && drag.startEventId) {
-      const id = drag.startEventId
-      drag = null
-      const target = events.find((e) => e.id === id)
-      if (target) openEditor(target)
-      return
-    }
-    const moved = b - a >= 15 && !isClick
-    // Click (no movement) on top of an existing event opens it
-    // for editing — preserves the previous "click an event to
-    // open it" affordance now that the event block no longer
-    // swallows mousedown.
-    if (!moved && drag.startEventId) {
-      const id = drag.startEventId
-      drag = null
-      const target = events.find((e) => e.id === id)
-      if (target) openEditor(target)
-      return
-    }
-    // Otherwise: bare click on empty space → 1-hour event,
-    // real drag → swept range.  Either way we open the editor
-    // with a fresh draft.
-    const startMinute = a
-    const endMinute = moved ? b : a + 60
-    const start = new Date(bucket.date)
-    start.setHours(0, startMinute, 0, 0)
-    const end = new Date(bucket.date)
-    end.setHours(0, endMinute, 0, 0)
-    drag = null
-    creatingDraft = {
-      calendarId: defaultCalendarId(),
-      start,
-      end,
-    }
-    editingEvent = null
-  }
-
-  function onDayMouseLeave() {
-    // Cancel an in-flight drag if the cursor leaves the column —
-    // otherwise mouseup over the sidebar would create an event in the
-    // last column the user touched, which is surprising.
-    drag = null
-  }
-
-  /** Geometry for the in-progress drag overlay rendered on the
-      currently-active day column.  Returns `null` until the
-      cursor has actually moved past `CLICK_PIXEL_SLOP` (#236):
-      without this gate, a press-then-release click on an event
-      tile briefly painted a 2px sliver of the create-event
-      overlay between mousedown and mouseup which read as a
-      flicker.  Real drags pass the threshold within the first
-      mousemove tick so the overlay still appears responsively. */
-  function dragOverlay(bucket: WeekBucket): { topPx: number; heightPx: number } | null {
-    if (!drag || drag.dayKey !== bucket.dayKey || !drag.hasMoved) return null
-    const a = Math.min(drag.startMinute, drag.currentMinute)
-    const b = Math.max(drag.startMinute, drag.currentMinute)
-    return {
-      topPx: a * PX_PER_MINUTE,
-      heightPx: Math.max(2, (b - a) * PX_PER_MINUTE),
-    }
-  }
-
   /** Listen for `calendars-updated` events from the backend
    *  (#236 follow-up).  The CalDAV write-failure fallback fires
    *  this whenever it flips a calendar's `read_only` flag in the
@@ -1111,7 +798,7 @@
     {m.calendar_view_new_event()}
   </button>
 
-  <MiniMonth week={currentWeekStart} today={now} onpick={(day) => void navigateTo(startOfWeek(day))} />
+  <MiniMonth week={currentWeekStart} today={now} onpick={(day) => void navigateTo(mondayOf(day))} />
 
   {#each sidebarGroups as g (g.ncId)}
     <div class="uk-nh">
@@ -1237,124 +924,15 @@
   {:else if calendars.length === 0}
     <p class="uk-empty">{@html m.calendar_view_empty_html()}</p>
   {:else}
-    <!-- Days and hours scroll together, with the days pinned, so that both
-         have the same columns whatever the scrollbar does. -->
-    <div class="uk-scr" style="scrollbar-gutter: stable" {@attach startAtNow}>
-      <div class="uk-cal sticky top-0 z-30 bg-(--uk-sheet) shadow-[0_-1px_0_var(--uk-line),0_1px_0_var(--uk-line2)]">
-        <span></span>
-        {#each weekBuckets as b (b.dayKey)}
-          <div class={['uk-cd', isToday(b.date) && 'td']}>
-            <span>{b.date.toLocaleDateString(getLocale(), { weekday: 'short' })}</span>
-            <b>{b.date.getDate()}</b>
-          </div>
-        {/each}
-        {#if weekBuckets.some((b) => b.allDay.length > 0)}
-          <span class="uk-m self-center pr-1.5 text-end text-[11px] leading-[14px] tracking-tight">{m.calendar_view_all_day()}</span>
-          {#each weekBuckets as b (b.dayKey)}
-            <div class="flex min-w-0 flex-col gap-0.5 px-1 pb-1 shadow-[inset_1px_0_0_var(--uk-line)]">
-              {#each allDayVisible(b.allDay) as ev (ev.id)}
-                <button
-                  type="button"
-                  class={['uk-ce block! truncate py-0!', userTentative(ev) && 'ten', userDeclined(ev) && 'no']}
-                  style="--k: {eventColor(ev)}; height: {ALL_DAY_ROW_HEIGHT_PX}px; line-height: {ALL_DAY_ROW_HEIGHT_PX}px"
-                  title={`${ev.summary || m.event_untitled()}, ${m.calendar_view_all_day()}${ev.location ? `, ${ev.location}` : ''}`}
-                  onclick={() => openEditor(ev)}
-                >
-                  {ev.summary || m.event_untitled()}
-                </button>
-              {/each}
-              {#if allDayOverflow(b.allDay) > 0}
-                <span class="uk-m px-2 text-xs">{m.calendar_view_more({ count: allDayOverflow(b.allDay) })}</span>
-              {/if}
-            </div>
-          {/each}
-        {/if}
-      </div>
-
-      <div class="uk-cal" style="height: {HOUR_HEIGHT_PX * 24}px">
-        <div class="relative">
-          {#each { length: 23 } as _, h (h)}
-            <span class="uk-m absolute right-2 text-xs leading-4" style="top: {(h + 1) * HOUR_HEIGHT_PX - 8}px">{h + 1}</span>
-          {/each}
-        </div>
-
-        {#each weekBuckets as b (b.dayKey)}
-          {const overlay = $derived(dragOverlay(b))}
-          <div
-            class={['uk-cc select-none', (b.date.getDay() === 0 || b.date.getDay() === 6) && 'we']}
-            style="background-size: 100% {HOUR_HEIGHT_PX}px"
-            role="presentation"
-            onmousedown={(ev) => onDayMouseDown(ev, b)}
-            onmousemove={(ev) => onDayMouseMove(ev, b)}
-            onmouseup={(ev) => onDayMouseUp(ev, b)}
-            onmouseleave={onDayMouseLeave}
-          >
-            {#if isToday(b.date)}
-              <div class="pointer-events-none absolute inset-x-0 z-20 h-0.5 bg-(--uk-new)" style="top: {nowMinutes * PX_PER_MINUTE - 1}px">
-                <span class="absolute -left-[5px] -top-1 size-2.5 rounded-full bg-(--uk-new)"></span>
-              </div>
-            {/if}
-            {#if overlay}
-              <div
-                class="pointer-events-none absolute inset-x-1 z-10 rounded-lg bg-(--uk-soft2) shadow-[inset_0_0_0_1.5px_var(--uk-acc)]"
-                style="top: {overlay.topPx}px; height: {overlay.heightPx}px"
-              ></div>
-            {/if}
-
-            <!-- What doesn't fit is left out, and the tooltip has all of it:
-                 first the place goes, then the time (#236). -->
-            {#each b.timed as p (p.event.id)}
-              {const title = $derived(p.event.summary || m.event_untitled())}
-              {const place = $derived(displayLocation(p.event))}
-              {const joinUrl = $derived(meetingUrl(p.event))}
-              {const height = $derived(p.heightPx - 2)}
-              {const lines = $derived(Math.max(1, Math.floor((height - 8) / 17)))}
-              {const past = $derived(new Date(p.event.end) < now)}
-              <div
-                data-event-id={p.event.id}
-                class={[
-                  'uk-ce absolute cursor-pointer',
-                  height < 25 && 'justify-center py-0!',
-                  past && 'past',
-                  userTentative(p.event) && 'ten',
-                  userDeclined(p.event) && 'no',
-                ]}
-                style="--k: {eventColor(p.event)}; top: {p.topPx + 1}px; height: {height}px; left: calc({(p.lane / p.laneCount) * 100}% + 4px); width: calc({(1 / p.laneCount) * 100}% - {p.laneCount > 1 ? 6 : 8}px)"
-                title={`${title}, ${fmtTime(p.event.start)}–${fmtTime(p.event.end)}${p.event.location ? `, ${p.event.location}` : ''}`}
-                role="button"
-                tabindex="0"
-                onkeydown={(ev) => {
-                  if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault()
-                    openEditor(p.event)
-                  }
-                }}
-              >
-                <b class={lines > 3 ? 'line-clamp-2 whitespace-normal!' : ''}>{title}</b>
-                {#if lines >= 2}<span class="uk-el flex-none">{fmtTime(p.event.start)}–{fmtTime(p.event.end)}</span>{/if}
-                {#if place && lines >= 3}<span class="uk-el flex-none">{place}</span>{/if}
-                {#if joinUrl && inJoinWindow(p.event)}
-                  <!-- From five minutes before the start until five after -->
-                  <button
-                    type="button"
-                    class="uk-btn pri sml absolute! bottom-1 right-1 h-6! gap-1! px-2! text-xs!"
-                    title={m.event_join_title({ url: joinUrl })}
-                    onmousedown={(ev) => ev.stopPropagation()}
-                    onmouseup={(ev) => ev.stopPropagation()}
-                    onclick={(ev) => {
-                      ev.stopPropagation()
-                      void api.system.openUrl({ url: joinUrl }).catch((err) => console.warn('open_url failed', err))
-                    }}
-                  >
-                    {m.event_join()}
-                  </button>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {/each}
-      </div>
-    </div>
+    <CalendarGrid
+      days={weekDays}
+      events={shownEvents}
+      {now}
+      own={userIdentities}
+      colorOf={eventColor}
+      onopen={openEditor}
+      oncreate={openCreateAt}
+    />
   {/if}
 </main>
 

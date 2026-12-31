@@ -204,8 +204,9 @@
     autostart_enabled: boolean
     /** User-imported Skeleton themes (#132 tier 2). */
     custom_themes?: CustomThemeRow[]
-    /** Today's events and tasks at the bottom of the window. */
+    /** Show the day, at the place below. */
     day_horizon_enabled: boolean
+    day_horizon_position: 'bottom' | 'right'
     /** The app icon, one of `LOGO_STYLES`. */
     logo_style?: string
     /** #191 manual UI-scale (0.7 .. 1.5). */
@@ -277,6 +278,7 @@
     custom_themes: [],
     logo_style: 'storm',
     day_horizon_enabled: true,
+    day_horizon_position: 'bottom',
     ui_scale: 1.0,
     ui_scale_auto: true,
     ui_locale: '',
@@ -778,6 +780,20 @@
             {@render toggle('auto_advance_after_remove', m.settings_general_auto_advance())}
             {@render toggle('notes_mail_open_in_view', m.settings_notes_mail_open_in_view_label(), m.settings_notes_mail_open_in_view_hint())}
             {@render toggle('day_horizon_enabled', m.settings_general_day_horizon(), m.settings_general_day_horizon_hint())}
+            {#if appSettings.day_horizon_enabled}
+              <SettingRow label={m.settings_general_day_position()} hint={m.settings_general_day_position_hint()}>
+                <Select
+                  class="w-[200px]"
+                  ariaLabel={m.settings_general_day_position()}
+                  bind:value={appSettings.day_horizon_position}
+                  options={[
+                    { value: 'bottom', label: m.settings_general_day_position_bottom() },
+                    { value: 'right', label: m.settings_general_day_position_right() },
+                  ]}
+                  onchange={() => scheduleSave()}
+                />
+              </SettingRow>
+            {/if}
             <SettingRow label={m.settings_shares_open_mode_label()} hint={m.settings_shares_open_mode_hint()}>
               <Select
                 class="w-[200px]"
