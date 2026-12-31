@@ -26,6 +26,7 @@
   import { dayHeading, rowTime } from './mailGroups'
   import ReminderField from './ReminderField.svelte'
   import { formatReminderTime } from './mailReminders'
+  import SelectionBar from './SelectionBar.svelte'
   import { removals } from './undo.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
   import Icon, { type IconName } from './Icon.svelte'
@@ -850,7 +851,19 @@
     if (!next.delete(envKey(env))) next.add(envKey(env))
     multiSelected = next
   }
-  const selectedEnvelopes = $derived(envelopes.filter((e) => multiSelected.has(envKey(e))))
+  /** Only what is on screen: an action never touches a mail that the filter
+   *  hides. */
+  const selectedEnvelopes = $derived(
+    multiSelected.size === 0 ? [] : shownEnvelopes.filter((e) => multiSelected.has(envKey(e))),
+  )
+  function clearSelection() {
+    multiSelected = new Set()
+  }
+  function setFilter(value: ListFilter) {
+    if (value === filter) return
+    clearSelection()
+    filter = value
+  }
 
   function markSelected() {
     const read = selectedEnvelopes.some((e) => !e.is_read)
@@ -899,8 +912,8 @@
       return [e]
     }
 
-    if (multiSelected.size > 1 && multiSelected.has(envKey(env))) {
-      const selected = envelopes.filter((e) => multiSelected.has(envKey(e)))
+    if (selectedEnvelopes.length > 1 && multiSelected.has(envKey(env))) {
+      const selected = selectedEnvelopes
       if (!expand) return selected
       const out: EmailEnvelope[] = []
       const seen = new Set<string>()
@@ -1835,63 +1848,41 @@
   </button>
 {/snippet}
 
-{#if multiSelected.size > 0}
-  <div class="uk-lh">
-    <h2 class="uk-grow">{m.maillist_selected({ count: multiSelected.size })}</h2>
-    {@render bulkAction('close', m.maillist_bulk_cancel(), () => (multiSelected = new Set()))}
-  </div>
-  {const allRead = $derived(selectedEnvelopes.every((e) => e.is_read))}
-  {const count = $derived(selectedEnvelopes.length)}
-  <!-- The same icons as on a single mail. -->
-  <div class="uk-lf uk-r min-h-[34px] box-content! gap-1!" role="toolbar" aria-label={m.maillist_selected({ count })}>
-    {@render bulkAction(
-      allRead ? 'unread' : 'read',
-      allRead ? m.maillist_action_mark_group_unread({ count }) : m.maillist_action_mark_group_read({ count }),
-      markSelected,
-    )}
-    {#if !archived}
-      {@render bulkAction('archive', m.maillist_action_archive_group({ count }), () => archiveAll(selectedEnvelopes))}
-    {/if}
-    {@render bulkAction('move-to-folder', m.maillist_action_move_group({ count }), () => (movingGroup = selectedEnvelopes))}
-    {@render bulkAction('trash', m.maillist_action_delete_group({ count }), () => deleteAll(selectedEnvelopes), true)}
-  </div>
-{:else}
-  <div class="uk-lh">
-    <h2 class="uk-el max-w-[70%] flex-none" title={folder}>{folderRolesStore.nameOf(accountId, folder)}</h2>
-    <span class="uk-grow uk-sm uk-m uk-el pt-[3px]">
-      {folderUnread > 0 ? m.maillist_unread_count({ count: folderUnread }) : ''}
-    </span>
-    {#if onconversationview}
-      <button
-        class={['uk-ib t', conversationView && 'on']}
-        aria-pressed={conversationView}
-        title={m.maillist_group_threads()}
-        aria-label={m.maillist_group_threads()}
-        onclick={() => onconversationview(!conversationView)}
-      >
-        <Icon name="bullet-list" size={16} />
-      </button>
-    {/if}
+<div class="uk-lh">
+  <h2 class="uk-el max-w-[70%] flex-none" title={folder}>{folderRolesStore.nameOf(accountId, folder)}</h2>
+  <span class="uk-grow uk-sm uk-m uk-el pt-[3px]">
+    {folderUnread > 0 ? m.maillist_unread_count({ count: folderUnread }) : ''}
+  </span>
+  {#if onconversationview}
     <button
-      class="uk-ib t"
-      title={m.maillist_mark_all_read()}
-      aria-label={m.maillist_mark_all_read()}
-      disabled={folderUnread === 0 && envelopes.every((e) => e.is_read)}
-      onclick={() => void markAllRead()}
+      class={['uk-ib t', conversationView && 'on']}
+      aria-pressed={conversationView}
+      title={m.maillist_group_threads()}
+      aria-label={m.maillist_group_threads()}
+      onclick={() => onconversationview(!conversationView)}
     >
-      <Icon name="read" size={16} />
+      <Icon name="bullet-list" size={16} />
     </button>
+  {/if}
+  <button
+    class="uk-ib t"
+    title={m.maillist_mark_all_read()}
+    aria-label={m.maillist_mark_all_read()}
+    disabled={folderUnread === 0 && envelopes.every((e) => e.is_read)}
+    onclick={() => void markAllRead()}
+  >
+    <Icon name="read" size={16} />
+  </button>
+</div>
+<div class="uk-lf">
+  <div class="uk-seg" role="group" aria-label={m.maillist_filter_label()}>
+    {#each filters as f (f.value)}
+      <button class={[filter === f.value && 'on']} aria-pressed={filter === f.value} onclick={() => setFilter(f.value)}>
+        {f.label}
+      </button>
+    {/each}
   </div>
-  <div class="uk-lf">
-    <div class="uk-seg" role="group" aria-label={m.maillist_filter_label()}>
-      {#each filters as f (f.value)}
-        <button class={[filter === f.value && 'on']} aria-pressed={filter === f.value} onclick={() => (filter = f.value)}>
-          {f.label}
-        </button>
-      {/each}
-    </div>
-  </div>
-{/if}
+</div>
 
 {#if error}
   <div class="uk-note err mx-3.5 mb-2" role="alert">
@@ -1902,7 +1893,24 @@
   </div>
 {/if}
 
-<div class="uk-scr" bind:this={scrollContainer} onscroll={loadOlderIfNearBottom}>
+<!-- Before the list, so that the Tab key doesn't have to pass every row. -->
+<SelectionBar count={selectedEnvelopes.length} onclear={clearSelection}>
+  {const allRead = $derived(selectedEnvelopes.every((e) => e.is_read))}
+  {const count = $derived(selectedEnvelopes.length)}
+  <!-- The same icons as on a single mail. -->
+  {@render bulkAction(
+    allRead ? 'unread' : 'read',
+    allRead ? m.maillist_action_mark_group_unread({ count }) : m.maillist_action_mark_group_read({ count }),
+    markSelected,
+  )}
+  {#if !archived}
+    {@render bulkAction('archive', m.maillist_action_archive_group({ count }), () => archiveAll(selectedEnvelopes))}
+  {/if}
+  {@render bulkAction('move-to-folder', m.maillist_action_move_group({ count }), () => (movingGroup = selectedEnvelopes))}
+  {@render bulkAction('trash', m.maillist_action_delete_group({ count }), () => deleteAll(selectedEnvelopes), true)}
+</SelectionBar>
+
+<div class="uk-scr uk-sel-room" bind:this={scrollContainer} onscroll={loadOlderIfNearBottom}>
   {#if loading}
     <p class="uk-empty">{m.shell_loading()}</p>
   {:else if envelopes.length === 0}

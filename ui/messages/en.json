@@ -2259,7 +2259,7 @@
   "maillist_unread_count": "{count} unread",
   "maillist_selected": "{count} selected",
   "maillist_select": "Select message from {name}",
-  "maillist_bulk_cancel": "Cancel",
+  "maillist_clear_selection": "Clear selection",
   "maillist_action_archive": "Archive",
   "maillist_more": "More actions",
   "undo_button": "Undo",

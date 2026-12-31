@@ -661,12 +661,46 @@
     padding: 0 14px 10px;
     flex: none;
   }
+  /* The filters move closer together where the list is too narrow for them,
+     or the last one would be cut off. */
+  .uk-lf:has(> .uk-seg) {
+    container-type: inline-size;
+  }
+  @container (max-width: 284px) {
+    .uk-lf > .uk-seg button {
+      padding-inline: 7px;
+    }
+  }
   .uk-scr {
     overflow-y: auto;
     min-height: 0;
     flex: 1 1 0;
     scrollbar-width: thin;
     scrollbar-color: var(--uk-line2) transparent;
+  }
+  /* What can be done with the selected rows (SelectionBar.svelte), at the
+     lower edge of the list.  `uk-sel-room` keeps the last row clear of it,
+     always, so that the list never jumps. */
+  .uk-sel {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 12px;
+    z-index: 11;
+    width: max-content;
+    max-width: calc(100% - 16px);
+    margin-inline: auto;
+    padding: 6px 6px 6px 12px;
+    display: flex;
+    align-items: center;
+    border-radius: 13px;
+    background: var(--uk-sheet);
+    color: var(--uk-ink);
+    box-shadow: var(--uk-pop);
+    animation: uk-drop 0.18s var(--uk-ease);
+  }
+  .uk-sel-room {
+    padding-bottom: 64px;
   }
   .uk-gh {
     font-size: 13px;
@@ -1439,6 +1473,10 @@
     box-shadow: var(--uk-pop);
     max-width: calc(100% - 32px);
   }
+  /* Above the bar of a selection */
+  :where(body:has(.uk-sel)) .uk-toast {
+    bottom: 128px;
+  }
   .uk-toast button {
     height: 32px;
     padding: 0 10px;
@@ -1933,6 +1971,10 @@
     }
     .uk-sheet:has(> .uk-fab) > .uk-list > .uk-scr {
       padding-bottom: 80px;
+    }
+    .uk-sheet:has(> .uk-fab) > .uk-list > .uk-sel {
+      right: 80px;
+      max-width: calc(100% - 88px);
     }
     .uk-rd .uk-read {
       display: flex;
