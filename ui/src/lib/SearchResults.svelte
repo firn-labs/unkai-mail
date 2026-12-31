@@ -21,7 +21,7 @@
   import Avatar from './Avatar.svelte'
   import { parseFromHeader, senderLabel } from './fromHeader'
   import Icon from './Icon.svelte'
-  import { displayFolderName } from './unifiedFolders'
+  import { folderRolesStore } from './folderRolesStore.svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
 
@@ -89,6 +89,11 @@
   let serverError = $state('')
 
   const accountKey = $derived(accountIds.join(' '))
+  // Every hit says in which folder it is.
+  $effect(() => {
+    void accountKey
+    untrack(() => folderRolesStore.loadMissing(accountIds))
+  })
   // A new search starts from scratch, with the server button on offer.
   $effect(() => {
     void [query, scope, filters, accountKey]
@@ -317,7 +322,7 @@
             {hit.subject || m.mail_no_subject()}
           </span>
           <span class="uk-el uk-sm uk-m">
-            {from}{#if hit.folder !== currentFolder}, {displayFolderName(hit.folder)}{/if}{#if hit.snippet}
+            {from}{#if hit.folder !== currentFolder}, {folderRolesStore.nameOf(hit.accountId, hit.folder)}{/if}{#if hit.snippet}
               <!-- Trusted: see safeSnippet(). -->
               <span class="uk-s2 snippet pl-2">{@html safeSnippet(hit.snippet)}</span>
             {/if}

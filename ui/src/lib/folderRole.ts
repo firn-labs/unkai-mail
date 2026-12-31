@@ -97,6 +97,19 @@ export function folderRoles(folders: FolderLike[]): Map<string, FolderRole> {
   return roles
 }
 
+/** The one folder per role that is shown under the name of the role, in
+ *  the language of the app.  Some servers mark two folders ("Sent" and
+ *  "Sent Messages"): the other one keeps its own name, or nobody could
+ *  tell them apart. */
+export function titledFolders(roles: Map<string, FolderRole>): Map<string, FolderRole> {
+  const first = new Map<FolderRole, string>()
+  for (const [name, role] of roles) {
+    const other = first.get(role)
+    if (other === undefined || name.length < other.length) first.set(role, name)
+  }
+  return new Map([...first].map(([role, name]) => [name, role]))
+}
+
 /** Position of a role in a folder list. */
 export function roleRank(role: FolderRole): number {
   return RULES.findIndex((r) => r.role === role)

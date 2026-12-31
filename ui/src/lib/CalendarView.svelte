@@ -38,6 +38,7 @@
   import { anchorRect, cursorAnchor, keepOnScreen } from './coords'
   import { formatError } from './errors'
   import FileImportDialog from './FileImportDialog.svelte'
+  import DeleteDialog from './DeleteDialog.svelte'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
@@ -1124,28 +1125,15 @@
 
 <!-- Most servers can't bring a calendar back. -->
 {#if deleteCalendarConfirm}
-  <div
-    class="uk-veil dim"
-    role="alertdialog"
-    aria-modal="true"
-    aria-labelledby="cal-delete-title"
-    tabindex="-1"
-    onmousedown={(e) => {
-      if (e.target === e.currentTarget) closeCalendarDialog()
-    }}
-  >
-    <div class="uk-dlg">
-      <h2 class="uk-h2" id="cal-delete-title">{m.calendar_delete_title()}</h2>
-      <p class="uk-s2">{m.calendar_delete_body({ name: deleteCalendarConfirm.display_name })}</p>
-      {@render opError()}
-      <div class="uk-r justify-end">
-        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => closeCalendarDialog()}>{m.calendar_cancel()}</button>
-        <button class="uk-btn dng" disabled={calendarOpBusy} onclick={() => void confirmCalendarDelete()}>
-          {calendarOpBusy ? m.calendar_delete_busy() : m.calendar_delete_submit()}
-        </button>
-      </div>
-    </div>
-  </div>
+  <DeleteDialog
+    title={m.calendar_delete_title()}
+    text={m.calendar_delete_body({ name: deleteCalendarConfirm.display_name })}
+    label={calendarOpBusy ? m.calendar_delete_busy() : m.calendar_delete_submit()}
+    busy={calendarOpBusy}
+    error={calendarOpError}
+    onconfirm={() => void confirmCalendarDelete()}
+    oncancel={() => closeCalendarDialog()}
+  />
 {/if}
 
 {#if importForm}

@@ -14,10 +14,12 @@
   import { groupByFolder, type MessageRef } from './messageRef'
   import EmojiPicker from './EmojiPicker.svelte'
   import Icon from './Icon.svelte'
-  import { folderGlyph, folderRoles, roleRank, type FolderGlyph } from './folderRole'
+  import { folderGlyph, folderRoles, roleRank, titledFolders, type FolderGlyph } from './folderRole'
   import { buildFolderRows, canHoldMail, isInFolder } from './folderTree'
   import { m } from '../paraglide/messages'
   import { firstArchiveFolder, isArchive } from './archives'
+  import DeleteDialog from './DeleteDialog.svelte'
+  import { displayFolderName } from './unifiedFolders'
 
   interface Folder {
     name: string
@@ -293,8 +295,12 @@
    *  `parent = "INBOX/Projects"` = subfolder under that. The input
    *  renders while this is non-null: at the top of the user's own
    *  folders, below the special-use ones, for a top-level create
-   *  (#649); at the end of the list for a subfolder. */
+   *  (#649); directly below its parent for a subfolder. */
   let newFolderInput = $state<{ parent: string | null; value: string } | null>(null)
+
+  /** The folder that was just created.  Its place in the alphabet can be
+   *  out of sight, so its row scrolls into view. */
+  let createdFolder = $state<string | null>(null)
 
   /** "Are you sure?" modal for destructive delete. Null when
    *  hidden. */
@@ -471,6 +477,7 @@
     try {
       await api.mail.createFolder({ accountId, name })
       newFolderInput = null
+      createdFolder = name
       await refreshAfterFolderOp(accountId)
     } catch (e) {
       folderOpError = formatError(e) || m.sidebar_folder_create_failed()
@@ -563,11 +570,7 @@
    *  the folder's own delimiter when we have it. For the INBOX
    *  case the display name is already a single token. */
   function displayNameFromPath(name: string): string {
-    if (name.toUpperCase() === 'INBOX') return m.folder_name_inbox()
-    const f = folders.find((x) => x.name === name)
-    const delim = f?.delimiter ?? '/'
-    const parts = name.split(delim)
-    return parts[parts.length - 1] || name
+    return displayFolderName(name, titled.get(name), delimiterFor(name))
   }
 
   /** The parent path portion of a folder name, or `null` for
@@ -701,6 +704,7 @@
   }
 
   const roles = $derived(folderRoles(folders))
+  const titled = $derived(titledFolders(roles))
 
   /** Counting unread mail there is noise. */
   function isTrashOrJunk(f: Folder): boolean {
@@ -721,14 +725,9 @@
     return !!account.folder_icon_overrides?.[f.name]
   }
 
-  // Short display name: strip the hierarchy prefix so "INBOX/Work" shows
-  // as "Work". INBOX itself keeps its name but title-cased.
   function displayName(f: Folder): string {
-    if (f.name.toUpperCase() === 'INBOX') return m.folder_name_inbox()
     if (f.name === OUTBOX_FOLDER) return m.folder_name_outbox()
-    const delim = f.delimiter ?? '/'
-    const parts = f.name.split(delim)
-    return parts[parts.length - 1] || f.name
+    return displayFolderName(f.name, titled.get(f.name), f.delimiter)
   }
 
   /** Position in the upper part of the list, -1 for the user's own
@@ -860,7 +859,12 @@
            tree and its menu, but there is nothing to open. -->
       {const usable = $derived(canHoldMail(folder))}
       {const current = $derived(selectedFolder === folder.name)}
-      <div class="uk-nw">
+      <div
+        class="uk-nw"
+        {@attach (el) => {
+          if (createdFolder === folder.name) el.scrollIntoView({ block: 'nearest' })
+        }}
+      >
         <button
           class={[
             'uk-nr',
@@ -906,14 +910,17 @@
         </button>
       </div>
     {/if}
+    {#if newFolderInput?.parent === folder.name}
+      {@render newFolderRow(newFolderInput, depth + 1)}
+    {/if}
   {/snippet}
 
   <!-- New-folder inline input. Focused explicitly rather than with
        `autofocus`: Svelte only honours that attribute while nothing
        else has focus, and here the `+` button that was just clicked
        still holds it (#649). -->
-  {#snippet newFolderRow(draft: { parent: string | null; value: string })}
-    <div class="uk-nr">
+  {#snippet newFolderRow(draft: { parent: string | null; value: string }, depth: number)}
+    <div class="uk-nr" style:padding-left={`${10 + depth * 18}px`}>
       <Icon name="files" size={18} class="shrink-0" />
       <input
         type="text"
@@ -961,17 +968,18 @@
         {@render folderRow(row.folder, row.depth)}
       {/each}
 
-      {#if newFolderInput && newFolderInput.parent === null}
-        {@render newFolderRow(newFolderInput)}
+      {const newRoot = $derived(newFolderInput?.parent === null ? newFolderInput : null)}
+      {#if folderRows.standard.length > 0 && (folderRows.custom.length > 0 || newRoot)}
+        <hr class="mx-2.5 my-1.5 flex-none border-(--uk-line)" />
+      {/if}
+
+      {#if newRoot}
+        {@render newFolderRow(newRoot, 0)}
       {/if}
 
       {#each folderRows.custom as row (row.folder.name)}
         {@render folderRow(row.folder, row.depth)}
       {/each}
-
-      {#if newFolderInput && newFolderInput.parent !== null}
-        {@render newFolderRow(newFolderInput)}
-      {/if}
     {/if}
   {/if}
 </section>
@@ -994,18 +1002,20 @@
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
   >
-    <button
-      class="uk-mi"
-      disabled={folderOpBusy}
-      onclick={() => {
-        const parent = contextMenu!.folder.name
-        contextMenu = null
-        newFolderInput = { parent, value: '' }
-      }}
-    >
-      <Icon name="add-folder" size={18} />
-      <span>{m.sidebar_new_subfolder()}</span>
-    </button>
+    {#if !outboxRow}
+      <button
+        class="uk-mi"
+        disabled={folderOpBusy}
+        onclick={() => {
+          const parent = contextMenu!.folder.name
+          contextMenu = null
+          newFolderInput = { parent, value: '' }
+        }}
+      >
+        <Icon name="add-folder" size={18} />
+        <span>{m.sidebar_new_subfolder()}</span>
+      </button>
+    {/if}
     <button
       class="uk-mi"
       disabled={folderOpBusy}
@@ -1088,39 +1098,17 @@
      a peep, and rebuilding it isn't possible if it carried custom
      subfolders. -->
 {#if deleteConfirm}
-  <div
-    class="uk-dim fixed inset-0 z-60 flex items-center justify-center"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget) cancelDelete() }}
-  >
-    <div class="uk-dlg">
-      <h3 class="uk-h2">{m.sidebar_delete_folder_title()}</h3>
-      <p class="uk-s2">
-        {#if archived}
-          {m.archives_delete_folder({ folder: displayName(deleteConfirm.folder) })}
-        {:else}
-          {m.sidebar_delete_folder_body({ folder: displayName(deleteConfirm.folder) })}
-        {/if}
-      </p>
-      {#if folderOpError}
-        <p class="uk-sm text-err wrap-break-word">{folderOpError}</p>
-      {/if}
-      <div class="flex justify-end gap-2">
-        <button
-          class="uk-btn q"
-          disabled={folderOpBusy}
-          onclick={cancelDelete}
-        >{m.sidebar_delete_folder_cancel()}</button>
-        <button
-          class="uk-btn pri dng"
-          disabled={folderOpBusy}
-          onclick={() => void confirmDelete()}
-        >{folderOpBusy ? m.sidebar_delete_folder_confirming() : m.sidebar_delete_folder_confirm()}</button>
-      </div>
-    </div>
-  </div>
+  <DeleteDialog
+    title={m.sidebar_delete_folder_title()}
+    text={(archived ? m.archives_delete_folder : m.sidebar_delete_folder_body)({
+      folder: displayName(deleteConfirm.folder),
+    })}
+    label={folderOpBusy ? m.sidebar_delete_folder_confirming() : m.sidebar_delete_folder_confirm()}
+    busy={folderOpBusy}
+    error={folderOpError}
+    onconfirm={() => void confirmDelete()}
+    oncancel={cancelDelete}
+  />
 {/if}
 
 <!-- Clear-spam confirmation modal (#483). Same shell as the
@@ -1128,35 +1116,15 @@
      *messages* (permanently, no trash detour), not the folder
      itself, so it gets its own copy. -->
 {#if clearSpamConfirm}
-  <div
-    class="uk-dim fixed inset-0 z-60 flex items-center justify-center"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onmousedown={(e) => { if (e.target === e.currentTarget) cancelClearSpam() }}
-  >
-    <div class="uk-dlg">
-      <h3 class="uk-h2">{m.sidebar_clear_spam_title()}</h3>
-      <p class="uk-s2">
-        {m.sidebar_clear_spam_body({ folder: displayName(clearSpamConfirm.folder) })}
-      </p>
-      {#if folderOpError}
-        <p class="uk-sm text-err wrap-break-word">{folderOpError}</p>
-      {/if}
-      <div class="flex justify-end gap-2">
-        <button
-          class="uk-btn q"
-          disabled={folderOpBusy}
-          onclick={cancelClearSpam}
-        >{m.sidebar_clear_spam_cancel()}</button>
-        <button
-          class="uk-btn pri dng"
-          disabled={folderOpBusy}
-          onclick={() => void confirmClearSpam()}
-        >{folderOpBusy ? m.sidebar_clear_spam_confirming() : m.sidebar_clear_spam_confirm()}</button>
-      </div>
-    </div>
-  </div>
+  <DeleteDialog
+    title={m.sidebar_clear_spam_title()}
+    text={m.sidebar_clear_spam_body({ folder: displayName(clearSpamConfirm.folder) })}
+    label={folderOpBusy ? m.sidebar_clear_spam_confirming() : m.sidebar_clear_spam_confirm()}
+    busy={folderOpBusy}
+    error={folderOpError}
+    onconfirm={() => void confirmClearSpam()}
+    oncancel={cancelClearSpam}
+  />
 {/if}
 
 <!-- "Change icon" modal — uses the shared EmojiPicker component.

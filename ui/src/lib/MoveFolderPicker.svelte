@@ -18,7 +18,8 @@
   import { formatError } from './errors'
   import { closeOnEscape } from './dialogs'
   import { canHoldMail } from './folderTree'
-  import { folderGlyph, folderRoles, roleRank } from './folderRole'
+  import { folderGlyph, folderRoles, roleRank, titledFolders } from './folderRole'
+  import { displayFolderName } from './unifiedFolders'
   import Icon from './Icon.svelte'
   import SearchInput from './SearchInput.svelte'
   import { m } from '../paraglide/messages'
@@ -80,13 +81,11 @@
   })
 
   const roles = $derived(folderRoles(folders))
+  const titled = $derived(titledFolders(roles))
   const account = $derived(accounts.find((a) => a.id === accountId))
 
   function displayName(f: Folder): string {
-    if (f.name.toUpperCase() === 'INBOX') return m.folder_name_inbox()
-    const delim = f.delimiter ?? '/'
-    const parts = f.name.split(delim)
-    return parts[parts.length - 1] || f.name
+    return displayFolderName(f.name, titled.get(f.name), f.delimiter)
   }
 
   /** Indent depth — counts the path delimiters so subfolders nest
@@ -113,7 +112,8 @@
   let visibleFolders = $derived.by(() => {
     const q = filterText.trim().toLowerCase()
     if (!q) return sortedFolders
-    return sortedFolders.filter((f) => f.name.toLowerCase().includes(q))
+    // What is on screen, or the name on the server.
+    return sortedFolders.filter((f) => `${displayName(f)}\n${f.name}`.toLowerCase().includes(q))
   })
 
   function onPickFolder(name: string) {

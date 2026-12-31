@@ -545,18 +545,37 @@
     display: flex;
     align-items: center;
   }
+  /* The buttons of a row are inside its highlight, also while the pointer
+     is on them or their menu is open.  They lie on its text, so they need
+     the same colour without transparency. */
+  .uk-nw {
+    --uk-nw-bg: color-mix(in oklab, var(--uk-ink) 6%, var(--uk-chrome));
+  }
+  .uk-nw:has(> .uk-nr.on) {
+    --uk-nw-bg: color-mix(in oklab, var(--uk-acc) 13%, var(--uk-chrome));
+  }
+  .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))) > .uk-nr {
+    background: var(--uk-nw-bg);
+    color: var(--uk-ink);
+  }
+  .uk-nw > .uk-nr.on.on {
+    color: var(--uk-acc-t);
+  }
   .uk-nw .uk-hov {
     position: absolute;
     right: 3px;
     opacity: 0;
-    background: var(--uk-chrome);
+    background: var(--uk-nw-bg);
   }
-  .uk-nw:hover .uk-hov,
-  .uk-nw .uk-hov:focus-visible,
-  .uk-nw .uk-hov.on {
+  .uk-nw .uk-hov:is(:hover, .on) {
+    background: color-mix(in oklab, var(--uk-ink) 8%, var(--uk-nw-bg));
+    color: var(--uk-ink);
+  }
+  .uk-nw:is(:hover, :has(> .uk-hov.on)) .uk-hov,
+  .uk-nw .uk-hov:focus-visible {
     opacity: 1;
   }
-  .uk-nw:hover .uk-n {
+  .uk-nw:is(:hover, :has(> .uk-hov:is(.on, :focus-visible))):has(> .uk-hov) .uk-n {
     visibility: hidden;
   }
   .uk-dot {

@@ -23,7 +23,7 @@
   import { onDestroy, onMount, untrack, type Snippet } from 'svelte'
   import Icon from './Icon.svelte'
   import AddressAutocomplete from './AddressAutocomplete.svelte'
-  import { displayFolderName } from './unifiedFolders'
+  import { folderRolesStore } from './folderRolesStore.svelte'
   import { m } from '../paraglide/messages'
 
   export type SearchScope = {
@@ -385,7 +385,7 @@
       <button
         class={[scope === 'current' && 'on']}
         aria-pressed={scope === 'current'}
-        title={m.search_scope_current({ folder: displayFolderName(currentFolder) })}
+        title={m.search_scope_current({ folder: folderRolesStore.nameOf(accountId, currentFolder) })}
         onclick={() => setScope('current')}
       >
         {m.search_scope_this()}

@@ -1,3 +1,4 @@
+import type { FolderRole } from './folderRole'
 import { m } from '../paraglide/messages'
 
 /**
@@ -49,30 +50,28 @@ export function unifiedSpecialKind(folder: string): UnifiedSpecialKind | null {
   }
 }
 
-/** Human-friendly display name for any folder string we might hold
- *  in `selectedFolder`. Sentinels and the literal `INBOX` translate
- *  via the locale catalogue so copy referencing the folder name
- *  reads consistently with the sidebar buttons in non-English UIs.
- *  Real IMAP folder names are server-provided data — passed through
- *  as the last path segment, matching the sidebar's `displayName`. */
-export function displayFolderName(folder: string): string {
-  switch (folder) {
-    case UNIFIED_SENT_FOLDER:
-      return m.folder_name_sent()
-    case UNIFIED_DRAFTS_FOLDER:
-      return m.folder_name_drafts()
-    case UNIFIED_JUNK_FOLDER:
-      return m.folder_name_junk()
-    case UNIFIED_ARCHIVE_FOLDER:
-      return m.folder_name_archive()
-    case UNIFIED_TRASH_FOLDER:
-      return m.folder_name_trash()
-  }
+const ROLE_NAMES: Record<FolderRole, () => string> = {
+  inbox: m.folder_name_inbox,
+  drafts: m.folder_name_drafts,
+  sent: m.folder_name_sent,
+  flagged: m.folder_name_flagged,
+  archive: m.folder_name_archive,
+  junk: m.folder_name_junk,
+  trash: m.folder_name_trash,
+}
+
+/** The name of a folder on screen.  A unified view and a folder with a
+ *  role from `titledFolders` have one in the language of the app.  Any
+ *  other name is the user's own and only loses the path before it.
+ *
+ *  Who only has the name of a folder asks `folderRolesStore.nameOf`. */
+export function displayFolderName(
+  folder: string,
+  role?: FolderRole,
+  delimiter: string | null = null,
+): string {
+  const known = unifiedSpecialKind(folder) ?? role
+  if (known) return ROLE_NAMES[known]()
   if (folder.toUpperCase() === 'INBOX') return m.folder_name_inbox()
-  // Real IMAP folders: strip the hierarchy prefix so "INBOX/Work"
-  // shows as "Work". We don't have the server's delimiter here, so
-  // fall back to `/` — matches the sidebar's behaviour when a folder
-  // didn't advertise one.
-  const parts = folder.split('/')
-  return parts[parts.length - 1] || folder
+  return folder.split(delimiter || '/').at(-1) || folder
 }
