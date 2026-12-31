@@ -164,7 +164,7 @@
   }
 </script>
 
-<div class="flex h-screen flex-col bg-sheet text-ink">
+<div class="flex h-full flex-col bg-sheet text-ink">
   <MailView
     {accountId}
     {folder}

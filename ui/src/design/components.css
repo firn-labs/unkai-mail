@@ -466,10 +466,11 @@
   /* The panel opens over the field, but never leaves the window.
      `--uk-find-mid` is the middle of the field, set by the top bar. */
   .uk-find-panel {
-    --uk-find-w: min(720px, 100% - 24px);
+    --uk-find-r: calc(12px + var(--uk-win-w));
+    --uk-find-w: min(720px, 100% - 12px - var(--uk-find-r));
     width: var(--uk-find-w);
     top: 8px;
-    left: clamp(12px, var(--uk-find-mid, 100%) - var(--uk-find-w) / 2, 100% - var(--uk-find-w) - 12px);
+    left: clamp(12px, var(--uk-find-mid, 100%) - var(--uk-find-w) / 2, 100% - var(--uk-find-w) - var(--uk-find-r));
   }
   .uk-find:hover {
     box-shadow: inset 0 0 0 1px var(--uk-line2);
@@ -959,7 +960,7 @@
     display: grid;
     place-items: center;
     /* A dialog can be higher than a small window. */
-    padding: 16px 0;
+    padding: max(16px, var(--uk-win-h)) 0;
     overflow-y: auto;
   }
   .uk-menu {
@@ -1162,10 +1163,11 @@
 
   /* ── The shell ── */
   .uk-app {
+    --uk-top-h: 56px;
     height: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 56px minmax(0, 1fr) 56px;
+    grid-template-rows: var(--uk-top-h) minmax(0, 1fr) 56px;
     background: var(--uk-chrome);
   }
   /* Without the line of the day the page reaches down to the edge, and the
@@ -1173,7 +1175,7 @@
   :where(html:not([data-narrow~='900'])) {
     .uk-app.flat {
       position: relative;
-      grid-template-rows: 56px minmax(0, 1fr) 12px;
+      grid-template-rows: var(--uk-top-h) minmax(0, 1fr) 12px;
     }
     .uk-app.flat .uk-side {
       margin-bottom: 44px;
@@ -1192,9 +1194,71 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 0 12px;
+    padding: 0 calc(12px + var(--uk-win-w)) 0 12px;
     position: relative;
     z-index: 30;
+  }
+
+  /* ── The window frame on Windows (WindowFrame.svelte) ── */
+  /* The room of the window buttons.  Zero where the system draws the frame,
+     so whatever keeps clear of them can always count with it.  The width is
+     `FRAME_BUTTONS_WIDTH` in `windowFrame.ts`. */
+  :root {
+    --uk-win-w: 0px;
+    --uk-win-h: 0px;
+  }
+  :root[data-frame] {
+    --uk-win-w: 132px;
+    --uk-win-h: 56px;
+  }
+  /* No top bar there: a strip above the content */
+  :root[data-frame='popout'] {
+    --uk-win-h: 40px;
+  }
+  :root[data-frame='popout'] #app {
+    padding-top: var(--uk-win-h);
+  }
+  /* Over everything, as a title bar is: also over dialogs, the lock screen
+     and `FullscreenState` (1000). */
+  .uk-win,
+  .uk-win-drag {
+    position: fixed;
+    top: 0;
+    z-index: 1001;
+    height: var(--uk-win-h);
+  }
+  .uk-win {
+    right: 0;
+    width: var(--uk-win-w);
+    display: flex;
+    color: var(--uk-ink2);
+  }
+  .uk-win button {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    transition:
+      background-color 0.14s var(--uk-ease),
+      color 0.14s var(--uk-ease);
+  }
+  .uk-win button:hover {
+    background: var(--uk-hover);
+    color: var(--uk-ink);
+  }
+  .uk-win button:active {
+    background: var(--uk-press);
+  }
+  .uk-win button.d:hover {
+    background: var(--uk-err-bg);
+    color: var(--uk-err);
+  }
+  .uk-win-drag {
+    left: 0;
+    right: var(--uk-win-w);
+  }
+  /* The top bar moves the window itself, unless something lies over it. */
+  :where(body:has(.uk-top):not(:has(.uk-full, .uk-veil.dim, [aria-modal='true']))) .uk-win-drag {
+    display: none;
   }
 
   /* "White background": the page of the mail as its sender saw it, also
@@ -1841,12 +1905,6 @@
       inset: 0;
       z-index: 47;
     }
-    .uk-find {
-      flex-basis: 200px;
-    }
-    .uk-find .uk-kbd {
-      display: none;
-    }
     .uk-prof {
       width: 200px;
     }
@@ -1857,14 +1915,25 @@
     .uk-list {
       width: 348px;
     }
-    .uk-tab {
-      padding: 0 10px;
-    }
     .uk-hid-m {
       display: none;
     }
     .uk-doc {
       padding: 24px 28px 48px;
+    }
+  }
+  /* The top bar has steps of its own (`data-narrow-bar`), because the window
+     buttons take some of its width on Windows. */
+  :where([data-narrow-bar~='1330']) {
+    /* The field gives way before the tabs do. */
+    .uk-find {
+      flex: 1 99 200px;
+    }
+    .uk-find .uk-kbd {
+      display: none;
+    }
+    .uk-tab {
+      padding: 0 10px;
     }
   }
   :where([data-narrow~='1120']) {
@@ -1929,17 +1998,11 @@
       inset: 0;
       z-index: 39;
     }
-    .uk-prof .uk-el {
-      display: none;
-    }
     /* A menu of the bar would be cut off if the bar scrolled. */
     .uk-bar {
       height: auto;
       min-height: 56px;
       flex-wrap: wrap;
-    }
-    .uk-tab {
-      padding: 0 7px;
     }
     .uk-main {
       padding-left: 12px;
@@ -1957,10 +2020,23 @@
       display: none;
     }
   }
+  :where([data-narrow-bar~='900']) {
+    .uk-prof .uk-el {
+      display: none;
+    }
+    .uk-tab {
+      padding: 0 7px;
+    }
+  }
   /* Here the tabs no longer fit next to the search. */
-  :where([data-narrow~='820']) {
+  :where([data-narrow-bar~='820']) {
     .uk-app {
-      grid-template-rows: 100px minmax(0, 1fr) 56px;
+      --uk-top-h: 100px;
+    }
+    /* Below the window buttons, where it can be as wide as the window */
+    .uk-find-panel {
+      --uk-find-r: 12px;
+      top: max(8px, var(--uk-win-h));
     }
     .uk-top {
       flex-wrap: wrap;

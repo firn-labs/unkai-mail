@@ -231,7 +231,7 @@
   })
 </script>
 
-<div class="h-screen w-screen flex flex-col bg-sheet text-ink">
+<div class="h-full w-screen flex flex-col bg-sheet text-ink">
   {#if loadError}
     <div class="flex-1 flex items-center justify-center text-sm text-err p-6">
       {loadError}

@@ -471,7 +471,7 @@
   {/if}
 
   <div
-    class="flex max-h-[min(440px,calc(100vh-260px))] min-h-0 flex-col overflow-hidden shadow-[inset_0_1px_0_var(--uk-line)]"
+    class="flex max-h-[min(440px,calc(100vh-260px-var(--uk-win-h)))] min-h-0 flex-col overflow-hidden shadow-[inset_0_1px_0_var(--uk-line)]"
   >
     {#if query.trim()}
       {@render results?.()}

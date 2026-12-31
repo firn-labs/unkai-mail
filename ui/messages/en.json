@@ -2600,5 +2600,9 @@
   "settings_design_icon_hint": "Affects the tray icon, the window titlebar, and (on Windows) the taskbar entry. The icon of the program file in your file manager stays the same.",
   "maillist_filter_older": "Search older mail",
   "shell_close_sidebar": "Close the sidebar",
-  "sidebar_move_other_account": "Mail can only be moved to folders of its own account."
+  "sidebar_move_other_account": "Mail can only be moved to folders of its own account.",
+  "window_minimize": "Minimize",
+  "window_maximize": "Maximize",
+  "window_restore": "Restore",
+  "window_close": "Close"
 }

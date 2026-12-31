@@ -40,6 +40,7 @@ Each of these was a real bug. Check them after touching the file.
 | Opening the calendar shows the current time without scrolling | `CalendarGrid.svelte` (`startAtNow`) |
 | All buttons of the Compose footer stay visible in a narrow window; below 680 px the labels of Insert, Encrypt and Sign go away | `Compose.svelte` |
 | The hover actions of a mail row cover only its first line, so the button that opens the thread stays clickable | `design/components.css` (`.uk-mr .uk-qa`) |
+| On Windows nothing lies under the window buttons, also with an open dialog, at 140 % and in a narrow window | `design/components.css` (`--uk-win-w`, `--uk-win-h`) |
 | The app icon choices are boxes of equal size, also with a long name | `SettingsView.svelte` |
 
 ## Where things are
@@ -47,6 +48,7 @@ Each of these was a real bug. Check them after touching the file.
 | Area | Start here |
 |---|---|
 | Shell, top bar, line of the day | `App.svelte`, `TopBar.svelte`, `DayHorizon.svelte`, `DayPanel.svelte` |
+| Window buttons on Windows | `WindowFrame.svelte`, `windowFrame.ts` |
 | Mail | `Sidebar.svelte`, `MailList.svelte`, `MailView.svelte`, `Compose.svelte` |
 | Calendar | `CalendarView.svelte`, `CalendarGrid.svelte`, `MiniMonth.svelte`, `EventEditor.svelte` |
 | Notes, contacts, tasks (list and page) | `NotesView.svelte`, `ContactsView.svelte`, `TasksView.svelte` |

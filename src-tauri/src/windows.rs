@@ -30,6 +30,25 @@ pub fn is_primary_label(label: &str) -> bool {
     label == "main" || label.starts_with("profile-")
 }
 
+/// Take the system title bar off a primary window on Windows, where the
+/// page draws the buttons and moves the window itself
+/// (`ui/src/lib/windowFrame.ts`).  Shadow, round corners, resizing at the
+/// edges and snapping stay.  Call it before the first `show()`, or the
+/// title bar flashes up.
+///
+/// Popouts are created without the title bar in `openPopout()`; windows
+/// with foreign pages keep it.
+#[cfg(windows)]
+pub fn use_own_frame(win: &WebviewWindow) {
+    if let Err(e) = win.set_decorations(false) {
+        tracing::warn!("window '{}' keeps the system title bar: {e}", win.label());
+    }
+}
+
+/// macOS and Linux draw the title bar themselves.
+#[cfg(not(windows))]
+pub fn use_own_frame(_win: &WebviewWindow) {}
+
 /// Show + unminimize + focus, with the #470 Linux decoration
 /// repair every un-hide needs.
 pub fn raise(win: &WebviewWindow) {
@@ -134,6 +153,8 @@ pub fn create_profile_window(
             )));
         }
     };
+
+    use_own_frame(&win);
 
     // The window icon follows the profile's own logo style.
     // `try_read` instead of a blocking read: this runs from async
@@ -618,5 +639,28 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Windows with foreign pages must never get rights over the window.
+    #[test]
+    fn only_windows_of_the_app_may_move_themselves() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/windows-frame.json"))
+                .expect("valid JSON");
+        assert_eq!(capability["platforms"], serde_json::json!(["windows"]));
+        assert!(capability.get("remote").is_none());
+        let labels: Vec<&str> = capability["windows"]
+            .as_array()
+            .expect("a list of labels")
+            .iter()
+            .filter_map(|label| label.as_str())
+            .collect();
+        assert!(labels.contains(&"main") && labels.contains(&"profile-*"));
+        for foreign in ["*", "att-*", "form-*", "share-*"] {
+            assert!(!labels.contains(&foreign), "{foreign}");
+        }
     }
 }

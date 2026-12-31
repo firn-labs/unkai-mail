@@ -21,7 +21,9 @@
    * From left to right: the profile of this window with its menu, one tab
    * per area, the mail search, light / dark and the settings.  The accounts
    * are not here: they are the first level of the folder tree
-   * (`Sidebar.svelte`).
+   * (`Sidebar.svelte`).  On Windows it is also the title bar: its free area
+   * moves the window, and the window buttons sit at its right end
+   * (`WindowFrame.svelte`).
    *
    * Mounted once around every view, so the unread numbers and the Talk poll
    * keep running when the user changes the area.
@@ -38,6 +40,7 @@
   import ProfileGlyph from './ProfileGlyph.svelte'
   import { profileStore } from './profileStore.svelte'
   import { updater, updateBadgeVisible } from './updaterStore.svelte'
+  import { dragRegion } from './windowFrame'
   import { m } from '../paraglide/messages'
 
   interface Props {
@@ -229,6 +232,7 @@
 
 <header
   class="uk-top"
+  {@attach dragRegion}
   bind:clientWidth={barWidth}
   style:--uk-find-mid={findMiddle === undefined ? undefined : `${findMiddle}px`}
 >
