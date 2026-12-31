@@ -24,6 +24,7 @@
   import Icon from './Icon.svelte'
   import AddressAutocomplete from './AddressAutocomplete.svelte'
   import DateField from './DateField.svelte'
+  import { PAST_DAYS } from './dateSuggestions'
   import { folderRolesStore } from './folderRolesStore.svelte'
   import { m } from '../paraglide/messages'
 
@@ -453,6 +454,7 @@
         <DateField
           id="search-adv-after"
           value={parsed.after}
+          suggestions={PAST_DAYS}
           onchange={(after) => updateField({ after })}
         />
       </div>
@@ -461,6 +463,7 @@
         <DateField
           id="search-adv-before"
           value={parsed.before}
+          suggestions={PAST_DAYS}
           onchange={(before) => updateField({ before })}
         />
       </div>

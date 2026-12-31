@@ -20,6 +20,7 @@
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
   import DateField from './DateField.svelte'
+  import { UPCOMING_DAYS } from './dateSuggestions'
   import Icon from './Icon.svelte'
   import Select from './Select.svelte'
   import SearchInput from './SearchInput.svelte'
@@ -696,7 +697,7 @@
   <div class="uk-lab">
     <span>{m.tasks_view_reminder()}</span>
     <div class="grid grid-cols-[minmax(0,1fr)_112px_auto] gap-2">
-      <DateField id="{id}-date" ariaLabel={m.tasks_view_reminder_date()} bind:value={value.date} />
+      <DateField id="{id}-date" ariaLabel={m.tasks_view_reminder_date()} suggestions={UPCOMING_DAYS} bind:value={value.date} />
       <TimeField id="{id}-time" ariaLabel={m.tasks_view_reminder_time()} bind:value={value.time} />
       {#if value.date || value.time}
         <button
