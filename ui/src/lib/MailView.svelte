@@ -30,9 +30,10 @@
   import { parseFromHeader, senderLabel } from './fromHeader'
   import { extensionLabel } from './names'
   import Icon, { type IconName } from './Icon.svelte'
-  import { formatReminderTime, reminderFromInput, reminderPresets } from './mailReminders'
+  import { formatReminderTime } from './mailReminders'
   import ThreadStrip, { type ThreadMail } from './ThreadStrip.svelte'
   import PasswordInput from './PasswordInput.svelte'
+  import ReminderField from './ReminderField.svelte'
   import CryptoChips from './CryptoChips.svelte'
   import AttachmentThumb, { seedThumbFromBase64 } from './AttachmentThumb.svelte'
   import CalendarInviteCard, { type InviteSummary } from './CalendarInviteCard.svelte'
@@ -1516,7 +1517,6 @@
   let menu = $state<'more' | 'reminder' | null>(null)
   /** Where the reminder menu starts: below its button. */
   let menuLeft = $state(0)
-  let reminderInput = $state('')
   $effect(() => {
     if (!menu) return
     const close = () => (menu = null)
@@ -1645,7 +1645,6 @@
               onmousedown={(e) => menu === 'reminder' && e.stopPropagation()}
               onclick={(e) => {
                 menuLeft = e.currentTarget.offsetLeft
-                reminderInput = ''
                 menu = menu === 'reminder' ? null : 'reminder'
               }}
             >
@@ -1686,39 +1685,7 @@
             tabindex="-1"
             onmousedown={(e) => e.stopPropagation()}
           >
-            <p class="uk-sm uk-m px-2.5 py-1.5">
-              {shownReminder ? m.mail_reminder_set_for({ time: formatReminderTime(shownReminder) }) : m.mail_reminder_label()}
-            </p>
-            {#each reminderPresets() as preset (preset.label)}
-              <button class="uk-mi" role="menuitem" onclick={() => void setReminder(preset.when)}>
-                <span class="uk-grow">{preset.label}</span>
-                <span class="uk-sm uk-m">
-                  {new Date(preset.when * 1000).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              </button>
-            {/each}
-            <div class="uk-ms"></div>
-            <div class="uk-lab px-2.5 pb-2 pt-1">
-              <label for="reader-reminder">{m.mail_reminder_custom_label()}</label>
-              <div class="uk-r">
-                <input id="reader-reminder" type="datetime-local" class="uk-fld h-8! text-[13px]!" bind:value={reminderInput} />
-                <button
-                  class="uk-ib t"
-                  title={m.mail_reminder_set_custom()}
-                  aria-label={m.mail_reminder_set_custom()}
-                  disabled={!reminderInput}
-                  onclick={() => {
-                    const when = reminderFromInput(reminderInput)
-                    if (when !== null) void setReminder(when)
-                  }}
-                >
-                  <Icon name="check" size={16} />
-                </button>
-              </div>
-            </div>
-            {#if shownReminder}
-              <button class="uk-mi d" role="menuitem" onclick={() => void setReminder(null)}>{m.mail_reminder_remove()}</button>
-            {/if}
+            <ReminderField current={shownReminder} onset={(when) => void setReminder(when)} />
           </div>
         {:else if menu === 'more'}
           <div class="uk-menu right-3.5 top-full w-[300px]" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>

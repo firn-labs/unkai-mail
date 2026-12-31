@@ -62,7 +62,6 @@
     "@tiptap/suggestion": "^3.35.3",
     "codemirror": "^6.0.2",
     "dompurify": "^3.5.2",
-    "emoji-picker-element": "^1.29.1",
     "marked": "^18.4.4",
     "svelte-tiptap": "^3.0.1"
   },

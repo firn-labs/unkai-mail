@@ -57,7 +57,7 @@ The following packages are distributed under the MIT License:
 **npm packages**: `@tauri-apps/api`, `@tauri-apps/plugin-autostart`,
 `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-notification`,
 `@tiptap/core` and every `@tiptap/extension-*`, `@tiptap/pm`,
-`@tiptap/starter-kit`, `@tiptap/suggestion`, `emoji-picker-element`,
+`@tiptap/starter-kit`, `@tiptap/suggestion`,
 `svelte-tiptap`, `codemirror`, `@codemirror/lang-markdown`,
 `@codemirror/state`, `@codemirror/view`, `@codemirror/commands`,
 `@codemirror/language`, `@codemirror/autocomplete`, `@lezer/highlight`,
@@ -67,6 +67,9 @@ The following packages are distributed under the MIT License:
 `@tailwindcss/typography`, `@tailwindcss/vite`, `@tsconfig/svelte`,
 `@types/dompurify`, `@types/node`, `@inlang/paraglide-js`,
 `svelte`, `svelte-check`, `tailwindcss`, `vite`, `vitest`.
+
+**Data**: the emoji lists in `ui/src/lib/emoji/`, made from
+`emojibase-data` (Copyright (c) 2017-2019 Miles Johnson).
 
 Several of these are dual-licensed `MIT OR Apache-2.0`; we list each
 package only under its first applicable section here.

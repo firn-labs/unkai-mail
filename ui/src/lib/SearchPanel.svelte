@@ -23,6 +23,8 @@
   import { onDestroy, onMount, untrack, type Snippet } from 'svelte'
   import Icon from './Icon.svelte'
   import AddressAutocomplete from './AddressAutocomplete.svelte'
+  import DateField from './DateField.svelte'
+  import { PAST_DAYS } from './dateSuggestions'
   import { folderRolesStore } from './folderRolesStore.svelte'
   import { m } from '../paraglide/messages'
 
@@ -449,22 +451,20 @@
       </div>
       <div class="uk-lab">
         <label for="search-adv-after">{m.search_adv_after()}</label>
-        <input
+        <DateField
           id="search-adv-after"
-          type="date"
-          class="uk-fld"
           value={parsed.after}
-          onchange={(e) => updateField({ after: e.currentTarget.value })}
+          suggestions={PAST_DAYS}
+          onchange={(after) => updateField({ after })}
         />
       </div>
       <div class="uk-lab">
         <label for="search-adv-before">{m.search_adv_before()}</label>
-        <input
+        <DateField
           id="search-adv-before"
-          type="date"
-          class="uk-fld"
           value={parsed.before}
-          onchange={(e) => updateField({ before: e.currentTarget.value })}
+          suggestions={PAST_DAYS}
+          onchange={(before) => updateField({ before })}
         />
       </div>
     </div>

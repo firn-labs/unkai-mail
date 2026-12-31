@@ -11,7 +11,7 @@
 
   import * as api from './api'
   import type { ImportContactsReport } from './api/types'
-  import { anchorRect, clampToViewport, cursorAnchor } from './coords'
+  import { anchorRect, clampToViewport, cursorAnchor, keepOnScreen } from './coords'
   import { formatError } from './errors'
   import { formatAddress } from './fromHeader'
   import { m } from '../paraglide/messages'
@@ -2146,20 +2146,14 @@
               <input class="uk-fld" bind:value={formNickname} placeholder={m.contact_form_placeholder_nickname()} />
             </label>
             <div class="grid grid-cols-2 gap-3">
-              <label class="uk-lab">
+              <div class="uk-lab">
                 <span>{m.contact_form_label_birthday()}</span>
-                <DateField
-                  ariaLabel={m.contact_form_label_birthday()}
-                  bind:value={formBirthday}
-                />
-              </label>
-              <label class="uk-lab">
+                <DateField ariaLabel={m.contact_form_label_birthday()} bind:value={formBirthday} />
+              </div>
+              <div class="uk-lab">
                 <span>{m.contact_form_label_anniversary()}</span>
-                <DateField
-                  ariaLabel={m.contact_form_label_anniversary()}
-                  bind:value={formAnniversary}
-                />
-              </label>
+                <DateField ariaLabel={m.contact_form_label_anniversary()} bind:value={formAnniversary} />
+              </div>
             </div>
             <label class="uk-lab">
               <span>{m.contact_form_label_gender()}</span>
@@ -2608,17 +2602,19 @@
 {#if emojiPickerFor}
   {const pickerList = $derived(mailingLists.find((l) => l.id === emojiPickerFor))}
   {#if pickerList}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
-      class="z-40"
-      style="position: fixed; top: {emojiPickerTop}px; left: {emojiPickerLeft}px;"
+      class="uk-menu fixed! min-w-0! p-0!"
+      style="top: {emojiPickerTop}px; left: {emojiPickerLeft}px;"
       role="menu"
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onmousedown={(e) => e.stopPropagation()}
-      onkeydown={(e) => { if (e.key === 'Escape') emojiPickerFor = null }}
+      {@attach keepOnScreen}
     >
       <EmojiPicker
         value={pickerList.emoji}
+        onclose={() => (emojiPickerFor = null)}
         onpick={(emoji) => void pickMailingListEmoji(pickerList, emoji)}
       />
     </div>
@@ -2661,7 +2657,7 @@
       </label>
       <div class="uk-lab">
         <span>{m.mailing_lists_new_emoji()}</span>
-        <EmojiPicker value={newListForm.emoji} widthClass="w-full" onpick={(emoji) => (newListForm!.emoji = emoji)} />
+        <EmojiPicker value={newListForm.emoji} autofocus={false} widthClass="w-full" onpick={(emoji) => (newListForm!.emoji = emoji)} />
       </div>
       {#if newListError}
         <div class="uk-note err" role="alert"><span class="uk-tx">{newListError}</span></div>

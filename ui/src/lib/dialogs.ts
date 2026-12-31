@@ -17,6 +17,31 @@ export function closeOnEscape(close: () => void): Attachment<HTMLElement> {
   }
 }
 
+/** The open pickers, the last opened one at the end. */
+const pickers: (() => void)[] = []
+
+function closeLastPicker(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  pickers.at(-1)?.()
+}
+
+/** Closes a picker with Escape, wherever the focus is, and nothing else: not
+ *  the dialog, the menu or the view around it.  So it listens on the window,
+ *  before all of them.  Of several pickers the last opened one closes. */
+export function closePickerOnEscape(close: () => void): Attachment<HTMLElement> {
+  return () => {
+    // A function of its own, as the same one can be there twice.
+    const entry = () => close()
+    if (pickers.push(entry) === 1) window.addEventListener('keydown', closeLastPicker, true)
+    return () => {
+      pickers.splice(pickers.indexOf(entry), 1)
+      if (!pickers.length) window.removeEventListener('keydown', closeLastPicker, true)
+    }
+  }
+}
+
 /** Everything Escape closes first. */
 const ON_TOP =
   ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .uk-menu, .uk-veil, .uk-side-veil, .uk-day-veil):not(.uk-cmp)'

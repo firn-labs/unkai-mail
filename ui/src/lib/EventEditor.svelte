@@ -38,6 +38,8 @@
   import { formatError } from './errors'
   import Icon from './Icon.svelte'
   import DateField from './DateField.svelte'
+  import { UPCOMING_DAYS } from './dateSuggestions'
+  import { localDate, localTime } from './dateInput'
   import TimeField from './TimeField.svelte'
   import Select from './Select.svelte'
   import EmailKindChip from './EmailKindChip.svelte'
@@ -1032,31 +1034,16 @@
   }
 
   // ── datetime / date helpers ─────────────────────────────────
-  /** `Date` → `YYYY-MM-DD` in the user's *local* zone (split-
-   *  picker date half).  Note this is local-zone unlike the
-   *  earlier all-day-only `toDateInput` helper which was UTC-
-   *  based — both timed and all-day flows now go through the
-   *  same date string and the save path interprets it
-   *  appropriately. */
-  function toLocalDateInput(d: Date): string {
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  }
-  /** `Date` → `HH:MM` in the user's local zone. */
   /** The days of an all-day event are days in UTC, wherever the user
    *  is.  It has no times, so switching to a timed event offers the
    *  usual ones. */
   function initialDate(d: Date): string {
-    return event && initialAllDay ? d.toISOString().slice(0, 10) : toLocalDateInput(d)
+    return event && initialAllDay ? d.toISOString().slice(0, 10) : localDate(d)
   }
   function initialTime(d: Date): string {
-    return initialAllDay ? '' : toLocalTimeInput(d)
+    return initialAllDay ? '' : localTime(d)
   }
 
-  function toLocalTimeInput(d: Date): string {
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
   /** Combine a local `YYYY-MM-DD` + `HH:MM` into a `Date`. */
   function fromLocalSplit(date: string, time: string): Date {
     // Browsers parse `YYYY-MM-DDTHH:MM` (no offset) as local
@@ -1600,20 +1587,20 @@
         <div class={['grid gap-3', allDay ? 'grid-cols-2' : 'grid-cols-[minmax(0,1fr)_112px]']}>
           <div class="uk-lab">
             <span>{m.event_editor_start()}</span>
-            <DateField id="event-start-date" ariaLabel={m.event_editor_start_date()} bind:value={startDate} />
+            <DateField id="event-start-date" ariaLabel={m.event_editor_start_date()} required suggestions={UPCOMING_DAYS} bind:value={startDate} />
           </div>
           {#if !allDay}
             <div class="self-end">
-              <TimeField id="event-start-time" ariaLabel={m.event_editor_start_time()} bind:value={startTime} />
+              <TimeField id="event-start-time" ariaLabel={m.event_editor_start_time()} required bind:value={startTime} />
             </div>
           {/if}
           <div class="uk-lab">
             <span>{m.event_editor_end()}</span>
-            <DateField id="event-end-date" ariaLabel={m.event_editor_end_date()} bind:value={endDate} />
+            <DateField id="event-end-date" ariaLabel={m.event_editor_end_date()} required suggestions={UPCOMING_DAYS} min={startDate} bind:value={endDate} />
           </div>
           {#if !allDay}
             <div class="self-end">
-              <TimeField id="event-end-time" ariaLabel={m.event_editor_end_time()} bind:value={endTime} />
+              <TimeField id="event-end-time" ariaLabel={m.event_editor_end_time()} required bind:value={endTime} />
             </div>
           {/if}
         </div>
@@ -1871,10 +1858,10 @@
               start={begins}
               end={ends}
               onpick={(from, to) => {
-                startDate = toLocalDateInput(from)
-                startTime = toLocalTimeInput(from)
-                endDate = toLocalDateInput(to)
-                endTime = toLocalTimeInput(to)
+                startDate = localDate(from)
+                startTime = localTime(from)
+                endDate = localDate(to)
+                endTime = localTime(to)
               }}
             />
           </div>

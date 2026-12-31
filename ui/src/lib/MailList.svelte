@@ -24,7 +24,8 @@
   import { contactsStore, contactPhotoSrc } from './contactsStore.svelte'
   import { parseFromHeader, senderLabel } from './fromHeader'
   import { dayHeading, rowTime } from './mailGroups'
-  import { formatReminderTime, reminderFromInput, reminderPresets } from './mailReminders'
+  import ReminderField from './ReminderField.svelte'
+  import { formatReminderTime } from './mailReminders'
   import SelectionBar from './SelectionBar.svelte'
   import { removals } from './undo.svelte'
   import MoveFolderPicker from './MoveFolderPicker.svelte'
@@ -1585,8 +1586,6 @@
 
   function openMenuFor(env: EmailEnvelope, at: { x: number; y: number }) {
     contextMenu = { ...at, env }
-    // #415: fresh menu, fresh custom-reminder input.
-    reminderCustomValue = ''
   }
 
   function closeContextMenu() {
@@ -1754,11 +1753,6 @@
 
   // ── Message reminders (#415) ───────────────────────────────────
 
-  /** Value of the custom `datetime-local` input in the context
-   *  menu's reminder section.  Reset whenever a menu opens so a
-   *  half-typed time from one mail doesn't leak into the next. */
-  let reminderCustomValue = $state('')
-
   /** Set (or clear, with `null`) the reminder on a message.
    *  Optimistic like the pin toggle — the row marker updates
    *  immediately and rolls back if the cache write fails. */
@@ -1776,11 +1770,6 @@
       console.warn('set_message_reminder failed:', e)
       env.reminder_at = prev
     }
-  }
-
-  function setCustomReminder(env: EmailEnvelope) {
-    const when = reminderFromInput(reminderCustomValue)
-    if (when !== null) void setEnvelopeReminder(env, when)
   }
 
   /** Encryption and signature (#57, #644) as one mark.  Not checked yet
@@ -2282,40 +2271,13 @@
     {#if !archived}
     <div class="uk-ms"></div>
     <!-- Reminder (#415) -->
-    <p class="uk-sm uk-m px-2.5 py-1.5">
-      {contextMenu.env.reminder_at
-        ? m.mail_reminder_set_for({ time: formatReminderTime(contextMenu.env.reminder_at) })
-        : m.mail_reminder_label()}
-    </p>
-    <div class="uk-r flex-wrap gap-1.5! px-2.5 pb-2">
-      {#each reminderPresets() as preset (preset.label)}
-        <button class="uk-btn sml px-2.5!" onclick={() => contextMenu && void setEnvelopeReminder(contextMenu.env, preset.when)}>
-          {preset.label}
-        </button>
-      {/each}
-    </div>
-    <div class="uk-r px-2.5 pb-2">
-      <input
-        type="datetime-local"
-        class="uk-fld h-8! text-[13px]!"
-        bind:value={reminderCustomValue}
-        aria-label={m.mail_reminder_custom_label()}
+    <!-- A half-typed time of one mail must not go to the next. -->
+    {#key contextMenu}
+      <ReminderField
+        current={contextMenu.env.reminder_at ?? null}
+        onset={(when) => contextMenu && void setEnvelopeReminder(contextMenu.env, when)}
       />
-      <button
-        class="uk-ib t"
-        title={m.mail_reminder_set_custom()}
-        aria-label={m.mail_reminder_set_custom()}
-        disabled={!reminderCustomValue}
-        onclick={() => contextMenu && setCustomReminder(contextMenu.env)}
-      >
-        <Icon name="check" size={16} />
-      </button>
-    </div>
-    {#if contextMenu.env.reminder_at}
-      <button class="uk-mi d" onclick={() => contextMenu && void setEnvelopeReminder(contextMenu.env, null)}>
-        {m.mail_reminder_remove()}
-      </button>
-    {/if}
+    {/key}
     {/if}
     <div class="uk-ms"></div>
     <button

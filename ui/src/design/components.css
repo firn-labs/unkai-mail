@@ -1336,6 +1336,53 @@
   .uk-mm .o {
     color: var(--uk-muted);
   }
+  /* As a picker (CalendarSheet, TimeColumns): larger, with a picked one */
+  .uk-mm.l {
+    font-size: 14px;
+    line-height: 32px;
+    gap: 2px;
+  }
+  .uk-mm.l > span {
+    font-size: 12px;
+    line-height: 26px;
+  }
+  .uk-mm.l :is(button, [role="option"]) {
+    height: 32px;
+    border-radius: 7px;
+  }
+  .uk-mm.l [role="option"]:hover {
+    background: var(--uk-hover);
+  }
+  .uk-mm.l .on,
+  .uk-mm.l .on:hover {
+    background: var(--uk-acc);
+    color: var(--uk-acc-ink);
+    font-weight: 600;
+  }
+
+  /* ── Emoji picker ── */
+  .uk-emo {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+    grid-auto-rows: 36px;
+  }
+  .uk-emo button {
+    height: 36px;
+    border-radius: 8px;
+    font-size: 22px;
+    line-height: 36px;
+    text-align: center;
+  }
+  .uk-emo button:hover {
+    background: var(--uk-hover);
+  }
+  /* The list would cut off a ring around it. */
+  .uk-emo button:focus-visible {
+    outline-offset: -2px;
+  }
+  .uk-emo button.on {
+    background: var(--uk-soft);
+  }
 
   /* ── Settings ── */
   .uk-set {

@@ -70,7 +70,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 ### 6. Fields
 
 - `uk-fld` for a field with a frame, `uk-bare` for one that is part of a page (title of a note, subject of a mail). `uk-lab` puts the label above it. A label is always visible, a placeholder is only an example.
-- `Select` for every dropdown, `DateField` and `TimeField` for dates, `PasswordInput` for passwords, `uk-cb` / `uk-rb` / `uk-sw` for boxes, radios and switches, `uk-seg` for two to four choices that are always visible.
+- `Select` for every dropdown, `DateField`, `TimeField` and `DateTimeField` for dates and times, `EmojiPicker` for emojis, `PasswordInput` for passwords, `uk-cb` / `uk-rb` / `uk-sw` for boxes, radios and switches, `uk-seg` for two to four choices that are always visible.
 - A mistake is shown at the field or in `.uk-note.err` above the buttons, never only in a message that goes away.
 
 ### 7. Notes and empty places
