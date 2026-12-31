@@ -1020,7 +1020,7 @@
   }
   /* Without the line of the day the page reaches down to the edge, and the
      time of the last sync moves below the side. */
-  @media (min-width: 901px) {
+  :where(html:not([data-narrow~='900'])) {
     .uk-app.flat {
       position: relative;
       grid-template-rows: 56px minmax(0, 1fr) 12px;
@@ -1584,7 +1584,7 @@
     border-radius: 8px;
   }
 
-  @media (max-width: 1330px) {
+  :where([data-narrow~='1330']) {
     .uk-find {
       flex-basis: 200px;
     }
@@ -1611,7 +1611,7 @@
       padding: 24px 28px 48px;
     }
   }
-  @media (max-width: 1120px) {
+  :where([data-narrow~='1120']) {
     .uk-find {
       flex: 0 0 40px;
       padding: 0 11px;
@@ -1648,7 +1648,7 @@
       margin: 0 4px;
     }
   }
-  @media (max-width: 900px) {
+  :where([data-narrow~='900']) {
     .uk-only-s {
       display: inline-grid;
     }
@@ -1701,7 +1701,7 @@
     }
   }
   /* Here the tabs no longer fit next to the search. */
-  @media (max-width: 820px) {
+  :where([data-narrow~='820']) {
     .uk-app {
       grid-template-rows: 100px minmax(0, 1fr) 56px;
     }
@@ -1718,7 +1718,7 @@
       margin-left: auto;
     }
   }
-  @media (max-width: 700px) {
+  :where([data-narrow~='700']) {
     .uk-read .uk-only-s {
       display: inline-grid;
     }

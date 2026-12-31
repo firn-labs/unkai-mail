@@ -334,14 +334,14 @@ impl Entry {
             self.set("CATEGORIES", tags.map(|tags| format!("CATEGORIES:{tags}")));
             changed = true;
         }
-        if before.due != after.due {
-            self.set_due(after.due, due_zone);
+        if (before.due, before.due_is_day) != (after.due, after.due_is_day) {
+            self.set_due(after.due, after.due_is_day, due_zone);
             changed = true;
         }
         changed
     }
 
-    fn set_due(&mut self, due: Option<DateTime<Utc>>, zone: Option<&str>) {
+    fn set_due(&mut self, due: Option<DateTime<Utc>>, is_day: bool, zone: Option<&str>) {
         let start = self.line("DTSTART").unwrap_or_default().to_string();
         let old = self.line("DUE").unwrap_or(&start).to_string();
         self.remove("DURATION");
@@ -349,7 +349,6 @@ impl Entry {
             self.remove("DUE");
             return;
         };
-        let is_day = is_date(&old) && due.time() == chrono::NaiveTime::MIN;
         let like = match zone.filter(|id| time_zone::find(id).is_some()) {
             Some(id) => format!("DUE;TZID={}:", param_value(id)),
             None => old,
@@ -733,8 +732,13 @@ mod tests {
 
     #[test]
     fn a_new_due_date_has_the_form_the_user_picked() {
-        let due =
-            |zone, due: &str| edit_a_task(TASK, zone, |task| task.due = Some(due.parse().unwrap()));
+        let due = |zone, due: &str| {
+            edit_a_task(TASK, zone, |task| {
+                assert!(task.due_is_day);
+                task.due = Some(due.parse().unwrap());
+                task.due_is_day = due.ends_with("T00:00:00Z");
+            })
+        };
         // Still a day.
         let new = due(Some("Europe/Berlin"), "2026-04-22T00:00:00Z");
         assert!(new.contains("DUE;VALUE=DATE:20260422\r\n"));
@@ -744,6 +748,13 @@ mod tests {
         assert!(new.contains("DUE;TZID=Europe/Berlin:20260422T103000\r\n"));
         assert!(!new.contains("DTSTART"));
         assert!(due(None, "2026-04-22T08:30:00Z").contains("DUE:20260422T083000Z\r\n"));
+        // And a day again, also if the moment is the same.
+        let time = TASK.replace("DUE;VALUE=DATE:20260420", "DUE:20260420T000000Z");
+        let day = edit_a_task(&time, Some("Europe/Berlin"), |task| {
+            assert!(!task.due_is_day);
+            task.due_is_day = true;
+        });
+        assert!(day.contains("DUE;VALUE=DATE:20260420\r\n"), "{day}");
 
         let without = edit_a_task(TASK, None, |task| task.due = None);
         assert!(!without.contains("DUE"));

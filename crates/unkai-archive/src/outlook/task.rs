@@ -60,6 +60,7 @@ pub fn task_to_ics(item: &dyn Item, body: Option<String>) -> String {
             _ => 0,
         },
         due: due.map(|day| at(day, 0)),
+        due_is_day: due.is_some(),
         // This has to be a moment.  At noon the day is the same nearly
         // everywhere.
         completed: day(COMPLETED)
@@ -75,7 +76,6 @@ pub fn task_to_ics(item: &dyn Item, body: Option<String>) -> String {
     build_vtodo_ics_with(
         &task,
         &VtodoOptions {
-            due_is_day: true,
             // A task can't be due before it starts.
             start: day(START).filter(|start| due.is_none_or(|due| *start <= due)),
             percent_complete: (percent > 0).then_some(percent),
@@ -143,6 +143,7 @@ mod tests {
         assert_eq!(task.description.as_deref(), Some("Line 1\nLine 2"));
         assert_eq!((task.status.as_str(), task.priority), ("IN-PROCESS", 1));
         assert_eq!(task.due.unwrap().to_string(), "2024-05-31 00:00:00 UTC");
+        assert!(task.due_is_day);
         assert_eq!(task.categories, ["Money"]);
         assert!(task.completed.is_none());
     }

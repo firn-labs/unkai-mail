@@ -28,6 +28,7 @@ export function createNextcloudTask(args: {
   description?: string | null
   dueUnix?: number | null
   dueTz?: string | null
+  dueIsDay?: boolean | null
   priority?: number | null
   url?: string | null
 }): Promise<Task> {
@@ -45,6 +46,7 @@ export function updateNextcloudTask(args: {
   priority?: number | null
   dueUnix?: number | null
   dueTz?: string | null
+  dueIsDay?: boolean | null
   clearDue?: boolean | null
   completedUnix?: number | null
   clearCompleted?: boolean | null

@@ -39,7 +39,7 @@ use unkai_core::UnkaiError;
 use unkai_core::content_line::{self, Property, escape, split_value, unescape};
 use unkai_core::models::{Task, TaskList, TrustedCert};
 
-use crate::ical::{calendars, format_utc_dt, parse_datetime_property};
+use crate::ical::{DateTimeValue, calendars, format_utc_dt, parse_datetime_property};
 use crate::time_zone;
 use unkai_dav::DavService;
 use unkai_dav::collection::{Collection, list_collections};
@@ -191,6 +191,7 @@ fn task_from_properties(
     let mut status: Option<String> = None;
     let mut priority: u8 = 0;
     let mut due: Option<DateTime<Utc>> = None;
+    let mut due_is_day = false;
     let mut completed: Option<DateTime<Utc>> = None;
     let mut created: Option<DateTime<Utc>> = None;
     let mut last_modified: Option<DateTime<Utc>> = None;
@@ -199,10 +200,8 @@ fn task_from_properties(
 
     for prop in props {
         let value = prop.value.as_str();
-        let time = || {
-            let time = parse_datetime_property(prop, value).ok()?;
-            Some(time.to_utc_start())
-        };
+        let parsed = || parse_datetime_property(prop, value).ok();
+        let time = || parsed().map(|time| time.to_utc_start());
         match prop.name.as_str() {
             "UID" => uid = Some(value.to_string()),
             "SUMMARY" => summary = Some(unescape(value)),
@@ -211,7 +210,11 @@ fn task_from_properties(
             "PRIORITY" => {
                 priority = value.parse::<u8>().unwrap_or(0);
             }
-            "DUE" => due = time(),
+            "DUE" => {
+                let parsed = parsed();
+                due_is_day = matches!(parsed, Some(DateTimeValue::Date(_)));
+                due = parsed.map(|due| due.to_utc_start());
+            }
             "COMPLETED" => completed = time(),
             "CREATED" => created = time(),
             "LAST-MODIFIED" => last_modified = time(),
@@ -237,6 +240,7 @@ fn task_from_properties(
         status,
         priority,
         due,
+        due_is_day,
         completed,
         created,
         last_modified,
@@ -253,11 +257,8 @@ fn task_from_properties(
 pub struct VtodoOptions<'a> {
     /// See [`build_vtodo_ics`].
     pub due_tz_iana: Option<&'a str>,
-    /// The due date is a day, without a time.  `Task::due` is midnight
-    /// UTC of that day, as `parse_vtodo_ics` returns it.
-    pub due_is_day: bool,
-    /// The day work begins.  Only together with `due_is_day`, because
-    /// both must have the same form.
+    /// The day work begins.  Only for a task that is due on a day or not
+    /// at all, because both must have the same form.
     pub start: Option<NaiveDate>,
     /// 1..=100.
     pub percent_complete: Option<u8>,
@@ -335,15 +336,15 @@ pub fn build_vtodo_ics_with(task: &Task, options: &VtodoOptions<'_>) -> String {
     if options.private {
         lines.push("CLASS:PRIVATE".into());
     }
-    if options.due_is_day {
-        if let Some(start) = options.start {
-            lines.push(format!("DTSTART;VALUE=DATE:{}", start.format("%Y%m%d")));
-        }
-        if let Some(due) = task.due {
+    if let Some(start) = options.start
+        && (task.due_is_day || task.due.is_none())
+    {
+        lines.push(format!("DTSTART;VALUE=DATE:{}", start.format("%Y%m%d")));
+    }
+    if let Some(due) = task.due {
+        if task.due_is_day {
             lines.push(format!("DUE;VALUE=DATE:{}", due.format("%Y%m%d")));
-        }
-    } else if let Some(due) = task.due {
-        if let Some(tz) = options.due_tz_iana.and_then(time_zone::find) {
+        } else if let Some(tz) = options.due_tz_iana.and_then(time_zone::find) {
             let local = due.with_timezone(&tz);
             // `TZID=<iana name>` parameter + local wall-clock
             // time (no `Z` suffix).  Compliant clients look up
@@ -519,6 +520,7 @@ END:VCALENDAR\r\n";
             status: "NEEDS-ACTION".into(),
             priority: 3,
             due: Some(due),
+            due_is_day: false,
             completed: None,
             created: Some(Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap()),
             last_modified: Some(Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap()),
@@ -568,6 +570,7 @@ END:VCALENDAR\r\n";
             status: "NEEDS-ACTION".into(),
             priority: 0,
             due: Some(due),
+            due_is_day: false,
             completed: None,
             created: None,
             last_modified: None,
@@ -602,6 +605,7 @@ END:VCALENDAR\r\n";
             status: "NEEDS-ACTION".into(),
             priority: 0,
             due: Some(due),
+            due_is_day: false,
             completed: None,
             created: None,
             last_modified: None,

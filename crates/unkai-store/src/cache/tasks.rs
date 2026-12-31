@@ -324,7 +324,7 @@ impl Cache {
 }
 
 const TASK_COLUMNS: &str = "t.task_list_id, t.uid, t.href, t.etag, t.summary, t.description,
-    t.status, t.priority, t.due_utc, t.completed_utc, t.created_utc,
+    t.status, t.priority, t.due_utc, t.due_is_day, t.completed_utc, t.created_utc,
     t.last_modified_utc, t.url, t.categories_json, t.ics_raw";
 
 /// A row of [`TASK_COLUMNS`].
@@ -343,6 +343,7 @@ fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         status: r.get("status")?,
         priority: r.get("priority")?,
         due: time("due_utc")?,
+        due_is_day: r.get("due_is_day")?,
         completed: time("completed_utc")?,
         created: time("created_utc")?,
         last_modified: time("last_modified_utc")?,
@@ -368,8 +369,8 @@ fn write_task(
         "INSERT INTO tasks
             (task_list_id, uid, href, etag, summary, description, status, priority,
              due_utc, completed_utc, created_utc, last_modified_utc,
-             url, categories_json, ics_raw, cached_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             url, categories_json, ics_raw, cached_at, due_is_day)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (task_list_id, uid) DO UPDATE SET
             href              = excluded.href,
             etag              = excluded.etag,
@@ -384,7 +385,8 @@ fn write_task(
             url               = excluded.url,
             categories_json   = excluded.categories_json,
             ics_raw           = excluded.ics_raw,
-            cached_at         = excluded.cached_at",
+            cached_at         = excluded.cached_at,
+            due_is_day        = excluded.due_is_day",
     )?
     .execute(params![
         list_id,
@@ -403,6 +405,7 @@ fn write_task(
         json(&task.categories),
         task.ics_raw,
         now,
+        task.due_is_day,
     ])?;
     Ok(())
 }
@@ -440,6 +443,7 @@ mod tests {
             },
             priority: 0,
             due: None,
+            due_is_day: false,
             completed: if completed {
                 Some(Utc.with_ymd_and_hms(2026, 5, 1, 12, 0, 0).unwrap())
             } else {

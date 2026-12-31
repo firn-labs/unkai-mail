@@ -14,13 +14,14 @@
 
   import { untrack } from 'svelte'
   import * as api from './api'
-  import type { CalendarEvent, MessageReminder, Task } from './api'
+  import type { CalendarEvent, MessageReminder } from './api'
   import { hoursOf, minutesOf, nextOf, placeEvents, positionOf, spanOf } from './dayHorizon'
   import Icon from './Icon.svelte'
   import { meetingUrl } from './meetingUrl'
   import type { MessageRef } from './messageRef'
   import { isNextcloudSource } from './ncSources'
   import { formatDistance } from './relativeTime'
+  import { dueDate } from './taskDue'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
 
@@ -77,7 +78,14 @@
 
   let now = $state(new Date())
   let events = $state<Entry[]>([])
-  let tasks = $state<Task[]>([])
+  interface DueTask {
+    uid: string
+    summary: string
+    /** Due on the day, without a time. */
+    isDay: boolean
+    due: Date
+  }
+  let tasks = $state<DueTask[]>([])
   let reminders = $state<MessageReminder[]>([])
   let ownAddresses: string[] = []
 
@@ -146,7 +154,8 @@
       tasks = lists
         .flat()
         .filter((t) => t.due && t.status !== 'COMPLETED' && t.status !== 'CANCELLED')
-        .filter((t) => new Date(t.due) >= from && new Date(t.due) < to)
+        .map((t) => ({ uid: t.uid, summary: t.summary, isDay: t.due_is_day, due: dueDate(t) }))
+        .filter((t): t is DueTask => t.due !== null && t.due >= from && t.due < to)
       reminders = due
     } catch (e) {
       console.warn('loading the day horizon failed', e)
@@ -184,11 +193,21 @@
 
   const placed = $derived(placeEvents(events, span, now))
 
+  const dayTasks = $derived(tasks.filter((t) => t.isDay))
   const ticks = $derived([
-    ...tasks.map((t) => ({
+    // Tasks without a time share a mark where the day begins.
+    ...(dayTasks.length
+      ? [{
+          key: 'tasks-of-the-day',
+          x: 0,
+          tip: m.horizon_day_tasks_tip({ titles: dayTasks.map((t) => t.summary).join(', ') }),
+          open: onopentasks,
+        }]
+      : []),
+    ...tasks.filter((t) => !t.isDay).map((t) => ({
       key: `task-${t.uid}`,
-      x: at(new Date(t.due)),
-      tip: m.horizon_task_tip({ title: t.summary, time: clock(new Date(t.due)) }),
+      x: at(t.due),
+      tip: m.horizon_task_tip({ title: t.summary, time: clock(t.due) }),
       open: onopentasks,
     })),
     ...reminders.map((r) => ({

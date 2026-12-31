@@ -2205,6 +2205,7 @@
   "horizon_event_tip": "{title}, {time}",
   "horizon_time_range": "{start} to {end}",
   "horizon_task_tip": "Task: {title}, due {time}",
+  "horizon_day_tasks_tip": "Due today: {titles}",
   "horizon_reminder_tip": "Reminder: {title}, {time}",
   "horizon_unreachable": "Couldn't reach {accounts}",
   "search_close": "Close search",

@@ -1970,11 +1970,15 @@ pub struct Task {
     /// external client's exact value survives an edit cycle.
     #[serde(default)]
     pub priority: u8,
-    /// VTODO `DUE` — when the task is due, as a UTC instant.  All-
-    /// day dues are normalised to midnight UTC; the UI re-renders
-    /// in the user's locale.  `None` for tasks without a deadline.
+    /// VTODO `DUE` — when the task is due, as a UTC instant.
+    /// `None` for tasks without a deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<DateTime<Utc>>,
+    /// `DUE` is a day without a time.  `due` is then midnight UTC of
+    /// that day and must not be converted to another time zone, where
+    /// it would become a time or even the day before.
+    #[serde(default)]
+    pub due_is_day: bool,
     /// VTODO `COMPLETED` — when the user marked it done.  Pairs
     /// with `status == COMPLETED`; the writer keeps the two in
     /// lockstep so a CalDAV client that only reads one column

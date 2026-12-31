@@ -50,6 +50,7 @@
   import { m } from '../paraglide/messages'
   import { thumbUrlSync } from './AttachmentThumb.svelte'
   import * as api from './api'
+  import { webAddress } from './links'
 
   /**
    * Imperative handle the parent gets via `onready`. Tiptap is
@@ -1190,21 +1191,25 @@
     input.click()
   }
 
-  /** Request an image via the parent-supplied picker, or fall back
-   *  to a raw URL prompt if the embedder didn't provide one. The
-   *  picker path (Compose → NextcloudFilePicker) is what users
-   *  actually want — the URL prompt just keeps the component
-   *  self-contained for anywhere we reuse it without a Nextcloud
-   *  backend. */
+  /** An image from the parent's picker (Nextcloud files), or from an
+   *  address if there is no picker.  The address is asked for in the same
+   *  popover, because `window.prompt` doesn't work in every webview. */
   function addImageFromNcOrUrl() {
     if (onrequestncimage) {
+      popover = null
       onrequestncimage()
       return
     }
-    const url = window.prompt(m.editor_image_url())
-    if (url) {
-      cmd().setImage({ src: url }).run()
-    }
+    imageUrlInput = ''
+    popover = 'image-url'
+  }
+
+  let imageUrlInput = $state('')
+  const imageUrl = $derived(webAddress(imageUrlInput.trim()))
+  function commitImageUrl() {
+    if (!imageUrl) return
+    cmd().setImage({ src: imageUrl }).run()
+    popover = null
   }
 
   // ── Font family picker ─────────────────────────────────────
@@ -1438,7 +1443,7 @@
   }
 
   // ── Popovers of the formatting row ──────────────────────────
-  type Popover = 'font' | 'style' | 'align' | 'link' | 'image' | 'table' | 'emoji'
+  type Popover = 'font' | 'style' | 'align' | 'link' | 'image' | 'image-url' | 'table' | 'emoji'
   let popover = $state<Popover | null>(null)
   /** `position: fixed` next to the button, because the row scrolls on its
    *  own when it is narrow (#267).  Upwards if the row is at the bottom. */
@@ -1451,7 +1456,7 @@
     }
     const button = anchorRect(e.currentTarget as HTMLElement)
     const view = layoutViewport()
-    const width = name === 'emoji' ? 360 : name === 'link' ? 320 : 264
+    const width = name === 'emoji' ? 360 : name === 'link' || name === 'image' ? 320 : 264
     const left = Math.max(8, Math.min(button.left, view.width - width - 8))
     popoverPlace =
       button.bottom > view.height / 2
@@ -1489,7 +1494,7 @@
   // DOM has actually committed — queueMicrotask can race the render
   // and find `linkInputEl` still null.
   $effect(() => {
-    if (popover !== 'link') return
+    if (popover !== 'link' && popover !== 'image-url') return
     const t = setTimeout(() => {
       linkInputEl?.focus()
       linkInputEl?.select()
@@ -1761,8 +1766,8 @@
   <div
     class={['uk-menu fixed! z-60!', popover === 'emoji' && 'min-w-0! bg-transparent! p-0! shadow-none!', popover === 'align' && 'min-w-0!']}
     style={popoverPlace}
-    role={popover === 'link' ? 'dialog' : 'menu'}
-    aria-label={popover === 'link' ? m.editor_link_title() : undefined}
+    role={popover === 'link' || popover === 'image-url' ? 'dialog' : 'menu'}
+    aria-label={popover === 'link' ? m.editor_link_title() : popover === 'image-url' ? m.editor_image_web_title() : undefined}
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
   >
@@ -1848,10 +1853,27 @@
         <Icon name="insert-image" size={18} />
         {m.editor_image_file()}
       </button>
-      <button type="button" class="uk-mi" role="menuitem" onclick={() => pick(addImageFromNcOrUrl)}>
+      <button type="button" class="uk-mi" role="menuitem" onclick={addImageFromNcOrUrl}>
         <Icon name={onrequestncimage ? 'cloud' : 'open-link'} size={18} />
         {onrequestncimage ? m.editor_image_nextcloud_title() : m.editor_image_web_title()}
       </button>
+    {:else if popover === 'image-url'}
+      <div class="uk-r w-[308px] p-1">
+        <input
+          bind:this={linkInputEl}
+          bind:value={imageUrlInput}
+          type="url"
+          placeholder="https://example.com/image.png"
+          aria-label={m.editor_image_url()}
+          class="uk-fld h-8!"
+          onkeydown={(e) => {
+            if (e.key !== 'Enter') return
+            e.preventDefault()
+            commitImageUrl()
+          }}
+        />
+        <button type="button" class="uk-btn pri sml" disabled={!imageUrl} onclick={commitImageUrl}>{m.editor_link_apply()}</button>
+      </div>
     {:else if popover === 'table'}
       <div class="p-1.5" role="presentation" onmouseleave={() => (tableHoverRows = tableHoverCols = 0)}>
         <p class="uk-sm uk-m pb-1.5">

@@ -86,4 +86,26 @@ export function applyUiScale(scale: number): void {
   // Use `String(scale)` rather than `${scale}rem`-style: zoom
   // takes a unitless number (1.0 = 100%).
   document.documentElement.style.zoom = String(scale)
+  markNarrow()
+}
+
+/** The widths at which `components.css` changes the layout. */
+const NARROW_STEPS = [1330, 1120, 900, 820, 700]
+
+/** The steps a window has reached.  A media query would ask for the width
+ *  of the window and not know that a larger interface has less room. */
+export function narrowSteps(windowWidth: number, scale: number): string {
+  return NARROW_STEPS.filter((step) => windowWidth / scale <= step).join(' ')
+}
+
+function markNarrow(): void {
+  const root = document.documentElement
+  root.dataset.narrow = narrowSteps(window.innerWidth, Number(root.style.zoom) || 1)
+}
+
+/** Keep `data-narrow` on the root up to date, which the CSS uses instead of
+ *  `@media (max-width: …)`.  Once per window. */
+export function watchNarrow(): void {
+  markNarrow()
+  window.addEventListener('resize', markNarrow)
 }
