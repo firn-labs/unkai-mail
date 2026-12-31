@@ -2782,7 +2782,6 @@
         onmanagearchives={openArchiveSettings}
         onselectfolder={selectFolder}
         onselectaccountfolder={selectAccountFolder}
-        oncompose={() => openCompose()}
         onaccountschanged={checkAccounts}
         onmessagemoved={onMessageRemoved}
         onmovesfailed={() => refreshToken++}
@@ -2869,6 +2868,17 @@
           onremove={removeMails}
           bind:refreshing={mailViewRefreshing}
         />
+      {/if}
+      <!-- An open Compose lies on top of it. -->
+      {#if !activeComposeId}
+        <button
+          class="uk-fab"
+          title={m.sidebar_compose_button()}
+          aria-label={m.sidebar_compose_button()}
+          onclick={() => openCompose()}
+        >
+          <Icon name="compose" size={22} />
+        </button>
       {/if}
       </main>
       <!-- Next to the page and not in it, so that what sits in a corner of

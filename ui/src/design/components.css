@@ -127,6 +127,29 @@
     height: 30px;
     border-radius: 8px;
   }
+  /* The main action of a page, in its lower right corner.  What scrolls
+     below it ends higher, so that it never hides the last lines. */
+  .uk-fab {
+    position: absolute;
+    right: 20px;
+    bottom: 20px;
+    z-index: 10;
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: var(--uk-acc);
+    color: var(--uk-acc-ink);
+    box-shadow: var(--uk-pop);
+    transition: background-color 0.14s var(--uk-ease);
+  }
+  .uk-fab:hover {
+    background: var(--uk-acc-h);
+  }
+  .uk-sheet:has(> .uk-fab) > :nth-last-child(2) > .uk-scr {
+    padding-bottom: 36px;
+  }
   .uk-sep {
     width: 1px;
     height: 20px;
@@ -1801,6 +1824,9 @@
     }
     .uk-rd .uk-list {
       display: none;
+    }
+    .uk-sheet:has(> .uk-fab) > .uk-list > .uk-scr {
+      padding-bottom: 80px;
     }
     .uk-rd .uk-read {
       display: flex;
