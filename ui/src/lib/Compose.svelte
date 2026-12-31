@@ -16,7 +16,7 @@
    * is tracked separately.
    */
 
-  import { bareAddress, formatAddress, splitAddress, splitAddressList } from './fromHeader'
+  import { bareAddress, formatAddress, joinAddressList, splitAddress, splitAddressList } from './fromHeader'
   import * as api from './api'
   import { escapeAttribute, escapeHtml, escapeTextToHtml, htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
@@ -393,52 +393,26 @@
     ondraftexpunged,
   }: Props = $props()
 
-  /**
-   * Esc handler for the modal (#192).
-   *
-   * Triple-redundant after multiple attempts that should have
-   * worked but didn't.  Root cause: when Compose opens, focus
-   * stays on whichever button triggered it (compose button,
-   * context-menu item, etc.) — that element
-   * is *outside* Compose's wrapper, so the keydown event's
-   * propagation path never crosses the wrapper.  Wrapper-
-   * bound listeners (whether bubble or capture) silently
-   * never fire.  Global window-level listeners *should* fire
-   * for any focus location — and they do, except when
-   * something earlier in the page swallows the event before
-   * we get there (the suspect is some combination of Svelte
-   * 5 `$effect` timing and Tiptap's ProseMirror keymap).
-   *
-   * Belt-and-suspenders fix:
-   *   1. `bind:this={wrapperEl}` + a focus-on-mount $effect
-   *      so the modal grabs focus immediately when it opens
-   *      (which both moves focus into the wrapper for the
-   *      onkeydown* handlers AND matches the conventional
-   *      modal UX of "focus follows the modal").
-   *   2. `onkeydowncapture={…}` on the wrapper itself, so
-   *      capture-phase keystrokes that pass through the
-   *      wrapper en-route to the focused element fire it
-   *      before any descendant (Tiptap included).
-   *   3. A separate global `window` capture listener via
-   *      `addEventListener` inside `$effect` as a final
-   *      fallback for anything we haven't anticipated.
-   *
-   * Each layer is independently sufficient under common
-   * conditions; together they cover the corners.  Routes
-   * through `cancel()` so the Talk-room (#86) and Nextcloud
-   * share-link (#193) cleanups both fire.
-   */
   let wrapperEl = $state<HTMLDivElement | undefined>()
 
-  function onComposeKeydownCapture(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return
-    if (showNcPicker || showNcImagePicker || showTalkModal || showFormModal) return
+  /** Escape closes the open menu, otherwise it puts the mail aside (#192).
+   *  It never discards one: that is too easy to hit by accident.  Only while
+   *  the focus is in here, because the view next to it stays usable. */
+  function onComposeKeydown(e: KeyboardEvent) {
+    // A picker or popover inside has used the key already.
+    if (e.key !== 'Escape' || e.defaultPrevented) return
+    if (showNcPicker || showNcImagePicker || showTalkModal || showFormModal || showEventEditor) return
     if (document.querySelector('[role="listbox"]')) return
-    e.preventDefault()
-    cancel()
+    if (menu) {
+      e.preventDefault()
+      menu = null
+    } else if (onminimize && !sending) {
+      e.preventDefault()
+      void minimizeAndSave()
+    }
   }
 
-  // Layer 1: focus the wrapper on mount so the modal owns
+  // Focus the wrapper on mount so that Compose owns
   // focus from the start.  `tabindex={-1}` on the wrapper
   // makes it programmatically focusable without showing up
   // in the tab order.  We only do this when there's no
@@ -490,27 +464,6 @@
       wrapperEl?.focus({ preventScroll: true })
     }, 0)
     return () => clearTimeout(id)
-  })
-
-  // Layer 3: global window-capture listener.  Fires regardless
-  // of where focus is — covers the path between Compose mount
-  // and our autofocus actually landing, plus any future
-  // refactor that keeps focus outside Compose.  Gated on
-  // `minimized` so Esc on a minimised Compose doesn't cancel
-  // the draft; with multiple instances mounted at once (#292)
-  // we'd otherwise have every instance fight to handle Esc.
-  $effect(() => {
-    if (minimized) return
-    function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return
-      if (showNcPicker || showNcImagePicker || showTalkModal || showFormModal) return
-      if (document.querySelector('[role="listbox"]')) return
-      e.preventDefault()
-      cancel()
-    }
-    window.addEventListener('keydown', onKey, { capture: true })
-    return () =>
-      window.removeEventListener('keydown', onKey, { capture: true })
   })
 
   // ── From: picker state ──────────────────────────────────────
@@ -2063,7 +2016,7 @@
     }
     if (additions.length === 0) return
     const current = splitAddressList(to)
-    to = [...current, ...additions].join(', ')
+    to = joinAddressList([...current, ...additions])
   }
 
   /** Generate a stable, collision-resistant RFC 2392 Content-ID for
@@ -2714,7 +2667,7 @@
   aria-label={title}
   aria-hidden={minimized}
   tabindex="-1"
-  onkeydowncapture={onComposeKeydownCapture}
+  onkeydown={onComposeKeydown}
   {@attach !inStandaloneWindow && resizableCorner()}
 >
   <header class="uk-r h-[52px] flex-none gap-0.5! pl-5 pr-2.5">

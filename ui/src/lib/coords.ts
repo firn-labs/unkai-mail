@@ -148,6 +148,27 @@ export function clampToViewport(
 }
 
 /**
+ * Attachment for a `position: fixed` menu: keeps it on screen with the size
+ * it really has, also when it grows.  How big a menu gets depends on the
+ * language and on which entries apply, so an estimate alone cuts some off.
+ */
+export function keepOnScreen(el: HTMLElement): () => void {
+  const place = () => {
+    // Offsets are layout pixels and leave out the opening animation.
+    const at = { x: el.offsetLeft, y: el.offsetTop }
+    const { x, y } = clampToViewport(at, el.offsetWidth + 8, el.offsetHeight + 8)
+    if (x !== at.x) el.style.left = `${x}px`
+    if (y !== at.y) el.style.top = `${y}px`
+  }
+  el.style.maxHeight = `${layoutViewport().height - 16}px`
+  el.style.overflowY = 'auto'
+  place()
+  const resized = new ResizeObserver(place)
+  resized.observe(el)
+  return () => resized.disconnect()
+}
+
+/**
  * The cursor's offset *inside* `el`, in `el`'s own layout pixels —
  * the space px-per-minute grid constants and absolutely-positioned
  * children are expressed in.  Use for click/drag maths on grids

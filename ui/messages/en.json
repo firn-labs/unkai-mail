@@ -483,6 +483,7 @@
   "maillist_action_move_group": "Move {count} messages to folder…",
   "maillist_action_restore": "Restore to Inbox",
   "maillist_action_restore_group": "Restore {count} messages to Inbox",
+  "maillist_action_archive_group": "Archive {count} messages",
   "maillist_action_delete": "Delete",
   "maillist_action_delete_group": "Delete {count} messages",
   "mail_action_flag": "Flag",
@@ -2256,6 +2257,21 @@
       }
     }
   ],
+  "undo_moved": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Message moved",
+        "plural=other": "{count} messages moved"
+      }
+    }
+  ],
   "undo_archived": [
     {
       "declarations": [
@@ -2493,5 +2509,8 @@
   "settings_design_icon_slate": "Slate",
   "settings_design_icon_sunset": "Sunset",
   "settings_design_icon": "App icon",
-  "settings_design_icon_hint": "Affects the tray icon, the window titlebar, and (on Windows) the taskbar entry. The icon of the program file in your file manager stays the same."
+  "settings_design_icon_hint": "Affects the tray icon, the window titlebar, and (on Windows) the taskbar entry. The icon of the program file in your file manager stays the same.",
+  "maillist_filter_older": "Search older mail",
+  "shell_close_sidebar": "Close the sidebar",
+  "sidebar_move_other_account": "Mail can only be moved to folders of its own account."
 }

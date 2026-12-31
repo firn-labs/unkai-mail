@@ -57,6 +57,18 @@ test('what fails comes back', async () => {
   expect(removals.hides(mail(1))).toBe(false)
 })
 
+test('the list hears when the mails are gone, before it may show them again', async () => {
+  const r = { ...removal(1), done: vi.fn(() => expect(removals.hides(mail(1))).toBe(true)) }
+  removals.start(r)
+  await vi.advanceTimersByTimeAsync(UNDO_MS)
+  expect(r.done).toHaveBeenCalledOnce()
+
+  const failing = { ...removal(2, vi.fn(async () => Promise.reject(new Error('offline')))), done: vi.fn() }
+  removals.start(failing)
+  await vi.advanceTimersByTimeAsync(UNDO_MS)
+  expect(failing.done).not.toHaveBeenCalled()
+})
+
 test('closing the window does what still waits', async () => {
   const r = removal(1)
   removals.start(r)

@@ -730,6 +730,9 @@
     busyParts = new Set()
     savingAttachments = []
     menu = null
+    moveMenuOpen = false
+    openMenuFor = null
+    linkSafetySummary = null
     email = null
     showImagesForMessage = false
     trustedSender = false
@@ -1462,15 +1465,9 @@
     if (!email || uid == null) return
     if (destFolder === email.folder) return // move-to-self is a noop
     const removed = { accountId: email.account_id, folder: email.folder, uid }
-    onmessageremoved?.(removed)
-    try {
-      await api.mail.moveMessage({
-        ...removed,
-        destFolder,
-      })
-    } catch (e) {
-      actionError = m.mail_view_remove_failed({ error: formatError(e) || m.mail_view_move_failed() })
-    }
+    await removeAll([removed], m.undo_moved({ count: 1 }), m.mail_view_move_failed(), () =>
+      api.mail.moveMessage({ ...removed, destFolder }),
+    )
   }
 
   async function archiveMessage() {
@@ -1683,7 +1680,7 @@
 
         {#if menu === 'reminder'}
           <div
-            class="uk-menu top-[52px] w-[260px]"
+            class="uk-menu top-full w-[260px]"
             style="left: min({menuLeft}px, calc(100% - 270px))"
             role="menu"
             tabindex="-1"
@@ -1724,7 +1721,7 @@
             {/if}
           </div>
         {:else if menu === 'more'}
-          <div class="uk-menu right-3.5 top-[52px] w-[300px]" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
+          <div class="uk-menu right-3.5 top-full w-[300px]" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
             <button class="uk-mi" role="menuitem" onclick={() => pick(toggleRead)}>
               <Icon name={email.is_read ? 'unread' : 'read'} size={18} />
               {email.is_read ? m.maillist_action_mark_unread() : m.maillist_action_mark_read()}

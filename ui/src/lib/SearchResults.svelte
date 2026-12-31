@@ -11,6 +11,7 @@
    * rendered from `<mark>` the backend inserted around matches.
    */
 
+  import { untrack } from 'svelte'
   import { escapeHtml } from './mailHtml'
   import * as api from './api'
   import type { SearchScope, SearchFilters } from './SearchPanel.svelte'
@@ -22,6 +23,7 @@
   import Icon from './Icon.svelte'
   import { displayFolderName } from './unifiedFolders'
   import { m } from '../paraglide/messages'
+  import { getLocale } from '../paraglide/runtime'
 
   interface SearchHit {
     accountId: string
@@ -37,9 +39,11 @@
   }
 
   interface Props {
-    accountId: string
-    /** The open folder.  Hits from others show theirs. */
-    currentFolder: string
+    /** The accounts that are searched. */
+    accountIds: string[]
+    /** The only folder that is searched, if it is only one.  Otherwise the
+     *  hits say where they are. */
+    currentFolder?: string
     query: string
     scope: SearchScope
     filters: SearchFilters
@@ -47,7 +51,7 @@
     onselect: (mail: MessageRef) => void
   }
   let {
-    accountId,
+    accountIds,
     currentFolder,
     query,
     scope,
@@ -57,7 +61,7 @@
   }: Props = $props()
 
   /** An archive has no server to ask (#658). */
-  const archived = $derived(isArchive(accountId))
+  const archived = $derived(accountIds.every(isArchive))
 
   let hits = $state<SearchHit[]>([])
   let loading = $state(false)
@@ -76,27 +80,38 @@
 
   /** Counts the searches, so an answer to an earlier one is dropped. */
   let searchNo = 0
-  /** Where the server search goes on, null before the first page. */
-  let serverCursor: api.mail.SearchPosition[] | null = null
+  /** Where the server search goes on in each account, null before the first
+   *  page.  An account that was searched to the end isn't in it. */
+  let serverCursors = new Map<string, api.mail.SearchPosition[] | null>()
   /** Folders the server refused to search. */
   let failedFolders = $state<string[]>([])
+  /** An account whose server couldn't be searched, while others could. */
+  let serverError = $state('')
 
+  const accountKey = $derived(accountIds.join(' '))
   // A new search starts from scratch, with the server button on offer.
   $effect(() => {
-    void [query, scope, filters, accountId]
+    void [query, scope, filters, accountKey]
     searchNo += 1
     serverSearched = false
     serverSearching = false
     loadingServerOlder = false
     serverOlderExhausted = false
-    serverCursor = null
+    serverCursors = new Map(untrack(() => accountIds).map((id) => [id, null]))
     failedFolders = []
+    serverError = ''
     void runLocal(searchNo)
   })
 
   async function runLocal(no: number) {
-    loading = true
     error = ''
+    // Without a query the panel shows the operators instead.
+    if (!query.trim()) {
+      hits = []
+      loading = false
+      return
+    }
+    loading = true
     try {
       const result = await api.mail.searchEmails({ query, scope, filters })
       if (no === searchNo) hits = result
@@ -113,34 +128,54 @@
    *  come with a snippet. */
   async function searchServer() {
     const no = searchNo
-    const searched = accountId
-    const page = await api.mail.searchServer({
-      accountId: searched,
-      folder: scope.folder,
-      query,
-      continueAt: serverCursor,
-      limit: SERVER_PAGE_SIZE,
-    })
+    const asked = [...serverCursors]
+    const answers = await Promise.allSettled(
+      asked.map(([accountId, continueAt]) =>
+        api.mail.searchServer({
+          accountId,
+          folder: scope.folder,
+          query,
+          continueAt,
+          limit: SERVER_PAGE_SIZE,
+        }),
+      ),
+    )
     if (no !== searchNo) return
-    serverCursor = page.next
-    serverOlderExhausted = page.next.length === 0
-    failedFolders = [...failedFolders, ...page.failed_folders]
+    const refused = answers.find((a) => a.status === 'rejected')
+    if (refused && answers.every((a) => a.status === 'rejected')) throw refused.reason
 
     const seen = new Set(hits.map(messageKey))
-    const found = page.envelopes
-      .map((s) => ({
-        accountId: searched,
-        folder: s.folder,
-        uid: s.uid,
-        from: s.from,
-        subject: s.subject,
-        date: s.date,
-        isRead: s.is_read,
-        isStarred: s.is_starred,
-        hasAttachments: false,
-        snippet: '',
-      }))
-      .filter((hit) => !seen.has(messageKey(hit)))
+    const found: SearchHit[] = []
+    answers.forEach((answer, i) => {
+      const accountId = asked[i][0]
+      if (answer.status === 'rejected') {
+        // One server that is away doesn't hide what the others found.
+        console.warn('search_server failed:', answer.reason)
+        serverCursors.delete(accountId)
+        serverError = formatError(answer.reason) || m.search_results_server_failed()
+        return
+      }
+      const page = answer.value
+      if (page.next.length > 0) serverCursors.set(accountId, page.next)
+      else serverCursors.delete(accountId)
+      failedFolders = [...failedFolders, ...page.failed_folders]
+      for (const s of page.envelopes) {
+        const hit = {
+          accountId,
+          folder: s.folder,
+          uid: s.uid,
+          from: s.from,
+          subject: s.subject,
+          date: s.date,
+          isRead: s.is_read,
+          isStarred: s.is_starred,
+          hasAttachments: false,
+          snippet: '',
+        }
+        if (!seen.has(messageKey(hit))) found.push(hit)
+      }
+    })
+    serverOlderExhausted = serverCursors.size === 0
     hits = [...hits, ...found].sort(
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
     )
@@ -220,9 +255,9 @@
     const now = new Date()
     const sameDay = d.toDateString() === now.toDateString()
     if (sameDay) {
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      return d.toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
     }
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    return d.toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' })
   }
 
   /** The backend already wraps matches in `<mark>…</mark>`. We emit
@@ -241,6 +276,9 @@
   }
 </script>
 
+{#if serverError}
+  <p class="flex-none px-[18px] pt-3 uk-sm text-warn" role="status">{serverError}</p>
+{/if}
 {#if failedFolders.length > 0}
   <div class="flex-none px-[18px] pt-3 uk-sm text-warn" role="status">
     {m.search_failed_folders({ folders: failedFolders.join(', ') })}

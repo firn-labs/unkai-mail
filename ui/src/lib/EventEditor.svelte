@@ -900,7 +900,7 @@
     chairAttendees.includes(a) ? 'CHAIR' : optionalAttendees.includes(a) ? 'OPT-PARTICIPANT' : 'REQ-PARTICIPANT'
 
   /** Whose menu (host, required, optional, remove) is open. */
-  let attendeeMenu = $state<string | null>(null)
+  let attendeeMenu = $state.raw<EventAttendee | null>(null)
   $effect(() => {
     if (!attendeeMenu) return
     const close = () => (attendeeMenu = null)
@@ -1625,7 +1625,9 @@
         <div class="uk-lab">
           <span>{m.invite_attendees_label()}</span>
           <div class="relative flex flex-wrap items-center gap-1.5 rounded-[9px] p-1.5 shadow-[inset_0_0_0_1px_var(--uk-line2)] focus-within:shadow-[inset_0_0_0_1.5px_var(--uk-acc)]">
-            {#each attendees as a (a.email)}
+            <!-- Keyed by the entry: servers list the organiser as an attendee too, so
+                 an address can be there twice. -->
+            {#each attendees as a (a)}
               {const role = $derived(roleOf(a))}
               {const status = $derived((a.status ?? '').toUpperCase())}
               {const organizer = $derived(role === 'CHAIR' && userIdentities.has(a.email.toLowerCase()))}
@@ -1635,9 +1637,9 @@
                   class="uk-tk2 max-w-full px-1.5! hover:bg-(--uk-press)"
                   title={`${a.email}${isInternal(a.email) ? `, ${m.event_editor_internal_title()}` : ''}`}
                   aria-haspopup="menu"
-                  aria-expanded={attendeeMenu === a.email}
-                  onmousedown={(e) => attendeeMenu === a.email && e.stopPropagation()}
-                  onclick={() => (attendeeMenu = attendeeMenu === a.email ? null : a.email)}
+                  aria-expanded={attendeeMenu === a}
+                  onmousedown={(e) => attendeeMenu === a && e.stopPropagation()}
+                  onclick={() => (attendeeMenu = attendeeMenu === a ? null : a)}
                 >
                   <Avatar photo={photoUrl(contactsByEmail.get(a.email.toLowerCase()))} displayName={chipLabel(a)} size={20} />
                   <span class="uk-el">{chipLabel(a)}</span>
@@ -1656,7 +1658,7 @@
                     </span>
                   {/if}
                 </button>
-                {#if attendeeMenu === a.email}
+                {#if attendeeMenu === a}
                   <div class="uk-menu left-0 top-[calc(100%+4px)] min-w-[200px]!" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
                     {#each [{ value: 'REQ-PARTICIPANT' as Role, label: m.event_editor_role_required() }, { value: 'OPT-PARTICIPANT' as Role, label: m.event_editor_role_optional() }, { value: 'CHAIR' as Role, label: m.event_editor_role_host() }] as option (option.value)}
                       <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option.value} onclick={() => setRole(a, option.value)}>

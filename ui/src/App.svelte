@@ -96,6 +96,7 @@
     type NewMail,
   } from './lib/notifications'
   import { parseMailtoUrl, type MailtoParsed } from './lib/mailtoUrl'
+  import { unifiedSpecialKind } from './lib/unifiedFolders'
   import SearchPanel, {
     type SearchScope,
     type SearchFilters,
@@ -415,7 +416,11 @@
    *  redirect below.  Derived (rather than a separate $state) so
    *  it can never drift out of sync with the map. */
   let outboxCount = $derived(
-    activeAccountId ? (outboxCountByAccount[activeAccountId] ?? 0) : 0,
+    unifiedMode
+      ? Object.values(outboxCountByAccount).reduce((sum, count) => sum + count, 0)
+      : activeAccountId
+        ? (outboxCountByAccount[activeAccountId] ?? 0)
+        : 0,
   )
   /** Per-component re-fetch nonce for OutboxList — bumped on
    *  `outbox-updated` so the list reloads even when no other
@@ -461,6 +466,8 @@
    *  single archive click sweeps the whole conversation.  Keyed by
    *  `${account_id}::${folder}::${uid}`. */
   let mailListThreadMembers = $state<Map<string, MailListEnvelope[]>>(new Map())
+  /** Whether the list shows a mail, or its filter hides it. */
+  let mailListShows = $state.raw<(mail: MailListEnvelope) => boolean>(() => true)
 
   // Network-refresh state for the sync display at the bottom
   // left (#161).  Each child component (MailList,
@@ -569,6 +576,11 @@
   let searchQuery = $state('')
   let searchScope = $state<SearchScope>({})
   let searchFilters = $state<SearchFilters>({})
+  /** The folder that "This folder" means, if there is one: the views over
+   *  all accounts have names that exist on no server, except for the inbox. */
+  const searchableFolder = $derived(
+    onOutbox ? 'INBOX' : unifiedSpecialKind(selectedFolder) ? undefined : selectedFolder,
+  )
   function onSearch(q: string, scope: SearchScope, filters: SearchFilters) {
     searchQuery = q
     searchScope = scope
@@ -931,12 +943,11 @@
       unlistenOutboxUpdated = await api.onAppEvent('outbox-updated', (e) => {
         outboxCountByAccount = e.payload.byAccount ?? {}
         outboxRefreshToken++
-        // If the user is sitting on the Outbox folder for the
-        // *active* account and that account's queue just
-        // drained empty, route them back to INBOX — staying on
-        // an empty Outbox would just be a blank surface they
-        // have to manually navigate away from.  Other accounts
-        // draining is irrelevant to the current view.
+        // If the user is sitting on the Outbox folder and the
+        // queue it shows (the one of the active account, or all
+        // of them) just drained empty, route them back to INBOX —
+        // staying on an empty Outbox would just be a blank surface
+        // they have to manually navigate away from.
         if (outboxCount === 0 && onOutbox) {
           selectedFolder = 'INBOX'
           selectedMessage = null
@@ -1378,7 +1389,6 @@
     resetMessageSelection()
     selectFolder(folder)
     refreshToken++
-    sideOpen = false
   }
 
   function setConversationView(on: boolean) {
@@ -1667,7 +1677,6 @@
   /** A tab in the top bar. */
   function onSelectView(view: ShellView) {
     currentView = view
-    sideOpen = false
   }
 
   /** Between files, share links and forms. */
@@ -1679,6 +1688,11 @@
 
   /** The sidebar of a view lies over it in a narrow window. */
   let sideOpen = $state(false)
+  // It has done its job once the user picked something in it.
+  $effect(() => {
+    void [currentView, unifiedMode, activeArchiveId, activeAccountId, selectedFolder, activeComposeId]
+    sideOpen = false
+  })
 
   // ── Light and dark ──────────────────────────────────────────
   let systemDark = $state(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
@@ -1833,6 +1847,7 @@
   // selected doesn't exist in the new folder, so showing it would be
   // stale at best.
   function selectFolder(name: string) {
+    sideOpen = false
     selectedFolder = name
     selectedMessage = null
   }
@@ -1916,7 +1931,7 @@
    *  `appPrefs.auto_advance_after_remove`. */
   function nextShown(from: number, step: 1 | -1) {
     let i = from + step
-    while (mailListEnvelopes[i] && removals.hides(refOf(mailListEnvelopes[i]))) i += step
+    while (mailListEnvelopes[i] && !mailListShows(mailListEnvelopes[i])) i += step
     return mailListEnvelopes[i]
   }
 
@@ -1988,7 +2003,16 @@
         mailListEnvelopes = [...others, ...rows].sort((a, b) => b.date.localeCompare(a.date))
         if (reopen) selectedMessage = reopen
       },
-      onfailed: (e) => (failure = m.mail_view_remove_failed({ error: formatError(e) || failed })),
+      done: () => {
+        if (mailListEnvelopes.some(isRemoved)) {
+          mailListEnvelopes = mailListEnvelopes.filter((e) => !isRemoved(e))
+        }
+      },
+      onfailed: (e) => {
+        failure = m.mail_view_remove_failed({ error: formatError(e) || failed })
+        // Of several mails, some may be gone.
+        refreshToken++
+      },
     })
   }
 
@@ -2475,6 +2499,7 @@
     // mounts on top, avoiding a brief two-modal frame.
     const ctx = meetingDraft
     meetingDraft = null
+    if (saved) horizonToken++
     if (!saved || !ctx) return
 
     // No source thread (e.g. the editor was opened from an .ics
@@ -2639,8 +2664,8 @@
         {#snippet search()}
           {#if searchOpen && mailAccountId}
             <SearchPanel
-              accountId={mailAccountId}
-              currentFolder={onOutbox ? 'INBOX' : selectedFolder}
+              accountId={unifiedMode ? undefined : mailAccountId}
+              currentFolder={searchableFolder}
               initialQuery={searchQuery}
               initialAllFolders={!searchScope.folder && !!searchQuery}
               onsearch={onSearch}
@@ -2648,8 +2673,8 @@
             >
               {#snippet results()}
                 <SearchResults
-                  accountId={mailAccountId}
-                  currentFolder={selectedFolder}
+                  accountIds={unifiedMode ? accounts.map((a) => a.id) : [mailAccountId]}
+                  currentFolder={searchScope.folder}
                   query={searchQuery}
                   scope={searchScope}
                   filters={searchFilters}
@@ -2664,6 +2689,18 @@
     {/key}
 
     <div class="uk-main">
+    {#if sideOpen}
+      <button
+        class="uk-side-veil"
+        aria-label={m.shell_close_sidebar()}
+        onclick={() => (sideOpen = false)}
+        {@attach () => {
+          const onKey = (e: KeyboardEvent) => e.key === 'Escape' && (sideOpen = false)
+          document.addEventListener('keydown', onKey)
+          return () => document.removeEventListener('keydown', onKey)
+        }}
+      ></button>
+    {/if}
     {#key viewEpoch}
     {#if !activeAccountId || !mailAccountId}
       <main class="uk-sheet ml-3 items-center justify-center">
@@ -2678,6 +2715,7 @@
         onarchiveschanged={() => checkAccounts({ keepView: true })}
         onaccountschanged={() => void checkAccounts({ keepView: true })}
         onappprefschanged={(p) => (appPrefs = p)}
+        outside={appPrefs}
         onnextcloudchanged={refreshNextcloudCapabilities}
         onreplaytour={replayTour}
         bind:activeCategory={settingsCategory}
@@ -2773,8 +2811,10 @@
               bind:envelopes={mailListEnvelopes}
               bind:refreshing={mailListRefreshing}
               bind:threadMembersByEnv={mailListThreadMembers}
+              bind:shows={mailListShows}
               onmessagemoved={onMessageRemoved}
               onremove={removeMails}
+              onreminderchanged={() => horizonToken++}
             />
       </section>
         <MailView

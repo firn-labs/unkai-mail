@@ -803,7 +803,7 @@
           {#if invite.attendees.length > 0}
             <dt>{m.invite_attendees_label()}</dt>
             <dd class="flex flex-wrap gap-1.5">
-              {#each invite.attendees as a (a.email)}
+              {#each invite.attendees as a, i (i)}
                 {const status = $derived(effectiveStatus(a).toUpperCase())}
                 <span class="uk-chip pl-1!" title={`${a.email}, ${partstatLabel(status)}`}>
                   <Avatar photo={attendeePhotoUrl(a)} displayName={attendeeName(a)} size={18} />

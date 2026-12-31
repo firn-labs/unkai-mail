@@ -12,7 +12,7 @@
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import * as api from './api'
   import type { Account } from './api'
-  import { clampToViewport, cursorAnchor } from './coords'
+  import { cursorAnchor, keepOnScreen } from './coords'
   import FolderTree from './FolderTree.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import type { MessageRef } from './messageRef'
@@ -176,7 +176,7 @@
   })
   function openArchiveMenu(e: MouseEvent) {
     e.preventDefault()
-    archiveMenu = clampToViewport(cursorAnchor(e), 236, 90)
+    archiveMenu = cursorAnchor(e)
   }
 </script>
 
@@ -275,6 +275,7 @@
   <div
     class="uk-menu fixed! z-60!"
     style="left: {archiveMenu.x}px; top: {archiveMenu.y}px;"
+    {@attach keepOnScreen}
     role="menu"
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}

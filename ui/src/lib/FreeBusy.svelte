@@ -83,7 +83,8 @@
   const percent = (hour: number) => ((Math.max(from, Math.min(to, hour)) - from) / (to - from)) * 100
 
   const rows = $derived(
-    people.map((p) => {
+    // One line per person: the organiser can be an attendee too.
+    [...new Map(people.map((p) => [p.email.toLowerCase(), p])).values()].map((p) => {
       const found = availability.find((a) => a.email.toLowerCase() === p.email.toLowerCase())
       return { ...p, found, busy: (found?.busyPeriods ?? []).filter((b) => b.kind !== 'free') }
     }),
@@ -99,7 +100,7 @@
   /** People whose times are only known from the own calendars. */
   const guessed = $derived(rows.filter((r) => r.found && r.found.source !== 'nc-freebusy'))
 
-  const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const time = (d: Date) => d.toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
 
   function moveTo(ms: number) {
     const step = 15 * 60_000

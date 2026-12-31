@@ -20,6 +20,9 @@ export interface Removal {
   run: () => Promise<unknown>
   /** Shows the mails again: the user took it back, or it failed. */
   restore: () => void
+  /** The mails are gone for good.  A refresh in the meantime may have read
+   *  them from the cache again, so they have to leave the list here. */
+  done?: () => void
   onfailed: (error: unknown) => void
 }
 
@@ -65,6 +68,7 @@ class Removals {
     if (!removal) return
     try {
       await removal.run()
+      removal.done?.()
     } catch (e) {
       removal.restore()
       removal.onfailed(e)

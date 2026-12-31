@@ -34,6 +34,7 @@ export * as platform from './platform'
 
 export {
   onAppEvent,
+  subscribe,
   emitAppEvent,
   emitAppEventToParent,
   SIGNATURE_UPDATED_EVENT,

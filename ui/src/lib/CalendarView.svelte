@@ -10,8 +10,7 @@
    *
    * On mount we pull a broad window (±6 months) so week navigation
    * feels instant. When the user scrolls past the edge of the loaded
-   * window (within `EXTEND_THRESHOLD_DAYS` of either boundary), we
-   * extend that direction by `EXTEND_CHUNK_DAYS` and re-query the
+   * window, we extend it (`rangeAround`) and re-query the
    * backend — recurrence expansion is per-query server-side, so this
    * falls out cleanly without any client-side expansion.
    *
@@ -32,9 +31,9 @@
 
   import * as api from './api'
   import type { ImportCalendarReport } from './api/types'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
   import { layoutWeek } from './weekLayout'
-  import { clampToViewport, cursorAnchor, pointerOffsetIn } from './coords'
+  import { addDays, rangeAround } from './calendarRange'
+  import { anchorRect, cursorAnchor, keepOnScreen, pointerOffsetIn } from './coords'
   import { formatError } from './errors'
   import FileImportDialog from './FileImportDialog.svelte'
   import Icon from './Icon.svelte'
@@ -135,12 +134,6 @@
   // on the test account) but memory in Svelte gets chatty past that.
   const INITIAL_PAST_DAYS = 180
   const INITIAL_FUTURE_DAYS = 180
-  // When the user navigates close to the edge of the loaded window
-  // we extend it. The threshold is intentionally larger than a single
-  // week so the extension happens one week *before* they'd see an
-  // empty week, not as they're looking at it.
-  const EXTEND_THRESHOLD_DAYS = 21
-  const EXTEND_CHUNK_DAYS = 120
 
   // ── State ───────────────────────────────────────────────────
   let accounts = $state<NextcloudAccount[]>([])
@@ -276,12 +269,13 @@
     '#16a085', '#34495e', '#c0392b', '#d35400', '#27ae60', '#2980b9',
   ]
 
-  function openCalendarContextMenu(e: MouseEvent, calendar: CalendarSummary) {
+  function openCalendarContextMenu(e: MouseEvent, calendar: CalendarSummary, at = cursorAnchor(e)) {
     e.preventDefault()
     // Any existing edit loses focus when the menu opens on a
     // different row — cleaner than juggling priorities.
     renamingCalendarId = null
-    calendarContextMenu = { calendar, ...clampToViewport(cursorAnchor(e), 200, 150) }
+    calendarContextMenu = { calendar, ...at }
+    calendarOpError = ''
   }
 
   function openNewCalendar(ncId: string) {
@@ -310,17 +304,24 @@
     }
   })
 
-  // Esc dismisses the "New calendar" modal — same UX shortcut as
+  /** Closes whichever dialog about a calendar is open. */
+  function closeCalendarDialog() {
+    newCalendarForm = null
+    colorPicker = null
+    deleteCalendarConfirm = null
+    calendarOpError = ''
+  }
+
+  // Esc dismisses the dialogs about a calendar — same UX shortcut as
   // the EventEditor.  Skip if the account-picker dropdown is open
   // (its own listbox handles Esc to close just the dropdown).
   $effect(() => {
-    if (!newCalendarForm) return
+    if (!newCalendarForm && !colorPicker && !deleteCalendarConfirm) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       if (document.querySelector('[role="listbox"]')) return
       e.preventDefault()
-      newCalendarForm = null
-      calendarOpError = ''
+      closeCalendarDialog()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -655,7 +656,10 @@
     return null
   }
 
+  /** Counts the reloads: a slow answer must not replace a newer one. */
+  let reloadNo = 0
   async function reloadFromCache(windowStart: Date, windowEnd: Date) {
+    const no = ++reloadNo
     // Collect cached calendars across every connected NC account so a
     // user with multiple Nextclouds sees everything overlaid on one
     // grid.
@@ -670,6 +674,7 @@
         console.warn('get_cached_calendars failed for', a.id, e)
       }
     }
+    if (no !== reloadNo) return
     calendars = allCalendars
     if (allCalendars.length === 0) {
       events = []
@@ -678,16 +683,18 @@
       return
     }
     try {
-      events = await api.calendar.getCachedEvents({
+      const found = await api.calendar.getCachedEvents({
         calendarIds: allCalendars.map((c) => c.id),
         rangeStart: windowStart.toISOString(),
         rangeEnd: windowEnd.toISOString(),
       })
+      if (no !== reloadNo) return
+      events = found
       loadedRangeStart = windowStart
       loadedRangeEnd = windowEnd
     } catch (e) {
       console.warn('get_cached_events failed:', e)
-      events = []
+      if (no === reloadNo) events = []
     }
   }
 
@@ -732,22 +739,8 @@
   /** Move the visible week, extending the cached window on demand. */
   async function navigateTo(target: Date) {
     currentWeekStart = target
-    const weekEnd = addDays(target, 7)
-    // Extend if we're within the threshold of either edge — this runs
-    // *before* the user can notice a gap, because the derived
-    // `weekBuckets` already filters `events` to the visible week.
-    const needsPast =
-      daysBetween(loadedRangeStart, target) < EXTEND_THRESHOLD_DAYS
-    const needsFuture =
-      daysBetween(weekEnd, loadedRangeEnd) < EXTEND_THRESHOLD_DAYS
-    if (!needsPast && !needsFuture) return
-    const newStart = needsPast
-      ? addDays(loadedRangeStart, -EXTEND_CHUNK_DAYS)
-      : loadedRangeStart
-    const newEnd = needsFuture
-      ? addDays(loadedRangeEnd, EXTEND_CHUNK_DAYS)
-      : loadedRangeEnd
-    await reloadFromCache(newStart, newEnd)
+    const range = rangeAround(target, { start: loadedRangeStart, end: loadedRangeEnd })
+    if (range) await reloadFromCache(range.start, range.end)
   }
 
   // ── Formatting & geometry helpers ───────────────────────────
@@ -762,16 +755,8 @@
     out.setDate(out.getDate() - diff)
     return out
   }
-  function addDays(d: Date, n: number): Date {
-    const out = new Date(d)
-    out.setDate(out.getDate() + n)
-    return out
-  }
-  function daysBetween(a: Date, b: Date): number {
-    return Math.round((b.getTime() - a.getTime()) / 86400_000)
-  }
   function fmtTime(iso: string): string {
-    return new Date(iso).toLocaleTimeString(undefined, {
+    return new Date(iso).toLocaleTimeString(getLocale(), {
       hour: '2-digit',
       minute: '2-digit',
     })
@@ -849,6 +834,10 @@
       (#236) so the EventEditor's create-mode picker — which
       filters them out — never lands on a value missing from its
       own options list. */
+  const editorCalendars = $derived(
+    [visibleCalendars, sidebarCalendars, calendars].find((list) => list.some((c) => !c.read_only)) ??
+      visibleCalendars,
+  )
   function defaultCalendarId(): string {
     for (const c of sidebarCalendars) {
       if (!c.muted && !c.read_only) return c.id
@@ -1109,24 +1098,10 @@
    *  `currentCalendarReadOnly` derived flips and Save/Delete
    *  hide on the in-flight editor instance. */
   $effect(() => {
-    let unlisten: UnlistenFn | null = null
-    let alive = true
-    void (async () => {
-      try {
-        unlisten = await api.onAppEvent('calendars-updated', () => {
-          if (!alive) return
-          // Re-read the cache; events list isn't affected so the
-          // existing window of events stays intact.
-          void reloadFromCache(loadedRangeStart, loadedRangeEnd)
-        })
-      } catch (e) {
-        console.warn('listen calendars-updated failed', e)
-      }
-    })()
-    return () => {
-      alive = false
-      unlisten?.()
-    }
+    // Re-read the cache; the loaded range stays the same.
+    return api.subscribe('calendars-updated', () =>
+      void reloadFromCache(loadedRangeStart, loadedRangeEnd),
+    )
   })
 </script>
 
@@ -1195,7 +1170,10 @@
             title={m.maillist_more()}
             aria-label={m.maillist_more()}
             aria-haspopup="menu"
-            onclick={(e) => openCalendarContextMenu(e, c)}
+            onclick={(e) => {
+              const box = anchorRect(e.currentTarget)
+              openCalendarContextMenu(e, c, { x: box.left, y: box.bottom + 4 })
+            }}
           >
             <Icon name="more" size={16} />
           </button>
@@ -1388,7 +1366,7 @@
        never paint on the grid), so the same filter applies there. -->
   <EventEditor
     mode="create"
-    calendars={visibleCalendars}
+    calendars={editorCalendars}
     draft={creatingDraft}
     onclose={closeEditor}
     onsaved={onEditorSaved}
@@ -1396,7 +1374,7 @@
 {:else if editingEvent}
   <EventEditor
     mode="edit"
-    calendars={visibleCalendars}
+    calendars={sidebarCalendars}
     event={editingEvent}
     onclose={closeEditor}
     onsaved={onEditorSaved}
@@ -1409,6 +1387,7 @@
   <div
     class="uk-menu fixed! z-60!"
     style="left: {calendarContextMenu.x}px; top: {calendarContextMenu.y}px;"
+    {@attach keepOnScreen}
     role="menu"
     tabindex="-1"
     onmousedown={(e) => e.stopPropagation()}
@@ -1478,7 +1457,7 @@
     aria-labelledby="new-cal-title"
     tabindex="-1"
     onmousedown={(e) => {
-      if (e.target === e.currentTarget) newCalendarForm = null
+      if (e.target === e.currentTarget) closeCalendarDialog()
     }}
   >
     <div class="uk-dlg">
@@ -1493,7 +1472,7 @@
             disabled={calendarOpBusy}
             options={accounts.map((a) => ({
               value: a.id,
-              label: `${a.display_name || a.username}, ${ncHostname(a.server_url)}`,
+              label: `${a.display_name || a.username}, ${a.server_url ? ncHostname(a.server_url) : m.nextcloud_settings_kind_local()}`,
             }))}
           />
         </div>
@@ -1522,7 +1501,7 @@
       </div>
       {@render opError()}
       <div class="uk-r justify-end">
-        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => (newCalendarForm = null)}>{m.calendar_cancel()}</button>
+        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => closeCalendarDialog()}>{m.calendar_cancel()}</button>
         <button class="uk-btn pri" disabled={calendarOpBusy || !form.displayName.trim()} onclick={() => void commitNewCalendar()}>
           {calendarOpBusy ? m.calendar_new_creating() : m.calendar_new_create()}
         </button>
@@ -1540,7 +1519,7 @@
     aria-labelledby="cal-color-title"
     tabindex="-1"
     onmousedown={(e) => {
-      if (e.target === e.currentTarget) colorPicker = null
+      if (e.target === e.currentTarget) closeCalendarDialog()
     }}
   >
     <div class="uk-dlg">
@@ -1556,7 +1535,7 @@
       </label>
       {@render opError()}
       <div class="uk-r justify-end">
-        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => (colorPicker = null)}>{m.calendar_cancel()}</button>
+        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => closeCalendarDialog()}>{m.calendar_cancel()}</button>
         <button class="uk-btn pri" disabled={calendarOpBusy} onclick={() => void commitColorChange()}>
           {calendarOpBusy ? m.calendar_color_saving() : m.calendar_color_save()}
         </button>
@@ -1574,7 +1553,7 @@
     aria-labelledby="cal-delete-title"
     tabindex="-1"
     onmousedown={(e) => {
-      if (e.target === e.currentTarget) deleteCalendarConfirm = null
+      if (e.target === e.currentTarget) closeCalendarDialog()
     }}
   >
     <div class="uk-dlg">
@@ -1582,7 +1561,7 @@
       <p class="uk-s2">{m.calendar_delete_body({ name: deleteCalendarConfirm.display_name })}</p>
       {@render opError()}
       <div class="uk-r justify-end">
-        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => (deleteCalendarConfirm = null)}>{m.calendar_cancel()}</button>
+        <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => closeCalendarDialog()}>{m.calendar_cancel()}</button>
         <button class="uk-btn dng" disabled={calendarOpBusy} onclick={() => void confirmCalendarDelete()}>
           {calendarOpBusy ? m.calendar_delete_busy() : m.calendar_delete_submit()}
         </button>

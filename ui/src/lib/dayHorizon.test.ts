@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { hoursOf, nextOf, positionOf, spanOf } from './dayHorizon'
+import { hoursOf, nextOf, placeEvents, positionOf, spanOf } from './dayHorizon'
 
 const at = (h: number, m = 0, day = 13) => new Date(2027, 0, day, h, m)
 const event = (from: Date, to: Date) => ({ start: from, end: to })
@@ -37,4 +37,22 @@ test('next is what starts next, or has just started', () => {
   expect(nextOf([later, running], at(10, 41))).toBe(later)
   expect(nextOf([later, justStarted], at(10, 41))).toBe(justStarted)
   expect(nextOf([running], at(10, 41))).toBeNull()
+})
+
+test('a title ends where the next event starts, the bar does not', () => {
+  const span = { start: 480, end: 1200 }
+  const [first, second] = placeEvents([event(at(14), at(16)), event(at(15), at(15, 30))], span, at(10))
+  expect(first.x + (first.width * first.titleShare) / 100).toBeLessThan(second.x)
+  expect((first.width * first.barShare) / 100).toBeCloseTo((120 / 720) * 100)
+  // The last one has the rest of the line.
+  expect(second.titleShare).toBe(100)
+})
+
+test('of two events at the same time only one title is shown', () => {
+  const placed = placeEvents(
+    [event(at(14), at(15)), event(at(14), at(15))],
+    { start: 480, end: 1200 },
+    at(10),
+  )
+  expect(placed.map((e) => e.titleShare > 0)).toEqual([false, true])
 })

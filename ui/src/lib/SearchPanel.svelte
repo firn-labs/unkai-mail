@@ -51,10 +51,11 @@
     /** The hits. */
     results?: Snippet
     onclose: () => void
-    /** Current folder so "this folder" scope can resolve. */
-    currentFolder: string
-    /** Current account id — search is always scoped to one account. */
-    accountId: string
+    /** The folder of the scope "This folder".  Without one, only all
+     *  folders can be searched. */
+    currentFolder?: string
+    /** Search only this account, or all of them. */
+    accountId?: string
     /** Debounced fire: user typed or toggled. Null query + clean
      *  filters means "search is inactive, go back to mail list". */
     onsearch: (
@@ -77,7 +78,7 @@
   // svelte-ignore state_referenced_locally
   let query = $state(initialQuery)
   // svelte-ignore state_referenced_locally
-  let scope = $state<ScopeChoice>(initialAllFolders ? 'allFolders' : 'current')
+  let scope = $state<ScopeChoice>(initialAllFolders || !currentFolder ? 'allFolders' : 'current')
   let showAdvanced = $state(false)
   let inputEl: HTMLInputElement | null = $state(null)
   let panelEl: HTMLDivElement | null = $state(null)
@@ -379,6 +380,7 @@
   </div>
 
   <div class="uk-r flex-none flex-wrap px-4 py-3">
+    {#if currentFolder}
     <span class="uk-seg" role="group" aria-label={m.search_scope_title()}>
       <button
         class={[scope === 'current' && 'on']}
@@ -396,6 +398,7 @@
         {m.search_scope_all()}
       </button>
     </span>
+    {/if}
     {#each chips as chip (chip.label)}
       <button class={['uk-btn sml', chip.on && 'sel']} aria-pressed={chip.on} onclick={chip.flip}>
         {chip.label}

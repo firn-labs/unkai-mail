@@ -1,6 +1,7 @@
 <script lang="ts" module>
   import { SHARE_PERMISSIONS } from './sharePermissions'
   import Select from './Select.svelte'
+  import { closeOnEscape } from './dialogs'
   /**
    * NextcloudShareDialog — the password / permissions / expiry
    * sub-modal used to mint public share links.
@@ -168,6 +169,9 @@
     onmousedown={(e) => {
       if (e.target === e.currentTarget && !sharing) oncancel()
     }}
+    {@attach closeOnEscape(() => {
+      if (!sharing) oncancel()
+    })}
   >
     <div class="uk-dlg">
       <div class="uk-col gap-0.5">
@@ -186,9 +190,6 @@
             if (e.key === 'Enter') {
               e.preventDefault()
               void commitShare()
-            } else if (e.key === 'Escape' && !sharing) {
-              e.preventDefault()
-              oncancel()
             }
           }}
         />

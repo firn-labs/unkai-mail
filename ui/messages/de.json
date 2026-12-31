@@ -483,6 +483,7 @@
   "maillist_action_move_group": "{count} Nachrichten in Ordner verschieben…",
   "maillist_action_restore": "In den Posteingang wiederherstellen",
   "maillist_action_restore_group": "{count} Nachrichten in den Posteingang wiederherstellen",
+  "maillist_action_archive_group": "{count} Nachrichten archivieren",
   "maillist_action_delete": "Löschen",
   "maillist_action_delete_group": "{count} Nachrichten löschen",
   "mail_action_flag": "Kennzeichnen",
@@ -2256,6 +2257,21 @@
       }
     }
   ],
+  "undo_moved": [
+    {
+      "declarations": [
+        "input count",
+        "local plural = count: plural"
+      ],
+      "selectors": [
+        "plural"
+      ],
+      "match": {
+        "plural=one": "Nachricht verschoben",
+        "plural=other": "{count} Nachrichten verschoben"
+      }
+    }
+  ],
   "undo_archived": [
     {
       "declarations": [
@@ -2493,5 +2509,8 @@
   "settings_design_icon_slate": "Schiefer",
   "settings_design_icon_sunset": "Sonnenuntergang",
   "settings_design_icon": "App-Symbol",
-  "settings_design_icon_hint": "Gilt für das Symbol im Infobereich, die Titelleiste und (unter Windows) die Taskleiste. Das Symbol der Programmdatei im Dateimanager bleibt gleich."
+  "settings_design_icon_hint": "Gilt für das Symbol im Infobereich, die Titelleiste und (unter Windows) die Taskleiste. Das Symbol der Programmdatei im Dateimanager bleibt gleich.",
+  "maillist_filter_older": "Ältere Mails durchsuchen",
+  "shell_close_sidebar": "Seitenleiste schließen",
+  "sidebar_move_other_account": "Mails lassen sich nur in Ordner des eigenen Kontos verschieben."
 }

@@ -128,6 +128,56 @@ input::-ms-reveal {
   height: auto;
 }
 
+/* The reset of the app takes away what every browser gives plain HTML, and
+   senders count on it.  The mail stays normal text flow: as a flex box each
+   bold word or link outside of a paragraph would get a line of its own. */
+.email-html-body :is(img, svg, video) {
+  display: inline-block;
+}
+.email-html-body :is(p, ul, ol, dl, pre, h1, h2, h3, h4, h5, h6, blockquote) {
+  margin-block: 14px;
+}
+.email-html-body :is(ul, ol) {
+  padding-inline-start: 1.75em;
+}
+.email-html-body ul {
+  list-style: disc;
+}
+.email-html-body ol {
+  list-style: decimal;
+}
+.email-html-body :is(ul, ol) :is(ul, ol) {
+  margin-block: 0;
+}
+.email-html-body :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.3;
+}
+.email-html-body h1 {
+  font-size: 1.6em;
+}
+.email-html-body h2 {
+  font-size: 1.35em;
+}
+.email-html-body h3 {
+  font-size: 1.15em;
+}
+.email-html-body blockquote {
+  border-inline-start: 3px solid var(--uk-line2);
+  padding-inline-start: 14px;
+}
+.email-html-body > :first-child {
+  margin-block-start: 0;
+}
+.email-html-body > :last-child {
+  margin-block-end: 0;
+}
+/* Word processors write one paragraph per line and set the margin in a
+   style sheet, which the sanitiser removes. */
+.email-html-body [class^='Mso'] {
+  margin-block: 0;
+}
+
 .email-html-body a {
   color: var(--uk-acc-t);
   text-decoration: underline;
