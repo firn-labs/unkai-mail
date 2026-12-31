@@ -107,6 +107,7 @@
   "account_setup_port_label": "Port",
   "account_setup_password_label": "Password",
   "account_setup_password_placeholder": "Is kept in the keychain",
+  "account_setup_password_saved_placeholder": "Saved, only fill in for a new one",
   "account_setup_password_hint": "Goes into the keychain of your computer, never into a file",
   "show_password": "Show password",
   "hide_password": "Hide password",
