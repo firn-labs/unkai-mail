@@ -93,10 +93,7 @@
   const pick = (from: Date, to: Date) => (slot = { start: from, end: to })
 </script>
 
-<header class="uk-r h-14 flex-none gap-1! px-3 shadow-[inset_0_-1px_0_var(--uk-line)]">
-  <button type="button" class="uk-ib" title={m.free_busy_back()} aria-label={m.free_busy_back()} onclick={onback}>
-    <Icon name="nav-backward" size={18} />
-  </button>
+<header class="uk-r h-14 flex-none gap-1! pl-6 pr-3 shadow-[inset_0_-1px_0_var(--uk-line)]">
   <h2 class="uk-h2 uk-grow uk-el">{m.free_busy_title()}</h2>
   {#if shown.loading}<span class="uk-m"><Icon name="loading" size={16} /></span>{/if}
   <span class="uk-s2 uk-el" aria-live="polite">{range}</span>
