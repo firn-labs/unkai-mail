@@ -1656,7 +1656,7 @@
                   <div class="uk-menu left-0 top-[calc(100%+4px)] min-w-[200px]!" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
                     {#each ROLES as option (option)}
                       <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option} onclick={() => setRole(a, option)}>
-                        <span class="uk-grow first-letter:uppercase">{roleLabel(option)}</span>
+                        <span class="uk-grow">{roleLabel(option)}</span>
                         {#if role === option}<Icon name="check" size={16} />{/if}
                       </button>
                     {/each}
