@@ -17,6 +17,7 @@
   import { chosenSpan, lengthOf } from './gridDrag'
   import Icon from './Icon.svelte'
   import { mondayOf } from './monthGrid'
+  import StepButtons from './StepButtons.svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
 
@@ -99,11 +100,15 @@
   <h2 class="uk-h2 uk-grow uk-el">{m.free_busy_title()}</h2>
   {#if shown.loading}<span class="uk-m"><Icon name="loading" size={16} /></span>{/if}
   <span class="uk-s2 uk-el" aria-live="polite">{range}</span>
-  <button type="button" class="uk-ib" title={m.calendar_view_previous_week()} aria-label={m.calendar_view_previous_week()} onclick={() => (week = addDays(new Date(week), -7).getTime())}>
-    <Icon name="nav-backward" size={16} />
-  </button>
-  <button type="button" class="uk-ib" title={m.calendar_view_next_week()} aria-label={m.calendar_view_next_week()} onclick={() => (week = addDays(new Date(week), 7).getTime())}>
-    <Icon name="nav-forward" size={16} />
+  <StepButtons
+    previous={m.calendar_view_previous_week()}
+    next={m.calendar_view_next_week()}
+    onstep={(by) => (week = addDays(new Date(week), 7 * by).getTime())}
+    ontoday={() => (week = mondayOf(new Date()).getTime())}
+  />
+  <span class="uk-sep"></span>
+  <button type="button" class="uk-ib" title={m.event_editor_close()} aria-label={m.event_editor_close()} onclick={onback}>
+    <Icon name="close" size={18} />
   </button>
 </header>
 

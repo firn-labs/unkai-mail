@@ -44,6 +44,7 @@
   import { getLocale } from '../paraglide/runtime'
   import EventEditor, { type SavedEvent } from './EventEditor.svelte'
   import Select from './Select.svelte'
+  import StepButtons from './StepButtons.svelte'
   import MiniMonth from './MiniMonth.svelte'
   import { mondayOf, weekNumber } from './monthGrid'
   import { startCalendar } from './newEventCalendar'
@@ -870,13 +871,12 @@
     <h2 class="uk-h2 uk-el">{weekRangeLabel()}</h2>
     <span class="uk-sm uk-m whitespace-nowrap pl-2.5">{m.calendar_view_week({ week: weekNumber(currentWeekStart) })}</span>
     <span class="uk-grow"></span>
-    <button class="uk-ib" title={m.calendar_view_previous_week()} aria-label={m.calendar_view_previous_week()} onclick={prevWeek}>
-      <Icon name="nav-backward" size={16} />
-    </button>
-    <button class="uk-btn sml" title={m.calendar_view_today()} onclick={goToToday}>{m.date_field_today()}</button>
-    <button class="uk-ib" title={m.calendar_view_next_week()} aria-label={m.calendar_view_next_week()} onclick={nextWeek}>
-      <Icon name="nav-forward" size={16} />
-    </button>
+    <StepButtons
+      previous={m.calendar_view_previous_week()}
+      next={m.calendar_view_next_week()}
+      onstep={(by) => (by < 0 ? prevWeek() : nextWeek())}
+      ontoday={goToToday}
+    />
     <span class="uk-sep"></span>
     <button
       class="uk-ib"

@@ -5,7 +5,7 @@
    */
 
   import { addDays } from './calendarRange'
-  import Icon from './Icon.svelte'
+  import StepButtons from './StepButtons.svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
 
@@ -23,10 +23,9 @@
 <h2 class="uk-h2 uk-el uk-grow" title={long} aria-label={long} aria-live="polite">
   {day.toLocaleDateString(getLocale(), { weekday: 'short', day: 'numeric', month: 'short' })}
 </h2>
-<button type="button" class="uk-ib" title={m.day_panel_previous()} aria-label={m.day_panel_previous()} onclick={() => onshow(addDays(day, -1))}>
-  <Icon name="nav-backward" size={16} />
-</button>
-<button type="button" class="uk-btn sml" title={m.calendar_view_today()} onclick={() => onshow(new Date())}>{m.date_field_today()}</button>
-<button type="button" class="uk-ib" title={m.day_panel_next()} aria-label={m.day_panel_next()} onclick={() => onshow(addDays(day, 1))}>
-  <Icon name="nav-forward" size={16} />
-</button>
+<StepButtons
+  previous={m.day_panel_previous()}
+  next={m.day_panel_next()}
+  onstep={(by) => onshow(addDays(day, by))}
+  ontoday={() => onshow(new Date())}
+/>
