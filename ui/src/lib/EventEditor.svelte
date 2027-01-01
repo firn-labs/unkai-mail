@@ -45,7 +45,9 @@
   import EmailKindChip from './EmailKindChip.svelte'
   import Toggle from './Toggle.svelte'
   import Avatar from './Avatar.svelte'
-  import FreeBusy from './FreeBusy.svelte'
+  import AvailabilityNote from './AvailabilityNote.svelte'
+  import EventDay from './EventDay.svelte'
+  import SlotPlanner from './SlotPlanner.svelte'
   import LocationField from './LocationField.svelte'
   import MapPreview from './MapPreview.svelte'
   import SeriesScopeDialog from './SeriesScopeDialog.svelte'
@@ -343,6 +345,11 @@
       if (e.key !== 'Escape' || scopeQuestion) return
       if (attendeeMenu) {
         attendeeMenu = null
+        return
+      }
+      if (planning) {
+        e.preventDefault()
+        finding = false
         return
       }
       if (
@@ -1527,10 +1534,31 @@
   const locked = $derived(mode === 'edit' && currentCalendarReadOnly)
   const begins = $derived(allDay ? new Date(`${startDate}T00:00`) : fromLocalSplit(startDate, startTime))
   const ends = $derived(allDay ? new Date(`${endDate}T00:00`) : fromLocalSplit(endDate, endTime))
-  /** Comparing times makes sense for a meeting on one day. */
-  const showFreeBusy = $derived(
-    attendees.length > 0 && !allDay && !!calendarNcId && ends > begins && ends.getTime() - begins.getTime() < 86_400_000,
+  /** A length of less than a day, which has a place in a day. */
+  const hasTime = $derived(!allDay && ends > begins && ends.getTime() - begins.getTime() < 86_400_000)
+  const people = $derived(
+    attendees.map((a) => ({
+      email: a.email,
+      name: chipLabel(a),
+      own: userIdentities.has(a.email.toLowerCase()),
+      photo: photoUrl(contactsByEmail.get(a.email.toLowerCase())),
+    })),
   )
+  /** Comparing times makes sense for a meeting with others. */
+  const comparesTimes = $derived(hasTime && !!calendarNcId && people.some((p) => !p.own))
+  /** `SlotPlanner` is open, in place of the form. */
+  let finding = $state(false)
+  const planning = $derived(finding && comparesTimes && !locked)
+  const color = $derived(calendars.find((c) => c.id === calendarId)?.color ?? null)
+  // svelte-ignore state_referenced_locally
+  const stored = event ? { start: new Date(event.start), end: new Date(event.end) } : undefined
+
+  function setTime(from: Date, to: Date) {
+    startDate = localDate(from)
+    startTime = localTime(from)
+    endDate = localDate(to)
+    endTime = localTime(to)
+  }
 </script>
 
 <!-- `role` and `target` keep a click that only closes an open list or date
@@ -1544,10 +1572,27 @@
   onmousedown={(e) => {
     if (inStandaloneWindow || e.target !== e.currentTarget) return
     if (document.querySelector('[role="listbox"], [data-picker]')) return
-    cancel()
+    if (planning) finding = false
+    else cancel()
   }}
 >
-  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[min(100vh-48px,var(--uk-dlg-h))] w-[min(980px,calc(100%-32px))]! gap-0! overflow-hidden p-0!'}>
+  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[min(100vh-48px,var(--uk-dlg-h))] w-[min(980px,calc(100%-32px))]! gap-0! overflow-hidden p-0! ' + (planning ? 'h-[min(100vh-48px,var(--uk-dlg-h))]' : '')}>
+    {#if planning}
+      <SlotPlanner
+        ncId={calendarNcId ?? ''}
+        {people}
+        title={summary.trim() || m.event_untitled()}
+        start={begins}
+        end={ends}
+        {color}
+        self={stored}
+        onback={() => (finding = false)}
+        onpick={(from, to) => {
+          setTime(from, to)
+          finding = false
+        }}
+      />
+    {:else}
     <header class="uk-r h-14 flex-none pl-6 pr-3 shadow-[inset_0_-1px_0_var(--uk-line)]">
       <h2 class="uk-h2 uk-grow">{mode === 'create' ? m.event_editor_title_create() : m.event_editor_title_edit()}</h2>
       <button class="uk-ib" title={m.event_editor_close()} aria-label={m.event_editor_close()} onclick={() => cancel()}>
@@ -1710,6 +1755,10 @@
           </div>
         </div>
 
+        {#if comparesTimes}
+          <AvailabilityNote ncId={calendarNcId ?? ''} {people} start={begins} end={ends} self={stored} onfind={() => (finding = true)} />
+        {/if}
+
         <div class="uk-lab">
           <span>{m.event_editor_location()}</span>
           <div class="uk-r">
@@ -1828,21 +1877,15 @@
       </div>
 
       <div class="uk-col gap-5 bg-(--uk-raised) px-6 py-5">
-        {#if showFreeBusy}
-          <div inert={locked}>
-            <FreeBusy
-              ncId={calendarNcId ?? ''}
-              people={attendees.map((a) => ({ email: a.email, name: chipLabel(a) }))}
-              start={begins}
-              end={ends}
-              onpick={(from, to) => {
-                startDate = localDate(from)
-                startTime = localTime(from)
-                endDate = localDate(to)
-                endTime = localTime(to)
-              }}
-            />
-          </div>
+        {#if hasTime}
+          <EventDay
+            title={summary.trim() || m.event_untitled()}
+            start={begins}
+            end={ends}
+            {color}
+            eventId={event?.id}
+            onpick={locked ? undefined : setTime}
+          />
         {/if}
 
         <div class="uk-lab flex-1">
@@ -1916,6 +1959,7 @@
         </button>
       {/if}
     </footer>
+    {/if}
   </div>
 </div>
 

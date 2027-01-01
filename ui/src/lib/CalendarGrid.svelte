@@ -1,7 +1,8 @@
 <script lang="ts" generics="E extends ShownEvent">
   /**
    * CalendarGrid — days next to each other with their hours, as `CalendarView`
-   * shows a week and `DayPanel` a day.
+   * shows a week and `DayPanel` a day.  In the event editor it also places
+   * the event (`EventDay`, `SlotPlanner`).
    *
    * All-day events are in a strip that stays at the top, the others at their
    * time, next to each other where they overlap.  The grid only shows what it
@@ -12,10 +13,13 @@
   import { m } from '../paraglide/messages'
   import * as api from './api'
   import { answeredWith, clock, type ShownEvent } from './calendarEvents'
-  import { pointerOffsetIn } from './coords'
+  import { untrack } from 'svelte'
+  import { pointerOffsetIn, type ClientPoint } from './coords'
+  import type { Span } from './freeSlots'
+  import { lengthOf, shifted, spanAt } from './gridDrag'
   import { meetingUrl } from './meetingUrl'
   import { isSameDay } from './monthGrid'
-  import { layoutWeek } from './weekLayout'
+  import { isAllDay, layoutWeek } from './weekLayout'
 
   interface Props {
     /** One column each. */
@@ -29,12 +33,30 @@
     /** Weekday and date above the columns. */
     heads?: boolean
     /** `el` is the block of the event, to put something next to it. */
-    onopen: (event: E, el: HTMLElement) => void
-    /** The user swept over a time or clicked an empty one.  Without it the
-     *  grid only shows events. */
-    oncreate?: (start: Date, end: Date) => void
+    onopen?: (event: E, el: HTMLElement) => void
+    /** The user swept over a time or clicked an empty one, which gives an
+     *  hour.  Without it the grid only shows events. */
+    oncreate?: (start: Date, end: Date, swept: boolean) => void
+    /** The user dragged an event that `canMove` allows to another time or
+     *  day, or moved it with the arrow keys. */
+    onmove?: (event: E, start: Date, end: Date) => void
+    canMove?: (event: E) => boolean
+    /** ID of the event this is about: it has a frame and is kept in view. */
+    picked?: string
   }
-  let { days, events, now, own, colorOf, heads = true, onopen, oncreate }: Props = $props()
+  let {
+    days,
+    events,
+    now,
+    own,
+    colorOf,
+    heads = true,
+    onopen,
+    oncreate,
+    onmove,
+    canMove = () => true,
+    picked,
+  }: Props = $props()
 
   // Pixel-per-minute math derives from this single number, so tweaking
   // density is a one-line change.
@@ -45,8 +67,15 @@
   const ALL_DAY_ROW_HEIGHT_PX = 26
   const ALL_DAY_VISIBLE_ROWS = 3
 
+  /** An event on its way to another time is shown there already. */
+  const shown = $derived.by(() => {
+    if (!move?.at) return events
+    const { event, at } = move
+    return events.map((e) => (e.id === event.id ? { ...e, start: at.start.toISOString(), end: at.end.toISOString() } : e))
+  })
+
   const columns = $derived(`grid-template-columns: 52px repeat(${days.length}, minmax(0, 1fr))`)
-  const buckets = $derived(layoutWeek(days, events, PX_PER_MINUTE))
+  const buckets = $derived(layoutWeek(days, shown, PX_PER_MINUTE))
   type Bucket = (typeof buckets)[number]
   const hasAllDay = $derived(buckets.some((b) => b.allDay.length > 0))
   const nowMinutes = $derived(now.getHours() * 60 + now.getMinutes())
@@ -67,12 +96,16 @@
 
   const timeOf = (ev: E) => `${clock(new Date(ev.start))}–${clock(new Date(ev.end))}`
 
-  /** Open with the time of day it is now in view, a third from the top.
-   *  Reads the clock itself: reading `now` would scroll back every minute. */
+  let scroller: HTMLElement
+  const pickedStart = $derived(events.find((e) => e.id === picked)?.start)
+
+  /** Open with the picked event, or else the time it is now, in view, a third
+   *  from the top.  Reads the clock itself: reading `now` would scroll back
+   *  every minute. */
   function startAtNow(grid: HTMLElement) {
     const scroll = () => {
       if (!grid.clientHeight) return false
-      const at = new Date()
+      const at = new Date(untrack(() => pickedStart) ?? Date.now())
       grid.scrollTop = (at.getHours() * 60 + at.getMinutes()) * PX_PER_MINUTE - grid.clientHeight / 3
       return true
     }
@@ -81,6 +114,108 @@
     const opened = new ResizeObserver(() => scroll() && opened.disconnect())
     opened.observe(grid)
     return () => opened.disconnect()
+  }
+
+  // Follow the picked event when its time changes somewhere else.
+  $effect(() => {
+    if (!pickedStart || !scroller.clientHeight) return
+    const at = new Date(pickedStart)
+    if (!days.some((d) => isSameDay(d, at))) return
+    const top = (at.getHours() * 60 + at.getMinutes()) * PX_PER_MINUTE
+    const seen = top >= scroller.scrollTop && top < scroller.scrollTop + scroller.clientHeight - HOUR_HEIGHT_PX
+    if (!seen) scroller.scrollTop = top - scroller.clientHeight / 3
+  })
+
+  // ── Move an event ───────────────────────────────────────────
+  // Followed on the window, so that the pointer may leave the grid.
+  interface Move {
+    event: E
+    el: HTMLElement
+    /** Where the press was: minutes into the event, and on the screen. */
+    grabbed: number
+    from: ClientPoint
+    /** Where the pointer is now. */
+    pointer: ClientPoint
+    /** Where the event would land.  Null until the pointer really moved. */
+    at: Span | null
+  }
+  let move = $state.raw<Move | null>(null)
+  const columnEls: HTMLElement[] = $state([])
+
+  const spanOf = (ev: E): Span => ({ start: new Date(ev.start), end: new Date(ev.end) })
+  const movable = (ev: E) => !!onmove && canMove(ev) && !isAllDay(new Date(ev.start), new Date(ev.end))
+
+  function startMove(ev: MouseEvent, event: E, el: HTMLElement, date: Date) {
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+    const startMinute = (new Date(event.start).getTime() - midnight.getTime()) / 60_000
+    const column = ev.currentTarget as HTMLElement
+    const point = { clientX: ev.clientX, clientY: ev.clientY }
+    move = {
+      event,
+      el,
+      grabbed: pointerOffsetIn(ev, column).y / PX_PER_MINUTE - startMinute,
+      from: point,
+      pointer: point,
+      at: null,
+    }
+  }
+
+  function moveTo(pointer: ClientPoint) {
+    if (!move) return
+    const { from, grabbed, event } = move
+    const far = Math.max(Math.abs(pointer.clientX - from.clientX), Math.abs(pointer.clientY - from.clientY))
+    if (!move.at && far <= CLICK_PIXEL_SLOP) return
+    // The day under the pointer, or the nearest one.
+    const column = days.findIndex((_, i) => pointer.clientX < columnEls[i].getBoundingClientRect().right)
+    const i = column === -1 ? days.length - 1 : column
+    const minute = pointerOffsetIn(pointer, columnEls[i]).y / PX_PER_MINUTE - grabbed
+    move = { ...move, pointer, at: spanAt(days[i], minute, lengthOf(spanOf(event))) }
+  }
+
+  function endMove() {
+    if (!move) return
+    const { event, el, at } = move
+    move = null
+    if (!at) onopen?.(event, el)
+    else if (at.start.getTime() !== new Date(event.start).getTime()) onmove?.(event, at.start, at.end)
+  }
+
+  /** So close to the edge, a dragged event scrolls the grid. */
+  const EDGE_PX = 28
+  const dragging = $derived(!!move?.at)
+  $effect(() => {
+    if (!dragging) return
+    const timer = window.setInterval(() => {
+      if (!move) return
+      const { top, bottom } = scroller.getBoundingClientRect()
+      const y = move.pointer.clientY
+      const step = y < top + EDGE_PX ? -6 : y > bottom - EDGE_PX ? 6 : 0
+      if (!step) return
+      const before = scroller.scrollTop
+      scroller.scrollTop += step
+      if (scroller.scrollTop !== before) moveTo(move.pointer)
+    }, 16)
+    return () => window.clearInterval(timer)
+  })
+
+  /** On another day the event gets a new block, which takes the focus. */
+  let refocus: string | null = null
+  function takeFocus(id: string) {
+    return (el: HTMLElement) => {
+      if (refocus !== id) return
+      refocus = null
+      el.focus({ preventScroll: true })
+    }
+  }
+
+  function moveWithKey(ev: KeyboardEvent, event: E): boolean {
+    const sign = ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' ? -1 : 1
+    const upOrDown = ev.key === 'ArrowUp' || ev.key === 'ArrowDown'
+    if (!movable(event) || !(upOrDown || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) return false
+    const at = shifted(spanOf(event), upOrDown ? 0 : sign, upOrDown ? sign * (ev.shiftKey ? 60 : 15) : 0)
+    if (!upOrDown) refocus = event.id
+    onmove?.(event, at.start, at.end)
+    return true
   }
 
   // ── Click, or sweep to create ───────────────────────────────
@@ -114,12 +249,18 @@
     if (ev.button !== 0) return
     // `pointerOffsetIn` gives the column's own layout pixels, so sweeps stay
     // under the cursor at every interface size (#480).
+    const startEl = (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]')
+    const event = startEl && events.find((e) => e.id === startEl.dataset.eventId)
+    if (event && movable(event)) {
+      startMove(ev, event, startEl, bucket.date)
+      return
+    }
     const minute = pxToMinuteSnapped(pointerOffsetIn(ev, ev.currentTarget).y)
     drag = {
       dayKey: bucket.dayKey,
       startMinute: minute,
       currentMinute: minute,
-      startEl: (ev.target as HTMLElement).closest<HTMLElement>('[data-event-id]'),
+      startEl,
       startClientY: ev.clientY,
       hasMoved: false,
     }
@@ -143,7 +284,7 @@
     const swept = to - from >= 15 && Math.abs(ev.clientY - startClientY) > CLICK_PIXEL_SLOP
     if (!swept && startEl) {
       const event = events.find((e) => e.id === startEl.dataset.eventId)
-      if (event) onopen(event, startEl)
+      if (event) onopen?.(event, startEl)
       return
     }
     // A click on empty space makes an event of an hour.
@@ -152,7 +293,7 @@
       date.setHours(0, minute, 0, 0)
       return date
     }
-    oncreate?.(at(from), at(swept ? to : from + 60))
+    oncreate?.(at(from), at(swept ? to : from + 60), swept)
   }
 
   /** Leaving the column ends the sweep.  Otherwise letting go over the
@@ -169,9 +310,11 @@
   }
 </script>
 
+<svelte:window onmousemove={(ev) => move && (ev.buttons & 1 ? moveTo(ev) : endMove())} onmouseup={endMove} />
+
 <!-- Days and hours scroll together, with the days pinned, so that both
      have the same columns whatever the scrollbar does. -->
-<div class="uk-scr" style="scrollbar-gutter: stable" {@attach startAtNow}>
+<div bind:this={scroller} class="uk-scr" style="scrollbar-gutter: stable" {@attach startAtNow}>
   {#if heads || hasAllDay}
     <div class="uk-cal sticky top-0 z-30 bg-(--uk-sheet) shadow-[0_-1px_0_var(--uk-line),0_1px_0_var(--uk-line2)]" style={columns}>
       {#if heads}
@@ -194,7 +337,8 @@
                 class={['uk-ce block! truncate py-0!', answeredWith(ev, own, 'TENTATIVE') && 'ten', answeredWith(ev, own, 'DECLINED') && 'no']}
                 style="--k: {colorOf(ev)}; height: {ALL_DAY_ROW_HEIGHT_PX}px; line-height: {ALL_DAY_ROW_HEIGHT_PX}px"
                 title={`${ev.summary || m.event_untitled()}, ${m.calendar_view_all_day()}${ev.location ? `, ${ev.location}` : ''}`}
-                onclick={(e) => onopen(ev, e.currentTarget)}
+                disabled={!onopen}
+                onclick={(e) => onopen?.(ev, e.currentTarget)}
               >
                 {ev.summary || m.event_untitled()}
               </button>
@@ -215,9 +359,10 @@
       {/each}
     </div>
 
-    {#each buckets as b (b.dayKey)}
+    {#each buckets as b, i (b.dayKey)}
       {const overlay = $derived(overlayOf(b))}
       <div
+        bind:this={columnEls[i]}
         class={['uk-cc select-none', (b.date.getDay() === 0 || b.date.getDay() === 6) && 'we']}
         style="background-size: 100% {HOUR_HEIGHT_PX}px"
         role="presentation"
@@ -245,11 +390,16 @@
           {const place = $derived(placeOf(p.event))}
           {const joinUrl = $derived(meetingUrl(p.event))}
           {const height = $derived(p.heightPx - 2)}
+          {const canDrag = $derived(movable(p.event))}
+          {const active = $derived(canDrag || !!onopen)}
           {const lines = $derived(Math.max(1, Math.floor((height - 8) / 17)))}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div
             data-event-id={p.event.id}
             class={[
-              'uk-ce absolute cursor-pointer',
+              'uk-ce absolute',
+              canDrag ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : onopen && 'cursor-pointer',
+              p.event.id === picked && 'z-10 shadow-[inset_0_0_0_1.5px_var(--uk-acc)]!',
               height < 25 && 'justify-center py-0!',
               new Date(p.event.end) < now && 'past',
               answeredWith(p.event, own, 'TENTATIVE') && 'ten',
@@ -257,16 +407,18 @@
             ]}
             style="--k: {colorOf(p.event)}; top: {p.topPx + 1}px; height: {height}px; left: calc({(p.lane / p.laneCount) * 100}% + 4px); width: calc({(1 / p.laneCount) * 100}% - {p.laneCount > 1 ? 6 : 8}px)"
             title={`${title}, ${timeOf(p.event)}${p.event.location ? `, ${p.event.location}` : ''}`}
-            role="button"
-            tabindex="0"
+            role={active ? 'button' : undefined}
+            tabindex={active ? 0 : undefined}
             onkeydown={(ev) => {
               // Not for the button inside
               if (ev.target !== ev.currentTarget) return
-              if (ev.key === 'Enter' || ev.key === ' ') {
+              if (moveWithKey(ev, p.event)) ev.preventDefault()
+              else if (onopen && (ev.key === 'Enter' || ev.key === ' ')) {
                 ev.preventDefault()
                 onopen(p.event, ev.currentTarget)
               }
             }}
+            {@attach takeFocus(p.event.id)}
           >
             <b class={lines > 3 ? 'line-clamp-2 whitespace-normal!' : ''}>{title}</b>
             {#if lines >= 2}<span class="uk-el flex-none">{timeOf(p.event)}</span>{/if}

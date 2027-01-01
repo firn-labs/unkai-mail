@@ -1,4 +1,4 @@
-/** Finds times that suit everyone (#137), for `FreeBusy.svelte`. */
+/** Finds times that suit everyone (#137), for `SlotPlanner.svelte`. */
 
 export interface Span {
   start: Date
