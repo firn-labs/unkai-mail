@@ -131,7 +131,7 @@
       {#each suggestions as s (s.start.getTime())}
         {const chosen = $derived(timeOf(s) === timeOf(slot) && s.start.getTime() === slot.start.getTime())}
         <button type="button" class={['uk-nr flex-none', chosen && 'on']} aria-pressed={chosen} onclick={() => pick(s.start, s.end)}>
-          <span class="uk-grow uk-el">{s.start.toLocaleDateString(getLocale(), { weekday: 'long' })}</span>
+          <span class="uk-grow uk-el">{s.start.toLocaleDateString(getLocale(), { weekday: 'short' })}</span>
           <span class="uk-sm flex-none tabular-nums">{timeOf(s)}</span>
         </button>
       {:else}
