@@ -1415,7 +1415,8 @@
   .uk-mm .wk.z {
     border-radius: 0 7px 7px 0;
   }
-  .uk-mm .td {
+  .uk-mm .td,
+  .uk-mm .td:hover {
     background: var(--uk-new-bg);
     color: var(--uk-new-ink);
     font-weight: 600;

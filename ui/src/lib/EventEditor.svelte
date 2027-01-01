@@ -1644,6 +1644,7 @@
                       <Icon name={status === 'ACCEPTED' ? 'rsvp-accept' : status === 'DECLINED' ? 'rsvp-decline' : 'rsvp-tentative'} size={14} />
                     </span>
                   {/if}
+                  <Icon name="caret-down" size={14} class="uk-m shrink-0" />
                 </button>
                 {#if attendeeMenu === a}
                   <div class="uk-menu left-0 top-[calc(100%+4px)] min-w-[200px]!" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
