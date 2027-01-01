@@ -20,6 +20,7 @@
   import * as api from './api'
   import { escapeAttribute, escapeHtml, escapeTextToHtml, htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
+  import { startCalendar } from './newEventCalendar'
   import { untrack } from 'svelte'
   import { formatError } from './errors'
   import { openExternalPopout } from './standalonePopoutWindow'
@@ -1554,26 +1555,17 @@
       error = m.mail_to_event_calendars_failed({ error: formatError(e) })
       return
     }
-    const visible = cals.filter((c) => !c.hidden)
+    const visible = cals.filter((c) => !c.hidden && !c.read_only)
     if (visible.length === 0) {
       error = m.mail_to_event_no_calendars()
       return
-    }
-    let initialCalendarId = visible[0].id
-    try {
-      const s = await api.settings.getAppSettings()
-      if (s.default_calendar_id && visible.some((c) => c.id === s.default_calendar_id)) {
-        initialCalendarId = s.default_calendar_id!
-      }
-    } catch {
-      // Best-effort — fall back to first visible calendar.
     }
     const start = nextHalfHour(new Date())
     const end = new Date(start.getTime() + 30 * 60 * 1000)
 
     editorCalendars = visible
     editorDraftSeed = {
-      calendarId: initialCalendarId,
+      calendarId: await startCalendar(visible),
       start,
       end,
       summary: subject.trim() || undefined,

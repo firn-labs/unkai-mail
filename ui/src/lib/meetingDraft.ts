@@ -13,6 +13,7 @@ import type { ReplyableMail } from './mailAnswers'
 import { wasEncrypted } from './mailDraft'
 import { htmlToText } from './mailHtml'
 import { firstNextcloudId } from './mailToNextcloud'
+import { startCalendar } from './newEventCalendar'
 import type { CalendarSummaryPopout } from './standaloneEventEditorWindow'
 
 export interface MeetingDraft {
@@ -54,12 +55,7 @@ async function meetingCalendars(): Promise<{
     alert(m.mail_to_event_no_calendars())
     return null
   }
-  const preferred = await api.settings
-    .getAppSettings()
-    .then((s) => s.default_calendar_id)
-    .catch(() => null)
-  const start = calendars.find((c) => c.id === preferred) ?? calendars[0]
-  return { calendars, calendarId: start.id }
+  return { calendars, calendarId: await startCalendar(calendars) }
 }
 
 function meetingSubject(subject: string): string {

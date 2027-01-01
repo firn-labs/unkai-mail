@@ -278,9 +278,7 @@
 
   // Determine the starting calendar id. In edit-mode we derive it from
   // the event id (`{nc_id}::{cal_path}::…`). In create-mode the parent
-  // hands us one explicitly; we override that with the user's
-  // `default_calendar_id` setting if one is configured AND it points
-  // at a calendar the editor knows about.
+  // hands us one, chosen with `newEventCalendar.ts`.
   // svelte-ignore state_referenced_locally
   let calendarId = $state(deriveInitialCalendarId())
   function deriveInitialCalendarId(): string {
@@ -380,37 +378,10 @@
     }
   }
 
-  // Async-load the default-calendar setting and switch to it if the
-  // user hasn't manually changed the picker yet.  In create-mode
-  // this is the single biggest UX nicety — the user's chosen
-  // default calendar (or Nextcloud's `primary` if they haven't set
-  // one) gets used reliably instead of whichever calendar happened
-  // to come back first from the cache.
+  // "Respond with meeting" and the event button in Compose (#152) start with a
+  // Talk room, made the same way as with the button.
   onMount(() => {
-    // create + stage modes both seed a fresh event — same
-    // "default-calendar lookup + optional auto-Talk-room"
-    // bootstrapping applies.  Edit mode opens an existing
-    // event so neither step is appropriate.
-    if (mode === 'edit') return
-    void api.settings.getAppSettings()
-      .then((s) => {
-        const def = calendars.find((c) => c.id === s.default_calendar_id)
-        const untouched = calendarId === deriveInitialCalendarId() && !draft?.calendarId
-        if (def && !def.read_only && untouched) calendarId = def.id
-      })
-      .catch(() => {})
-      .finally(() => {
-        // Auto-mint a Talk room once the calendar selection has
-        // settled — used by "Respond with meeting" and #152's
-        // Compose Event button so the event mounts with a join
-        // URL pre-attached.  Mirrors the manual "Add Talk link"
-        // button so all the save-time wiring (participant
-        // invites, public/private downgrade) reuses the same
-        // path.
-        if (draft?.createTalkRoom && !cancelled && !pendingTalkRoom && !creatingTalkRoom) {
-          void addTalkLink()
-        }
-      })
+    if (mode !== 'edit' && draft?.createTalkRoom) void addTalkLink()
   })
 
   // svelte-ignore state_referenced_locally

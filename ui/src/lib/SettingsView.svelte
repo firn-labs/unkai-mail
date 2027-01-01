@@ -519,7 +519,7 @@
           console.warn('default-calendar picker: get_cached_calendars failed', e)
         }
       }
-      calendarsForPicker = all.filter((c) => !c.hidden)
+      calendarsForPicker = all.filter((c) => !c.hidden && !c.read_only)
     } catch (e) {
       console.warn('default-calendar picker: get_nextcloud_accounts failed', e)
       calendarsForPicker = []
