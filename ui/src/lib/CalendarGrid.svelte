@@ -74,7 +74,7 @@
     return events.map((e) => (e.id === event.id ? { ...e, start: at.start.toISOString(), end: at.end.toISOString() } : e))
   })
 
-  const columns = $derived(`grid-template-columns: 52px repeat(${days.length}, minmax(0, 1fr))`)
+  const columns = $derived(`grid-template-columns: 64px repeat(${days.length}, minmax(0, 1fr))`)
   const buckets = $derived(layoutWeek(days, shown, PX_PER_MINUTE))
   type Bucket = (typeof buckets)[number]
   const hasAllDay = $derived(buckets.some((b) => b.allDay.length > 0))
@@ -327,14 +327,14 @@
         {/each}
       {/if}
       {#if hasAllDay}
-        <span class="uk-m self-center pr-1.5 text-end text-[11px] leading-[14px] tracking-tight">{m.calendar_view_all_day()}</span>
+        <span class="uk-m self-center pr-2 text-end text-[11px] leading-[14px] tracking-tight">{m.calendar_view_all_day()}</span>
         {#each buckets as b (b.dayKey)}
           {const more = $derived(b.allDay.length - ALL_DAY_VISIBLE_ROWS)}
           <div class={['flex min-w-0 flex-col gap-0.5 px-1 pb-1 shadow-[inset_1px_0_0_var(--uk-line)]', !heads && 'pt-1']}>
             {#each b.allDay.slice(0, ALL_DAY_VISIBLE_ROWS) as ev (ev.id)}
               <button
                 type="button"
-                class={['uk-ce block! truncate py-0!', answeredWith(ev, own, 'TENTATIVE') && 'ten', answeredWith(ev, own, 'DECLINED') && 'no']}
+                class={['uk-ce block! truncate py-0! disabled:opacity-100', answeredWith(ev, own, 'TENTATIVE') && 'ten', answeredWith(ev, own, 'DECLINED') && 'no']}
                 style="--k: {colorOf(ev)}; height: {ALL_DAY_ROW_HEIGHT_PX}px; line-height: {ALL_DAY_ROW_HEIGHT_PX}px"
                 title={`${ev.summary || m.event_untitled()}, ${m.calendar_view_all_day()}${ev.location ? `, ${ev.location}` : ''}`}
                 disabled={!onopen}

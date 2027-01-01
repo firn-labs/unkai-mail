@@ -3,20 +3,19 @@
    * EventDay — the day of the event in `EventEditor`, as the calendar shows
    * it: what comes before and after, and the event itself in between.
    *
-   * The event can be dragged to another time.  The arrows lead to other days,
+   * The event can be dragged to another time.  `DayNav` leads to other days
    * without moving it: a click or a sweep there does.  Like `DayPanel` it
    * only reads what is cached.
    */
 
   import CalendarGrid from './CalendarGrid.svelte'
   import type { ShownEvent } from './calendarEvents'
-  import { addDays, dayRange } from './calendarRange'
+  import { dayRange } from './calendarRange'
+  import DayNav from './DayNav.svelte'
   import { keepFresh, NO_EVENTS, readEvents, type DayEvents } from './dayEvents'
   import { chosenSpan } from './gridDrag'
-  import Icon from './Icon.svelte'
   import { isSameDay } from './monthGrid'
   import { m } from '../paraglide/messages'
-  import { getLocale } from '../paraglide/runtime'
 
   interface Props {
     title: string
@@ -81,21 +80,10 @@
 </script>
 
 <section class="uk-col gap-1.5" aria-label={m.day_panel_label()}>
-  <div class="uk-r min-h-8 gap-1!">
-    <span class="uk-sm uk-s2 uk-el uk-grow" aria-live="polite">
-      {day.toLocaleDateString(getLocale(), { weekday: 'long', day: 'numeric', month: 'long' })}
-    </span>
-    {#if looked}
-      <button type="button" class="uk-btn q sml" onclick={() => (looked = null)}>{m.free_busy_to_event()}</button>
-    {/if}
-    <button type="button" class="uk-ib t" title={m.day_panel_previous()} aria-label={m.day_panel_previous()} onclick={() => show(addDays(day, -1))}>
-      <Icon name="nav-backward" size={14} />
-    </button>
-    <button type="button" class="uk-ib t" title={m.day_panel_next()} aria-label={m.day_panel_next()} onclick={() => show(addDays(day, 1))}>
-      <Icon name="nav-forward" size={14} />
-    </button>
+  <div class="uk-r gap-0.5!">
+    <DayNav {day} onshow={show} />
   </div>
-  <div class="flex h-[264px] flex-col overflow-hidden rounded-[9px] bg-(--uk-sheet) shadow-[inset_0_0_0_1px_var(--uk-line2)]">
+  <div class="flex h-[264px] flex-col overflow-hidden rounded-[9px] border border-(--uk-line2) bg-(--uk-sheet)">
     <CalendarGrid
       days={[day]}
       {events}

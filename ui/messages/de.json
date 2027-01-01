@@ -2436,7 +2436,6 @@
   "free_busy_nobody": "In dieser Woche gibt es keine Zeit, die allen passt.",
   "free_busy_back": "Zurück",
   "free_busy_apply": "Zeit übernehmen",
-  "free_busy_to_event": "Zum Termin",
   "event_editor_role_host": "Gastgeber",
   "event_editor_role_required": "Erforderlich",
   "event_editor_role_optional": "Optional",

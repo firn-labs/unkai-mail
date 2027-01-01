@@ -2436,7 +2436,6 @@
   "free_busy_nobody": "There is no time this week that suits everyone.",
   "free_busy_back": "Back",
   "free_busy_apply": "Use this time",
-  "free_busy_to_event": "Go to event",
   "event_editor_role_host": "Host",
   "event_editor_role_required": "Required",
   "event_editor_role_optional": "Optional",
