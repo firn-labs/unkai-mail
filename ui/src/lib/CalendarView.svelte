@@ -46,6 +46,7 @@
   import Select from './Select.svelte'
   import MiniMonth from './MiniMonth.svelte'
   import { mondayOf, weekNumber } from './monthGrid'
+  import { startCalendar } from './newEventCalendar'
 
   interface Props {
     /** When set (by the in-app reminder card's "Show event"
@@ -631,28 +632,20 @@
   }
 
   // ── Editor open / close ─────────────────────────────────────
-  /** Pick a sensible default calendar for a fresh `+ New event`.
-      Prefers a calendar that is writable, sidebar-visible, and not
-      muted; then a writable calendar regardless of mute; then any
-      writable calendar at all.  Read-only calendars are skipped
-      (#236) so the EventEditor's create-mode picker — which
-      filters them out — never lands on a value missing from its
-      own options list. */
-  const editorCalendars = $derived(
-    [visibleCalendars, sidebarCalendars, calendars].find((list) => list.some((c) => !c.read_only)) ??
-      visibleCalendars,
+  /** Where a new event can go: what the side shows, or any calendar if
+      nothing there can be written to (#236). */
+  const targetCalendars = $derived(
+    sidebarCalendars.some((c) => !c.read_only) ? sidebarCalendars : calendars,
   )
-  function defaultCalendarId(): string {
-    for (const c of sidebarCalendars) {
-      if (!c.muted && !c.read_only) return c.id
-    }
-    for (const c of sidebarCalendars) {
-      if (!c.read_only) return c.id
-    }
-    return calendars.find((c) => !c.read_only)?.id ?? ''
-  }
+  /** What the editor offers.  Muted calendars only if the event starts in
+      one, because it is the default or all of them are muted. */
+  const editorCalendars = $derived(
+    targetCalendars.some((c) => c.muted && c.id === creatingDraft?.calendarId)
+      ? targetCalendars
+      : targetCalendars.filter((c) => !c.muted),
+  )
 
-  function openCreateBlank() {
+  async function openCreateBlank() {
     if (calendars.length === 0) return
     const start = new Date()
     // Round to the next half-hour so the prefilled time looks
@@ -660,17 +653,12 @@
     start.setMinutes(start.getMinutes() < 30 ? 30 : 60, 0, 0)
     const end = new Date(start)
     end.setHours(end.getHours() + 1)
-    creatingDraft = {
-      calendarId: defaultCalendarId(),
-      start,
-      end,
-    }
-    editingEvent = null
+    await openCreateAt(start, end)
   }
 
   /** For the time the user swept over in the grid. */
-  function openCreateAt(start: Date, end: Date) {
-    creatingDraft = { calendarId: defaultCalendarId(), start, end }
+  async function openCreateAt(start: Date, end: Date) {
+    creatingDraft = { calendarId: await startCalendar(targetCalendars), start, end }
     editingEvent = null
   }
 
@@ -740,10 +728,10 @@
       wrong place to file new ones. */
   const importableCalendars = $derived(sidebarCalendars.filter((c) => !c.read_only))
 
-  function openImport() {
+  async function openImport() {
     importError = ''
     importReport = null
-    importForm = { calendarId: defaultCalendarId(), path: '' }
+    importForm = { calendarId: await startCalendar(importableCalendars), path: '' }
   }
 
   async function pickImportFile() {

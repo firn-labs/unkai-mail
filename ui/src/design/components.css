@@ -1396,6 +1396,7 @@
     font-size: 12px;
     line-height: 26px;
     color: var(--uk-ink2);
+    isolation: isolate;
   }
   .uk-mm button {
     height: 26px;
@@ -1420,6 +1421,28 @@
     color: var(--uk-new-ink);
     font-weight: 600;
     border-radius: 7px;
+  }
+  /* Lighter, not the grey of the other days: the dark number has to stay readable. */
+  .uk-mm .td:hover {
+    background: color-mix(in oklab, var(--uk-new-bg) 65%, white);
+  }
+  /* The band of the open week goes on behind today, also in its corners. */
+  .uk-mm .wk.td {
+    position: relative;
+    border-radius: 7px;
+  }
+  .uk-mm .wk.td::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--uk-soft);
+  }
+  .uk-mm .wk.a::before {
+    border-radius: 7px 0 0 7px;
+  }
+  .uk-mm .wk.z::before {
+    border-radius: 0 7px 7px 0;
   }
   .uk-mm .o {
     color: var(--uk-muted);

@@ -278,9 +278,7 @@
 
   // Determine the starting calendar id. In edit-mode we derive it from
   // the event id (`{nc_id}::{cal_path}::…`). In create-mode the parent
-  // hands us one explicitly; we override that with the user's
-  // `default_calendar_id` setting if one is configured AND it points
-  // at a calendar the editor knows about.
+  // hands us one, chosen with `newEventCalendar.ts`.
   // svelte-ignore state_referenced_locally
   let calendarId = $state(deriveInitialCalendarId())
   function deriveInitialCalendarId(): string {
@@ -380,37 +378,10 @@
     }
   }
 
-  // Async-load the default-calendar setting and switch to it if the
-  // user hasn't manually changed the picker yet.  In create-mode
-  // this is the single biggest UX nicety — the user's chosen
-  // default calendar (or Nextcloud's `primary` if they haven't set
-  // one) gets used reliably instead of whichever calendar happened
-  // to come back first from the cache.
+  // "Respond with meeting" and the event button in Compose (#152) start with a
+  // Talk room, made the same way as with the button.
   onMount(() => {
-    // create + stage modes both seed a fresh event — same
-    // "default-calendar lookup + optional auto-Talk-room"
-    // bootstrapping applies.  Edit mode opens an existing
-    // event so neither step is appropriate.
-    if (mode === 'edit') return
-    void api.settings.getAppSettings()
-      .then((s) => {
-        const def = calendars.find((c) => c.id === s.default_calendar_id)
-        const untouched = calendarId === deriveInitialCalendarId() && !draft?.calendarId
-        if (def && !def.read_only && untouched) calendarId = def.id
-      })
-      .catch(() => {})
-      .finally(() => {
-        // Auto-mint a Talk room once the calendar selection has
-        // settled — used by "Respond with meeting" and #152's
-        // Compose Event button so the event mounts with a join
-        // URL pre-attached.  Mirrors the manual "Add Talk link"
-        // button so all the save-time wiring (participant
-        // invites, public/private downgrade) reuses the same
-        // path.
-        if (draft?.createTalkRoom && !cancelled && !pendingTalkRoom && !creatingTalkRoom) {
-          void addTalkLink()
-        }
-      })
+    if (mode !== 'edit' && draft?.createTalkRoom) void addTalkLink()
   })
 
   // svelte-ignore state_referenced_locally
@@ -900,6 +871,16 @@
   const attendees = $derived([...chairAttendees, ...requiredAttendees, ...optionalAttendees])
   const roleOf = (a: EventAttendee): Role =>
     chairAttendees.includes(a) ? 'CHAIR' : optionalAttendees.includes(a) ? 'OPT-PARTICIPANT' : 'REQ-PARTICIPANT'
+
+  /** The roles in the order of the menu. */
+  const ROLES: Role[] = ['REQ-PARTICIPANT', 'OPT-PARTICIPANT', 'CHAIR']
+
+  /** What a role is called, next to a name and in the menu. */
+  function roleLabel(role: Role): string {
+    if (role === 'CHAIR') return m.event_editor_role_host()
+    if (role === 'OPT-PARTICIPANT') return m.event_editor_role_optional()
+    return m.event_editor_role_required()
+  }
 
   /** Whose menu (host, required, optional, remove) is open. */
   let attendeeMenu = $state.raw<EventAttendee | null>(null)
@@ -1630,11 +1611,7 @@
                 >
                   <Avatar photo={photoUrl(contactsByEmail.get(a.email.toLowerCase()))} displayName={chipLabel(a)} size={20} />
                   <span class="uk-el">{chipLabel(a)}</span>
-                  {#if role !== 'REQ-PARTICIPANT'}
-                    <span class="uk-sm uk-m">
-                      {organizer ? m.event_editor_organizer() : role === 'CHAIR' ? m.event_editor_role_host() : m.event_editor_role_optional()}
-                    </span>
-                  {/if}
+                  <span class="uk-sm uk-m shrink-0">{organizer ? m.event_editor_organizer() : roleLabel(role)}</span>
                   {#if !organizer && (status === 'ACCEPTED' || status === 'DECLINED' || status === 'TENTATIVE')}
                     <span
                       class={status === 'ACCEPTED' ? 'text-ok' : status === 'DECLINED' ? 'text-err' : 'text-warn'}
@@ -1644,13 +1621,14 @@
                       <Icon name={status === 'ACCEPTED' ? 'rsvp-accept' : status === 'DECLINED' ? 'rsvp-decline' : 'rsvp-tentative'} size={14} />
                     </span>
                   {/if}
+                  <Icon name="caret-down" size={14} class="uk-m shrink-0" />
                 </button>
                 {#if attendeeMenu === a}
                   <div class="uk-menu left-0 top-[calc(100%+4px)] min-w-[200px]!" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
-                    {#each [{ value: 'REQ-PARTICIPANT' as Role, label: m.event_editor_role_required() }, { value: 'OPT-PARTICIPANT' as Role, label: m.event_editor_role_optional() }, { value: 'CHAIR' as Role, label: m.event_editor_role_host() }] as option (option.value)}
-                      <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option.value} onclick={() => setRole(a, option.value)}>
-                        <span class="uk-grow first-letter:uppercase">{option.label}</span>
-                        {#if role === option.value}<Icon name="check" size={16} />{/if}
+                    {#each ROLES as option (option)}
+                      <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option} onclick={() => setRole(a, option)}>
+                        <span class="uk-grow">{roleLabel(option)}</span>
+                        {#if role === option}<Icon name="check" size={16} />{/if}
                       </button>
                     {/each}
                     <div class="uk-ms"></div>

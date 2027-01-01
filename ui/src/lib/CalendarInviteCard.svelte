@@ -22,6 +22,7 @@
   import { partstatLabel } from './partstat'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
+  import { pickStartCalendar } from './newEventCalendar'
 
   /** Mirrors the Rust `EventAttendee` struct.  Optional fields
    *  are `null` over IPC; we treat them as missing. */
@@ -481,12 +482,7 @@
       .then(([settings, list, hint]) => {
         calendars = list
         attendeeHint = hint
-        const def = settings.default_calendar_id
-        if (def && list.some((c) => c.id === def)) {
-          selectedCalendarId = def
-        } else if (list.length > 0) {
-          selectedCalendarId = list[0].id
-        }
+        selectedCalendarId = pickStartCalendar(list, settings.default_calendar_id) || null
       })
       .catch((e) => {
         console.warn('CalendarInviteCard: failed to load calendars', e)
