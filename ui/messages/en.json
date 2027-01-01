@@ -1671,7 +1671,7 @@
   "mail_to_nextcloud_no_account": "Connect a Nextcloud account first (Settings → Nextcloud).",
   "mail_to_nextcloud_accounts_failed": "Failed to load Nextcloud accounts: {error}",
   "mail_to_event_calendars_failed": "Failed to load calendars: {error}",
-  "mail_to_event_no_calendars": "No writable calendars found on your Nextcloud account.",
+  "mail_to_event_no_calendars": "There is no Nextcloud calendar you can write to.",
   "mail_to_event_failed": "Failed to open meeting editor: {error}",
   "calendar_file_parse_failed": "Could not parse the calendar file: {error}",
   "calendar_file_empty": "The calendar file did not contain any events.",

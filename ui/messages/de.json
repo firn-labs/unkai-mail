@@ -1671,7 +1671,7 @@
   "mail_to_nextcloud_no_account": "Verbinden Sie zuerst ein Nextcloud-Konto (Einstellungen → Nextcloud).",
   "mail_to_nextcloud_accounts_failed": "Nextcloud-Konten konnten nicht geladen werden: {error}",
   "mail_to_event_calendars_failed": "Kalender konnten nicht geladen werden: {error}",
-  "mail_to_event_no_calendars": "In Ihrem Nextcloud-Konto gibt es keinen Kalender, in den Sie schreiben können.",
+  "mail_to_event_no_calendars": "Es gibt keinen Nextcloud-Kalender, in den Sie schreiben können.",
   "mail_to_event_failed": "Der Termineditor konnte nicht geöffnet werden: {error}",
   "calendar_file_parse_failed": "Die Kalenderdatei konnte nicht gelesen werden: {error}",
   "calendar_file_empty": "Die Kalenderdatei enthält keine Termine.",

@@ -12,8 +12,7 @@ import { bareAddress } from './fromHeader'
 import type { ReplyableMail } from './mailAnswers'
 import { wasEncrypted } from './mailDraft'
 import { htmlToText } from './mailHtml'
-import { firstNextcloudId } from './mailToNextcloud'
-import { startCalendar } from './newEventCalendar'
+import { type NewEventTargets, newEventTargets } from './newEventCalendar'
 import type { CalendarSummaryPopout } from './standaloneEventEditorWindow'
 
 export interface MeetingDraft {
@@ -35,27 +34,14 @@ export interface MeetingDraft {
   replyTo?: ReplyableMail
 }
 
-/** The calendars a new event can go to, and the one to start with. */
-async function meetingCalendars(): Promise<{
-  calendars: CalendarSummaryPopout[]
-  calendarId: string
-} | null> {
-  const ncId = await firstNextcloudId()
-  if (!ncId) return null
-  let calendars: CalendarSummaryPopout[]
+/** Where the meeting can go.  A problem is shown right here. */
+async function meetingTargets(): Promise<NewEventTargets | null> {
   try {
-    calendars = (await api.calendar.getCachedCalendars({ ncId })).filter(
-      (c) => !c.hidden && !c.read_only,
-    )
+    return await newEventTargets()
   } catch (e) {
-    alert(m.mail_to_event_calendars_failed({ error: formatError(e) }))
+    alert(formatError(e))
     return null
   }
-  if (calendars.length === 0) {
-    alert(m.mail_to_event_no_calendars())
-    return null
-  }
-  return { calendars, calendarId: await startCalendar(calendars) }
 }
 
 function meetingSubject(subject: string): string {
@@ -117,7 +103,7 @@ export async function meetingFromMail(
   self: string,
 ): Promise<MeetingDraft | null> {
   try {
-    const targets = await meetingCalendars()
+    const targets = await meetingTargets()
     if (!targets) return null
     const { required, optional } = meetingAttendees(mail, self)
     const start = nextHalfHour(new Date())
@@ -144,7 +130,7 @@ export async function meetingFromMail(
 
 /** A meeting with one person, from their contact card. */
 export async function meetingWithPerson(person: string): Promise<MeetingDraft | null> {
-  const targets = await meetingCalendars()
+  const targets = await meetingTargets()
   if (!targets) return null
   const start = nextHalfHour(new Date())
   return {
@@ -212,7 +198,7 @@ export async function meetingFromIcsFile(
     alert(m.calendar_file_empty())
     return null
   }
-  const targets = await meetingCalendars()
+  const targets = await meetingTargets()
   if (!targets) return null
 
   const { required, optional, chair } = attendeesByRole(event.attendees ?? [], self)

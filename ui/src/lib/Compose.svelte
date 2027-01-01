@@ -20,7 +20,7 @@
   import * as api from './api'
   import { escapeAttribute, escapeHtml, escapeTextToHtml, htmlToText } from './mailHtml'
   import { isNextcloudSource } from './ncSources'
-  import { startCalendar } from './newEventCalendar'
+  import { type NewEventTargets, newEventTargets } from './newEventCalendar'
   import { untrack } from 'svelte'
   import { formatError } from './errors'
   import { openExternalPopout } from './standalonePopoutWindow'
@@ -221,6 +221,7 @@
     ncHasForms?: boolean
     /** Made for this mail, so discarding it removes them again. */
     talkRoomToken?: string | null
+    talkRoomNcId?: string
     talkRoomIsPublic?: boolean
     talkRoomParticipants?: string[]
     pendingTalkParticipants?: string[]
@@ -1356,6 +1357,10 @@
       room on Send. */
   // svelte-ignore state_referenced_locally
   let talkRoomToken: string | null = carriedOver?.talkRoomToken ?? null
+  /** The account the room is on.  For a meeting that is the account of its
+      calendar, which can be another one than `ncAccountId`. */
+  // svelte-ignore state_referenced_locally
+  let talkRoomNcId: string = carriedOver?.talkRoomNcId ?? ''
   /** Tracks the room's current public/private state so the
       after-send sync can downgrade to private without an extra
       round-trip when every recipient turned out internal. */
@@ -1546,26 +1551,19 @@
 
   async function openEventEditor() {
     error = ''
-    const ncId = await ensureNextcloudAccount()
-    if (!ncId) return
-    let cals: CalendarSummary[] = []
+    let targets: NewEventTargets
     try {
-      cals = await api.calendar.getCachedCalendars({ ncId })
+      targets = await newEventTargets()
     } catch (e) {
-      error = m.mail_to_event_calendars_failed({ error: formatError(e) })
-      return
-    }
-    const visible = cals.filter((c) => !c.hidden && !c.read_only)
-    if (visible.length === 0) {
-      error = m.mail_to_event_no_calendars()
+      error = formatError(e)
       return
     }
     const start = nextHalfHour(new Date())
     const end = new Date(start.getTime() + 30 * 60 * 1000)
 
-    editorCalendars = visible
+    editorCalendars = targets.calendars
     editorDraftSeed = {
-      calendarId: await startCalendar(visible),
+      calendarId: targets.calendarId,
       start,
       end,
       summary: subject.trim() || undefined,
@@ -1595,7 +1593,7 @@
     // exactly the same way the in-Compose Talk button does.
     if (saved.talkRoomToken && saved.talkRoomNcId) {
       talkRoomToken = saved.talkRoomToken
-      ncAccountId = saved.talkRoomNcId
+      talkRoomNcId = saved.talkRoomNcId
       const isUrl = /^https?:\/\//i.test((saved.location ?? '').trim())
       if (isUrl) {
         createdTalkLink = {
@@ -1657,6 +1655,7 @@
   function onTalkRoomCreated(room: TalkRoom, participants: string[]) {
     createdTalkLink = { name: room.display_name, url: room.web_url }
     talkRoomToken = room.token
+    talkRoomNcId = ncAccountId
     // Subject ↔ Talk-room name sync.  The modal pre-fills its
     // "Room name" field from `subject` already, so the
     // subject-filled-first case lands correctly server-side.  When
@@ -2101,6 +2100,7 @@
         ncAccountId,
         ncHasForms,
         talkRoomToken,
+        talkRoomNcId,
         talkRoomIsPublic,
         talkRoomParticipants: [...talkRoomParticipants],
         pendingTalkParticipants: [...pendingTalkParticipants],
@@ -2183,9 +2183,9 @@
       bccList: splitAddressList(bcc),
       attachments: [...attachments],
       talkRoomToken,
+      talkRoomNcId,
       talkRoomIsPublic,
       talkRoomParticipantsCopy: new Set(talkRoomParticipants),
-      ncAccountId,
       accountsAtSend: accounts,
       initialAtSend: initial,
       // Use `currentDraftSource` (the LIVE pointer) instead of
@@ -2334,9 +2334,9 @@
     bccList: string[]
     attachments: Attachment[]
     talkRoomToken: string | null
+    talkRoomNcId: string
     talkRoomIsPublic: boolean
     talkRoomParticipantsCopy: Set<string>
-    ncAccountId: string | null
     accountsAtSend: MailAccount[]
     initialAtSend: ComposeInitial | undefined
     draftSource: { accountId: string; folder: string; uid: number } | null
@@ -2422,8 +2422,8 @@
     // the join URL in the body so the room itself remains
     // usable.  See the original send() comment block for the
     // full rationale on Bcc exclusion etc.
-    if (snap.talkRoomToken && snap.ncAccountId) {
-      const ncId = snap.ncAccountId
+    if (snap.talkRoomToken && snap.talkRoomNcId) {
+      const ncId = snap.talkRoomNcId
       const room = snap.talkRoomToken
       const seen = new Set<string>()
       const participantsToAdd: (
@@ -2602,8 +2602,8 @@
     // safe — no recipients will see a "you've been removed" notice.
     // If the user already pressed Send, `talkRoomToken` was nulled
     // out in `send()`, so the room is left alone.
-    if (talkRoomToken && ncAccountId) {
-      const ncId = ncAccountId
+    if (talkRoomToken && talkRoomNcId) {
+      const ncId = talkRoomNcId
       const room = talkRoomToken
       // Fire-and-forget: a failure here is annoying (orphan room in
       // Nextcloud) but not worth blocking the close on.  The user
