@@ -901,6 +901,16 @@
   const roleOf = (a: EventAttendee): Role =>
     chairAttendees.includes(a) ? 'CHAIR' : optionalAttendees.includes(a) ? 'OPT-PARTICIPANT' : 'REQ-PARTICIPANT'
 
+  /** The roles in the order of the menu. */
+  const ROLES: Role[] = ['REQ-PARTICIPANT', 'OPT-PARTICIPANT', 'CHAIR']
+
+  /** What a role is called, next to a name and in the menu. */
+  function roleLabel(role: Role): string {
+    if (role === 'CHAIR') return m.event_editor_role_host()
+    if (role === 'OPT-PARTICIPANT') return m.event_editor_role_optional()
+    return m.event_editor_role_required()
+  }
+
   /** Whose menu (host, required, optional, remove) is open. */
   let attendeeMenu = $state.raw<EventAttendee | null>(null)
   $effect(() => {
@@ -1630,11 +1640,7 @@
                 >
                   <Avatar photo={photoUrl(contactsByEmail.get(a.email.toLowerCase()))} displayName={chipLabel(a)} size={20} />
                   <span class="uk-el">{chipLabel(a)}</span>
-                  {#if role !== 'REQ-PARTICIPANT'}
-                    <span class="uk-sm uk-m">
-                      {organizer ? m.event_editor_organizer() : role === 'CHAIR' ? m.event_editor_role_host() : m.event_editor_role_optional()}
-                    </span>
-                  {/if}
+                  <span class="uk-sm uk-m shrink-0">{organizer ? m.event_editor_organizer() : roleLabel(role)}</span>
                   {#if !organizer && (status === 'ACCEPTED' || status === 'DECLINED' || status === 'TENTATIVE')}
                     <span
                       class={status === 'ACCEPTED' ? 'text-ok' : status === 'DECLINED' ? 'text-err' : 'text-warn'}
@@ -1648,10 +1654,10 @@
                 </button>
                 {#if attendeeMenu === a}
                   <div class="uk-menu left-0 top-[calc(100%+4px)] min-w-[200px]!" role="menu" tabindex="-1" onmousedown={(e) => e.stopPropagation()}>
-                    {#each [{ value: 'REQ-PARTICIPANT' as Role, label: m.event_editor_role_required() }, { value: 'OPT-PARTICIPANT' as Role, label: m.event_editor_role_optional() }, { value: 'CHAIR' as Role, label: m.event_editor_role_host() }] as option (option.value)}
-                      <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option.value} onclick={() => setRole(a, option.value)}>
-                        <span class="uk-grow first-letter:uppercase">{option.label}</span>
-                        {#if role === option.value}<Icon name="check" size={16} />{/if}
+                    {#each ROLES as option (option)}
+                      <button type="button" class="uk-mi" role="menuitemradio" aria-checked={role === option} onclick={() => setRole(a, option)}>
+                        <span class="uk-grow first-letter:uppercase">{roleLabel(option)}</span>
+                        {#if role === option}<Icon name="check" size={16} />{/if}
                       </button>
                     {/each}
                     <div class="uk-ms"></div>

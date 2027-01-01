@@ -1415,12 +1415,15 @@
   .uk-mm .wk.z {
     border-radius: 0 7px 7px 0;
   }
-  .uk-mm .td,
-  .uk-mm .td:hover {
+  .uk-mm .td {
     background: var(--uk-new-bg);
     color: var(--uk-new-ink);
     font-weight: 600;
     border-radius: 7px;
+  }
+  /* Lighter, not the grey of the other days: the dark number has to stay readable. */
+  .uk-mm .td:hover {
+    background: color-mix(in oklab, var(--uk-new-bg) 65%, white);
   }
   .uk-mm .o {
     color: var(--uk-muted);
