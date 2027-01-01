@@ -1757,7 +1757,7 @@
 
   .uk-cal {
     display: grid;
-    grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+    grid-template-columns: 64px repeat(7, minmax(0, 1fr));
     position: relative;
   }
   .uk-cc {

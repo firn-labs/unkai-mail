@@ -11,14 +11,13 @@
   import { untrack } from 'svelte'
   import CalendarGrid from './CalendarGrid.svelte'
   import { cardOf, type EventCardData, type ShownEvent } from './calendarEvents'
-  import { addDays, dayRange } from './calendarRange'
+  import { dayRange } from './calendarRange'
   import { anchorRect, keepOnScreen } from './coords'
+  import DayNav from './DayNav.svelte'
   import { keepFresh, NO_EVENTS, readEvents, type DayEvents } from './dayEvents'
   import EventCard from './EventCard.svelte'
-  import Icon from './Icon.svelte'
   import { isSameDay } from './monthGrid'
   import { m } from '../paraglide/messages'
-  import { getLocale } from '../paraglide/runtime'
 
   interface Props {
     /** Goes up when calendars may have changed. */
@@ -39,9 +38,9 @@
   const shownAt = $derived(dayRange(picked ?? now).start.getTime())
   const day = $derived(new Date(shownAt))
 
-  function show(date: Date | null) {
+  function show(date: Date) {
     card = null
-    picked = date && !isSameDay(date, new Date()) ? date : null
+    picked = isSameDay(date, new Date()) ? null : date
   }
 
   let shown = $state.raw<DayEvents>(NO_EVENTS)
@@ -77,24 +76,11 @@
   function openCard(event: ShownEvent, el: HTMLElement) {
     card = { event: cardOf(event), x: Math.max(8, anchorRect(panel).left - 348), y: anchorRect(el).top }
   }
-
-  const long = $derived(
-    day.toLocaleDateString(getLocale(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
-  )
 </script>
 
 <aside bind:this={panel} class="uk-day" aria-label={m.day_panel_label()} data-tour="horizon">
   <div class="uk-r h-14 flex-none gap-0.5! pl-5 pr-3.5">
-    <h2 class="uk-h2 uk-el uk-grow" title={long} aria-label={long} aria-live="polite">
-      {day.toLocaleDateString(getLocale(), { weekday: 'short', day: 'numeric', month: 'short' })}
-    </h2>
-    <button class="uk-ib" title={m.day_panel_previous()} aria-label={m.day_panel_previous()} onclick={() => show(addDays(day, -1))}>
-      <Icon name="nav-backward" size={16} />
-    </button>
-    <button class="uk-btn sml" title={m.calendar_view_today()} onclick={() => show(null)}>{m.date_field_today()}</button>
-    <button class="uk-ib" title={m.day_panel_next()} aria-label={m.day_panel_next()} onclick={() => show(addDays(day, 1))}>
-      <Icon name="nav-forward" size={16} />
-    </button>
+    <DayNav {day} onshow={show} />
   </div>
   {#if failed}
     <div class="uk-note err mx-3.5 mb-3 flex-none" role="alert"><span class="uk-tx">{m.calendar_view_load_failed()}</span></div>
