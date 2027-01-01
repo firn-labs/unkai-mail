@@ -1576,7 +1576,7 @@
     else cancel()
   }}
 >
-  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[min(100vh-48px,var(--uk-dlg-h))] w-[min(980px,calc(100%-32px))]! gap-0! overflow-hidden p-0! ' + (planning ? 'h-[min(100vh-48px,var(--uk-dlg-h))]' : '')}>
+  <div class={inStandaloneWindow ? 'flex min-h-0 w-full flex-1 flex-col' : 'uk-dlg max-h-[min(100vh-48px,var(--uk-dlg-h))] gap-0! overflow-hidden p-0! ' + (planning ? 'h-[min(100vh-48px,var(--uk-dlg-h))] w-[min(1060px,calc(100%-32px))]!' : 'w-[min(980px,calc(100%-32px))]!')}>
     {#if planning}
       <SlotPlanner
         ncId={calendarNcId ?? ''}

@@ -46,8 +46,8 @@
   let week = $derived(slotWeek)
   const inView = $derived(week === slotWeek)
 
-  const onWeekend = $derived(slot.start.getDay() === 0 || slot.start.getDay() === 6)
-  const days = $derived(Array.from({ length: inView && onWeekend ? 7 : 5 }, (_, i) => addDays(new Date(week), i)))
+  const days = $derived(Array.from({ length: 7 }, (_, i) => addDays(new Date(week), i)))
+  const isWeekend = (day: Date) => day.getDay() === 0 || day.getDay() === 6
 
   const shown = useAvailability(
     () => ({ ncId, people, range: { start: new Date(week), end: addDays(new Date(week), 7) } }),
@@ -72,11 +72,12 @@
     return () => window.clearInterval(timer)
   })
 
-  /** The first time of each day that nobody is known to be busy at. */
+  /** The first time of each day that nobody is known to be busy at.  The
+   *  weekend only counts if the event is on one. */
   const suggestions = $derived.by(() => {
     if (shown.loading || shown.error) return []
     const busy = shown.times.flatMap((p) => p.busy)
-    return days.flatMap((day) => {
+    return days.filter((day) => !isWeekend(day) || isWeekend(slot.start)).flatMap((day) => {
       const at = (hour: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour)
       const earliest = new Date(Math.max(at(FIRST_HOUR).getTime(), now.getTime()))
       return freeSlots(busy, { start: earliest, end: at(LAST_HOUR) }, lengthOf(slot), 1)
