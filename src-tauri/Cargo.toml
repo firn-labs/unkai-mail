@@ -134,7 +134,7 @@ windows = { version = "0.62", features = [
 # can attach an `on_activated` click callback — the plugin exposes
 # no desktop click event, and clicking a new-mail / reminder toast
 # has to focus the window and deep-link to the message.
-tauri-winrt-notification = "0.8"
+tauri-winrt-notification = "0.9"
 
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
