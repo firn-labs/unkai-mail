@@ -23,7 +23,8 @@
  * vitest's node environment.
  */
 
-import type { Profile, ProfileIcon } from './api'
+import type { Profile, ProfileIdentity } from './api'
+import { contrastRatio, parseCssColor } from './emailContrast'
 
 export const APP_NAME = 'Unkai Mail'
 
@@ -51,11 +52,13 @@ export function profileWindowTitle(
  *  assets the `unkai-logo://` scheme serves. */
 const ICON_SIZE = 256
 
-/** Badge circle: bottom-right, half the icon's width — small
- *  enough to keep the logo recognisable, big enough to survive the
- *  taskbar's ~32px downscale. */
+/** Badge circle: half the icon's width, small enough to keep the
+ *  logo recognisable, big enough to survive the taskbar's ~32px
+ *  downscale.  At the bottom left, because Windows puts the dot for
+ *  unread mail (`badge.rs`) over the bottom right. */
 const BADGE_RADIUS = 64
-const BADGE_CENTER = ICON_SIZE - BADGE_RADIUS - 4
+const BADGE_X = BADGE_RADIUS + 4
+const BADGE_Y = ICON_SIZE - BADGE_RADIUS - 4
 
 /**
  * Composite the app logo with the profile's badge and return the
@@ -69,7 +72,7 @@ const BADGE_CENTER = ICON_SIZE - BADGE_RADIUS - 4
  */
 export async function renderWindowIcon(
   baseLogoUrl: string,
-  badge: ProfileIcon | null,
+  badge: Pick<ProfileIdentity, 'icon' | 'color'> | null,
 ): Promise<Uint8Array | null> {
   let base: HTMLImageElement
   try {
@@ -86,34 +89,35 @@ export async function renderWindowIcon(
   ctx.drawImage(base, 0, 0, ICON_SIZE, ICON_SIZE)
 
   if (badge) {
-    if (badge.kind === 'emoji' && badge.value.trim()) {
-      // No backing disc for emoji (#552): colour emoji bring their
-      // own filled silhouette, so they composite straight onto the
-      // logo — drawn a bit larger than the disc'd named glyphs
-      // since there's no ring to fit inside.  The disc stays for
-      // named icons below, whose thin white strokes need it.
+    const { icon, color } = badge
+    const disc = color ?? badgePrimaryColor()
+    if (color || icon.kind !== 'emoji') drawBadgeCircle(ctx, disc)
+    if (icon.kind === 'emoji' && icon.value.trim()) {
+      // Without a colour of the user's choice there is no disc (#552):
+      // colour emoji bring their own filled silhouette, so they
+      // composite straight onto the logo, a bit larger since there's
+      // no ring to fit inside.
       //
       // Emoji fonts put extra ascent above the visible glyph, so a
       // middle-baseline draw sits low — the small upward nudge is
       // the canvas twin of the glyph's 2px translate.
       ctx.font =
-        `${Math.round(BADGE_RADIUS * 1.7)}px ` +
+        `${Math.round(BADGE_RADIUS * (color ? 1.25 : 1.7))}px ` +
         '"Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(
-        badge.value.trim(),
-        BADGE_CENTER,
-        BADGE_CENTER + Math.round(BADGE_RADIUS * 0.08),
+        icon.value.trim(),
+        BADGE_X,
+        BADGE_Y + Math.round(BADGE_RADIUS * 0.08),
       )
     } else {
-      // Named icon: tonal primary disc + white glyph, the badge
-      // twin of the profile tile in the top bar.
-      drawBadgeCircle(ctx, badgePrimaryColor())
-      const glyph = await loadNamedIconImage(badge.value, Math.round(BADGE_RADIUS * 1.15))
+      // Named icon: a glyph on the disc, the badge twin of the
+      // profile tile in the top bar.
+      const s = Math.round(BADGE_RADIUS * 1.15)
+      const glyph = await loadNamedIconImage(icon.value, s, glyphColorOn(disc))
       if (glyph) {
-        const s = Math.round(BADGE_RADIUS * 1.15)
-        ctx.drawImage(glyph, BADGE_CENTER - s / 2, BADGE_CENTER - s / 2, s, s)
+        ctx.drawImage(glyph, BADGE_X - s / 2, BADGE_Y - s / 2, s, s)
       }
     }
   }
@@ -126,11 +130,10 @@ export async function renderWindowIcon(
 }
 
 /** White-ringed disc a named-icon badge sits on — keeps the glyph
- *  legible over whatever logo style is underneath.  Emoji badges
- *  skip it and draw directly on the logo. */
+ *  legible over whatever logo style is underneath. */
 function drawBadgeCircle(ctx: CanvasRenderingContext2D, fill: string) {
   ctx.beginPath()
-  ctx.arc(BADGE_CENTER, BADGE_CENTER, BADGE_RADIUS, 0, Math.PI * 2)
+  ctx.arc(BADGE_X, BADGE_Y, BADGE_RADIUS, 0, Math.PI * 2)
   ctx.fillStyle = fill
   ctx.fill()
   ctx.lineWidth = 6
@@ -154,6 +157,16 @@ function badgePrimaryColor(): string {
   return v || fallback
 }
 
+/** White or black, whichever is easier to see on the disc.  The accent
+ *  of a theme can be light as well as dark. */
+export function glyphColorOn(color: string): string {
+  const disc = parseCssColor(color)
+  if (!disc) return '#ffffff'
+  const white = contrastRatio({ r: 255, g: 255, b: 255, a: 1 }, disc)
+  // White as long as it is clear enough for a symbol (WCAG: 3).
+  return white >= 3 ? '#ffffff' : '#000000'
+}
+
 /**
  * Rasterize a named icon from the shared `Icon.svelte` registry —
  * mounted into a detached element so the icon art has exactly one
@@ -163,6 +176,7 @@ function badgePrimaryColor(): string {
 async function loadNamedIconImage(
   name: string,
   size: number,
+  color: string,
 ): Promise<HTMLImageElement | null> {
   try {
     const [{ mount, unmount }, { default: Icon }] = await Promise.all([
@@ -177,7 +191,7 @@ async function loadNamedIconImage(
       // `currentColor` strokes resolve from the CSS `color`
       // property; an SVG loaded as an <img> has no cascade, so the
       // colour must ride inline.
-      svg.style.color = '#ffffff'
+      svg.style.color = color
       markup = svg.outerHTML
     }
     await unmount(instance)

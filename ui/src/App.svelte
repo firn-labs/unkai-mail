@@ -649,7 +649,7 @@
     const style = appPrefs?.logo_style ?? 'storm'
     if (!p) return
     const title = profileWindowTitle(p, multi)
-    const badge = multi ? p.icon : null
+    const badge = multi ? { icon: p.icon, color: p.color } : null
     const seq = ++windowIdentitySeq
     void (async () => {
       let iconPng: Uint8Array | null = null

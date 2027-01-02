@@ -11,22 +11,21 @@
 //              max: 480,
 //            })}>
 //
-// The attachment takes over the element's `width` and `position` inline
-// styles, appends an absolutely-positioned drag handle on the right
-// edge, and persists the user's chosen width to localStorage under
-// `unkai.resize.<key>`.  On the next mount the saved width is read
-// back and clamped to the current [min, max] bounds.
+// The attachment takes over the element's inline `width`, puts a drag
+// handle (`.uk-rsz`) right behind the element, and persists the user's
+// chosen width to localStorage under `unkai.resize.<key>`.  On the next
+// mount the saved width is read back and clamped to the current
+// [min, max] bounds.
+//
+// The handle is a neighbour of the column and not a child: whether the
+// column scrolls itself or a list inside of it, its scrollbar stays free
+// at its right edge, and the handle begins behind it.
 //
 // IMPORTANT: don't keep a tailwind `w-*` class on the host element
 // when this attachment is used — the inline style would still win, but
 // removing the class avoids a one-frame flash to the wrong width
 // before mount.  Keep `shrink-0` so the element doesn't get squeezed
-// when its siblings demand space.
-//
-// The handle is 4px wide visually, but its hit-target is 8px, all of it
-// inside the sidebar: a part outside would make the sidebar scroll
-// sideways.  Hover and active states fade the
-// primary-500 accent in, matching the rest of the chrome.
+// when its siblings demand space.  The parent has to be positioned.
 
 import type { Attachment } from 'svelte/attachments'
 import { anchorRect, visualDeltaToLayout } from './coords'
@@ -97,36 +96,7 @@ function buildHandle(): HTMLDivElement {
   handle.setAttribute('role', 'separator')
   handle.setAttribute('aria-orientation', 'vertical')
   handle.setAttribute('aria-label', m.chrome_sidebar_resize_handle_label())
-  // The visible 4px bar sits flush with the right edge, the other 4px
-  // are there so that the user doesn't have to land on a hairline.
-  handle.style.cssText = [
-    'position: absolute',
-    'top: 0',
-    'bottom: 0',
-    'right: 0',
-    'width: 8px',
-    'cursor: col-resize',
-    'z-index: 20',
-    'touch-action: none',
-    'user-select: none',
-    // The accent stripe is a 4px inner span we paint via a CSS
-    // pseudo using ::before-style — but inside inline styles we
-    // fake it with a box-shadow inset on hover via a hover handler.
-    'background: transparent',
-    'transition: background-color 120ms ease',
-  ].join(';')
-  // Hover / active states: tint the right 4px slice.  Done with
-  // direct event handlers since we can't attach `:hover` rules
-  // through inline styles.
-  const setActive = (active: boolean) => {
-    handle.style.backgroundImage = active
-      ? 'linear-gradient(to right, transparent 0, transparent 4px, var(--color-primary-500, #6366f1) 4px, var(--color-primary-500, #6366f1) 8px)'
-      : 'none'
-  }
-  handle.addEventListener('mouseenter', () => setActive(true))
-  handle.addEventListener('mouseleave', () => {
-    if (!handle.dataset.dragging) setActive(false)
-  })
+  handle.className = 'uk-rsz'
   return handle
 }
 
@@ -140,11 +110,6 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
     handle: buildHandle(),
     onPointerDown: () => {},
     cleanupDrag: null,
-  }
-
-  const ensurePositioned = () => {
-    const computed = getComputedStyle(el).position
-    if (computed === 'static') el.style.position = 'relative'
   }
 
   const applyWidth = (w: number) => {
@@ -162,12 +127,20 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
   const persisted = readPersisted(state.options.key)
   applyWidth(persisted ?? state.options.defaultWidth)
 
-  ensurePositioned()
-  el.appendChild(state.handle)
-  // The handle is as high as the visible part, so it has to come along when
-  // a sidebar scrolls.
-  const follow = () => (state.handle.style.transform = `translateY(${el.scrollTop}px)`)
-  el.addEventListener('scroll', follow, { passive: true })
+  el.after(state.handle)
+  // Layout pixels, like the `left` they are written to.  A hidden column
+  // (the drawer of a small window) has no width and no handle.  An open
+  // drawer lies above the page, and so does its handle.
+  const place = () => {
+    const { style } = state.handle
+    style.display = el.offsetWidth ? '' : 'none'
+    style.left = `${el.offsetLeft + el.offsetWidth}px`
+    const level = Number.parseInt(getComputedStyle(el).zIndex, 10)
+    style.zIndex = Number.isNaN(level) ? '' : String(level)
+  }
+  place()
+  const watcher = new ResizeObserver(place)
+  watcher.observe(el)
 
   state.onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return
@@ -205,7 +178,6 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
       document.body.style.cursor = prevBodyCursor
       document.body.style.userSelect = prevBodyUserSelect
       delete state.handle.dataset.dragging
-      state.handle.style.backgroundImage = 'none'
       state.cleanupDrag = null
     }
     state.cleanupDrag = teardown
@@ -219,7 +191,7 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
 
   return () => {
     state.cleanupDrag?.()
-    el.removeEventListener('scroll', follow)
+    watcher.disconnect()
     state.handle.removeEventListener('pointerdown', state.onPointerDown)
     state.handle.remove()
   }

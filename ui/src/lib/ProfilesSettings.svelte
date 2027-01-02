@@ -15,8 +15,9 @@
    */
 
   import * as api from './api'
-  import type { Profile, ProfileIcon, StartupMode } from './api'
+  import type { Profile, ProfileIdentity, StartupMode } from './api'
   import { profileStore } from './profileStore.svelte'
+  import ColorChoice from './ColorChoice.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
   import DeleteDialog from './DeleteDialog.svelte'
   import Icon, { type IconName } from './Icon.svelte'
@@ -50,29 +51,29 @@
   ]
 
   /** The open dialog; without an ID the profile is new. */
-  let draft = $state<{ id: string | null; name: string; icon: ProfileIcon } | null>(null)
+  let draft = $state<(ProfileIdentity & { id: string | null }) | null>(null)
   let emojiOpen = $state(false)
   let busy = $state(false)
   let draftError = $state('')
 
   function open(profile?: Profile) {
     draft = profile
-      ? { id: profile.id, name: profile.name, icon: $state.snapshot(profile.icon) }
-      : { id: null, name: '', icon: { kind: 'named', value: 'contacts' } }
+      ? { id: profile.id, name: profile.name, icon: $state.snapshot(profile.icon), color: profile.color }
+      : { id: null, name: '', icon: { kind: 'named', value: 'contacts' }, color: null }
     emojiOpen = false
     draftError = ''
   }
 
   async function save() {
     if (!draft || busy) return
-    const { id, icon } = $state.snapshot(draft)
-    const name = draft.name.trim()
-    if (!name) return
+    const { id, ...entered } = $state.snapshot(draft)
+    const identity = { ...entered, name: entered.name.trim() }
+    if (!identity.name) return
     busy = true
     draftError = ''
     try {
-      if (id) await api.profiles.updateProfile({ id, name, icon })
-      else await api.profiles.createProfile({ name, icon })
+      if (id) await api.profiles.updateProfile({ id, identity })
+      else await api.profiles.createProfile({ identity })
       draft = null
     } catch (e) {
       draftError = formatError(e)
@@ -297,6 +298,21 @@
             }}
           />
         {/if}
+      </div>
+      <div class="uk-col gap-1.5">
+        <div class="uk-r justify-between">
+          <span class="uk-lab">{m.profiles_color_label()}</span>
+          <button
+            type="button"
+            class={['uk-btn sml', draft.color ? 'q' : 'sel']}
+            aria-pressed={!draft.color}
+            onclick={() => (draft!.color = null)}
+          >
+            {m.profiles_color_auto()}
+          </button>
+        </div>
+        <ColorChoice value={draft.color} custom onpick={(color) => (draft!.color = color)} />
+        <p class="uk-hint">{m.profiles_color_hint()}</p>
       </div>
       {#if draftError}
         <div class="uk-note err" role="alert"><span class="uk-tx">{draftError}</span></div>

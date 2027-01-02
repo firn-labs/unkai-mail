@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager, State};
 use unkai_commands as cmds;
 use unkai_commands::mail::refresh_unread_badge;
 use unkai_core::UnkaiError;
-use unkai_store::profiles::{ProfileIcon, ProfileMeta, StartupMode};
+use unkai_store::profiles::{ProfileIdentity, ProfileMeta, StartupMode};
 
 use crate::registry::{ProfileRegistry, profile_ctx};
 use crate::{registry, windows};
@@ -78,16 +78,14 @@ pub async fn switch_window_profile(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // Tauri command: invoke parameters plus the profile-routing pair
 #[tauri::command]
 pub fn create_profile(
-    name: String,
-    icon: ProfileIcon,
+    identity: ProfileIdentity,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<ProfileMeta, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::profiles::create_profile(h.ctx.ui.as_ref(), name, icon, reg.paths())
+    cmds::profiles::create_profile(h.ctx.ui.as_ref(), identity, reg.paths())
 }
 
 #[tauri::command]
@@ -175,11 +173,10 @@ pub fn set_startup_mode(
 #[tauri::command]
 pub fn update_profile(
     id: String,
-    name: Option<String>,
-    icon: Option<ProfileIcon>,
+    identity: ProfileIdentity,
     window: tauri::Window,
     reg: State<'_, ProfileRegistry>,
 ) -> Result<ProfileMeta, UnkaiError> {
     let h = profile_ctx(&window, &reg)?;
-    cmds::profiles::update_profile(h.ctx.ui.as_ref(), id, name, icon, reg.paths())
+    cmds::profiles::update_profile(h.ctx.ui.as_ref(), id, identity, reg.paths())
 }

@@ -39,6 +39,8 @@
   import { formatError } from './errors'
   import FileImportDialog from './FileImportDialog.svelte'
   import DeleteDialog from './DeleteDialog.svelte'
+  import ColorChoice from './ColorChoice.svelte'
+  import { COLOR_PRESETS } from './colorPresets'
   import Icon from './Icon.svelte'
   import { m } from '../paraglide/messages'
   import { getLocale } from '../paraglide/runtime'
@@ -249,11 +251,6 @@
    *  in-flight CalDAV request, surface errors inline. */
   let calendarOpBusy = $state(false)
   let calendarOpError = $state('')
-
-  const COLOR_PRESETS = [
-    '#2bb0ed', '#4caf50', '#8e44ad', '#e67e22', '#e74c3c', '#f39c12',
-    '#16a085', '#34495e', '#c0392b', '#d35400', '#27ae60', '#2980b9',
-  ]
 
   function openCalendarContextMenu(e: MouseEvent, calendar: CalendarSummary, at = cursorAnchor(e)) {
     e.preventDefault()
@@ -990,25 +987,6 @@
   </div>
 {/if}
 
-{#snippet swatches(chosen: string, onpick: (color: string) => void)}
-  <div class="flex flex-wrap gap-2">
-    {#each COLOR_PRESETS as swatch (swatch)}
-      <button
-        type="button"
-        class={[
-          'size-7 rounded-full',
-          chosen === swatch && 'shadow-[0_0_0_2px_var(--uk-sheet),0_0_0_4px_var(--uk-acc)]',
-        ]}
-        style="background-color: {swatch}"
-        title={swatch}
-        aria-label={m.calendar_color_swatch({ color: swatch })}
-        aria-pressed={chosen === swatch}
-        onclick={() => onpick(swatch)}
-      ></button>
-    {/each}
-  </div>
-{/snippet}
-
 {#snippet opError()}
   {#if calendarOpError}
     <div class="uk-note err" role="alert"><span class="uk-tx wrap-break-word">{calendarOpError}</span></div>
@@ -1064,7 +1042,7 @@
       </label>
       <div class="uk-lab">
         <span>{m.calendar_color()}</span>
-        {@render swatches(form.color, (color) => (form.color = color))}
+        <ColorChoice value={form.color} disabled={calendarOpBusy} onpick={(color) => (form.color = color)} />
       </div>
       {@render opError()}
       <div class="uk-r justify-end">
@@ -1094,12 +1072,7 @@
         <h2 class="uk-h2" id="cal-color-title">{m.calendar_color_title()}</h2>
         <p class="uk-m">{picker.calendar.display_name}</p>
       </div>
-      {@render swatches(picker.color, (color) => (picker.color = color))}
-      <label class="uk-r">
-        <span class="uk-s2">{m.calendar_color_custom()}</span>
-        <input type="color" class="h-8 w-12 rounded-lg" bind:value={colorPicker.color} disabled={calendarOpBusy} />
-        <span class="uk-mono uk-m">{picker.color}</span>
-      </label>
+      <ColorChoice value={picker.color} custom disabled={calendarOpBusy} onpick={(color) => (picker.color = color)} />
       {@render opError()}
       <div class="uk-r justify-end">
         <button class="uk-btn q" disabled={calendarOpBusy} onclick={() => closeCalendarDialog()}>{m.calendar_cancel()}</button>

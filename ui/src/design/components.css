@@ -636,7 +636,23 @@
   }
 
   /* ── Lists ── */
+  /* The edge a column is made wider by (`resizableSidebar.ts`), right
+     behind the column, so that its scrollbar stays free */
+  .uk-rsz {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    z-index: 20;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+  }
+  .uk-rsz:is(:hover, [data-dragging]) {
+    background: linear-gradient(to right, var(--uk-acc) 4px, transparent 4px);
+  }
   .uk-list {
+    position: relative;
     width: 384px;
     flex: none;
     display: flex;
@@ -1240,24 +1256,41 @@
     display: flex;
     color: var(--uk-ink2);
   }
+  /* The whole height takes the click, up to the corner of the window.  What
+     is seen under the pointer is as large as at `.uk-ib` next to it. */
   .uk-win button {
     flex: 1;
     display: grid;
     place-items: center;
-    transition:
-      background-color 0.14s var(--uk-ease),
-      color 0.14s var(--uk-ease);
+    isolation: isolate;
+    transition: color 0.14s var(--uk-ease);
+  }
+  .uk-win button > *,
+  .uk-win button::before {
+    grid-area: 1 / 1;
+  }
+  .uk-win button::before {
+    content: '';
+    z-index: -1;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    transition: background-color 0.14s var(--uk-ease);
   }
   .uk-win button:hover {
-    background: var(--uk-hover);
     color: var(--uk-ink);
   }
-  .uk-win button:active {
+  .uk-win button:hover::before {
+    background: var(--uk-hover);
+  }
+  .uk-win button:active::before {
     background: var(--uk-press);
   }
   .uk-win button.d:hover {
-    background: var(--uk-err-bg);
     color: var(--uk-err);
+  }
+  .uk-win button.d:hover::before {
+    background: var(--uk-err-bg);
   }
   .uk-win-drag {
     left: 0;
