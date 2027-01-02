@@ -90,7 +90,7 @@
     // v17 — groups of the emoji picker, next to icons from above
     | 'leaf' | 'cup' | 'light-bulb'
     // v15
-    | 'inbox' | 'menu' | 'moon' | 'eraser'
+    | 'inbox' | 'menu' | 'moon' | 'eraser' | 'talk'
 </script>
 
 <script lang="ts">
@@ -247,6 +247,7 @@
   import Inbox from './icons/Inbox.svelte'
   import Menu from './icons/Menu.svelte'
   import Moon from './icons/Moon.svelte'
+  import Talk from './icons/Talk.svelte'
   import type { Component } from 'svelte'
 
   interface Props {
@@ -401,6 +402,7 @@
     'inbox': Inbox,
     'menu': Menu,
     'moon': Moon,
+    'talk': Talk,
     'eraser': Eraser,
   }
   const Cmp = $derived(map[name])

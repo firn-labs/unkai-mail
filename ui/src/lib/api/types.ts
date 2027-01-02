@@ -284,14 +284,20 @@ export interface ProbedCert {
  * key, own settings); this is only what the picker and management
  * UI need before a profile's DB is open.
  */
-export interface Profile {
+export interface Profile extends ProfileIdentity {
   /** UUID; doubles as directory name + keychain suffix. */
   id: string
-  name: string
-  icon: ProfileIcon
   /** RFC 3339 timestamps (chrono `DateTime<Utc>`). */
   created_at: string
   last_used_at: string
+}
+/** What the user enters about a profile. */
+export interface ProfileIdentity {
+  name: string
+  icon: ProfileIcon
+  /** Behind the icon in the taskbar, as `#rrggbb`; `null` follows the
+   *  accent of the theme. */
+  color: string | null
 }
 /**
  * A profile's picker icon: a user-chosen emoji, or the name of one

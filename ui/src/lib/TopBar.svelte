@@ -34,7 +34,7 @@
   import type { Snippet } from 'svelte'
   import * as api from './api'
   import type { Profile } from './api'
-  import Icon from './Icon.svelte'
+  import Icon, { type IconName } from './Icon.svelte'
   import LogoMark from './LogoMark.svelte'
   import { hasEnded, hasProblem, mailImportsStore, percentDone } from './mailImportsStore.svelte'
   import ProfileGlyph from './ProfileGlyph.svelte'
@@ -99,6 +99,7 @@
   // ── Tabs ────────────────────────────────────────────────────
   interface Tab {
     view: ShellView
+    icon: IconName
     label: string
     /** The views that belong to this tab. */
     views: ShellView[]
@@ -108,13 +109,14 @@
   }
   const tabs = $derived.by(() => {
     const all: (Tab & { shown: boolean })[] = [
-      { view: 'inbox', label: m.shell_nav_mail(), views: ['inbox'], shown: true, unread: unreadMail },
-      { view: 'calendar', label: m.rail_calendar(), views: ['calendar'], shown: ncCaps.calendar },
-      { view: 'contacts', label: m.rail_contacts(), views: ['contacts'], shown: ncCaps.contacts },
-      { view: 'tasks', label: m.rail_tasks(), views: ['tasks'], shown: ncCaps.tasks },
-      { view: 'notes', label: m.rail_notes(), views: ['notes'], shown: ncCaps.notes },
+      { view: 'inbox', icon: 'email-envelope', label: m.shell_nav_mail(), views: ['inbox'], shown: true, unread: unreadMail },
+      { view: 'calendar', icon: 'calendar', label: m.rail_calendar(), views: ['calendar'], shown: ncCaps.calendar },
+      { view: 'contacts', icon: 'contacts', label: m.rail_contacts(), views: ['contacts'], shown: ncCaps.contacts },
+      { view: 'tasks', icon: 'tasks', label: m.rail_tasks(), views: ['tasks'], shown: ncCaps.tasks },
+      { view: 'notes', icon: 'notes', label: m.rail_notes(), views: ['notes'], shown: ncCaps.notes },
       {
         view: 'talk',
+        icon: 'talk',
         label: m.shell_nav_talk(),
         views: ['talk'],
         shown: ncCaps.talk,
@@ -124,12 +126,22 @@
       {
         // Files, share links and forms are one area with a sidebar.
         view: ncCaps.files ? 'files' : 'forms',
+        icon: 'files',
         label: m.rail_files(),
         views: ['files', 'shares', 'forms'],
         shown: ncCaps.files || ncCaps.forms,
       },
     ]
     return all.filter((t) => t.shown)
+  })
+
+  /** How wide the name of each tab is when it is open, and how much the open
+   *  one is narrower than the widest. */
+  let nameWidths = $state<Record<string, number>>({})
+  const nameRest = $derived.by(() => {
+    const widths = tabs.map((t) => nameWidths[t.label] ?? 0)
+    const open = tabs.findIndex((t) => (t.views as string[]).includes(currentView))
+    return Math.max(0, ...widths) - (widths[open] ?? 0)
   })
 
   // ── Unread mail ─────────────────────────────────────────────
@@ -217,23 +229,35 @@
   // The field moves with everything to its left, and the panel opens over
   // it.  Measured in layout pixels, so the scale of the interface is in it.
   let barWidth = $state(0)
+  let profileWidth = $state(0)
+  /** The space that moves the tabs above the page: what is there and what
+   *  it takes. */
+  let spaceWidth = $state(0)
+  let spaceWanted = $state(0)
   let tabsWidth = $state(0)
   let findWidth = $state(0)
   let findEl = $state<HTMLButtonElement>()
   let findMiddle = $state<number>()
   $effect(() => {
-    void [barWidth, tabsWidth, findWidth, importShown && percentDone(importShown)]
+    void [barWidth, spaceWidth, tabsWidth, nameRest, findWidth, importShown && percentDone(importShown)]
     if (findEl) findMiddle = findEl.offsetLeft + findEl.offsetWidth / 2
   })
 
   const modeLabel = $derived(dark ? m.shell_mode_to_light() : m.shell_mode_to_dark())
+  /** Smaller than elsewhere, to go with the window buttons next to them. */
+  const SIDE_ICON = 15
   const isMac = navigator.userAgent.includes('Mac')
 </script>
+
+{#snippet count(n: number, text: string | undefined)}
+  <span class="uk-cnt" title={text} aria-label={text}>{n > 99 ? '99+' : n}</span>
+{/snippet}
 
 <header
   class="uk-top"
   {@attach dragRegion}
   bind:clientWidth={barWidth}
+  style:--uk-prof-w={profileWidth ? `${profileWidth}px` : undefined}
   style:--uk-find-mid={findMiddle === undefined ? undefined : `${findMiddle}px`}
 >
   <button
@@ -247,6 +271,7 @@
 
   <button
     class="uk-prof"
+    bind:clientWidth={profileWidth}
     aria-haspopup="menu"
     aria-expanded={profileMenuOpen}
     aria-label={m.profiles_switcher_label()}
@@ -313,9 +338,14 @@
     </div>
   {/if}
 
-  <!-- With a large interface not all tabs fit, and their scrollbar is hidden. -->
+  <!-- An area is its icon; the open one is a tab with its name, part of the
+       page below.  With a large interface not all tabs fit, and their
+       scrollbar is hidden. -->
+  <span class="uk-tabs-at" aria-hidden="true" bind:clientWidth={spaceWidth}>
+    <span bind:clientWidth={spaceWanted}></span>
+  </span>
   <nav
-    class="uk-tabs"
+    class={['uk-tabs', spaceWidth < spaceWanted - 1 && 'loose']}
     aria-label={m.shell_nav_label()}
     data-tour="tabs"
     bind:clientWidth={tabsWidth}
@@ -325,19 +355,26 @@
   >
     {#each tabs as tab (tab.label)}
       {const active = $derived((tab.views as string[]).includes(currentView))}
+      {const unreadText = $derived(tab.unread ? (tab.unreadLabel ?? m.shell_unread({ count: tab.unread })) : undefined)}
       <button
         class={['uk-tab', active && 'on']}
+        title={active ? undefined : tab.label}
+        aria-label={active ? undefined : [tab.label, unreadText].filter(Boolean).join(', ')}
         aria-current={active ? 'page' : undefined}
         onclick={() => onselectview(tab.view)}
       >
-        {tab.label}
-        {#if tab.unread}
-          {const label = $derived(tab.unreadLabel ?? m.shell_unread({ count: tab.unread }))}
-          <span class="uk-cnt" title={label} aria-label={label}>{tab.unread > 99 ? '99+' : tab.unread}</span>
-        {/if}
+        <Icon name={tab.icon} size={18} class="shrink-0" />
+        {#if tab.unread && !active}{@render count(tab.unread, unreadText)}{/if}
+        <span class="uk-tab-l" style:--w={nameWidths[tab.label] ? `${nameWidths[tab.label]}px` : undefined}>
+          <span bind:offsetWidth={nameWidths[tab.label]}>
+            {tab.label}
+            {#if tab.unread}{@render count(tab.unread, unreadText)}{/if}
+          </span>
+        </span>
       </button>
     {/each}
   </nav>
+  <span class="uk-tabs-rest" aria-hidden="true" style:--rest="{nameRest}px"></span>
 
   {#if importShown}
     {const ended = $derived(hasEnded(importShown))}
@@ -368,11 +405,11 @@
 
   {#if ontoggleday}
     <button class="uk-ib uk-only-d" title={m.shell_show_day()} aria-label={m.shell_show_day()} onclick={ontoggleday}>
-      <Icon name="calendar" size={18} />
+      <Icon name="calendar" size={SIDE_ICON} />
     </button>
   {/if}
   <button class="uk-ib" title={modeLabel} aria-label={modeLabel} onclick={ontogglemode}>
-    <Icon name={dark ? 'sun' : 'moon'} size={18} />
+    <Icon name={dark ? 'sun' : 'moon'} size={SIDE_ICON} />
   </button>
   <button
     class={['uk-ib', currentView === 'settings' && 'on']}
@@ -383,7 +420,7 @@
     data-tour="settings"
     onclick={() => (updateBadgeVisible() && currentView !== 'settings' ? onopenupdates() : onselectview('settings'))}
   >
-    <Icon name="settings" size={18} />
+    <Icon name="settings" size={SIDE_ICON} />
     {#if updateBadgeVisible()}<span class="uk-dot absolute right-[5px] top-[5px]"></span>{/if}
   </button>
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { profileWindowTitle } from './profileIcon'
+import { glyphColorOn, profileWindowTitle } from './profileIcon'
 
 // Node-environment tests for the pure half of `profileIcon.ts`
 // (#536).  The canvas compositing path needs a real DOM and is
@@ -41,5 +41,14 @@ describe('profileWindowTitle', () => {
         true,
       ),
     ).toBe('Unkai Mail — Private')
+  })
+})
+
+describe('glyphColorOn', () => {
+  it('is white on strong colours and black on light ones', () => {
+    expect(glyphColorOn('#8e44ad')).toBe('#ffffff')
+    expect(glyphColorOn('#000000')).toBe('#ffffff')
+    expect(glyphColorOn('#ffe066')).toBe('#000000')
+    expect(glyphColorOn('#ffffff')).toBe('#000000')
   })
 })

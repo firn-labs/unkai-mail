@@ -17,7 +17,7 @@
 
 use tracing::warn;
 use unkai_core::UnkaiError;
-use unkai_store::profiles::{ProfileIcon, ProfileMeta, ProfilesFile, StartupMode};
+use unkai_store::profiles::{ProfileIcon, ProfileIdentity, ProfileMeta, ProfilesFile, StartupMode};
 use unkai_store::{
     Cache, ProfilePaths, account_store, cache, credentials, nextcloud_store, profiles,
 };
@@ -49,14 +49,12 @@ pub fn get_current_profile(profile: &ProfileInfo) -> String {
 /// first time (chunk 4, #535) lands in the account-setup flow.
 pub fn create_profile(
     ui: &dyn UiNotifier,
-    name: String,
-    icon: ProfileIcon,
+    identity: ProfileIdentity,
     paths: &ProfilePaths,
 ) -> Result<ProfileMeta, UnkaiError> {
-    let name = validated_name(&name)?;
-    validated_icon(&icon)?;
-
-    let meta = ProfileMeta::new(name, icon);
+    let identity = validated(identity)?;
+    let mut meta = ProfileMeta::new(identity.name.clone(), identity.icon.clone());
+    meta.set_identity(identity);
     let entry = meta.clone();
     // All registry read-modify-writes are serialised (#535) — a
     // concurrent focus-driven `last_used` write must not clobber
@@ -78,18 +76,14 @@ pub fn create_profile(
     Ok(meta)
 }
 
-/// Rename and/or re-icon a profile.  `None` fields stay untouched.
+/// Change the name, the icon and the colour of a profile.
 pub fn update_profile(
     ui: &dyn UiNotifier,
     id: String,
-    name: Option<String>,
-    icon: Option<ProfileIcon>,
+    identity: ProfileIdentity,
     paths: &ProfilePaths,
 ) -> Result<ProfileMeta, UnkaiError> {
-    let name = name.map(|n| validated_name(&n)).transpose()?;
-    if let Some(icon) = &icon {
-        validated_icon(icon)?;
-    }
+    let identity = validated(identity)?;
 
     let updated = profiles::update_registry(paths, move |registry| {
         let profile = registry
@@ -97,12 +91,7 @@ pub fn update_profile(
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| UnkaiError::Other(format!("no profile with id '{id}'")))?;
-        if let Some(name) = name {
-            profile.name = name;
-        }
-        if let Some(icon) = icon {
-            profile.icon = icon;
-        }
+        profile.set_identity(identity);
         Ok(profile.clone())
     })?;
 
@@ -249,6 +238,28 @@ pub fn set_startup_mode(
 
 fn load_registry(paths: &ProfilePaths) -> Result<ProfilesFile, UnkaiError> {
     profiles::load_profiles(&paths.profiles_json())
+}
+
+/// What may be stored of what the user entered.
+fn validated(identity: ProfileIdentity) -> Result<ProfileIdentity, UnkaiError> {
+    validated_icon(&identity.icon)?;
+    if let Some(color) = &identity.color {
+        validated_color(color)?;
+    }
+    Ok(ProfileIdentity {
+        name: validated_name(&identity.name)?,
+        ..identity
+    })
+}
+
+/// The frontend writes the colour into styles, so nothing but
+/// `#rrggbb` gets in.
+fn validated_color(color: &str) -> Result<(), UnkaiError> {
+    let digits = color.strip_prefix('#').unwrap_or_default();
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(UnkaiError::Other("profile colour must be #rrggbb".into()));
+    }
+    Ok(())
 }
 
 /// A usable profile name: non-empty after trimming, and stored
@@ -424,62 +435,69 @@ mod tests {
         assert_eq!(listed[1].name, "Private");
     }
 
+    fn identity(name: &str, icon: ProfileIcon, color: Option<&str>) -> ProfileIdentity {
+        ProfileIdentity {
+            name: name.into(),
+            icon,
+            color: color.map(Into::into),
+        }
+    }
+
     #[test]
-    fn update_renames_and_reicons_and_persists() {
+    fn update_changes_the_identity_and_persists() {
         let tmp = TempRoot::new();
         let paths = tmp.paths();
         let seeded = seeded_registry(&paths, &["Work"]);
         let id = seeded.profiles[0].id.clone();
+        let fox = ProfileIcon::Emoji("🦊".into());
 
         let updated = update_profile(
             &SilentNotifier,
             id.clone(),
-            Some("  Job  ".into()),
-            Some(ProfileIcon::Emoji("🦊".into())),
+            identity("  Job  ", fox.clone(), Some("#E67E22")),
             &paths,
         )
         .expect("update");
+        assert_eq!(updated.id, id);
         assert_eq!(updated.name, "Job", "name is stored trimmed");
-        assert_eq!(updated.icon, ProfileIcon::Emoji("🦊".into()));
+        assert_eq!(updated.icon, fox);
 
         let reloaded = list_profiles(&paths).expect("reload");
         assert_eq!(reloaded[0].name, "Job");
+        assert_eq!(reloaded[0].color.as_deref(), Some("#E67E22"));
 
-        // None fields leave the stored values untouched.
-        let untouched =
-            update_profile(&SilentNotifier, id, None, None, &paths).expect("no-op update");
-        assert_eq!(untouched.name, "Job");
-        assert_eq!(untouched.icon, ProfileIcon::Emoji("🦊".into()));
+        // Without a colour the profile follows the theme again.
+        update_profile(&SilentNotifier, id, identity("Job", fox, None), &paths).expect("update");
+        assert_eq!(list_profiles(&paths).expect("reload")[0].color, None);
     }
 
     #[test]
-    fn update_rejects_empty_names_and_unknown_ids() {
+    fn update_rejects_invalid_identities_and_unknown_ids() {
         let tmp = TempRoot::new();
         let paths = tmp.paths();
         let seeded = seeded_registry(&paths, &["Work"]);
         let id = seeded.profiles[0].id.clone();
+        let icon = ProfileIcon::default;
 
-        update_profile(
-            &SilentNotifier,
-            id.clone(),
-            Some("   ".into()),
-            None,
-            &paths,
-        )
-        .expect_err("blank name must be rejected");
-        update_profile(
-            &SilentNotifier,
-            id,
-            None,
-            Some(ProfileIcon::Named("".into())),
-            &paths,
-        )
-        .expect_err("empty icon value must be rejected");
+        for (bad, why) in [
+            (identity("   ", icon(), None), "blank name"),
+            (
+                identity("X", ProfileIcon::Named("".into()), None),
+                "empty icon",
+            ),
+            (identity("X", icon(), Some("red")), "named colour"),
+            (identity("X", icon(), Some("#12345")), "short colour"),
+            (identity("X", icon(), Some("#12345é")), "no hex digits"),
+        ] {
+            assert!(
+                update_profile(&SilentNotifier, id.clone(), bad, &paths).is_err(),
+                "{why} must be rejected"
+            );
+        }
         update_profile(
             &SilentNotifier,
             "ghost".into(),
-            Some("X".into()),
-            None,
+            identity("X", icon(), None),
             &paths,
         )
         .expect_err("unknown id must be rejected");

@@ -10,7 +10,7 @@ Read this before writing or editing any Svelte component. The companion spec for
 
 ## The design in one paragraph
 
-*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the tabs, the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. Who prefers it can have the day at the right of the mail instead, as the calendar shows it (`uk-day`). There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
+*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the areas as icons, the open one as a tab that is part of the page (`uk-tab`), the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. Who prefers it can have the day at the right of the mail instead, as the calendar shows it (`uk-day`). There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
 
 ## Where it is defined
 
@@ -87,7 +87,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 
 ### 9. Motion
 
-- 140 ms with `--uk-ease` for colours, and named properties only. Never `transition-all`, never a size that animates.
+- 140 ms with `--uk-ease` for colours, and named properties only. Never `transition-all`, never a size that animates. The one exception is the name of the open tab at the top (`uk-tab-l`), or the other tabs would jump.
 - What the user opens may fade in. Nothing moves on its own, except what is running.
 - `prefers-reduced-motion` switches all of it off.
 
@@ -99,7 +99,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 
 ### 11. The window buttons on Windows
 
-- On Windows the app has no system title bar. `WindowFrame.svelte` (`uk-win`) draws minimise, maximise and close in the upper right corner of every window, over dialogs too. `main.ts` mounts it; no view does.
+- On Windows the app has no system title bar. `WindowFrame.svelte` (`uk-win`) draws minimise, maximise and close in the upper right corner of every window, over dialogs too. `main.ts` mounts it; no view does. A button takes clicks over its whole height, its hover is as large as at `uk-ib`.
 - `--uk-win-w` and `--uk-win-h` are the room it takes, and 0 on macOS and Linux. Whatever reaches the upper edge of the window without being below the top bar keeps clear of it, as `uk-veil` and `WizardShell` do.
 - A dialog with a height of its own is limited by `--uk-dlg-h`: `max-h-[min(80vh,var(--uk-dlg-h))]`. `100vh` alone is too much when the interface is enlarged; `--uk-h` is the real height.
 - The free area of the top bar moves the window (`dragRegion` in `windowFrame.ts`). Where there is no top bar, or a dialog lies over it, `uk-win-drag` does. A popout has a strip of 40 px above its content for it, so its root is `h-full`, never `h-screen`.

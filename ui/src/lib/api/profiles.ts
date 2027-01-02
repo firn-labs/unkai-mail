@@ -13,7 +13,7 @@
  */
 
 import { call } from './core'
-import type { Profile, ProfileIcon, StartupMode } from './types'
+import type { Profile, ProfileIdentity, StartupMode } from './types'
 
 export function listProfiles(): Promise<Profile[]> {
   return call('list_profiles')
@@ -24,14 +24,13 @@ export function getCurrentProfile(): Promise<string> {
   return call('get_current_profile')
 }
 
-export function createProfile(args: { name: string; icon: ProfileIcon }): Promise<Profile> {
+export function createProfile(args: { identity: ProfileIdentity }): Promise<Profile> {
   return call('create_profile', args)
 }
 
 export function updateProfile(args: {
   id: string
-  name?: string | null
-  icon?: ProfileIcon | null
+  identity: ProfileIdentity
 }): Promise<Profile> {
   return call('update_profile', args)
 }

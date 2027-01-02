@@ -67,6 +67,17 @@ impl Default for ProfileIcon {
     }
 }
 
+/// How the user tells a profile from the others: everything the
+/// dialog for creating and changing one asks for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileIdentity {
+    pub name: String,
+    pub icon: ProfileIcon,
+    /// See [`ProfileMeta::color`].
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
 /// One profile's registry entry.  Everything else about a profile
 /// lives inside its own directory — this is only what the picker
 /// and the window chrome need before the profile's DB is open.
@@ -78,6 +89,9 @@ pub struct ProfileMeta {
     pub id: String,
     pub name: String,
     pub icon: ProfileIcon,
+    /// What the user picked for the badge of the window icon, as
+    /// `#rrggbb`.  `None` follows the accent of the theme.
+    pub color: Option<String>,
     pub created_at: DateTime<Utc>,
     pub last_used_at: DateTime<Utc>,
 }
@@ -88,6 +102,7 @@ impl Default for ProfileMeta {
             id: String::new(),
             name: String::new(),
             icon: ProfileIcon::default(),
+            color: None,
             created_at: Utc::now(),
             last_used_at: Utc::now(),
         }
@@ -104,6 +119,13 @@ impl ProfileMeta {
             icon,
             ..Default::default()
         }
+    }
+
+    /// Take over what the user entered.  The ID and the times stay.
+    pub fn set_identity(&mut self, identity: ProfileIdentity) {
+        self.name = identity.name;
+        self.icon = identity.icon;
+        self.color = identity.color;
     }
 
     /// Mint the profile every install starts with — both fresh
