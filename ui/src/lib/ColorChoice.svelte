@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * ColorChoice — pick a colour for something of the user's own, such as a
+   * ColorChoice â€” pick a colour for something of the user's own, such as a
    * calendar or a profile: the presets and, with `custom`, any other one.
    */
   import { COLOR_PRESETS } from './colorPresets'
