@@ -135,6 +135,15 @@
     return all.filter((t) => t.shown)
   })
 
+  /** How wide the name of each tab is when it is open, and how much the open
+   *  one is narrower than the widest. */
+  let nameWidths = $state<Record<string, number>>({})
+  const nameRest = $derived.by(() => {
+    const widths = tabs.map((t) => nameWidths[t.label] ?? 0)
+    const open = tabs.findIndex((t) => (t.views as string[]).includes(currentView))
+    return Math.max(0, ...widths) - (widths[open] ?? 0)
+  })
+
   // ── Unread mail ─────────────────────────────────────────────
   // The backend sends the numbers after every poll (#115).
   let unreadByAccount = $state<Record<string, number>>({})
@@ -230,13 +239,19 @@
   let findEl = $state<HTMLButtonElement>()
   let findMiddle = $state<number>()
   $effect(() => {
-    void [barWidth, spaceWidth, tabsWidth, findWidth, importShown && percentDone(importShown)]
+    void [barWidth, spaceWidth, tabsWidth, nameRest, findWidth, importShown && percentDone(importShown)]
     if (findEl) findMiddle = findEl.offsetLeft + findEl.offsetWidth / 2
   })
 
   const modeLabel = $derived(dark ? m.shell_mode_to_light() : m.shell_mode_to_dark())
+  /** Smaller than elsewhere, to go with the window buttons next to them. */
+  const SIDE_ICON = 15
   const isMac = navigator.userAgent.includes('Mac')
 </script>
+
+{#snippet count(n: number, text: string | undefined)}
+  <span class="uk-cnt" title={text} aria-label={text}>{n > 99 ? '99+' : n}</span>
+{/snippet}
 
 <header
   class="uk-top"
@@ -349,13 +364,17 @@
         onclick={() => onselectview(tab.view)}
       >
         <Icon name={tab.icon} size={18} class="shrink-0" />
-        {#if active}{tab.label}{/if}
-        {#if tab.unread}
-          <span class="uk-cnt" title={unreadText} aria-label={unreadText}>{tab.unread > 99 ? '99+' : tab.unread}</span>
-        {/if}
+        {#if tab.unread && !active}{@render count(tab.unread, unreadText)}{/if}
+        <span class="uk-tab-l" style:--w={nameWidths[tab.label] ? `${nameWidths[tab.label]}px` : undefined}>
+          <span bind:offsetWidth={nameWidths[tab.label]}>
+            {tab.label}
+            {#if tab.unread}{@render count(tab.unread, unreadText)}{/if}
+          </span>
+        </span>
       </button>
     {/each}
   </nav>
+  <span class="uk-tabs-rest" aria-hidden="true" style:--rest="{nameRest}px"></span>
 
   {#if importShown}
     {const ended = $derived(hasEnded(importShown))}
@@ -386,11 +405,11 @@
 
   {#if ontoggleday}
     <button class="uk-ib uk-only-d" title={m.shell_show_day()} aria-label={m.shell_show_day()} onclick={ontoggleday}>
-      <Icon name="calendar" size={18} />
+      <Icon name="calendar" size={SIDE_ICON} />
     </button>
   {/if}
   <button class="uk-ib" title={modeLabel} aria-label={modeLabel} onclick={ontogglemode}>
-    <Icon name={dark ? 'sun' : 'moon'} size={18} />
+    <Icon name={dark ? 'sun' : 'moon'} size={SIDE_ICON} />
   </button>
   <button
     class={['uk-ib', currentView === 'settings' && 'on']}
@@ -401,7 +420,7 @@
     data-tour="settings"
     onclick={() => (updateBadgeVisible() && currentView !== 'settings' ? onopenupdates() : onselectview('settings'))}
   >
-    <Icon name="settings" size={18} />
+    <Icon name="settings" size={SIDE_ICON} />
     {#if updateBadgeVisible()}<span class="uk-dot absolute right-[5px] top-[5px]"></span>{/if}
   </button>
 

@@ -437,7 +437,7 @@
     align-self: stretch;
     display: flex;
     align-items: flex-end;
-    gap: 2px;
+    gap: 4px;
     /* The last to give way, after the search and the space */
     flex: 0 0.001 auto;
     min-width: 0;
@@ -445,66 +445,103 @@
     scrollbar-width: none;
     padding: 1px 12px 0;
   }
+  /* Open or not, a tab has the same height and its icon the same place in
+     it, so that nothing moves when it opens but what its name pushes
+     aside. */
   .uk-tab {
     position: relative;
-    height: 36px;
-    min-width: 40px;
-    margin-bottom: 10px;
-    padding: 0 11px;
-    border-radius: 9px;
+    height: 50px;
+    padding: 0 13px 6px;
+    border-radius: 12px 12px 0 0;
     color: var(--uk-ink2);
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 8px;
     white-space: nowrap;
     flex: none;
-    transition:
-      background-color 0.14s var(--uk-ease),
-      color 0.14s var(--uk-ease);
+    transition: color 0.14s var(--uk-ease);
+  }
+  .uk-tab > svg {
+    position: relative;
   }
   .uk-tab:hover {
-    background: var(--uk-hover);
     color: var(--uk-ink);
   }
+  /* What is seen under the pointer is as large as at `.uk-ib` and keeps
+     clear of the open tab. */
+  .uk-tab:not(.on)::before {
+    content: '';
+    position: absolute;
+    inset: 4px 4px 10px;
+    border-radius: 9px;
+    transition: background-color 0.14s var(--uk-ease);
+  }
+  .uk-tab:not(.on):hover::before {
+    background: var(--uk-hover);
+  }
   .uk-tab.on {
-    height: 46px;
-    margin-bottom: 0;
-    padding: 0 14px 4px;
-    border-radius: 12px 12px 0 0;
     background: var(--uk-sheet);
     color: var(--uk-ink);
-    font-weight: 600;
     box-shadow: 0 0 0 1px var(--uk-line);
   }
   .uk-tab.on > svg {
     color: var(--uk-acc-t);
   }
-  /* The round corners between the tab and the edge of the page: the line
-     is the border, the page what the shadow fills outside of it. */
+  /* The name.  It opens and closes instead of being there at once, or the
+     other tabs would jump.  `uk-tabs-rest` takes what it leaves free up to
+     the longest name, so the search stays where it is.  TopBar.svelte
+     measures the names: with whole pixels the edge of the tab meets its
+     round corners. */
+  .uk-tab-l {
+    width: 0;
+    overflow: hidden;
+    opacity: 0;
+    font-weight: 600;
+    transition:
+      width 0.18s var(--uk-ease),
+      opacity 0.18s var(--uk-ease);
+  }
+  .uk-tab.on > .uk-tab-l {
+    width: var(--w, auto);
+    opacity: 1;
+  }
+  .uk-tab-l > span {
+    display: flex;
+    width: max-content;
+    align-items: center;
+    gap: 8px;
+    padding: 0 2px 0 8px;
+  }
+  .uk-tabs-rest {
+    flex: 0 99999 var(--rest, 0px);
+    min-width: 0;
+    margin-left: -12px;
+    transition: flex-basis 0.18s var(--uk-ease);
+  }
+  /* The round corners between the tab and the edge of the page, drawn as
+     the line and the page around a circle of nothing.  They reach 1px into
+     the tab, or a gap shows where a pixel of ours isn't a whole one. */
   .uk-tab.on::before,
   .uk-tab.on::after {
     content: '';
     position: absolute;
     bottom: 0;
-    width: 10px;
+    width: 11px;
     height: 10px;
-    background: var(--uk-chrome);
-    border: 0 solid var(--uk-line);
-    border-bottom-width: 1px;
-    box-shadow: 0 0 0 10px var(--uk-sheet);
-    clip-path: inset(0);
+    background: radial-gradient(
+      circle at var(--x) 0,
+      transparent 8.75px,
+      var(--uk-line) 9.25px 9.75px,
+      var(--uk-sheet) 10.25px
+    );
     pointer-events: none;
   }
   .uk-tab.on::before {
-    right: 100%;
-    border-right-width: 1px;
-    border-bottom-right-radius: 10px;
+    --x: 0;
+    right: calc(100% - 1px);
   }
   .uk-tab.on::after {
-    left: 100%;
-    border-left-width: 1px;
-    border-bottom-left-radius: 10px;
+    --x: 100%;
+    left: calc(100% - 1px);
   }
   .uk-tabs.loose > .uk-tab.on {
     height: 36px;
@@ -517,10 +554,10 @@
     display: none;
   }
   /* At the corner of the icon */
-  .uk-tab:not(.on) > .uk-cnt {
+  .uk-tab > .uk-cnt {
     position: absolute;
-    top: 0;
-    left: 21px;
+    top: 4px;
+    left: 23px;
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
@@ -2187,7 +2224,8 @@
       gap: 6px 8px;
       align-content: flex-end;
     }
-    .uk-tabs-at {
+    .uk-tabs-at,
+    .uk-tabs-rest {
       display: none;
     }
     /* A row of their own, also below the window buttons */
@@ -2196,6 +2234,10 @@
       order: 9;
       flex: 1 0 calc(100% - var(--l) + var(--uk-win-w));
       margin: 0 calc(-1 * var(--uk-win-w)) 0 var(--l);
+      gap: 0;
+    }
+    .uk-tab {
+      padding-inline: 12px;
     }
   }
   :where([data-narrow~='700']) {

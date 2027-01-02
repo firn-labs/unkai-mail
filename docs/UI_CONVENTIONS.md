@@ -87,7 +87,7 @@ The blocks set it: dialogs 16, pages and cards 14, menus 13, notes 11, rows 10, 
 
 ### 9. Motion
 
-- 140 ms with `--uk-ease` for colours, and named properties only. Never `transition-all`, never a size that animates.
+- 140 ms with `--uk-ease` for colours, and named properties only. Never `transition-all`, never a size that animates. The one exception is the name of the open tab at the top (`uk-tab-l`), or the other tabs would jump.
 - What the user opens may fade in. Nothing moves on its own, except what is running.
 - `prefers-reduced-motion` switches all of it off.
 
