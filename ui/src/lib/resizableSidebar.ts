@@ -50,10 +50,15 @@ export interface ResizableSidebarOptions {
   /** Upper clamp.  Defaults to 600px — past that the sidebar starts
    *  eating real estate the main pane needs. */
   max?: number
+  /** A custom property on the root that gets the width, for what is laid
+   *  out next to the column without being its neighbour. */
+  widthVar?: `--${string}`
 }
 
+type Limits = Required<Omit<ResizableSidebarOptions, 'widthVar'>>
+
 interface State {
-  options: Required<ResizableSidebarOptions>
+  options: Limits
   handle: HTMLDivElement
   onPointerDown: (e: PointerEvent) => void
   cleanupDrag: (() => void) | null
@@ -82,7 +87,7 @@ function writePersisted(key: string, width: number): void {
   }
 }
 
-function applyDefaults(o: ResizableSidebarOptions): Required<ResizableSidebarOptions> {
+function applyDefaults(o: ResizableSidebarOptions): Limits {
   return {
     key: o.key,
     defaultWidth: o.defaultWidth,
@@ -135,6 +140,9 @@ function attachHandle(el: HTMLElement, rawOptions: ResizableSidebarOptions): () 
     const { style } = state.handle
     style.display = el.offsetWidth ? '' : 'none'
     style.left = `${el.offsetLeft + el.offsetWidth}px`
+    // Stays when the column goes: the other views keep the place.
+    const { widthVar } = rawOptions
+    if (widthVar && el.offsetWidth) document.documentElement.style.setProperty(widthVar, `${el.offsetWidth}px`)
     const level = Number.parseInt(getComputedStyle(el).zIndex, 10)
     style.zIndex = Number.isNaN(level) ? '' : String(level)
   }

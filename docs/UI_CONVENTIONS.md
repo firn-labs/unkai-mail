@@ -10,7 +10,7 @@ Read this before writing or editing any Svelte component. The companion spec for
 
 ## The design in one paragraph
 
-*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the tabs, the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. Who prefers it can have the day at the right of the mail instead, as the calendar shows it (`uk-day`). There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
+*Unkai* is a sea of clouds. The window is quiet, in blue-grey (`chrome`), and one page (`sheet`) lies on it. The top bar holds the areas as icons, the open one as a tab that is part of the page (`uk-tab`), the left side what belongs to the open tab, the bottom edge the day: meetings, due tasks and reminders of today on one line. Who prefers it can have the day at the right of the mail instead, as the calendar shows it (`uk-day`). There is one accent colour, used for the main button and the selection, and one warm colour, "Lantern", for what is new and for now. The picture of mountain and clouds appears where there is nothing to read: no mail open, start, lock, setup. Text is Atkinson Hyperlegible, made to be easy to read.
 
 ## Where it is defined
 

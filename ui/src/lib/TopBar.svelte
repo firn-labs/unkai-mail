@@ -34,7 +34,7 @@
   import type { Snippet } from 'svelte'
   import * as api from './api'
   import type { Profile } from './api'
-  import Icon from './Icon.svelte'
+  import Icon, { type IconName } from './Icon.svelte'
   import LogoMark from './LogoMark.svelte'
   import { hasEnded, hasProblem, mailImportsStore, percentDone } from './mailImportsStore.svelte'
   import ProfileGlyph from './ProfileGlyph.svelte'
@@ -99,6 +99,7 @@
   // ── Tabs ────────────────────────────────────────────────────
   interface Tab {
     view: ShellView
+    icon: IconName
     label: string
     /** The views that belong to this tab. */
     views: ShellView[]
@@ -108,13 +109,14 @@
   }
   const tabs = $derived.by(() => {
     const all: (Tab & { shown: boolean })[] = [
-      { view: 'inbox', label: m.shell_nav_mail(), views: ['inbox'], shown: true, unread: unreadMail },
-      { view: 'calendar', label: m.rail_calendar(), views: ['calendar'], shown: ncCaps.calendar },
-      { view: 'contacts', label: m.rail_contacts(), views: ['contacts'], shown: ncCaps.contacts },
-      { view: 'tasks', label: m.rail_tasks(), views: ['tasks'], shown: ncCaps.tasks },
-      { view: 'notes', label: m.rail_notes(), views: ['notes'], shown: ncCaps.notes },
+      { view: 'inbox', icon: 'email-envelope', label: m.shell_nav_mail(), views: ['inbox'], shown: true, unread: unreadMail },
+      { view: 'calendar', icon: 'calendar', label: m.rail_calendar(), views: ['calendar'], shown: ncCaps.calendar },
+      { view: 'contacts', icon: 'contacts', label: m.rail_contacts(), views: ['contacts'], shown: ncCaps.contacts },
+      { view: 'tasks', icon: 'tasks', label: m.rail_tasks(), views: ['tasks'], shown: ncCaps.tasks },
+      { view: 'notes', icon: 'notes', label: m.rail_notes(), views: ['notes'], shown: ncCaps.notes },
       {
         view: 'talk',
+        icon: 'talk',
         label: m.shell_nav_talk(),
         views: ['talk'],
         shown: ncCaps.talk,
@@ -124,6 +126,7 @@
       {
         // Files, share links and forms are one area with a sidebar.
         view: ncCaps.files ? 'files' : 'forms',
+        icon: 'files',
         label: m.rail_files(),
         views: ['files', 'shares', 'forms'],
         shown: ncCaps.files || ncCaps.forms,
@@ -217,12 +220,17 @@
   // The field moves with everything to its left, and the panel opens over
   // it.  Measured in layout pixels, so the scale of the interface is in it.
   let barWidth = $state(0)
+  let profileWidth = $state(0)
+  /** The space that moves the tabs above the page: what is there and what
+   *  it takes. */
+  let spaceWidth = $state(0)
+  let spaceWanted = $state(0)
   let tabsWidth = $state(0)
   let findWidth = $state(0)
   let findEl = $state<HTMLButtonElement>()
   let findMiddle = $state<number>()
   $effect(() => {
-    void [barWidth, tabsWidth, findWidth, importShown && percentDone(importShown)]
+    void [barWidth, spaceWidth, tabsWidth, findWidth, importShown && percentDone(importShown)]
     if (findEl) findMiddle = findEl.offsetLeft + findEl.offsetWidth / 2
   })
 
@@ -234,6 +242,7 @@
   class="uk-top"
   {@attach dragRegion}
   bind:clientWidth={barWidth}
+  style:--uk-prof-w={profileWidth ? `${profileWidth}px` : undefined}
   style:--uk-find-mid={findMiddle === undefined ? undefined : `${findMiddle}px`}
 >
   <button
@@ -247,6 +256,7 @@
 
   <button
     class="uk-prof"
+    bind:clientWidth={profileWidth}
     aria-haspopup="menu"
     aria-expanded={profileMenuOpen}
     aria-label={m.profiles_switcher_label()}
@@ -313,9 +323,14 @@
     </div>
   {/if}
 
-  <!-- With a large interface not all tabs fit, and their scrollbar is hidden. -->
+  <!-- An area is its icon; the open one is a tab with its name, part of the
+       page below.  With a large interface not all tabs fit, and their
+       scrollbar is hidden. -->
+  <span class="uk-tabs-at" aria-hidden="true" bind:clientWidth={spaceWidth}>
+    <span bind:clientWidth={spaceWanted}></span>
+  </span>
   <nav
-    class="uk-tabs"
+    class={['uk-tabs', spaceWidth < spaceWanted - 1 && 'loose']}
     aria-label={m.shell_nav_label()}
     data-tour="tabs"
     bind:clientWidth={tabsWidth}
@@ -325,15 +340,18 @@
   >
     {#each tabs as tab (tab.label)}
       {const active = $derived((tab.views as string[]).includes(currentView))}
+      {const unreadText = $derived(tab.unread ? (tab.unreadLabel ?? m.shell_unread({ count: tab.unread })) : undefined)}
       <button
         class={['uk-tab', active && 'on']}
+        title={active ? undefined : tab.label}
+        aria-label={active ? undefined : [tab.label, unreadText].filter(Boolean).join(', ')}
         aria-current={active ? 'page' : undefined}
         onclick={() => onselectview(tab.view)}
       >
-        {tab.label}
+        <Icon name={tab.icon} size={18} class="shrink-0" />
+        {#if active}{tab.label}{/if}
         {#if tab.unread}
-          {const label = $derived(tab.unreadLabel ?? m.shell_unread({ count: tab.unread }))}
-          <span class="uk-cnt" title={label} aria-label={label}>{tab.unread > 99 ? '99+' : tab.unread}</span>
+          <span class="uk-cnt" title={unreadText} aria-label={unreadText}>{tab.unread > 99 ? '99+' : tab.unread}</span>
         {/if}
       </button>
     {/each}

@@ -221,7 +221,7 @@
   class="uk-side"
   data-tour="folders"
   aria-label={m.sidebar_label()}
-  {@attach resizableSidebar({ key: 'shell.side', defaultWidth: 236, min: 188, max: 420 })}
+  {@attach resizableSidebar({ key: 'shell.side', defaultWidth: 236, min: 188, max: 420, widthVar: '--uk-side-w' })}
 >
   {#if accounts.length > 1}
     <section class="uk-col gap-0.5">
