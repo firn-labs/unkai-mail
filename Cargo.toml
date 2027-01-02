@@ -184,7 +184,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 # The raw bindings and pointer traits under `openssl`, for the one call it
 # doesn't wrap.  Must be the versions `openssl` itself uses.
 openssl-sys = "0.9"
-foreign-types = "0.3"
+foreign-types = "0.5"
 # CSPRNG passed to rpgp for session-key generation when
 # encrypting.  Version pinned to whatever the current `pgp`
 # release re-exports in its public API to avoid two `rand`s
