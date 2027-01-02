@@ -63,7 +63,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.5.2",
     "marked": "^18.4.4",
-    "svelte-tiptap": "^3.0.1"
+    "svelte-tiptap": "^3.0.3"
   },
   "overrides": {
     "@tailwindcss/typography": {
