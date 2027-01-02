@@ -444,14 +444,17 @@
     overflow: auto hidden;
     scrollbar-width: none;
     padding: 1px 12px 0;
+    /* The open tab lies on the page, or a line shows between them where a
+       pixel of ours isn't a whole one. */
+    margin-bottom: -3px;
   }
   /* Open or not, a tab has the same height and its icon the same place in
      it, so that nothing moves when it opens but what its name pushes
      aside. */
   .uk-tab {
     position: relative;
-    height: 50px;
-    padding: 0 13px 6px;
+    height: 53px;
+    padding: 0 13px 9px;
     border-radius: 12px 12px 0 0;
     color: var(--uk-ink2);
     display: flex;
@@ -471,7 +474,7 @@
   .uk-tab:not(.on)::before {
     content: '';
     position: absolute;
-    inset: 4px 4px 10px;
+    inset: 4px 4px 13px;
     border-radius: 9px;
     transition: background-color 0.14s var(--uk-ease);
   }
@@ -482,6 +485,8 @@
     background: var(--uk-sheet);
     color: var(--uk-ink);
     box-shadow: 0 0 0 1px var(--uk-line);
+    /* No line at the bottom */
+    clip-path: inset(-1px -12px 1.5px);
   }
   .uk-tab.on > svg {
     color: var(--uk-acc-t);
@@ -518,21 +523,27 @@
     transition: flex-basis 0.18s var(--uk-ease);
   }
   /* The round corners between the tab and the edge of the page, drawn as
-     the line and the page around a circle of nothing.  They reach 1px into
-     the tab, or a gap shows where a pixel of ours isn't a whole one. */
+     the line and the page around a circle of the window.  The circle hides
+     the lines of the tab and of the page below it: a line is see-through,
+     and two on each other are a bright spot.  The corners reach 1px into the
+     tab, or a gap shows where a pixel of ours isn't a whole one. */
   .uk-tab.on::before,
   .uk-tab.on::after {
     content: '';
     position: absolute;
     bottom: 0;
     width: 11px;
-    height: 10px;
-    background: radial-gradient(
-      circle at var(--x) 0,
-      transparent 8.75px,
-      var(--uk-line) 9.25px 9.75px,
-      var(--uk-sheet) 10.25px
-    );
+    height: 13px;
+    background:
+      radial-gradient(
+        circle at var(--x) 0,
+        transparent 8.75px,
+        var(--uk-line) 9.25px 9.75px,
+        var(--uk-sheet) 10.25px
+      ),
+      radial-gradient(circle at var(--x) 0, var(--uk-chrome) 9.75px, transparent 10.25px);
+    /* Or a fraction of a pixel of the next one shows at the edge */
+    background-repeat: no-repeat;
     pointer-events: none;
   }
   .uk-tab.on::before {
@@ -545,9 +556,10 @@
   }
   .uk-tabs.loose > .uk-tab.on {
     height: 36px;
-    margin-bottom: 10px;
+    margin-bottom: 13px;
     padding-bottom: 0;
     border-radius: 9px;
+    clip-path: none;
   }
   .uk-tabs.loose > .uk-tab.on::before,
   .uk-tabs.loose > .uk-tab.on::after {
@@ -2233,7 +2245,7 @@
       --l: var(--uk-tabs-l, var(--uk-side-w, 236px));
       order: 9;
       flex: 1 0 calc(100% - var(--l) + var(--uk-win-w));
-      margin: 0 calc(-1 * var(--uk-win-w)) 0 var(--l);
+      margin: 0 calc(-1 * var(--uk-win-w)) -3px var(--l);
       gap: 0;
     }
     .uk-tab {
